@@ -8,10 +8,18 @@ import { createSessionStore } from "../store/store.js";
 import { emptyContext } from "../store/context.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
 
-/** Only the two calls these tests make are real; the rest of the surface is never reached. */
+/**
+ * Only the calls these tests make are real; the rest of the surface is never reached.
+ *
+ * `addDaemonProject`, not `addProject`: the local dialog registers the folder through `addFolder`
+ * now (design 2026-08-21 D13), which awaits the daemon's answer rather than firing a command at it.
+ * `addProject` is kept on the stub so the assertions that the *old* route is not taken can still be
+ * made - a dialog that fell back to it would otherwise look like a pass.
+ */
 function stubController(createOrgProject?: Controller["createOrgProject"]): Controller {
   return {
     addProject: vi.fn(),
+    addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: `daemon-${machineId}`, path })),
     createOrgProject: createOrgProject
       ?? vi.fn(async () => ({ projectId: "op-new", workspaceId: "w-1", name: "", createdAt: "", checkouts: [] })),
   } as unknown as Controller;
@@ -116,7 +124,7 @@ describe("ProjectSwitcher add project", () => {
     expect(screen.getByRole("menuitem", { name: "add project" })).toBeDefined();
   });
 
-  it("local context: picks a machine, takes a path and calls addProject", async () => {
+  it("local context: picks a machine, takes a path and registers the folder", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().setMachines([
@@ -131,7 +139,10 @@ describe("ProjectSwitcher add project", () => {
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
-    expect(controller.addProject).toHaveBeenCalledWith("m-1", "/repo");
+    // Awaited, unlike before: the submit goes through `addFolder`, which asks the daemon and waits.
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/repo"));
+    // And not by the old fire-and-forget route, which would bypass the claim check entirely.
+    expect(controller.addProject).not.toHaveBeenCalled();
     expect(controller.createOrgProject).not.toHaveBeenCalled();
   });
 
@@ -152,7 +163,7 @@ describe("ProjectSwitcher add project", () => {
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
-    expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("local", "/repo"));
   });
 
   it("local context: Add is disabled while the store has no machines", async () => {
@@ -165,6 +176,7 @@ describe("ProjectSwitcher add project", () => {
 
     expect(add.hasAttribute("disabled")).toBe(true);
     fireEvent.click(add);
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
     expect(controller.addProject).not.toHaveBeenCalled();
   });
 
@@ -182,11 +194,12 @@ describe("ProjectSwitcher add project", () => {
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "   " } });
     expect(screen.getByRole("button", { name: /^Add$/ }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
     expect(controller.addProject).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "  /repo  " } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
-    expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("local", "/repo"));
   });
 
   // The old row re-derived the machine every render and fell back to `machines[0]`, so a roster
@@ -213,6 +226,7 @@ describe("ProjectSwitcher add project", () => {
     expect(add.hasAttribute("disabled")).toBe(true);
     expect(screen.getByLabelText("add project error").textContent).toMatch(/laptop is no longer connected/i);
     fireEvent.click(add);
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
     expect(controller.addProject).not.toHaveBeenCalled();
   });
 
@@ -231,7 +245,7 @@ describe("ProjectSwitcher add project", () => {
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
-    expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("local", "/repo"));
     expect(controller.createOrgProject).not.toHaveBeenCalled();
   });
 
@@ -252,6 +266,7 @@ describe("ProjectSwitcher add project", () => {
     await user.click(item);
 
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
     expect(controller.addProject).not.toHaveBeenCalled();
     expect(controller.createOrgProject).not.toHaveBeenCalled();
   });
@@ -270,7 +285,7 @@ describe("ProjectSwitcher add project", () => {
     await user.click(screen.getByRole("button", { name: /^Create$/ }));
 
     expect(controller.createOrgProject).toHaveBeenCalledWith("w-2", "Ingest");
-    expect(controller.addProject).not.toHaveBeenCalled();
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
   });
 
   it("relay context: falls back to the tree's first workspace only when none is selected", async () => {

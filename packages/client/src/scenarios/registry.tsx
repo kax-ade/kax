@@ -499,6 +499,9 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       activeKey: state?.activeProjectKey,
       org: state?.org,
       workspaceId: state?.active.workspaceId,
+      // Mirrors `main.tsx`: this is the scenario harness's copy of the same scope derivation, so a
+      // divergence here would make every scenario render a workbench the real app would not.
+      contextKind: state && state.contexts.get(state.active.contextId)?.kind === "relay" ? "relay" : "local",
     }),
   );
 }
@@ -596,6 +599,50 @@ function modeOverride(): "light" | "dark" | undefined {
   return mode === "light" || mode === "dark" ? mode : undefined;
 }
 
+/**
+ * Answer `project.add` the way a daemon does, because since design 2026-08-21 D13 the GUI *waits*.
+ *
+ * Every add now goes through `addFolder`, so `addDaemonProject` is what dispatches the command and it
+ * resolves on the `project.lifecycle`/`added` event carrying that command's `requestId`. A mock that
+ * stayed silent left the add spinning for the full ten-second `fsTimeoutMs` and then reported a
+ * timeout, so a scenario would show a failure the product does not have - and the dialog under test
+ * would never close.
+ *
+ * Only the fields the client reads are invented: a git project with worktree isolation, which is what
+ * every seeded project in this file is. A scenario that needs otherwise seeds the project itself and
+ * never reaches this path.
+ */
+function answerProjectAdd(mock: MockSessionTransport): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "project.add" || typeof command.path !== "string") return;
+    const path = command.path;
+    const machineId = typeof command.machineId === "string" ? command.machineId : "machine-studio";
+    const name = path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || path;
+    queueMicrotask(() => {
+      mock.emit({
+        type: "project.lifecycle",
+        change: "added",
+        ...(typeof command.requestId === "string" ? { requestId: command.requestId } : {}),
+        project: {
+          projectId: `project-${name}-${machineId}`,
+          machineId,
+          name,
+          path,
+          vcs: {
+            kind: "git",
+            refKind: "branch",
+            capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+          },
+          defaultRef: "main",
+          health: "ok",
+        },
+      } as never);
+    });
+  };
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -623,6 +670,8 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   // Persisted to the same origin every scenario shares, like the sidebar sections above:
   // written on every scenario so a buddy page cannot leak into the next one navigated to.
   state.setLayoutMode(options.layoutMode ?? "workbench");
+
+  answerProjectAdd(mock);
 
   if (typeof window !== "undefined") {
     window.__cadreScenario = mock.handle();

@@ -491,6 +491,118 @@ describe("buildChatListModel entries", () => {
   });
 });
 
+/**
+ * Design 2026-08-21 §3.3 / D3: a relay workspace's project list is that workspace's projects, and an
+ * unclaimed folder is a *candidate* rather than one of them.
+ *
+ * The pair of contexts is tested over one identical input, deliberately: the interesting claim is not
+ * "relay hides it" but "the same folders that are entries locally are not entries in a relay
+ * workspace and are still reported", and only one shared fixture can say that.
+ */
+describe("buildChatListModel workspace scoping", () => {
+  const machines = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
+  const sessions = [
+    session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+    // Two unclaimed folders: one on each machine, so the per-machine half of `discovered` is real.
+    session("s-2", { machineId: "m-1", cwd: "D:/scratch/api" }),
+    session("s-3", { machineId: "m-2", cwd: "D:/scratch/api" }),
+    session("s-4", { machineId: "m-2", cwd: "E:/tmp/probe" }),
+  ];
+  const input = {
+    machines,
+    sessions,
+    projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+    transcripts: new Map(),
+    org: orgTree([{
+      workspaceId: "ws-core",
+      name: "Core",
+      projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+    }]),
+    workspaceId: "ws-core",
+  };
+
+  it("offers unclaimed folders as projects in a local context", () => {
+    const model = buildChatListModel({ ...input, contextKind: "local" });
+
+    expect(model.entries.filter((entry) => entry.kind === "inferred").map((entry) => entry.name))
+      .toEqual(["api", "probe"]);
+  });
+
+  it("builds no inferred entry in a relay workspace", () => {
+    const model = buildChatListModel({ ...input, contextKind: "relay" });
+
+    expect(model.entries.some((entry) => entry.kind === "inferred")).toBe(false);
+    // The workspace's own project survives, so this is scoping rather than an emptied list.
+    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
+  });
+
+  it("reports the unclaimed folders per machine in both contexts, so they can still be offered", () => {
+    const expected = [
+      { machineId: "m-1", path: "D:/scratch/api", name: "api", sessionCount: 1 },
+      { machineId: "m-2", path: "D:/scratch/api", name: "api", sessionCount: 1 },
+      { machineId: "m-2", path: "E:/tmp/probe", name: "probe", sessionCount: 1 },
+    ];
+
+    expect(buildChatListModel({ ...input, contextKind: "relay" }).discovered).toEqual(expected);
+    // Identical locally: one folder is one candidate whether or not it is also an entry. Note the
+    // *entries* fold the two machines' `D:/scratch/api` into one and these do not - registering a
+    // folder addresses a machine, so an offer that lost which one would send the command elsewhere.
+    expect(buildChatListModel({ ...input, contextKind: "local" }).discovered).toEqual(expected);
+  });
+
+  it("defaults to the local rule, so a caller that says nothing gets what it got before", () => {
+    expect(buildChatListModel(input).entries.filter((entry) => entry.kind === "inferred")).toHaveLength(2);
+  });
+
+  it("leaves a relay session in an unclaimed folder listed nowhere - the accepted consequence", () => {
+    const model = buildChatListModel({ ...input, contextKind: "relay", activeKey: `${ORG_PROJECT_PREFIX}op-cadre` });
+
+    // s-2/s-3/s-4 are in no entry, so no host row carries them. s-1 is the workspace project's.
+    expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
+  });
+
+  /*
+    The leak the entries filter alone does not close, found in review.
+
+    A persisted `activeProjectKey` survives whichever context wrote it, so a relay workspace can open
+    with `cwd:…` selected. The loop matched that entry's sessions into `hosts` regardless, and the
+    `active` fallback at the bottom only re-runs the pass when there is *an entry to fall back to* -
+    so a workspace whose entries come out empty returned sessions under a heading the switcher does
+    not show and `active` cannot resolve to.
+  */
+  it("returns no hosts for a suppressed folder even when the workspace has no entries at all", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { machineId: "m-1", cwd: "D:/scratch/api" })],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{ workspaceId: "ws-core", name: "Core", projects: [] }]),
+      workspaceId: "ws-core",
+      contextKind: "relay",
+      activeKey: "cwd:d:/scratch/api",
+    });
+
+    expect(model.entries).toEqual([]);
+    expect(model.active).toBeUndefined();
+    expect(model.hosts).toEqual([]);
+    // Still a candidate for registration, which is the whole point of keeping the set.
+    expect(model.discovered.map((folder) => folder.path)).toEqual(["D:/scratch/api"]);
+  });
+
+  it("keeps a synthetic machine's folder out of the offer - there is nowhere to send the add", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { machineId: "ghost", cwd: "D:/scratch/api" })],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    // Still listed as an entry locally - the session is real and must be visible - but not offered.
+    expect(model.entries.map((entry) => entry.kind)).toEqual(["inferred"]);
+    expect(model.discovered).toEqual([]);
+  });
+});
+
 describe("buildChatListModel hosts", () => {
   it("hides sessions outside the selected project", () => {
     const model = buildChatListModel({
