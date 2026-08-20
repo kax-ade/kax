@@ -68,15 +68,89 @@ describe("controller machine.models", () => {
   it("writes the answer onto the machine's roster row, so the composer can see a new id", async () => {
     const { controller, engine, sent, store } = harness();
     store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
+    const contextId = store.getState().active.contextId;
+    const publishedBefore = store.getState().contexts.get(contextId)!.machines;
 
     const p = controller.writeMachineModels("m-1", "claude", ["claude-next"]);
     engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [OPUS, CUSTOM] });
     await p;
 
     expect(store.getState().machines.get("m-1")!.models).toEqual([OPUS, CUSTOM]);
+    // Through the context, not only the projection: an implementation that mutated the published Map
+    // in place would satisfy the projection assertion and quietly corrupt the source of truth.
+    expect(store.getState().contexts.get(contextId)!.machines.get("m-1")!.models).toEqual([OPUS, CUSTOM]);
+    expect(publishedBefore.get("m-1")!.models).toBeUndefined();
     // Only the machine that answered. The result carries no machineId, so the one this is keyed on is
     // the request's - and getting that wrong under fan-out would hand one machine another's list.
     expect("models" in store.getState().machines.get("m-2")!).toBe(false);
+  });
+
+  /*
+    `setMachineModels` takes an id and finds the context, because the caller has an id and not a
+    context: the settings modal opens from a row, and under fan-out that row's machine may sit in a
+    context other than the active one. Asserted rather than only claimed in a doc comment.
+  */
+  it("patches a machine held by a context that is not the active one", async () => {
+    const { controller, engine, sent, store } = harness();
+    const active = store.getState().active.contextId;
+    store.getState().setMachines([machineRow("m-here")], active);
+    // A second context, made the way the app makes one, left inactive, holding the machine edited.
+    store.getState().ensureContextForServer({
+      serverId: "other",
+      relayUrl: "wss://relay.example",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Other",
+    } as never);
+    store.getState().setMachines([machineRow("m-elsewhere")], "other" as never);
+
+    const p = controller.writeMachineModels("m-elsewhere", "claude", ["claude-next"]);
+    engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [CUSTOM] });
+    await p;
+
+    expect(store.getState().contexts.get("other" as never)!.machines.get("m-elsewhere")!.models).toEqual([CUSTOM]);
+    expect("models" in store.getState().contexts.get(active)!.machines.get("m-here")!).toBe(false);
+  });
+
+  /*
+    Correlation settles each promise with its own answer, which is a different question from which
+    answer is *newest*. A read issued before a write can land after it, and its snapshot predates the
+    write -- so applying it would put the old list back and lose the id just added.
+  */
+  it("does not let a read that lands late overwrite a newer write", async () => {
+    const { controller, engine, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    const requestIdOf = (index: number) => (engine.send.mock.calls[index] as unknown as any[])[0].requestId;
+
+    const read = controller.readMachineModels("m-1");
+    const write = controller.writeMachineModels("m-1", "claude", ["claude-next"]);
+
+    // The write answers first, then the older read.
+    engine.emit({ type: "machine.models.result", requestId: requestIdOf(1), models: [OPUS, CUSTOM] });
+    engine.emit({ type: "machine.models.result", requestId: requestIdOf(0), models: [OPUS] });
+    await Promise.all([read, write]);
+
+    expect(store.getState().machines.get("m-1")!.models).toEqual([OPUS, CUSTOM]);
+    // The superseded answer is still a fine reply to the question it was asked.
+    await expect(read).resolves.toEqual([OPUS]);
+  });
+
+  it("keeps two machines' concurrent answers on their own rows", async () => {
+    const { controller, engine, store } = harness();
+    store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
+    const requestIdOf = (index: number) => (engine.send.mock.calls[index] as unknown as any[])[0].requestId;
+
+    const first = controller.readMachineModels("m-1");
+    const second = controller.readMachineModels("m-2");
+
+    // Out of order, so a positional fallback would cross them over.
+    engine.emit({ type: "machine.models.result", requestId: requestIdOf(1), models: [CUSTOM] });
+    engine.emit({ type: "machine.models.result", requestId: requestIdOf(0), models: [OPUS] });
+    await Promise.all([first, second]);
+
+    expect(store.getState().machines.get("m-1")!.models).toEqual([OPUS]);
+    expect(store.getState().machines.get("m-2")!.models).toEqual([CUSTOM]);
   });
 
   it("leaves the roster alone when a result answers nothing this client asked", async () => {

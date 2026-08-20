@@ -1018,8 +1018,26 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     string,
     // Carries its `machineId` because the result does not: `machine.models.result` is `{requestId,
     // models}`, so the only record of which machine answered is the request this client made.
-    Pending<readonly MachineModel[]> & { machineId: string }
+    Pending<readonly MachineModel[]> & { machineId: string; seq: number }
   >();
+
+  /**
+   * Issue order for `machine.models` commands, and the newest order already written to the roster.
+   *
+   * Correlation settles each promise with its own answer, which is a different question from *which
+   * answer is newest*. A read issued before a write can resolve after it -- open the settings page,
+   * click Add before the read lands -- and its snapshot predates the write, so applying it would put
+   * the old list back and lose exactly the id that was just added.
+   *
+   * So an answer is written to the roster only when nothing newer already has been. Per machine,
+   * because two machines' lists are unrelated; the counter is global because it only ever has to be
+   * monotonic.
+   *
+   * Raised by an independent review, which was right that the first version's "a read is the freshest
+   * statement the machine has made" was unsupported.
+   */
+  let modelsIssued = 0;
+  const modelsApplied = new Map<string, number>();
 
   /**
    * **Correlated strictly, with no positional fallback.**
@@ -1042,10 +1060,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       added in machine settings stays invisible to the composer until the next connection
       re-advertises it, which is the one thing somebody who just added it is about to try.
 
-      Applies to reads too, deliberately: a read is the freshest statement the machine has made, so
-      there is no case where the roster should keep an older one.
+      Guarded by issue order, not by arrival: see `modelsApplied`. The caller's promise still resolves
+      either way, because a superseded answer is a stale *roster* update and a perfectly good reply to
+      the question that was asked.
     */
-    store.getState().setMachineModels(entry.machineId, [...models]);
+    if ((modelsApplied.get(entry.machineId) ?? 0) < entry.seq) {
+      modelsApplied.set(entry.machineId, entry.seq);
+      store.getState().setMachineModels(entry.machineId, [...models]);
+    }
     entry.resolve(models);
   }
 
@@ -1091,7 +1113,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingModels.delete(requestId);
         reject(new Error(`${what} timeout`));
       }, fsTimeoutMs);
-      pendingModels.set(requestId, { resolve, reject, timer, machineId });
+      pendingModels.set(requestId, { resolve, reject, timer, machineId, seq: ++modelsIssued });
       // `send` reports whether anything carried the frame. A command that never left would otherwise
       // sit for the full timeout before saying so, and the reason it did not leave (no connection,
       // no route to that machine under fan-out) is knowable right now.
