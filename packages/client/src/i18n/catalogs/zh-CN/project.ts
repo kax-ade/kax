@@ -1,5 +1,13 @@
 /** project strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const project = {
+  moveFolder: {
+    title: "移动此文件夹？",
+    lead: "{{path}} 已属于 {{project}}。",
+    explain: "一个文件夹只能属于一个项目，因此添加到这里会将它从 {{project}} 中移除。",
+    keeps: "磁盘上的内容不会改变：该文件夹保留其 git 检测结果和所有工作树，只有它所归属的项目发生变化。",
+    cancel: "取消",
+    confirm: "移动到这里",
+  },
   addProjectDialog: {
     newProjectTitle: "新建项目",
     nameLabel: "名称",
