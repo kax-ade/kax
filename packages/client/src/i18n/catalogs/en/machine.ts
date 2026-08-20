@@ -71,8 +71,8 @@ export const machine = {
 
     customHeading: "Added by you",
     customEmpty: "No ids of your own for {{vendor}}.",
-    /** Says where they live, because the file is hand-editable and the daemon is the writer. */
-    customLead: "Kept in this machine's config and written by its daemon, so a restart keeps them.",
+    /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */
+    customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
     addPlaceholder: "Model id",
     add: "Add",
     addAria: "add a {{vendor}} model id",

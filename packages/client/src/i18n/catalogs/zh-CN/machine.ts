@@ -49,7 +49,7 @@ export const machine: Catalog["machine"] = {
 
     customHeading: "你添加的",
     customEmpty: "还没有为 {{vendor}} 添加自己的 id。",
-    customLead: "保存在这台机器的配置里、由它的 daemon 写入，重启后依然保留。",
+    customLead: "你添加的 id 保存在这台机器的配置里、由它的 daemon 写入，重启后依然保留。",
     addPlaceholder: "模型 id",
     add: "添加",
     addAria: "添加一个 {{vendor}} 模型 id",

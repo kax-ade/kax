@@ -2297,21 +2297,34 @@ function seedMachineSettings(store: StoreApi<SessionState>): void {
 }
 
 /**
- * What `machine.models.read` answers with, posed to hold **all three** of the section's cases at once
- * -- which is the only reason one shot can say anything about the design:
+ * A machine that has run claude, so `machine.models.read` has a vendor list to answer with.
  *
- * - **claude** has a harvested list, so its rows are read-only and badged, and one custom id sits
- *   under them to show the two kinds of entry side by side.
- * - **codex** has nothing at all, which must read as "not harvested yet" rather than "runs nothing":
- *   the list comes from a real session's `initialize` reply, and this machine has not started one.
- * - **gemini** has only a custom id, and its section says the list can *never* be read -- a property
- *   of `agent-client-protocol` 2.0.0 rather than of this machine (design 2026-08-21 §5.2).
+ * Claude's rows are read-only and badged with their source; the one custom id under them is what puts
+ * both kinds of entry in one shot. Codex is absent from the answer entirely, which the section must
+ * read as "not harvested yet" rather than "runs nothing" -- the list comes from a real session's
+ * `initialize` reply, and this machine has not started one.
+ *
+ * The three vendors do not fit on one 560px page once one of them has a list, which is why
+ * {@link MACHINE_MODELS_FRESH} exists rather than this fixture growing a gemini entry: gemini's
+ * sentence is the one a reader has to be *told*, and it cannot be told below the fold.
  */
-const MACHINE_MODELS: MachineModel[] = [
+const MACHINE_MODELS_HARVESTED: MachineModel[] = [
   { vendor: "claude", id: "default", label: "Default", description: "Whatever the CLI is configured for", source: "vendor" },
   { vendor: "claude", id: "claude-opus-4", label: "Opus 4", description: "Most capable, slowest", source: "vendor" },
   { vendor: "claude", id: "claude-sonnet-4", label: "Sonnet 4", description: "Balanced", source: "vendor" },
   { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
+];
+
+/**
+ * A daemon that has just started: it has harvested nothing, and one custom gemini id is all it holds.
+ *
+ * The state the whole "absent is not empty" rule exists for, and the one where the section is the only
+ * thing standing between the user and an unspawnable machine. It also puts **gemini** on screen, whose
+ * sentence is different in kind from the other two: `agent-client-protocol` 2.0.0 discards the
+ * `availableModels` the agent really does send, so its list can never be harvested at all rather than
+ * merely not yet (design 2026-08-21 §5.2).
+ */
+const MACHINE_MODELS_FRESH: MachineModel[] = [
   { vendor: "gemini", id: "gemini-3-pro", label: "gemini-3-pro", source: "custom" },
 ];
 
@@ -4589,7 +4602,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "machine-settings-models",
     title: "Machine Settings — models",
-    description: "Claude's harvested list beside a custom id, codex not harvested yet, gemini's never.",
+    description: "Claude's harvested list, read-only and badged, beside one id the user added.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -4598,7 +4611,21 @@ export const SCENARIOS: Scenario[] = [
         // The read is a daemon command, and a scenario has no daemon. Stubbed on the controller
         // rather than answered from `MockSessionTransport`, exactly as `listWorkspaceMembers` is
         // above: the section calls a controller method, so that is the seam.
-        { ...controller, readMachineModels: async () => MACHINE_MODELS },
+        { ...controller, readMachineModels: async () => MACHINE_MODELS_HARVESTED },
+        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="models" onClose={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-models-fresh",
+    title: "Machine Settings — models, nothing harvested",
+    description: "A just-started daemon: claude and codex not harvested yet, and gemini's never.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        { ...controller, readMachineModels: async () => MACHINE_MODELS_FRESH },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="models" onClose={() => {}} />,
       );
     },

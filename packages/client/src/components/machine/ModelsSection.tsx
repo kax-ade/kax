@@ -170,7 +170,12 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
 
   return (
     <div className="flex flex-col gap-4 text-sm">
-      <p className="text-xs text-muted-foreground">{t("machine.models.lead", { machine: machineName })}</p>
+      <div className="flex flex-col text-xs text-muted-foreground">
+        <p>{t("machine.models.lead", { machine: machineName })}</p>
+        {/* Once, not once per vendor: the same sentence under three identical fields is noise, and
+            it is a fact about the whole section rather than about any one agent. */}
+        <p>{t("machine.models.customLead")}</p>
+      </div>
 
       {models === undefined ? (
         loaded.error === undefined ? (
@@ -276,10 +281,17 @@ function VendorModels({
             {vendorModels.map((model) => (
               <li key={model.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{model.label}</span>
-                  <span className="block break-all text-[10px] text-muted-foreground">{model.id}</span>
+                  {/*
+                    Label and id on one line, because both are short and the list is three vendors
+                    long: a row per line each would push the last vendor -- gemini, the one whose
+                    section says something a reader has to be told -- below the fold on every machine.
+                  */}
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="truncate font-medium">{model.label}</span>
+                    <span className="truncate text-[10px] text-muted-foreground">{model.id}</span>
+                  </span>
                   {model.description ? (
-                    <span className="block text-[10px] text-muted-foreground">{model.description}</span>
+                    <span className="block truncate text-[10px] text-muted-foreground">{model.description}</span>
                   ) : null}
                 </span>
                 {/* No Remove, and the badge is why: this row is the vendor's statement, not a setting. */}
@@ -338,7 +350,6 @@ function VendorModels({
           {t("machine.models.add")}
         </Button>
       </form>
-      <p className="text-[10px] text-muted-foreground">{t("machine.models.customLead")}</p>
     </section>
   );
 }
