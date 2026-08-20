@@ -765,7 +765,16 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         }
       }
       entry.sessionCount += project.sessions.length;
-      if (entry.key === activeKey) matched.push(...project.sessions);
+      /*
+        An entry that is not in the list cannot be the active one, even when the persisted key names
+        it - which in a relay context is an inferred folder, since that key survives from whichever
+        context wrote it. Without this arm a workspace whose `entries` come out *empty* returns
+        sessions under a project the switcher does not show and `active` cannot resolve to: the
+        fallback below only re-runs the pass when there is an entry to fall back to, so there is
+        nothing else to catch it. That is the scoping leaking rather than an ordering nicety.
+      */
+      const listable = contextKind !== "relay" || entry.kind !== "inferred";
+      if (entry.key === activeKey && listable) matched.push(...project.sessions);
     }
     const paths = candidates.get(group.machine.machineId) ?? [];
     /*

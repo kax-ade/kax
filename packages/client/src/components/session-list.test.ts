@@ -561,6 +561,34 @@ describe("buildChatListModel workspace scoping", () => {
     expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
   });
 
+  /*
+    The leak the entries filter alone does not close, found in review.
+
+    A persisted `activeProjectKey` survives whichever context wrote it, so a relay workspace can open
+    with `cwd:…` selected. The loop matched that entry's sessions into `hosts` regardless, and the
+    `active` fallback at the bottom only re-runs the pass when there is *an entry to fall back to* -
+    so a workspace whose entries come out empty returned sessions under a heading the switcher does
+    not show and `active` cannot resolve to.
+  */
+  it("returns no hosts for a suppressed folder even when the workspace has no entries at all", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { machineId: "m-1", cwd: "D:/scratch/api" })],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{ workspaceId: "ws-core", name: "Core", projects: [] }]),
+      workspaceId: "ws-core",
+      contextKind: "relay",
+      activeKey: "cwd:d:/scratch/api",
+    });
+
+    expect(model.entries).toEqual([]);
+    expect(model.active).toBeUndefined();
+    expect(model.hosts).toEqual([]);
+    // Still a candidate for registration, which is the whole point of keeping the set.
+    expect(model.discovered.map((folder) => folder.path)).toEqual(["D:/scratch/api"]);
+  });
+
   it("keeps a synthetic machine's folder out of the offer - there is nowhere to send the add", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
