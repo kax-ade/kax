@@ -99,8 +99,10 @@
 //! `no-binary-channel` before it began. `cadre_forwarder::Caller` is now `Clone`, and
 //! [`RelayFsContext`] is the owned context that clone becomes.
 //!
-//! **This type is built and tested but not yet wired**: `daemon.rs` still constructs its forwarders'
-//! host without a filesystem, and that file is one line from doing so.
+//! **Wired since `daemon.rs`'s `start_forwarders` grew its last layer**, which the note that used to
+//! stand here said was one line away. It is the outermost wrapper of the chain built there:
+//! `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost)))`. See [`crate::projects`] for the
+//! layer underneath, which exists against the same defect one subsystem along.
 
 use std::sync::Arc;
 

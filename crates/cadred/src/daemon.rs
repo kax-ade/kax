@@ -431,6 +431,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             Arc::clone(&registry),
             Arc::clone(&session_keys),
             Arc::clone(&shells),
+            Arc::clone(&projects),
             fs.clone(),
         )
     };
@@ -595,6 +596,49 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 }
 
 /// One uplink per binding, each advertising only its own sessions.
+/// The host chain one binding's uplink is handed, as one function so a test can build **this** one.
+///
+/// `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost(SessionManager))))`, outermost first.
+/// Each wrapper answers the commands the layer below cannot and passes everything else through, and
+/// the order among the wrappers does not matter — their command sets are disjoint.
+///
+/// **Extracted so the chain is testable, not for tidiness.** Every wrapper here has been added by a
+/// change whose tests built a chain of their own, which is a shape that cannot catch the mistake
+/// that matters: a layer dropped from *this* function leaves every one of those tests green while
+/// the product goes silent again. `SessionManager::handle` ends its `match` in `_ => {}`, so a
+/// command with no handler in the chain is not refused — it is answered with nothing, and the caller
+/// sees only its own deadline. That is how `project.add` over a relay came to be reported as
+/// `project.add timeout: <path>` from the spawn dialog. (Raised by an independent review.)
+fn binding_host(
+    binding_id: &str,
+    manager: &SessionManager,
+    registry: Arc<cadre_daemon::AdapterRegistry>,
+    shells: Arc<ShellManager>,
+    projects: Arc<ProjectManager>,
+    fs: cadre_fs::FsManager,
+) -> Arc<dyn cadre_forwarder::ForwarderHost> {
+    let host = SharedMachineHost {
+        inner: cadre_forwarder::ManagerHost::new(manager.clone(), binding_id.to_owned())
+            .with_advertisement(move || registry.advertisement()),
+        shells,
+    };
+    // `RelayProjectHost` wraps rather than replaces, and answers the nine `project.*` and
+    // `worktree.*` commands. Without it they reached `SessionManager::handle` and were dropped, and
+    // the `project.lifecycle` that answers an add was bridged into the client's stream only by the
+    // *local* socket's host — so an add over a binding produced no reply of any kind.
+    let host = crate::projects::RelayProjectHost::new(
+        Arc::new(host),
+        projects,
+        crate::projects::machine_role_resolver(manager),
+        cadre_daemon_support::projects::iso_clock(),
+    );
+    // `RelayFsHost` the same, one subsystem over: it answers the eight `fs.*` commands,
+    // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
+    // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
+    // which is what `cadre-forwarder`'s live relay test was written against.
+    Arc::new(crate::fs::RelayFsHost::new(Arc::new(host), fs))
+}
+
 fn start_forwarders(
     bindings: &[Binding],
     manager: &SessionManager,
@@ -604,6 +648,11 @@ fn start_forwarders(
     // transcripts — see where it is built in `start_daemon`.
     session_keys: Arc<cadre_archive::SessionKeyStore>,
     shells: Arc<ShellManager>,
+    // The same `ProjectManager` the local transport answers with, and for the reason spelled out
+    // for `fs` below -- doubly so, because `fs`'s authorizer reads its roots out of *this*. A
+    // second registry here would hand a relay caller a different set of projects, and therefore a
+    // different filesystem, than the local client sees.
+    projects: Arc<ProjectManager>,
     // The same `FsManager` the local transport answers with, not a second one. Its authorizer is
     // built from the daemon's own projects, worktrees and session cwds, so a second instance
     // would grant a different set of roots to a remote collaborator than to a local client --
@@ -617,25 +666,16 @@ fn start_forwarders(
     let http = Arc::new(crate::http::DaemonHttpTransport::new()) as Arc<dyn cadre_archive::HttpTransport>;
     let mut forwarders = Vec::new();
     for binding in bindings {
-        let host = SharedMachineHost {
-            inner: cadre_forwarder::ManagerHost::new(manager.clone(), binding.binding_id.clone())
-                .with_advertisement({
-                    let registry = Arc::clone(&registry);
-                    move || registry.advertisement()
-                }),
-            shells: Arc::clone(&shells),
-        };
-        // `RelayFsHost` wraps rather than replaces: it answers the eight `fs.*` commands,
-        // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
-        // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
-        // which is what `cadre-forwarder`'s live relay test was written against.
-        let host = crate::fs::RelayFsHost::new(Arc::new(host), fs.clone());
-        let options = forwarder_options(
-            binding,
-            Arc::new(host),
-            Arc::clone(&http),
-            Arc::clone(&session_keys),
+        let host = binding_host(
+            &binding.binding_id,
+            manager,
+            Arc::clone(&registry),
+            Arc::clone(&shells),
+            Arc::clone(&projects),
+            fs.clone(),
         );
+        let options =
+            forwarder_options(binding, host, Arc::clone(&http), Arc::clone(&session_keys));
         let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
         let started = Arc::clone(&forwarder);
         let binding_id = binding.binding_id.clone();
@@ -722,6 +762,29 @@ mod tests {
         }
     }
 
+    /// A throwaway project registry, for the wrappers that need one to be constructed at all.
+    ///
+    /// Empty to start with. Two of the tests below only need it to exist -- they are about whether
+    /// each layer *forwards* what it does not own -- and one adds a project to it through the chain.
+    fn test_projects() -> Arc<ProjectManager> {
+        let dir = std::env::temp_dir().join(format!(
+            "cadred-daemon-projects-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Arc::new(ProjectManager::new(cadre_daemon_support::projects::ProjectManagerDeps {
+            vcs: Arc::new(create_vcs_registry()),
+            store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                dir.join("state.json"),
+            )),
+            worktree_root: Some(dir.join("worktrees")),
+            new_id: cadre_daemon_support::projects::uuid_ids(),
+            now: cadre_daemon_support::projects::iso_clock(),
+            create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+        }))
+    }
+
     /// The override is a *tuning* knob, so every way of getting it wrong lands on the default
     /// rather than on a daemon that will not boot — and `0` is one of those ways, because a lease
     /// that expires the instant it is taken is a keyboard nobody can hold.
@@ -779,7 +842,8 @@ mod tests {
     /// The host this daemon actually hands an uplink carries the manager's **broadcast**, through
     /// every wrapper.
     ///
-    /// **Issue #177.** `start_forwarders` builds `RelayFsHost(SharedMachineHost(ManagerHost))`, and
+    /// **Issue #177.** `start_forwarders` builds
+    /// `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost)))`, and
     /// nothing in this file ever connected the manager's event stream to the forwarder. The uplink
     /// answered every *request* — that path runs through the caller's own `ReplyContext` — so a
     /// remote `cadre attach` replayed a transcript and `cadre ps` listed machines, while every
@@ -792,26 +856,22 @@ mod tests {
     /// down, and this is the test that says so.
     #[test]
     fn the_host_this_daemon_hands_an_uplink_carries_the_managers_broadcast() {
-        use cadre_forwarder::ForwarderHost;
-
         let mut deps = Deps::new(Arc::new(create_adapter_registry()));
         let keys = wire_session_keys(&mut deps);
         let _ = keys;
         let manager = SessionManager::new(deps);
 
-        // The exact chain `start_forwarders` builds. The shell and filesystem managers are the
-        // bare ones — neither is consulted on this path, and the point of the test is the two
-        // wrappers around `ManagerHost`, not what they hold.
-        let shells = ShellManager::builder(
-            Arc::new(|_| None),
-            Arc::new(|_| unreachable!("no terminal is opened in this test")),
-        )
-        .build();
-        let host = SharedMachineHost {
-            inner: cadre_forwarder::ManagerHost::new(manager.clone(), "b1"),
-            shells: Arc::new(shells),
-        };
-        let host = crate::fs::RelayFsHost::new(Arc::new(host), cadre_fs::FsManager::builder().build());
+        // The exact chain `start_forwarders` builds, from the same function it builds it with. The
+        // shell and filesystem managers are the bare ones — neither is consulted on this path, and
+        // the point of the test is the wrappers around `ManagerHost`, not what they hold.
+        let host = binding_host(
+            "b1",
+            &manager,
+            Arc::new(create_adapter_registry()),
+            test_shells(),
+            test_projects(),
+            cadre_fs::FsManager::builder().build(),
+        );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&heard);
@@ -855,19 +915,15 @@ mod tests {
     /// never the layer that dropped it.
     #[test]
     fn the_relays_machine_owner_reaches_the_manager_through_both_wrappers() {
-        use cadre_forwarder::ForwarderHost;
-
         let manager = SessionManager::new(Deps::new(Arc::new(create_adapter_registry())));
-        let shells = ShellManager::builder(
-            Arc::new(|_| None),
-            Arc::new(|_| unreachable!("no terminal is opened in this test")),
-        )
-        .build();
-        let host = SharedMachineHost {
-            inner: cadre_forwarder::ManagerHost::new(manager.clone(), "b1"),
-            shells: Arc::new(shells),
-        };
-        let host = crate::fs::RelayFsHost::new(Arc::new(host), cadre_fs::FsManager::builder().build());
+        let host = binding_host(
+            "b1",
+            &manager,
+            Arc::new(create_adapter_registry()),
+            test_shells(),
+            test_projects(),
+            cadre_fs::FsManager::builder().build(),
+        );
 
         assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
 
@@ -880,5 +936,105 @@ mod tests {
         );
         // Naming an owner grants nothing to anyone else.
         assert_eq!(manager.machine_role_for("u-other"), None);
+    }
+    /// A bare shell manager, for the layers that need one and are not what a test is about.
+    fn test_shells() -> Arc<ShellManager> {
+        Arc::new(
+            ShellManager::builder(
+                Arc::new(|_| None),
+                Arc::new(|_| unreachable!("no terminal is opened in this test")),
+            )
+            .build(),
+        )
+    }
+
+    /// **`project.add` is answered, on the chain this daemon really builds.**
+    ///
+    /// The two tests above assert that each wrapper *forwards* what it does not own. This one
+    /// asserts the opposite direction — that a command some wrapper does own is actually answered —
+    /// and it goes through `binding_host` rather than a chain assembled here, which is the only
+    /// shape that can fail when a layer is dropped from the production builder. Delete the
+    /// `RelayProjectHost` line in `binding_host` and this goes red while every test in
+    /// `crate::projects` stays green, because those build their own chain.
+    ///
+    /// The assertion is the *lifecycle broadcast* rather than the registry, because that is what the
+    /// desktop client's pending `addDaemonProject` waits on: it settles on
+    /// `project.lifecycle{change: "added", requestId}` and on nothing else, and its absence is the
+    /// `project.add timeout: <path>` the spawn dialog reported.
+    #[tokio::test]
+    async fn a_project_add_reaches_the_registry_through_the_chain_this_daemon_builds() {
+        let manager = SessionManager::new(Deps::new(Arc::new(create_adapter_registry())));
+        let host = binding_host(
+            "b1",
+            &manager,
+            Arc::new(create_adapter_registry()),
+            test_shells(),
+            test_projects(),
+            cadre_fs::FsManager::builder().build(),
+        );
+
+        let heard = Arc::new(std::sync::Mutex::new(Vec::<cadre_protocol::generated::DaemonEvent>::new()));
+        let sink = Arc::clone(&heard);
+        let _subscription =
+            host.subscribe_events(Arc::new(move |event: &cadre_protocol::generated::DaemonEvent| {
+                sink.lock().expect("heard").push(event.clone());
+            }));
+
+        // A directory with no repository in it: `none` is a registered provider, so this is a
+        // project the registry accepts without a `git init` in the test.
+        let project_dir = std::env::temp_dir().join(format!(
+            "cadred-chain-project-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&project_dir).expect("temp project dir");
+
+        let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&replies);
+        let caller = cadre_forwarder::Caller::new(
+            cadre_daemon::ReplyContext {
+                connection_id: "local-1".to_string(),
+                identity: None,
+                binding_id: None,
+                reply: Arc::new(move |event| sink.lock().expect("replies").push(event)),
+            },
+            Arc::new(|_: &cadre_protocol::generated::BinaryFrameHeader, _: &[u8]| {
+                unreachable!("no bulk payload on this path")
+            }),
+        );
+
+        host.handle(
+            cadre_protocol::generated::ClientCommand::ProjectAddCmd(
+                cadre_protocol::generated::ProjectAddCmd {
+                    r#type: cadre_protocol::generated::ProjectAddCmd::TYPE.to_string(),
+                    machine_id: "m1".to_string(),
+                    path: project_dir.display().to_string(),
+                    request_id: Some("req-chain".to_string()),
+                },
+            ),
+            &caller,
+        )
+        .await;
+
+        let added: Vec<_> = heard
+            .lock()
+            .expect("heard")
+            .iter()
+            .filter_map(|event| match event {
+                cadre_protocol::generated::DaemonEvent::ProjectLifecycle(e)
+                    if e.change == cadre_protocol::generated::ProjectLifecycleChange::Added =>
+                {
+                    Some(e.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            added.len(),
+            1,
+            "project.add was answered with nothing: {:?}",
+            replies.lock().expect("replies")
+        );
+        assert_eq!(added[0].request_id.as_deref(), Some("req-chain"), "the client's correlation");
     }
 }

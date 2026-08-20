@@ -854,7 +854,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
   const pendingAdd = new Map<string, Pending<any>>();
   let reqCounter = 0;
-  const nextRequestId = () => `cli-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
+  /**
+   * The tag is per-controller and random, so no two clients mint the same id.
+   *
+   * A lifecycle event is a **machine-wide broadcast** - every client watching the machine sees every
+   * add - so `settleAdd` is keyed on an id that two clients must never both be waiting on. The
+   * millisecond stamp made a collision unlikely; the tag makes it impossible without relying on two
+   * clocks disagreeing. (Raised by an independent review.)
+   */
+  const reqTag = Math.random().toString(36).slice(2, 8);
+  const nextRequestId = () => `cli-${reqTag}-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
 
   function settleAdd(requestId: string, payload: any) {
     const entry = pendingAdd.get(requestId);
@@ -862,6 +871,34 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingAdd.delete(requestId);
     clearTimeout(entry.timer);
     entry.resolve(payload);
+  }
+
+  /**
+   * A pending `project.add` gives up, because the daemon said no.
+   *
+   * **`requestId` when the refusal carries one, all of them when it does not.** The relay-side owner
+   * gate (`cadred`'s `RelayProjectHost`) stamps the refused command's id onto the error, so the
+   * common case rejects exactly the add that was refused. `ProjectManager`'s own failures - a
+   * refused discard, a merge conflict, a bad path - reply with a bare message and no id, and for
+   * those the only handle is that the error arrived on this connection's own caller-scoped reply
+   * channel. `pendingAdd` holds only adds, so the worst the fallback can do is give up on an add
+   * because a *different* project write of this user's failed at the same instant; ten seconds of a
+   * spinner is the alternative.
+   *
+   * Without this a refusal was surfaced as a notice (see the caller) and the promise still ran its
+   * full {@link fsTimeoutMs}, so the spawn dialog sat spinning for ten seconds after the user had
+   * already been told why it would fail. The reason is passed through rather than reworded: it is
+   * the daemon's sentence, and the dialog has room for it.
+   */
+  function failAdds(reason: string, requestId?: string) {
+    const waiting = requestId !== undefined
+      ? (pendingAdd.has(requestId) ? [[requestId, pendingAdd.get(requestId)!] as const] : [])
+      : [...pendingAdd.entries()];
+    for (const [id, entry] of waiting) {
+      pendingAdd.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
   }
 
   engine.onEvent((event) => {
@@ -951,6 +988,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         reportProblem(
           "A version-control action failed",
           message === "" ? "the daemon gave no reason" : message,
+        );
+        // And whoever is *awaiting* a project write hears it now rather than at their deadline.
+        failAdds(
+          message === "" ? "the daemon refused the project" : message,
+          typeof event.requestId === "string" ? event.requestId : undefined,
         );
       } else if (ptyAttachCounts.has(event.sessionId) && message !== "") {
         store.getState().setSendFailure(event.sessionId, {

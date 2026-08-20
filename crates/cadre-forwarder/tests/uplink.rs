@@ -34,6 +34,7 @@
 //! | `a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it` | `send_event_scoped(.., machine_scope: false)` | red |
 //! | `a_request_id_two_senders_claim_is_answered_to_neither` | the collision guard in `remember_spawn` short-circuited to `false` | red |
 //! | `a_collided_request_id_cannot_be_reclaimed_by_a_later_spawn` | a poisoned entry lets the next spawn take the slot | red |
+//! | `a_project_lifecycle_is_broadcast_even_though_it_names_no_session` | the gate back to `matches!(event, DaemonEvent::SessionListResult(_))` | red |
 //!
 //! **A false green found and answered.** `a_binary_frame_reaches_the_bulk_path` survived keying the
 //! reassembler map on `""` instead of on the sender — it asserts attribution, which comes from
@@ -45,7 +46,8 @@ mod common;
 
 use cadre_protocol::generated::{
     BinaryFrameHeader, ClientCommand, DaemonEvent, FrameScope, Presence, PresenceViewer,
-    SessionListResult,
+    ProjectInfo, ProjectLifecycle, ProjectLifecycleChange, SessionListResult, VcsCapabilities,
+    VcsDescriptor, VcsHealth, VcsIsolation,
 };
 use cadre_webrtc::chunking::{
     exceeds_message_limit, BinaryChunkReassembler, ChunkReassemblerLimits,
@@ -1658,4 +1660,62 @@ async fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
+}
+
+/// A `project.lifecycle` reaches the relay, even though it names no session.
+///
+/// The session-less arm of the gate in `on_daemon_event` used to admit `session.list.result` and
+/// nothing else, on the reasoning that everything else machine-scoped is one caller's reply. Project
+/// and worktree lifecycle are the exception that reasoning missed: they are broadcasts, and
+/// `project.add`'s *only* answer is the `project.lifecycle{change: "added", requestId}` below. With
+/// the gate as it was, a client that added a project over a relay heard nothing at all and gave up
+/// at its own deadline — `project.add timeout: <path>`, reported from the spawn dialog.
+///
+/// Machine scope is asserted too, because that is what makes it openable: every viewer of the
+/// machine holds the machine key, and a project list is already readable by any share role.
+#[tokio::test]
+async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
+    let h = harness("m-proj", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    h.forwarder.on_daemon_event(&DaemonEvent::ProjectLifecycle(ProjectLifecycle {
+        change: ProjectLifecycleChange::Added,
+        project: ProjectInfo {
+            default_ref: None,
+            health: VcsHealth::Ok,
+            machine_id: "m-proj".to_owned(),
+            name: "cadre".to_owned(),
+            path: "/repos/cadre".to_owned(),
+            project_id: "p-1".to_owned(),
+            vcs: VcsDescriptor {
+                capabilities: VcsCapabilities {
+                    ahead_behind: true,
+                    branches: true,
+                    file_status: true,
+                    isolation: VcsIsolation::Worktree,
+                    merge: true,
+                    needs_connection: false,
+                    stage: true,
+                },
+                config: None,
+                kind: "git".to_owned(),
+                ref_kind: "branch".to_owned(),
+            },
+        },
+        request_id: Some("r-add".to_owned()),
+        r#type: ProjectLifecycle::TYPE.to_owned(),
+    }));
+
+    let recorded = h.relay.wait_for("the lifecycle broadcast", |r| !r.frames().is_empty()).await;
+    let frame = &recorded.frames()[0];
+    assert_eq!(frame.scope, FrameScope::Machine, "no session id, so the machine key opens it");
+    assert_eq!(frame.session_id, None);
+    assert_eq!(
+        frame.target_user_id, None,
+        "a broadcast is addressed to nobody — every viewer of the machine needs it"
+    );
+    let opened = open_frame(frame, &key);
+    assert_eq!(opened["type"], "project.lifecycle");
+    assert_eq!(opened["requestId"], "r-add", "the correlation the client is waiting on");
 }

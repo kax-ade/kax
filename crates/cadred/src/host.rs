@@ -56,8 +56,11 @@
 //! `cadre_forwarder::Caller` is now `Clone`, so a `ForwarderHost` builds an owned context
 //! ([`crate::fs::RelayFsContext`]) that answers the same caller on both directions, and
 //! [`crate::fs::RelayFsHost`] is that routing — the relay-side twin of the `fs` branch below,
-//! fenced against the real Go relay in `cadre-forwarder/tests/live_relay.rs`. What remains is the
-//! **wiring**: `daemon.rs` still hands its forwarders a host with no filesystem in it.
+//! fenced against the real Go relay in `cadre-forwarder/tests/live_relay.rs`, and wired into
+//! `start_forwarders` as the outermost layer of
+//! `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost)))`. The `project`/`worktree` branch
+//! below has a relay twin too, for the same reason and against the same silence:
+//! [`crate::projects::RelayProjectHost`].
 //!
 //! `shell.*` over the relay is a different matter and needs no fix at all — checked rather than
 //! assumed, and it fails closed twice over. `ShellManager::handle` takes an
@@ -88,7 +91,7 @@ pub type InfoFn = Arc<dyn Fn() -> DaemonInfoResult + Send + Sync>;
 /// A project command has no session, but the only reply channel the protocol gives an arbitrary
 /// failure is `session.event{kind: error}`, which requires one. `"vcs"` is a sentinel a client
 /// recognises rather than a session it could attach to.
-const VCS_SESSION_ID: &str = "vcs";
+pub(crate) const VCS_SESSION_ID: &str = "vcs";
 
 /// The whole daemon, as the transport sees it.
 pub struct DaemonHost {
@@ -224,7 +227,7 @@ fn daemon_context(
 /// `VCS_COMMAND_TYPES` because its command union is one flat type, and it pays for that with a set
 /// and a cast that can disagree. Here a missing arm is a compile error the day a tenth command is
 /// added to the protocol.
-fn project_command(command: &ClientCommand) -> Option<ProjectCommand> {
+pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand> {
     Some(match command {
         ClientCommand::ProjectListCmd(_) => ProjectCommand::ProjectList,
         ClientCommand::ProjectAddCmd(cmd) => ProjectCommand::ProjectAdd {

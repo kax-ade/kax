@@ -791,11 +791,12 @@ impl RelayForwarder {
             self.mirror_spawn_answer(event, &value);
         }
         // A session this uplink does not own belongs to another binding's forwarder. A machine-wide
-        // event with no session is forwarded only when it is a `session.list.result` — everything
-        // else machine-scoped is a *reply*, and a reply is sent through the caller's own channel.
+        // event with no session is forwarded only when it is one of the handful that are a
+        // *broadcast* — everything else machine-scoped is a **reply**, and a reply is sent through
+        // the caller's own channel. See [`is_machine_broadcast`].
         match &session_id {
             Some(id) if !self.owns_session(id) => return,
-            None if !matches!(event, DaemonEvent::SessionListResult(_)) => return,
+            None if !is_machine_broadcast(event) => return,
             _ => {}
         }
 
@@ -2547,6 +2548,32 @@ fn event_session_id(value: &serde_json::Value) -> Option<String> {
         value
     };
     holder.get("sessionId")?.as_str().map(str::to_owned)
+}
+
+/// The session-less events that are a **broadcast to everyone watching this machine**, rather than
+/// one caller's reply.
+///
+/// The distinction is the whole of the session-less arm of the gate in
+/// [`RelayForwarder::on_daemon_event`]. A reply — `fs.roots.result`, `project.list.result`,
+/// `request.cancelled` — is addressed: it travels back down the channel of the user who asked, so
+/// forwarding it here as well would hand one person's answer to every viewer. These are nobody's
+/// answer. They are state the daemon *changed*, and a viewer that does not hear them renders a
+/// roster or a project list that is quietly wrong until something else refreshes it.
+///
+/// `session.list.result` has been allowed since the gate was written. The three `project.*` /
+/// `worktree.*` entries are why `project.add` over a relay used to hang: adding a project is
+/// answered by a `project.lifecycle{change: "added", requestId}` broadcast **and nothing else**, so
+/// a gate that dropped it left the client's own ten-second deadline as the only outcome — reported
+/// as `project.add timeout: <path>` from the spawn dialog. The daemon-side half of that fix is
+/// `cadred`'s `RelayProjectHost`, which is what puts these events on this subscription at all.
+fn is_machine_broadcast(event: &DaemonEvent) -> bool {
+    matches!(
+        event,
+        DaemonEvent::SessionListResult(_)
+            | DaemonEvent::ProjectLifecycle(_)
+            | DaemonEvent::WorktreeLifecycle(_)
+            | DaemonEvent::WorktreeStatusEvent(_)
+    )
 }
 
 /// The socket floor, as [`crate::channel`]'s pump sees it.

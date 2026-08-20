@@ -39,6 +39,9 @@ deploy/backups/
 
 # Rust / Tauri build output
 target/
+# The alternate target dir CLAUDE.md prescribes when a running daemon holds `target/debug/cadre.exe`
+# -- cargo cannot replace a locked binary, and the documented way round it is to build elsewhere.
+target-unlocked/
 packages/client/src-tauri/gen/
 
 # P2P spike: standalone npm lockfile (deps pinned via package.json ranges)
