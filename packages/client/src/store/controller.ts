@@ -1014,7 +1014,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * Reads and writes share the map because they share an answer -- `machine.models.result` is sent
    * for both, and a write is answered with the state after it, so the two settle identically.
    */
-  const pendingModels = new Map<string, Pending<readonly MachineModel[]>>();
+  const pendingModels = new Map<
+    string,
+    // Carries its `machineId` because the result does not: `machine.models.result` is `{requestId,
+    // models}`, so the only record of which machine answered is the request this client made.
+    Pending<readonly MachineModel[]> & { machineId: string }
+  >();
 
   /**
    * **Correlated strictly, with no positional fallback.**
@@ -1029,6 +1034,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (!entry) return;
     pendingModels.delete(requestId);
     clearTimeout(entry.timer);
+    /*
+      Written onto the roster as well as handed to the caller.
+
+      The daemon answers a write with the state *after* it, so this is the advertisement, not an echo
+      of what was sent - and the roster is where `useAvailableModels` reads. Without this, a model id
+      added in machine settings stays invisible to the composer until the next connection
+      re-advertises it, which is the one thing somebody who just added it is about to try.
+
+      Applies to reads too, deliberately: a read is the freshest statement the machine has made, so
+      there is no case where the roster should keep an older one.
+    */
+    store.getState().setMachineModels(entry.machineId, [...models]);
     entry.resolve(models);
   }
 
@@ -1063,14 +1080,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return true;
   }
 
-  function askModels(what: string, command: (requestId: string) => ClientCommandMsg): Promise<readonly MachineModel[]> {
+  function askModels(
+    machineId: string,
+    what: string,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<readonly MachineModel[]> {
     return new Promise<readonly MachineModel[]>((resolve, reject) => {
       const requestId = nextRequestId();
       const timer = setTimeout(() => {
         pendingModels.delete(requestId);
         reject(new Error(`${what} timeout`));
       }, fsTimeoutMs);
-      pendingModels.set(requestId, { resolve, reject, timer });
+      pendingModels.set(requestId, { resolve, reject, timer, machineId });
       // `send` reports whether anything carried the frame. A command that never left would otherwise
       // sit for the full timeout before saying so, and the reason it did not leave (no connection,
       // no route to that machine under fan-out) is knowable right now.
@@ -2133,13 +2154,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     },
     readMachineModels(machineId) {
-      return askModels(`machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
+      return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
     },
     writeMachineModels(machineId, vendor, ids) {
       // `[...ids]`, because the command is validated as a mutable array and the caller's list is
       // `readonly` by signature -- and because a caller must not be able to change what was sent
       // after the frame is queued.
       return askModels(
+        machineId,
         `machine.models.write ${machineId}`,
         (requestId) => ({ type: "machine.models.write", machineId, vendor, ids: [...ids], requestId }),
       );

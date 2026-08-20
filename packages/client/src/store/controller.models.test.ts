@@ -31,10 +31,16 @@ function makeEngine() {
 
 function harness(options: { fsTimeoutMs?: number } = {}) {
   const engine = makeEngine();
-  const controller = createController(createSessionStore(), engine as any, options);
+  const store = createSessionStore();
+  const controller = createController(store, engine as any, options);
   /** The last command the controller handed the engine, whatever else subscribed to it. */
   const sent = () => (engine.send.mock.calls.at(-1) as unknown as any[] | undefined)?.[0];
-  return { engine, controller, sent };
+  return { engine, controller, sent, store };
+}
+
+/** A roster row, so a result has somewhere to be written. */
+function machineRow(machineId: string) {
+  return { machineId, name: machineId, online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" };
 }
 
 const OPUS = { vendor: "claude" as const, id: "claude-opus-4", label: "Opus 4", source: "vendor" as const };
@@ -52,6 +58,34 @@ describe("controller machine.models", () => {
     expect(typeof cmd.requestId).toBe("string");
     engine.emit({ type: "machine.models.result", requestId: cmd.requestId, models: [OPUS, CUSTOM] });
     await expect(p).resolves.toEqual([OPUS, CUSTOM]);
+  });
+
+  /*
+    The roster is where `useAvailableModels` reads, so an answer that is not written there is a model
+    id the composer cannot offer until the next connection re-advertises it -- which is precisely what
+    somebody who just added one is about to try.
+  */
+  it("writes the answer onto the machine's roster row, so the composer can see a new id", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
+
+    const p = controller.writeMachineModels("m-1", "claude", ["claude-next"]);
+    engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [OPUS, CUSTOM] });
+    await p;
+
+    expect(store.getState().machines.get("m-1")!.models).toEqual([OPUS, CUSTOM]);
+    // Only the machine that answered. The result carries no machineId, so the one this is keyed on is
+    // the request's - and getting that wrong under fan-out would hand one machine another's list.
+    expect("models" in store.getState().machines.get("m-2")!).toBe(false);
+  });
+
+  it("leaves the roster alone when a result answers nothing this client asked", async () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+
+    engine.emit({ type: "machine.models.result", requestId: "not-ours", models: [OPUS] });
+
+    expect("models" in store.getState().machines.get("m-1")!).toBe(false);
   });
 
   it("writes one vendor's ids as a whole list and resolves with the daemon's answer", async () => {
