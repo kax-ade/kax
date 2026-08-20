@@ -1,3 +1,4 @@
+import { emptyConfigStore } from "../../store/configStore.js";
 import { emptyCredentialStore } from "../../store/credentials.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, waitFor } from "@testing-library/react";
@@ -18,6 +19,7 @@ function stubPlatform(openExternal: (url: string) => void | Promise<void>): Plat
     hasLocalDaemon: false,
     localDaemon: null,
   credentials: emptyCredentialStore,
+  config: emptyConfigStore,
     getAppVersion: async () => "0.0.0",
     themeReader: () => null,
     exportTheme: async () => {},
