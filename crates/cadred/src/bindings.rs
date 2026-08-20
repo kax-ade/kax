@@ -106,12 +106,52 @@ pub struct BindingUplinks {
     config_dir: PathBuf,
     deps: UplinkDeps,
     /// Keyed by `binding_id`: the dedupe that makes [`Self::reconcile`] idempotent.
-    active: Mutex<HashMap<String, Active>>,
+    ///
+    /// Behind an `Arc` because the task that runs one uplink's `start()` has to be able to take its
+    /// own entry back out when the relay refused the first connection — see [`Self::start_one`].
+    active: Arc<Mutex<HashMap<String, Active>>>,
+    /// How many uplinks have had a failed `start()` retried, for the tests and for diagnostics.
+    retries: std::sync::atomic::AtomicU64,
+    /// Set by [`Self::stop_accepting`] when the daemon is shutting down.
+    ///
+    /// A reconcile in flight cannot be interrupted — it is synchronous, so `JoinHandle::abort` on
+    /// the watch task cannot preempt it — and `DaemonHandle::stop` snapshots the forwarders once.
+    /// Without this an uplink started between the abort and the snapshot would never be stopped, and
+    /// would outlive the daemon. Checked under the `active` lock, so a reconcile that has already
+    /// inserted is in the snapshot and one that has not will not insert. (Raised by review.)
+    stopping: std::sync::atomic::AtomicBool,
 }
 
 struct Active {
     binding: Binding,
     forwarder: Arc<cadre_forwarder::RelayForwarder>,
+    /// How far this uplink's `start()` got. See [`start_state`].
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+/// Where one uplink's `start()` got to, so the sweep can retry the ones that never connected.
+///
+/// # Why this exists rather than "started means carried"
+///
+/// `RelayForwarder::start` authenticates over HTTP and then opens a websocket, and
+/// `RelayClient`'s reconnect policy only covers a connection that was **once established**. So a
+/// binding whose *first* `start()` returned `Err` — the relay down, the laptop still on the wrong
+/// network, a VPN not up yet — had no uplink and no retry, and nothing said so beyond one line on
+/// stderr. Over the boot-only read that was survivable because the remedy was a restart; with the
+/// restart gone it would be permanent for the life of the process. (Raised by review.)
+///
+/// The failed entry is **kept** in the active map rather than retracted, which is the other half of
+/// the answer. `daemon.info`'s `bindings` is what a client uses to decide whether this box is already
+/// enrolled, so it has to report what this daemon is *configured to carry* — a field that vanished
+/// whenever the relay was briefly unreachable would put the "add this machine" offer back on screen
+/// for a machine that already exists.
+mod start_state {
+    /// `start()` is in flight. Not retried: it may yet succeed.
+    pub const STARTING: u8 = 0;
+    /// `start()` returned `Ok`. From here `RelayClient`'s own reconnect owns the connection.
+    pub const LIVE: u8 = 1;
+    /// `start()` returned `Err` and nothing is retrying it. The next reconcile does.
+    pub const FAILED: u8 = 2;
 }
 
 impl std::fmt::Debug for BindingUplinks {
@@ -126,7 +166,20 @@ impl std::fmt::Debug for BindingUplinks {
 impl BindingUplinks {
     #[must_use]
     pub fn new(config_dir: PathBuf, deps: UplinkDeps) -> Self {
-        Self { config_dir, deps, active: Mutex::new(HashMap::new()) }
+        Self {
+            config_dir,
+            deps,
+            active: Arc::new(Mutex::new(HashMap::new())),
+            retries: std::sync::atomic::AtomicU64::new(0),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Refuse to start any further uplink. Irreversible, and called on the way down.
+    ///
+    /// See [`Self::stopping`] for why aborting the watch task is not enough on its own.
+    pub fn stop_accepting(&self) {
+        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// `<config_dir>/bindings`.
@@ -144,6 +197,12 @@ impl BindingUplinks {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// How many uplinks whose first connection failed have since been retried. See [`start_state`].
+    #[must_use]
+    pub fn retry_count(&self) -> u64 {
+        self.retries.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The bindings this daemon is **carrying**, for `daemon.info` (§7.3: ids and URLs only, never
@@ -186,12 +245,22 @@ impl BindingUplinks {
     /// Re-read `bindings/` and start an uplink for every binding that has none.
     ///
     /// Returns the ids it started, which is what a caller logs and what the tests assert on. Safe to
-    /// call at any time and from anywhere: a binding that already has a forwarder is left strictly
-    /// alone — not restarted, not reconfigured, not touched.
+    /// call at any time and as often as you like: a binding that already has a forwarder is left
+    /// strictly alone — not restarted, not reconfigured, not touched.
+    ///
+    /// # Panics
+    ///
+    /// Must be called from **inside a Tokio runtime**: each uplink's `start()` is spawned, and
+    /// `tokio::spawn` panics outside one. Every caller here is already on the daemon's runtime; said
+    /// out loud because "safe to call from anywhere" is not the same claim.
     pub fn reconcile(&self) -> Vec<String> {
         let mut started = Vec::new();
         for binding in crate::paths::read_bindings(&self.config_dir) {
             let mut active = self.active.lock().expect("uplinks mutex poisoned");
+            // Under the lock, so this cannot be read stale against an insert. See `stopping`.
+            if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
             if active.contains_key(&binding.binding_id) {
                 continue;
             }
@@ -210,11 +279,15 @@ impl BindingUplinks {
                     &binding.account_id,
                 )
             }) {
+                // Deleting a file does **not** stop the uplink already carrying it — withdrawal is
+                // out of scope (see the module docs) — so the sentence says "next start" rather than
+                // implying the delete takes effect now. (Raised by review: the earlier wording read
+                // as an instruction that would appear to do nothing.)
                 eprintln!(
                     "[cadre] bindings {} and {} both cover {} in workspace {:?} for the same \
                      account, so this box appears on that relay as two machines ({} and {}). \
                      Projects are daemon-scoped, so both advertise the same directories. Delete one \
-                     of {}/bindings/<id>.json to stop that.",
+                     of {}/bindings/<id>.json; this daemon keeps both uplinks until it next starts.",
                     other.binding.binding_id,
                     binding.binding_id,
                     binding.relay_url,
@@ -224,10 +297,10 @@ impl BindingUplinks {
                     self.config_dir.display(),
                 );
             }
-            let forwarder = self.start_one(&binding);
+            let (forwarder, state) = self.start_one(&binding);
             active.insert(
                 binding.binding_id.clone(),
-                Active { binding: binding.clone(), forwarder },
+                Active { binding: binding.clone(), forwarder, state },
             );
             // Held while the map is locked so two concurrent reconciles cannot both decide they are
             // the first binding and disagree about which.
@@ -235,13 +308,54 @@ impl BindingUplinks {
             drop(active);
             started.push(binding.binding_id);
         }
+        self.retry_failed();
         started
+    }
+
+    /// Re-run `start()` for every uplink whose first attempt failed.
+    ///
+    /// Retrying the **same** `RelayForwarder` rather than building a second one, because a failed
+    /// `start()` leaves nothing behind that a fresh object would avoid: every mutation before the
+    /// first fallible line is an idempotent overwrite (the lease claim, the token, the machine key,
+    /// the grantee refresh), and everything that is *not* idempotent — the daemon event subscription
+    /// and the announce — happens strictly after `RelayClient::connect`, which is the last thing
+    /// that can fail. A second forwarder would also be a second `Arc` for one binding, which is the
+    /// thing the active map exists to prevent.
+    ///
+    /// The `FAILED -> STARTING` compare-exchange is the whole of the concurrency control: whichever
+    /// caller wins it owns this retry, so two reconciles landing together cannot both re-spawn one
+    /// uplink.
+    fn retry_failed(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let due: Vec<(String, Arc<cadre_forwarder::RelayForwarder>, Arc<std::sync::atomic::AtomicU8>)> = {
+            let active = self.active.lock().expect("uplinks mutex poisoned");
+            if self.stopping.load(SeqCst) {
+                return;
+            }
+            active
+                .iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .state
+                        .compare_exchange(start_state::FAILED, start_state::STARTING, SeqCst, SeqCst)
+                        .is_ok()
+                })
+                .map(|(id, entry)| (id.clone(), Arc::clone(&entry.forwarder), Arc::clone(&entry.state)))
+                .collect()
+        };
+        for (binding_id, forwarder, state) in due {
+            self.retries.fetch_add(1, SeqCst);
+            spawn_start(forwarder, state, binding_id);
+        }
     }
 
     /// Build and launch **one** uplink. The only place a `RelayForwarder` is constructed in this
     /// daemon, which is what makes "boot and runtime get identical wiring" a property of the code
     /// rather than a claim about it.
-    fn start_one(&self, binding: &Binding) -> Arc<cadre_forwarder::RelayForwarder> {
+    fn start_one(
+        &self,
+        binding: &Binding,
+    ) -> (Arc<cadre_forwarder::RelayForwarder>, Arc<std::sync::atomic::AtomicU8>) {
         let host = crate::daemon::SharedMachineHost::new(
             cadre_forwarder::ManagerHost::new(
                 self.deps.manager.clone(),
@@ -265,19 +379,9 @@ impl BindingUplinks {
             Arc::clone(&self.deps.session_keys),
         );
         let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
-        let started = Arc::clone(&forwarder);
-        let binding_id = binding.binding_id.clone();
-        // Spawned, not awaited: `start()` authenticates against the relay and a relay that is down
-        // must not hold up the daemon — at boot it would delay the port, and at runtime it would
-        // block whoever asked for the reconcile. The uplink is in the active map either way, which
-        // is deliberate: it is the binding this daemon is carrying, and `RelayClient`'s own
-        // reconnect policy is what recovers a connection that failed.
-        tokio::spawn(async move {
-            if let Err(err) = started.start().await {
-                eprintln!("[cadred] relay forwarder {binding_id} failed: {err}");
-            }
-        });
-        forwarder
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(start_state::STARTING));
+        spawn_start(Arc::clone(&forwarder), Arc::clone(&state), binding.binding_id.clone());
+        (forwarder, state)
     }
 
     /// Watch `bindings/` and reconcile whenever it changes, with a periodic sweep behind it.
@@ -326,9 +430,22 @@ impl BindingUplinks {
                         while let Ok(Some(())) = tokio::time::timeout(WATCH_DEBOUNCE, rx.recv()).await {}
                     }
                     Err(_) => {
-                        // The sweep. Re-arm first: a watch that never armed, or one whose directory
-                        // was deleted and recreated, becomes live again here.
-                        if watcher.is_none() {
+                        /*
+                          The sweep. Re-arm first, in the two cases where the watch is not live: it
+                          never armed at all, or the directory it was armed on no longer exists.
+
+                          The second is not hypothetical and `watcher.is_none()` does not detect it:
+                          `notify` hands back a live handle and reports nothing when the watched
+                          directory is deleted, so a `bindings/` removed and recreated under the
+                          daemon leaves a `Some(watcher)` watching something that is gone. Dropping
+                          it and re-arming is what makes the comment true rather than aspirational.
+                          (Raised by review, which was right that the old code only ever covered the
+                          first case.)
+                        */
+                        if watcher.is_none() || !dir.is_dir() {
+                            // `take`, not a plain reassignment: releasing the stale OS watch is the
+                            // point, and it happens when the old handle drops.
+                            drop(watcher.take());
                             watcher = arm(&dir, &tx);
                         }
                     }
@@ -340,6 +457,34 @@ impl BindingUplinks {
         });
         BindingWatch { task }
     }
+}
+
+/// Put one uplink on the air, recording where it got to.
+///
+/// Spawned rather than awaited: `start()` reaches the relay, and a relay that is down must not hold
+/// up the daemon — at boot it would delay the port, and at runtime it would block whoever asked for
+/// the reconcile.
+fn spawn_start(
+    forwarder: Arc<cadre_forwarder::RelayForwarder>,
+    state: Arc<std::sync::atomic::AtomicU8>,
+    binding_id: String,
+) {
+    tokio::spawn(async move {
+        match forwarder.start().await {
+            Ok(()) => state.store(start_state::LIVE, std::sync::atomic::Ordering::SeqCst),
+            Err(err) => {
+                eprintln!(
+                    "[cadred] relay forwarder {binding_id} could not connect ({err}); retrying \
+                     within {}s",
+                    SWEEP_INTERVAL.as_secs()
+                );
+                // Before the state flips, so a retry cannot begin against a half-armed uplink:
+                // `start` may have claimed a lease before it failed.
+                forwarder.stop().await;
+                state.store(start_state::FAILED, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
 }
 
 /// Create `bindings/` if it is missing and ask the OS to report changes to it.
@@ -379,6 +524,16 @@ impl BindingWatch {
     /// Stop reconciling. Called before the forwarders are stopped, so a sweep cannot start a new
     /// uplink into a daemon that is shutting down.
     pub fn stop(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for BindingWatch {
+    /// Belt as well as braces. [`crate::DaemonHandle::stop`] calls [`Self::stop`] explicitly, and a
+    /// handle dropped *without* stopping — a test that lets one fall out of scope, a `?` on some
+    /// later line — would otherwise leave a task holding an `Arc<BindingUplinks>`, and therefore the
+    /// manager and every uplink, alive for the life of the process.
+    fn drop(&mut self) {
         self.task.abort();
     }
 }
@@ -560,6 +715,54 @@ mod tests {
         watch.stop();
         assert_eq!(uplinks.len(), 1, "the filesystem watch never reconciled");
         assert_eq!(uplinks.binding_infos()[0].binding_id, "b1");
+    }
+
+    /// An uplink whose **first** connection failed is retried, and is not forgotten while it waits.
+    ///
+    /// `relay.invalid` never resolves, so every `start()` in these tests fails — which makes this
+    /// the one case the fixture reproduces for free. Two claims, and they pull in opposite
+    /// directions, which is why both are here:
+    ///
+    /// * the binding stays in `daemon.info`, because that field says what this daemon is
+    ///   *configured* to carry and a client uses it to decide whether this box is already enrolled.
+    ///   One that vanished on a brief network failure would put the "add this machine" offer back on
+    ///   screen for a machine that already exists;
+    /// * and the failed `start()` is re-run, on the *same* forwarder, because `RelayClient`'s
+    ///   reconnect only covers a connection that was once established. Without this the uplink is
+    ///   dead for the life of the process, which over a boot-only read was survivable (restart) and
+    ///   with a reconcile would be permanent.
+    ///
+    /// Drop the `retry_failed()` call from `reconcile` and the `retry_count` assertion goes red.
+    #[tokio::test]
+    async fn an_uplink_whose_first_connection_failed_is_retried_and_still_reported() {
+        let dir = temp_dir("retry");
+        let uplinks = uplinks(&dir);
+        write(&dir, &binding("b1", "m-1"));
+        assert_eq!(uplinks.reconcile(), vec!["b1".to_string()]);
+        let first = Arc::as_ptr(&uplinks.forwarders()[0]);
+
+        // Wait for the DNS failure to land, which is what puts the uplink in `FAILED`.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while uplinks.reconcile().is_empty()
+            && uplinks.retry_count() == 0
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(uplinks.retry_count() >= 1, "a failed first connection was never retried");
+        assert_eq!(uplinks.len(), 1, "and it is still the one uplink, not a second");
+        assert_eq!(
+            Arc::as_ptr(&uplinks.forwarders()[0]),
+            first,
+            "the retry built a second forwarder for one binding"
+        );
+        assert_eq!(
+            uplinks.binding_infos().len(),
+            1,
+            "daemon.info must keep reporting a binding whose relay is unreachable, or the app \
+             offers to enrol a machine that already exists"
+        );
     }
 
     /// Two bindings for one `(relay, workspace, account)` are reported rather than silently carried

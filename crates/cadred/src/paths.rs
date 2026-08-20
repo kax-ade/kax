@@ -442,6 +442,14 @@ pub fn same_relay(a: &str, b: &str) -> bool {
 /// because it has a consequence worth knowing: a binding that names no workspace *satisfies* the
 /// invariant for every named workspace on its relay, so it blocks a later named enrolment by the
 /// same account. The escape hatch is the binding file, which an operator can delete.
+///
+/// The alternative — treating an unscoped binding as disjoint from every named workspace — was
+/// considered and refused, because the two failure modes are not symmetric. A false *match* costs a
+/// refused enrolment an operator can undo by deleting one file. A false *miss* mints a second machine
+/// row on the relay, and the relay serves no machine-delete, so nothing can undo it. It is also the
+/// rule the GUI already applies when deciding whether to offer the row, and two disagreeing answers
+/// to "is this box already enrolled" would be worse than either. (Raised by review, which was right
+/// that the false refusal is real.)
 #[must_use]
 pub fn binding_serves(
     binding: &Binding,

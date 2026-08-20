@@ -204,6 +204,23 @@ pub struct EnrollMachineOptions {
 ///    uplinks publishing the same local directories as two machines' checkouts, which is the damage
 ///    the invariant exists to prevent.
 ///
+/// # Two limits, both stated rather than papered over
+///
+/// **It is check-then-write, not a lock.** Two enrolments racing in *separate processes* can both
+/// pass the check and both write, and nothing here prevents that. It is not fixed with a lock file
+/// in the config directory, on the grounds `paths` gives for the same choice elsewhere: a stale lock
+/// is a state nobody can clear, and the window here is the microseconds between a directory read and
+/// a file write. The two callers that can realistically double-fire are already closed on their own
+/// side — the GUI refuses a concurrent `addThisMachine` and disables the button — and the surviving
+/// case is a human running two CLIs in lockstep. (Raised by review; accepted.)
+///
+/// **A binding file that will not parse reads as absent.** [`cadred::paths::read_bindings`] skips
+/// one and keeps the rest, by the rule that a broken optional file must never stop a daemon from
+/// working, so an unreadable binding does not satisfy the invariant and this will enrol beside it.
+/// That is the right way round: a corrupt file is a box with *no* working machine in that workspace,
+/// and refusing to enrol would leave it with none. The duplicate becomes visible if the file is ever
+/// repaired, and `cadred::bindings` reports it then. (Raised by review; accepted.)
+///
 /// # Errors
 ///
 /// `enroll failed (<status>): <detail>` for a relay refusal, the transport's own words for a

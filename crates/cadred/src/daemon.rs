@@ -134,6 +134,15 @@ impl DaemonHandle {
         // The watch first, and that ordering matters: a sweep or a filesystem event landing between
         // the two loops below would start a *new* uplink into a daemon that is shutting down, and
         // nothing after this point would stop it again.
+        //
+        // `abort()` alone is not enough, which is why `stop_accepting` exists: `reconcile` is
+        // synchronous, so a watch task already inside one cannot be preempted and would run to
+        // completion — possibly inserting an uplink after `forwarders()` had snapshotted. The flag
+        // is checked under the same lock the snapshot takes, so every uplink is in exactly one of
+        // "already in the snapshot" or "never started". (Raised by review.)
+        if let Some(uplinks) = &self.uplinks {
+            uplinks.stop_accepting();
+        }
         if let Some(watch) = &self.watch {
             watch.stop();
         }
@@ -203,7 +212,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // while mirror discovery's machine id is fixed for the life of the process, so a *discovered*
     // session on a daemon enrolled after boot is still attributed to `"local"`. Stated rather than
     // hidden: it is the pre-existing multi-binding limit (`DaemonHost::with_default_binding`),
-    // reached by a second route.
+    // reached by a second route. Sessions the app *spawns* are unaffected -- those come over the
+    // local socket and read the cell. Making discovery's attribution dynamic too means an API change
+    // in `cadre_daemon_support::mirror`, which is a separate change from this one. (Raised by
+    // review, which was right that boot and runtime differ here even though the uplink wiring does
+    // not.)
     let bindings = if options.relay { crate::paths::read_bindings(&config_dir) } else { Vec::new() };
 
     // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
