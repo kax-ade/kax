@@ -7,7 +7,7 @@ import { platform } from "./platform/index.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { adoptConfig, adoptCredentials, createSessionStore, forgetLocalSettings, persistSettingsNow, readPersistedServers, resolveSettings, type SessionState } from "./store/store.js";
+import { adoptConfig, adoptCredentials, configWritesSettled, createSessionStore, forgetLocalSettings, persistSettingsNow, resolveSettings, type SessionState } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
@@ -59,30 +59,37 @@ installGlobalErrorReporting();
  */
 async function main(): Promise<void> {
   /*
-   * Credentials before the store.
+   * Config and credentials before the store, both of them.
    *
-   * The desktop target keeps its accounts in `~/.cadre`, which is an `invoke` away, while
-   * `createSessionStore` is synchronous. Awaiting here rather than hydrating afterwards is deliberate:
-   * `bootConnect` below reads `servers` to choose the context to restore, so a store that filled in
-   * later would race it and restore the wrong one - or nothing, and show a signed-out shell first.
+   * The desktop target keeps its accounts in `~/.cadre/accounts` and its config in `~/.cadre/gui`,
+   * each an `invoke` away, while `createSessionStore` is synchronous - 433 call sites depend on that.
+   * Awaiting here rather than hydrating afterwards is deliberate: `bootConnect` below reads `servers`
+   * to choose the context to restore, so a store that filled in later would race it and restore the
+   * wrong one - or nothing, and show a signed-out shell first.
    *
-   * A failure inside `resolveCredentials` does not reach here: it falls back to the `localStorage` copy
-   * and reports the reason, which `adoptCredentials` logs. A launch on the older copy beats a launch
+   * Neither failure reaches here. Both resolvers fall back to the `localStorage` copy and report the
+   * reason, which `adoptCredentials` and `adoptConfig` log. A launch on the older copy beats a launch
    * that refuses to start.
-   */
-  const resolvedCredentials = await resolveCredentials(platform.credentials, readPersistedServers());
-  /*
-   * Credentials **before** config, and the order is load-bearing rather than incidental.
    *
-   * `resolveCredentials` migrates the accounts out of the `localStorage` blob, reading them with
-   * `readPersistedServers()`. Config resolution can end by clearing that blob, so doing it first
-   * would destroy the credential migration's only source - an install that had never launched since
-   * the accounts move would come up signed out, with the keys gone rather than merely misplaced.
+   * Config **before** credentials, because the credential migration's source is *wherever the
+   * settings blob currently lives* - and after the first launch on this machine that is the config
+   * document, not `localStorage`.
    *
-   * `adoptCredentials` runs inside the store construction below, which is *after* `resolveSettings`
-   * - that is why the config migration deliberately writes nothing of its own. See `resolveSettings`.
+   * This was the other way round, on the reasoning that config resolution clears the `localStorage`
+   * blob the credential migration reads. It does not: `resolveSettings` only reads, and the clearing
+   * happens at the end of boot. Getting it backwards produced a real defect in the mixed case -
+   * credentials on `localStorage` because the sidecar is missing, config on the machine because the
+   * direct IPC works. The accounts moved into `gui/settings.json`, `localStorage` was cleared, and
+   * the *next* launch asked `readPersistedServers()` - an empty `localStorage` - for them. Empty
+   * `servers` then overrode the document's own copy (`if (options.servers)` is true for `[]`), so
+   * the user came up signed out with the keys stranded in a file nobody read. Raised by an
+   * independent review.
+   *
+   * Reading settings first makes the migration source correct in every case, because it is by
+   * construction the settings this launch is actually using.
    */
   const resolvedSettings = await resolveSettings(platform.config);
+  const resolvedCredentials = await resolveCredentials(platform.credentials, resolvedSettings.settings.servers);
   const store = createSessionStore({
     /*
      * `adoptCredentials` **first**, and the order of these two properties is load-bearing rather
@@ -119,8 +126,18 @@ async function main(): Promise<void> {
    * Then, and only then, the `localStorage` blob goes. Clearing it before the write could lose the
    * config outright if the write failed.
    */
-  if (resolvedCredentials.external || resolvedSettings.external) persistSettingsNow(store);
-  if (resolvedSettings.external) forgetLocalSettings();
+  /*
+   * Only when there is actually a migration to finish. Writing on **every** launch turned two open
+   * windows from ordinary last-writer-wins into "whichever started later silently reverts the
+   * other", from a snapshot it had just read, with no user change involved.
+   */
+  if (resolvedCredentials.external || resolvedSettings.migrated) persistSettingsNow(store);
+  /*
+   * And the clearing waits for that write to *land*. `saveSettings` is synchronous and only queues
+   * the write, so clearing on the next line meant a rejected `invoke` - or a process that exited
+   * first - left no copy anywhere, which is the one failure a migration must not have.
+   */
+  if (resolvedSettings.migrated && (await configWritesSettled())) forgetLocalSettings();
   const engine = createEngine();
   /**
    * `onProblem` is the surface for the failures that have **no session to render on**: a project or

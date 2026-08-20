@@ -127,10 +127,19 @@ established.
 
 The order in `main.tsx` is load-bearing at two points:
 
-1. **`resolveCredentials` before `resolveSettings`.** The credential migration reads the accounts out
-   of the `localStorage` blob (`readPersistedServers()`), and config resolution can end by *clearing*
-   that blob. Reversed, an install that had never launched since the accounts move would come up
-   signed out with its keys gone rather than merely misplaced.
+1. **`resolveSettings` before `resolveCredentials`.** The credential migration's source is *wherever
+   the settings blob currently lives*, and after the first launch on this machine that is the config
+   document rather than `localStorage`.
+
+   This was originally written the other way round, on the reasoning that config resolution clears
+   the blob the credential migration reads. It does not — `resolveSettings` only reads, and the
+   clearing happens at the end of boot — and getting it backwards produced a real defect in the
+   *mixed* case: credentials on `localStorage` because the sidecar is missing, config on the machine
+   because the direct IPC works. The accounts moved into `gui/settings.json`, `localStorage` was
+   cleared, and the next launch asked `readPersistedServers()` — an empty `localStorage` — for them.
+   Empty `servers` then overrode the document's own copy, because `if (options.servers)` is true for
+   `[]`. The user came up signed out with their keys stranded in a file nobody read. Reading settings
+   first makes the source correct by construction.
 2. **`adoptCredentials` before `adoptConfig`** — they are adjacent properties of one object literal,
    which evaluates top to bottom. `adoptCredentials` sets the flag `currentSettings` reads to redact
    `servers`; `adoptConfig` sets the one `saveSettings` reads to route writes at the document. In the
@@ -146,8 +155,18 @@ lesson `credentials.ts` records about signed-out records, and the empty-string c
 truthiness check gets wrong.
 
 `resolveSettings` **reads but never writes.** The first external write is `persistSettingsNow`, after
-`adoptCredentials`, so it is already redacted (§5.2). Only then is the `localStorage` copy cleared —
-clearing first and then failing to write would lose the config outright.
+`adoptCredentials`, so it is already redacted (§5.2).
+
+**Boot writes only when it is migrating**, and **clears only once that write has landed.**
+`ResolvedSettings.migrated` gates the first; `configWritesSettled()` gates the second. Both were
+found by review, and each was a real defect:
+
+- writing on *every* launch rewrote the whole document from the snapshot the launch had just read,
+  which turns two open windows from ordinary last-writer-wins into "whichever started later silently
+  reverts the other", with no user change involved at all;
+- `saveSettings` is synchronous and only *queues* the write, so clearing `localStorage` on the next
+  line meant a rejected `invoke` — or a process that exited first — left **no** copy anywhere, which
+  is the one failure a migration must not have.
 
 Both sources go through **one parser**, `parseSettings`. Every legacy upgrade — `relayUser`,
 `accountId`, relay-url-keyed pins and `lastContextId`, and the single global `activeProjectKey` — has
@@ -175,7 +194,29 @@ case where a secret can reach a config document, and a reader should not have to
   always had (upgrade-on-parse); themes are validated by `load.ts` as before.
 - Roaming any of this (see #346).
 
-## 8. One test-harness bug this surfaced
+## 8. Review triage
+
+One independent Codex pass over the implementation returned eight findings, with the threat model
+stated explicitly (a compromised page can invoke any registered command with arbitrary arguments).
+Six were confirmed and fixed; two were rejected. Each fix has a test that fails without it.
+
+| # | finding | verdict |
+|---|---|---|
+| 1 | a compromised page can call `cadre_config_write("settings", {secrets})` directly, bypassing the TypeScript redaction | **rejected** — true, and not an escalation. The page *already holds* those secrets in the store and can send them anywhere; `cadre_credentials_upsert` has had the identical property since it shipped. Nothing here lets the page reach `accounts/`, which is the boundary that matters. Recorded in §6 rather than fixed |
+| 2 | mixed case — credentials on `localStorage`, config on the machine — strands the accounts in `gui/settings.json` and the next launch comes up signed out | **confirmed, fixed** — the ordering in §5.1 was backwards. The migration source is now the settings this launch resolved, so it is correct by construction |
+| 3 | `forgetLocalSettings()` ran before the queued write completed, so a failed write left no copy anywhere | **confirmed, fixed** — `configWritesSettled()` gates the clearing on the write actually landing |
+| 4 | symlink/junction traversal: a link planted at `gui/themes` or at `settings.json.tmp` reaches outside `gui/` | **confirmed, partly fixed** — the temp file is now `create_new`, so a planted link is refused rather than followed and truncated. The *directory* junction case is accepted: it needs an actor who can already write `~/.cadre` as this user, who can therefore read `accounts/` directly, so it is not a webview escalation. Portable `O_NOFOLLOW`-style component checks are not available in std |
+| 5 | every launch rewrote the document, so a second window silently reverts the first | **confirmed, fixed** — `ResolvedSettings.migrated` |
+| 6 | a malformed document is silently replaced with defaults | **confirmed, fixed** — it now warns, and with #5 fixed the damaged document is no longer overwritten, so it stays recoverable by hand |
+| 7 | `list` returned names `read` would reject (`-draft.json`, `.hidden.json`) | **confirmed, fixed** — listed stems go through the same grammar, so the pass-back contract is true rather than nearly true |
+| 8 | existing `$APPCONFIG/themes` themes are stranded by the move | **confirmed, fixed** — `import_legacy_themes` copies them once, in Rust, so the fs plugin stays deleted. Idempotent on the existence of `gui/themes`, and it leaves no empty directory behind so a later launch still tries |
+
+Codex also noted, correctly, that the writes are **not power-loss durable**: there is no `sync_all`
+on the file and no directory sync after the rename. Accepted — this is a preference file, the atomic
+rename already prevents a *torn* document, and an `fsync` per settings change is a cost with no
+matching benefit here.
+
+## 9. One test-harness bug this surfaced
 
 `vitest.setup.ts`'s `localStorage` stub set `length: Object.keys(store).length` — evaluated **once**,
 at stub creation, so it was frozen at `0` for the life of the process. Index iteration is the only

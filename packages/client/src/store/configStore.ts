@@ -56,6 +56,17 @@ export interface ConfigStore {
   /** Every document directly under `prefix`. For themes, the one config that is a set. */
   list(prefix: string): Promise<{ name: string; contents: string }[]>;
   remove(name: string): Promise<void>;
+  /**
+   * Bring pre-unification themes across from wherever this target used to keep them, once.
+   *
+   * Themes were the one config the webview wrote **outside** `~/.cadre` - files in
+   * `$APPCONFIG/themes`, through `tauri-plugin-fs`. That plugin is gone, so without this a user who
+   * had exported a theme would find it silently missing: the new reader would list an empty
+   * directory and report no error at all. Raised by an independent review.
+   *
+   * Idempotent, and a no-op on the web target, which never had a second location.
+   */
+  importLegacyThemes(): Promise<number>;
 }
 
 /** The settings blob's document name. */
@@ -123,6 +134,10 @@ export function createLocalConfigStore(): ConfigStore {
       if (typeof localStorage === "undefined") return;
       localStorage.removeItem(keyFor(name));
     },
+    async importLegacyThemes() {
+      // A browser tab never had a second location to import from.
+      return 0;
+    },
   };
 }
 
@@ -166,6 +181,11 @@ export function createTauriConfigStore(
       const invoke = await invoker();
       await invoke<void>("cadre_config_remove", { name });
     },
+    async importLegacyThemes() {
+      if (!hasTauriBridge()) return fallback.importLegacyThemes();
+      const invoke = await invoker();
+      return invoke<number>("cadre_config_import_legacy_themes");
+    },
   };
 }
 
@@ -189,5 +209,8 @@ export const emptyConfigStore: ConfigStore = {
   },
   async remove() {
     /* nothing to drop */
+  },
+  async importLegacyThemes() {
+    return 0;
   },
 };

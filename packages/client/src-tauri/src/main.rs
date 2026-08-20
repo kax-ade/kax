@@ -184,6 +184,24 @@ fn cadre_config_remove(app: tauri::AppHandle, name: String) -> Result<(), String
     config::remove(Path::new(&resolve_paths(&app)?.state_dir), &name)
 }
 
+/// Bring pre-unification themes across from `$APPCONFIG/themes`, once.
+///
+/// Themes were the one config the webview wrote outside `~/.cadre`. `tauri-plugin-fs` is gone, so
+/// without this a user who had exported a theme would find it silently missing. Idempotent; returns
+/// how many it copied so the caller can log a line rather than guess.
+#[tauri::command]
+fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, String> {
+    let state_dir = resolve_paths(&app)?.state_dir;
+    // The old location, from Tauri itself rather than reconstructed: it is per-OS and per-identifier,
+    // and a second derivation of it here could look in a directory the previous build never used.
+    let legacy = app
+        .path()
+        .app_config_dir()
+        .map_err(|err| format!("cannot resolve the app config directory: {err}"))?
+        .join("themes");
+    config::import_legacy_themes(Path::new(&state_dir), &legacy)
+}
+
 #[tauri::command]
 fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let state_dir = PathBuf::from(resolve_paths(&app)?.state_dir);
@@ -236,6 +254,7 @@ fn main() {
             cadre_config_write,
             cadre_config_list,
             cadre_config_remove,
+            cadre_config_import_legacy_themes,
             reveal_path,
             open_external_url,
             save_recovery_kit

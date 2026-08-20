@@ -727,7 +727,13 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       settings,
       upgraded: upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser"),
     };
-  } catch {
+  } catch (error) {
+    // Said rather than swallowed. Falling back to the defaults is right - a client that cannot boot
+    // over a corrupt preference file is worse - but doing it silently means the user sees their
+    // theme, locale and keybindings reset with nothing anywhere to explain why. The damaged document
+    // is left on disk: boot only writes when it is migrating (see `ResolvedSettings.migrated`), so
+    // it stays recoverable by hand. Raised by an independent review.
+    console.warn("[cadre] stored settings could not be read and were ignored", error);
     return { settings: fallback, upgraded: false };
   }
 }
@@ -784,16 +790,29 @@ let externalConfig: ConfigStore | undefined;
  */
 let pendingConfigWrite: Promise<unknown> = Promise.resolve();
 
+/**
+ * Whether the most recent config write failed.
+ *
+ * Recorded rather than only logged because the migration has to *act* on it: clearing the
+ * `localStorage` copy is only safe once the machine actually has one, and `saveSettings` is
+ * synchronous so its caller cannot see the outcome. See {@link configWritesSettled}.
+ */
+let lastConfigWriteFailed = false;
+
 function saveSettings(s: PersistedSettings): void {
   const body = JSON.stringify(s);
   if (externalConfig) {
     const store = externalConfig;
     pendingConfigWrite = pendingConfigWrite
-      .then(() => store.write(SETTINGS_DOC, body))
+      .then(async () => {
+        await store.write(SETTINGS_DOC, body);
+        lastConfigWriteFailed = false;
+      })
       // Not thrown: the in-memory state is already correct and the caller - a click - cannot act on
       // the failure. It surfaces as a preference that did not survive a restart, which is worth a
-      // log line rather than a broken interaction.
+      // log line rather than a broken interaction. The flag is what lets the *migration* act on it.
       .catch((error: unknown) => {
+        lastConfigWriteFailed = true;
         console.error("[cadre] settings could not be written to the machine config store", error);
       });
     return;
@@ -814,6 +833,16 @@ export interface ResolvedSettings {
    * so the app stops writing `localStorage` only once something else is known to hold the config.
    */
   external: boolean;
+  /**
+   * `true` when the machine held **no** document and these settings therefore came from
+   * `localStorage` - i.e. this launch is the one that has to copy them over.
+   *
+   * Boot writes only when this is set. Without it every launch rewrote the whole document from the
+   * snapshot it had just read, which turns two open windows from ordinary last-writer-wins into "the
+   * one that started later silently reverts the other", with no user change involved at all. Raised
+   * by an independent review.
+   */
+  migrated: boolean;
   /** Why the machine store was not used, when it was meant to be. Logged, not thrown. */
   problem?: string;
 }
@@ -839,15 +868,16 @@ export interface ResolvedSettings {
  * what moving credentials to `~/.cadre/accounts` was for.
  */
 export async function resolveSettings(config: ConfigStore): Promise<ResolvedSettings> {
-  if (!config.external) return { settings: loadSettings(), external: false };
+  if (!config.external) return { settings: loadSettings(), external: false, migrated: false };
   try {
     const raw = await config.read(SETTINGS_DOC);
-    if (raw !== undefined) return { settings: settingsFromDocument(raw), external: true };
-    return { settings: loadSettings(), external: true };
+    if (raw !== undefined) return { settings: settingsFromDocument(raw), external: true, migrated: false };
+    return { settings: loadSettings(), external: true, migrated: true };
   } catch (error) {
     return {
       settings: loadSettings(),
       external: false,
+      migrated: false,
       problem: error instanceof Error ? error.message : String(error),
     };
   }
@@ -887,6 +917,20 @@ export function forgetLocalSettings(): void {
 export function resetConfigLocationForTests(): void {
   externalConfig = undefined;
   pendingConfigWrite = Promise.resolve();
+  lastConfigWriteFailed = false;
+}
+
+/**
+ * Wait for the queued config writes, and answer whether the last one landed.
+ *
+ * The migration's gate. `saveSettings` is synchronous and only *queues* the write, so clearing the
+ * `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
+ * left **no** copy anywhere - the one failure a migration must not have. Raised by an independent
+ * review.
+ */
+export async function configWritesSettled(): Promise<boolean> {
+  await pendingConfigWrite;
+  return !lastConfigWriteFailed;
 }
 
 /** Test seam: await the serialised config writes, which are fire-and-forget in production. */

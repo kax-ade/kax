@@ -203,6 +203,13 @@ pub fn write(state_dir: &Path, name: &str, body: &str) -> Result<(), String> {
     // Beside the target, not in the temp dir: a rename across filesystems is not atomic, and
     // `CADRE_CONFIG_DIR` can easily point somewhere other than the volume `%TEMP%` is on.
     let temp = path.with_extension("json.tmp");
+    // Whatever an interrupted write left, unlinked before `create_new` below refuses it. Unlinking a
+    // symlink removes the link, never the target, which is the point.
+    match std::fs::remove_file(&temp) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("could not clear {}: {err}", temp.display())),
+    }
     write_private(&temp, body)?;
     std::fs::rename(&temp, &path).map_err(|err| {
         // A failed rename would otherwise leave one temp file per failure. Best-effort: this is
@@ -244,6 +251,13 @@ pub fn list(state_dir: &Path, prefix: &str) -> Result<Vec<(String, String)>, Str
         // `.tmp` files from an interrupted write are skipped by this, as is anything else that is
         // not a document.
         let Some(stem) = file_name.strip_suffix(".json") else { continue };
+        // The contract is that a listed name can be handed back to `read`, and a file this writer
+        // did not create need not satisfy the grammar - `-draft.json`, `.hidden.json`, `théme.json`
+        // are all placeable by hand. Skipped rather than returned, so the contract is true rather
+        // than nearly true. Raised by an independent review.
+        if check_segment(stem).is_err() {
+            continue;
+        }
         if let Some(body) = read_path(&entry.path())? {
             out.push((format!("{prefix}/{stem}"), body));
         }
@@ -252,6 +266,60 @@ pub fn list(state_dir: &Path, prefix: &str) -> Result<Vec<(String, String)>, Str
     // stable between launches and between machines.
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// Copy user themes out of the pre-unification `$APPCONFIG/themes` into `gui/themes`, once.
+///
+/// Themes were the one config the webview wrote **outside** `~/.cadre`, through `tauri-plugin-fs`.
+/// That plugin is gone, so without this every theme a user had exported would simply stop appearing
+/// — silently, since the new reader would list an empty directory and report no error. Raised by an
+/// independent review.
+///
+/// Idempotent by the existence of the target directory rather than by a marker file: if `gui/themes`
+/// exists, this machine has already been through here (or has themes of its own, which must not be
+/// overwritten by older copies). A single run is all that is wanted, and the check is the state
+/// itself rather than a flag that could disagree with it.
+///
+/// Best-effort per file: a theme that cannot be read or whose name the grammar refuses is skipped,
+/// because losing one theme is better than failing the boot that would have brought the rest across.
+/// Returns how many were copied, for the log line.
+///
+/// # Errors
+///
+/// Only if the target directory cannot be created. A missing or unreadable source is `Ok(0)` — the
+/// overwhelmingly common case is a user who never exported a theme at all.
+pub fn import_legacy_themes(state_dir: &Path, legacy_dir: &Path) -> Result<usize, String> {
+    let target = state_dir.join(DIR).join("themes");
+    if target.exists() {
+        return Ok(0);
+    }
+    let entries = match std::fs::read_dir(legacy_dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(0),
+    };
+    let mut copied = 0usize;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let Some(stem) = file_name.strip_suffix(".json") else { continue };
+        if check_segment(stem).is_err() {
+            continue;
+        }
+        let Ok(Some(body)) = read_path(&entry.path()) else { continue };
+        // Through `write`, so the copy is subject to the same JSON and size checks as anything else
+        // the app writes - a corrupt legacy file does not become a corrupt document.
+        if write(state_dir, &format!("themes/{stem}"), &body).is_ok() {
+            copied += 1;
+        }
+    }
+    // Nothing was copied and nothing exists: leave no empty directory behind, so a *later* launch
+    // (with a legacy dir that has since gained a file) still tries.
+    if copied == 0 {
+        let _ = std::fs::remove_dir(&target);
+    }
+    Ok(copied)
 }
 
 /// Delete one document. A document that is already gone is a success, not an error — the caller
@@ -278,7 +346,16 @@ pub fn remove(state_dir: &Path, name: &str) -> Result<(), String> {
 /// one world-readable corner of `~/.cadre` would be a surprise rather than a decision.
 fn write_private(path: &Path, body: &str) -> Result<(), String> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    // `create_new`, not `create().truncate()`. The temp path is predictable, so a truncating open
+    // would **follow** anything already sitting there - including a symlink or hard link planted at
+    // `settings.json.tmp` and pointed at `accounts/`, which would then be overwritten with whatever
+    // body the page supplied. `create_new` fails on an existing path instead, so a planted link is a
+    // refusal rather than a write. Raised by an independent review.
+    //
+    // It also means a temp file left by a *previous* failed write blocks the next one, so the caller
+    // clears it first; that removal is a plain `remove_file`, which unlinks the link rather than
+    // following it.
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -293,7 +370,7 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{list, read, remove, resolve, write, MAX_BYTES};
+    use super::{import_legacy_themes, list, read, remove, resolve, write, MAX_BYTES};
     use std::path::{Path, PathBuf};
 
     /// A scratch directory that removes itself, so a failing assertion cannot leave state behind for
@@ -488,6 +565,82 @@ mod tests {
         assert_eq!(read(scratch.path(), "themes/gone").expect("read"), None);
         // Again, on something already absent.
         remove(scratch.path(), "themes/gone").expect("still fine");
+    }
+
+    /**
+     * The contract is that a listed name can be handed straight back to `read`. Files this writer
+     * did not create need not satisfy the grammar, so they are skipped rather than returned.
+     */
+    #[test]
+    fn list_skips_files_whose_names_read_would_refuse() {
+        let scratch = Scratch::new("list-ungrammatical");
+        write(scratch.path(), "themes/good", r#"{"id":"good"}"#).expect("written");
+        let dir = scratch.path().join("gui").join("themes");
+        for name in ["-draft.json", ".hidden.json", "nul.json"] {
+            std::fs::write(dir.join(name), "{}").expect("seeded");
+        }
+
+        let listed = list(scratch.path(), "themes").expect("listed");
+        assert_eq!(listed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), vec!["themes/good"]);
+        // And the promise holds for everything it did return.
+        for (name, _) in &listed {
+            assert!(resolve(scratch.path(), name).is_ok(), "listed a name read refuses: {name}");
+        }
+    }
+
+    /// A predictable temp path must not be *followed*. `create_new` turns a planted file - a symlink
+    /// in the real attack - into a refusal, and the caller unlinks it first so an interrupted write
+    /// does not block the next one forever.
+    #[test]
+    fn a_leftover_temp_file_is_unlinked_rather_than_followed() {
+        let scratch = Scratch::new("temp-planted");
+        let temp = resolve(scratch.path(), "settings").unwrap().with_extension("json.tmp");
+        std::fs::create_dir_all(temp.parent().unwrap()).expect("dir");
+        std::fs::write(&temp, "planted").expect("seeded");
+
+        write(scratch.path(), "settings", r#"{"a":1}"#).expect("written despite the leftover");
+        assert_eq!(read(scratch.path(), "settings").expect("read").as_deref(), Some(r#"{"a":1}"#));
+        assert!(!temp.exists());
+    }
+
+    #[test]
+    fn legacy_themes_are_imported_once_and_only_when_there_are_none() {
+        let scratch = Scratch::new("legacy-themes");
+        let legacy = scratch.path().join("appconfig").join("themes");
+        std::fs::create_dir_all(&legacy).expect("legacy dir");
+        std::fs::write(legacy.join("solarized.json"), r#"{"id":"solarized"}"#).expect("seeded");
+        // Skipped: not a document name, and not JSON.
+        std::fs::write(legacy.join("-draft.json"), "{}").expect("seeded");
+        std::fs::write(legacy.join("notes.txt"), "hello").expect("seeded");
+        std::fs::write(legacy.join("broken.json"), "not json").expect("seeded");
+
+        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("imported"), 1);
+        assert_eq!(
+            read(scratch.path(), "themes/solarized").expect("read").as_deref(),
+            Some(r#"{"id":"solarized"}"#)
+        );
+
+        // Idempotent, and it must not overwrite what is already there.
+        write(scratch.path(), "themes/solarized", r#"{"id":"edited"}"#).expect("edited");
+        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("second run"), 0);
+        assert_eq!(
+            read(scratch.path(), "themes/solarized").expect("read").as_deref(),
+            Some(r#"{"id":"edited"}"#)
+        );
+    }
+
+    /// The overwhelmingly common case: a user who never exported a theme. And it must not leave an
+    /// empty directory that would stop a *later* launch from trying.
+    #[test]
+    fn a_missing_legacy_directory_imports_nothing_and_blocks_nothing() {
+        let scratch = Scratch::new("legacy-absent");
+        let legacy = scratch.path().join("appconfig").join("themes");
+        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("no error"), 0);
+        assert!(!scratch.path().join("gui").join("themes").exists());
+
+        std::fs::create_dir_all(&legacy).expect("dir");
+        std::fs::write(legacy.join("late.json"), r#"{"id":"late"}"#).expect("seeded");
+        assert_eq!(import_legacy_themes(scratch.path(), &legacy).expect("imported"), 1);
     }
 
     #[test]
