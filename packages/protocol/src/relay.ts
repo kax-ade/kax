@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { MachineCapabilitiesField } from "./binding.js";
+import { MachineCapabilitiesField, MachineModelsField } from "./binding.js";
 import { PathStyleField } from "./paths.js";
 import { PresenceViewer, SessionState, stateFromLegacyClass } from "./events.js";
 import { MachineId, SessionId, Timestamp, UserId, Vendor } from "./primitives.js";
@@ -61,6 +61,12 @@ export const MachineInfo = z.object({
   capabilities: z.array(Vendor).default([]),
   /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
   adapters: MachineCapabilitiesField,
+  /**
+   * The models this machine advertises, copied verbatim from its `uplink.hello`. Absent means the
+   * machine did not say — a daemon older than the field, or one that has not launched a session of
+   * the vendor yet. See {@link MachineModelsField}.
+   */
+  models: MachineModelsField,
   /**
    * How to read this machine's paths — the field a client needs before it can address a single file
    * on it. Absent means the machine's uplink did not say (a daemon older than the field, or one the
@@ -214,6 +220,13 @@ export const UplinkHello = z.object({
   capabilities: z.array(Vendor).default([]),
   /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
   adapters: MachineCapabilitiesField,
+  /**
+   * The models this machine can start its vendors with. Omitted entirely when empty, for the reason
+   * `adapters` is: absent means "does not advertise models", so `[]` would tell every client that
+   * the machine can run no model at all. The relay copies it onto {@link MachineInfo} verbatim and
+   * never interprets it. See {@link MachineModelsField}.
+   */
+  models: MachineModelsField,
   /**
    * This machine's path rules, so a client on the far side of the relay can address its files.
    * The relay copies it onto {@link MachineInfo} verbatim and never interprets it. See

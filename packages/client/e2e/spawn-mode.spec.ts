@@ -1,14 +1,21 @@
 /**
- * Can a user **create a session that is already switchable** - and does the daemon really give one back?
+ * **Creating a chat, from the shipping bundle against a real daemon.**
  *
- * ## The bug this spec exists for
+ * ## What this spec used to be, and why it shrank
  *
- * A `pty` session already satisfies "switch between terminal and chat with one agent running":
- * `SessionPanel` builds `viewKinds = ["chat"]` and pushes `"terminal"` when `mode === "pty"`, so both
- * views exist and moving between them is free. `SpawnArgs.mode` and `cols`/`rows` have been in the
- * protocol the whole time and the daemon resolves the adapter by mode. **No spawn UI ever set it**, so
- * every session in the app was born `sdk`, where no terminal exists, and the only route to one was a
- * rebind that restarts the agent.
+ * It was about the spawn-time interface choice: `SpawnArgs.mode` and `cols`/`rows` had been in the
+ * protocol the whole time and the daemon resolved the adapter by mode, but no spawn UI ever set one -
+ * so every session was born `sdk` and the only route to a terminal was a rebind that restarts the
+ * agent. Six cases drove `SpawnFlow`'s `Chat` / `Terminal + chat` radios and the three refusal notes
+ * around them.
+ *
+ * **That control is gone** (design 2026-08-21 D10): under the Preview pty gate
+ * `TERMINAL_CAPABLE_VENDORS` is empty, so it had one selectable value, and the composer that replaced
+ * `SpawnFlow` does not carry it. `SpawnModeChoice` is retained with its own unit tests and no caller;
+ * `pty-live-sync.spec.ts` names the two lines that put it back. What is left here are the three claims
+ * that survive: a default spawn is still a chat session and still sends no args, the provider chosen in
+ * the strip is the vendor the daemon spawns, and - new with the composer - the typed message really
+ * becomes the session's first turn.
  *
  * ## Why it is asserted here and not in a component test
  *
@@ -16,8 +23,8 @@
  * unreachable. Every terminal gate but this file and `terminal-entry.spec.ts` boots
  * `scenarios/main.tsx` over a **seeded** store - they write `mode: "pty"` into the store by hand and
  * then check that a terminal appears, which cannot fail when the daemon is never asked. And the surface
- * under test here is the one a user actually reaches: the `+` on a machine row -> `SpawnFlow`,
- * which is now the *only* spawn surface in the client.
+ * under test here is the one a user actually reaches: the `+` on a machine row -> a draft chat, which
+ * is the *only* spawn surface in the client.
  *
  * So this drives the **shipping entry** (`src/main.tsx`, from the built bundle) against a **real
  * `cadred`**: the daemon's own `session.spawn`, its adapter resolution by mode, and the binding it
@@ -27,10 +34,10 @@
  * ## The two things that are not the machine this happens to run on
  *
  * - **The agent** is scripted through `CADRE_FAKE_ADAPTER`, which registers under the id of the
- *   driver it replaces — `claude` for a chat spawn, `claude-pty` for a terminal one — so the spawn
+ *   driver it replaces — `claude` for a chat spawn, `codex` for a codex one — so the spawn
  *   path is untouched and no vendor CLI has to be installed. One fake serves one mode, so each test
  *   starts the daemon it needs.
- * - **`daemon.info.result`** is rewritten on the wire for the four tests that are *about* the
+ * - **`daemon.info.result`** is rewritten on the wire for the one test that is *about* the
  *   advertisement. Which `(vendor, mode)` pairs a daemon offers is a fact about the machine it runs
  *   on — probed from `PATH` and from whether the PTY layer loaded — so a spec about how the client
  *   reacts to that answer cannot get it by choosing a machine, and a daemon flag for it would be a
@@ -66,10 +73,7 @@ test.afterAll(async () => {
 });
 
 const SDK_LINE = "Started in chat mode.";
-const PTY_LINE = "Started under a terminal.";
 const CODEX_LINE = "Started as codex in chat mode.";
-/** Bytes only a rendered snapshot can put on screen, so "the terminal view opened" is provable. */
-const TERMINAL_BYTES = "claude> ready";
 
 let daemon: RunningDaemon | undefined;
 let proxy: InterceptingProxy | undefined;
@@ -147,8 +151,8 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
   // A daemon process, a project registration and the built bundle all sit in front of the first
   // assertion. See the same note in `terminal-entry.spec.ts`.
   test.setTimeout(180_000);
-  // Named `cadre` because the dialog says "Spawn in <project>", and a project registered from a
-  // directory takes that directory's name.
+  // Named `cadre` because a project registered from a directory takes that directory's name, and
+  // the folder dropup shows the path.
   const root = mkdtempSync(join(tmpdir(), "cadre-spawn-"));
   scratch.push(root);
   mkdirSync(join(root, "cadre"), { recursive: true });
@@ -211,356 +215,174 @@ test.afterEach(async () => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
-/** Open the spawn dialog the way a user does: the `+` on the machine row under the project. */
-async function openSpawnDialog(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /^new session on / }).click();
-  await expect(page.getByText(/Spawn in cadre/)).toBeVisible({ timeout: 15_000 });
+/**
+ * Open the machine's draft chat the way a user does: the `+` on the machine row.
+ *
+ * The strip is the marker rather than a dialog title, because there is no dialog: the pane lives in
+ * the editor part, so its arrival is what proves the tab really opened.
+ */
+async function openDraft(page: Page): Promise<void> {
+  await page.getByRole("button", { name: /^new chat on / }).click();
+  await expect(page.getByRole("group", { name: "new chat settings" })).toBeVisible({ timeout: 30_000 });
+}
+
+/** Pick one of the strip's four dropups by its accessible name. */
+async function pick(page: Page, control: string, option: string | RegExp): Promise<void> {
+  await page.getByRole("combobox", { name: control }).click();
+  await page.getByRole("option", { name: option }).click();
+}
+
+/**
+ * Fill the strip in, leaving the message to the caller.
+ *
+ * The folder is chosen by *position* rather than by path: the one registered project is a temporary
+ * directory whose name this test does not know, and the only other entry is `Add folder…`.
+ */
+async function fillStrip(page: Page, vendor: "claude" | "codex"): Promise<void> {
+  await page.getByRole("combobox", { name: "folder" }).click();
+  await page.getByRole("option").first().click();
+  await pick(page, "provider", vendor);
+  await pick(page, "model", "Default");
 }
 
 test("the default spawn is still a chat session, and the daemon says so", async ({ page }) => {
   await bootAgainstRealDaemon(page);
-  await openSpawnDialog(page);
+  await openDraft(page);
 
-  // The choice is present and defaults to Chat - the deliberate default (§3), not an accident.
-  await expect(page.getByRole("radio", { name: "Chat", exact: true })).toHaveAttribute("aria-checked", "true");
+  // Nothing is chosen, so Send is dead and one line says which control is next (D7). Neutral, not an
+  // error: this is what a brand-new chat looks like.
+  await expect(page.getByRole("button", { name: "start chat" })).toBeDisabled();
+  await expect(page.getByText("Choose a folder to work in.")).toBeVisible();
 
   /**
-   * ...and the dialog offers **no Permissions select**, asserted from the shipping entry because that
-   * is where it was visible.
+   * And the strip carries **no interface control** (D10), asserted from the shipping entry because
+   * that is where the radios were visible.
    *
-   * It sent `args.permissionMode` as `prompt` / `allow`, which the daemon forwards and the Claude
-   * adapter spreads into the SDK's `query` options - i.e. `--permission-mode prompt` on the CLI,
-   * which the CLI refuses ("Allowed choices are acceptEdits, auto, bypassPermissions, default,
-   * dontAsk, plan") by exiting 1 before a session exists. Only the checkout branches sent it, so an
-   * ordinary local spawn like this one never hit it, which is exactly how a control that could not
-   * work stayed on screen. The vendor select is checked alongside so this cannot pass by finding an
-   * empty dialog.
+   * `TERMINAL_CAPABLE_VENDORS` is empty under the Preview pty gate, so `Chat` / `Terminal + chat` had
+   * one selectable value; the pair returns with the gate. The folder control is checked alongside so
+   * this cannot pass by finding an empty pane.
    */
-  await expect(page.getByRole("combobox", { name: "vendor" })).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "permissions" })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "folder" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toHaveCount(0);
 
-  await page.getByRole("button", { name: /^Spawn$/ }).click();
+  await fillStrip(page, "claude");
+  await page.getByRole("textbox", { name: "message" }).fill("say hello");
+  await page.getByRole("button", { name: "start chat" }).click();
 
   const summary = await spawnedSummary();
   expect(summary.mode, "the default spawn must stay sdk").toBe("sdk");
   /**
-   * And the request carried **no mode and no size** - asserted on the wire args, which is the only place
-   * this is observable. Not `mode: "sdk"` either: omitting the key keeps the daemon on its by-vendor
-   * resolution branch, byte-identical to every spawn sent before this control existed.
+   * And the request carried **no mode, no size and no model** - asserted on the wire args, which is
+   * the only place this is observable. Not `mode: "sdk"` and not `model: "default"` either: omitting
+   * both keeps the daemon on its by-vendor resolution branch and the vendor on its own default,
+   * byte-identical to every spawn sent before these controls existed.
    */
   expect(spawnArgs()).toEqual({});
 });
 
 /**
- * The whole point: spawn with the new option and confirm the session comes back `mode: "pty"` and its
- * pane offers **both** views.
+ * **The message the person typed becomes the session's first turn**, end to end.
+ *
+ * The one property the composer-first design adds and the one nothing below the browser can prove.
+ * `SpawnArgs` has no initial-prompt field and the daemon has no pending-input queue, so the text is
+ * held against the spawn's `requestId` and sent through the ordinary `session.input` on the `created`
+ * that echoes it (design 2026-08-21 §3.6). Every link in that chain is out of this page's control -
+ * the daemon mints the session, echoes the id, and broadcasts the lifecycle - which is exactly why it
+ * is asserted here rather than against a mocked controller.
  */
-test("spawning with Terminal + chat produces a pty session whose pane offers both views", async ({ page }) => {
-  const pageErrors: string[] = [];
-  page.on("pageerror", (err) => pageErrors.push(String(err)));
+test("the typed message is delivered into the session the spawn created", async ({ page }) => {
+  await bootAgainstRealDaemon(page);
+  await openDraft(page);
+  await fillStrip(page, "claude");
+  await page.getByRole("textbox", { name: "message" }).fill("port the shell subsystem");
+  await page.getByRole("button", { name: "start chat" }).click();
 
-  await bootAgainstRealDaemon(page, {
-    fake: {
-      scripted: [{ kind: "assistant_text", data: { text: PTY_LINE } }],
-      keepOpen: true,
-      pty: { output: `${TERMINAL_BYTES}\r\n` },
-    },
-    /*
-      **The advertisement is required now, and D9 is why.** `pty` is gated out of `VENDOR_MODES` for
-      Preview, so the client's own table offers a terminal to nobody and the Terminal radio is disabled
-      without a machine that says otherwise. The fake registers a real pty adapter under `pty:` above,
-      so this pair is a true statement about *this* daemon rather than a fiction - and it is exactly
-      what a build with the gate lifted advertises.
-    */
-    advertise: daemonInfoAdvertising([
-      { vendor: "claude", mode: "sdk" },
-      { vendor: "claude", mode: "pty" },
-    ]),
-  });
-  await openSpawnDialog(page);
-
-  // Choose the terminal. There is no size to choose any more: the terminal fits the pane it opens
-  // in, so the spawn carries a mode and nothing else.
-  await page.getByRole("radio", { name: "Terminal + chat" }).click();
+  const summary = await spawnedSummary();
 
   /*
-    The costs are on screen at the moment of the decision, including the one nobody can discover
-    later. This used to assert "No Allow / Deny prompt appears in CADRE" and "never routed or
-    escalated to other people", both true while `pty` mode produced no `permission_request` at all.
-    Remote approvals made them false, so the pin moved to the cost that replaced them rather than
-    being dropped — an agent stopped on an unanswered approval looks exactly like a hung one, which
-    is the same class of surprise the old wording existed to prevent.
+    On the wire, addressed to the session the daemon actually created - which is the half a component
+    test cannot see, because the id does not exist until the daemon answers.
   */
-  const costs = page.getByRole("list", { name: "terminal mode costs" });
-  await expect(costs).toContainText("wait for an Allow / Deny here");
-  await expect(costs).toContainText("left alone stops rather than carrying on");
+  await expect
+    .poll(
+      () =>
+        proxy!
+          .commands()
+          .filter((command) => command.type === "session.input" && command.sessionId === summary.sessionId)
+          .map((command) => command.text),
+      { timeout: 30_000, message: "the draft's text never reached the daemon" },
+    )
+    .toEqual(["port the shell subsystem"]);
 
-  await page.getByRole("button", { name: /Spawn in a terminal/ }).click();
+  // And the daemon accepted it: the turn is in its own event stream, not merely in our optimistic echo.
+  await expect
+    .poll(
+      () =>
+        ctl!
+          .events()
+          .some(
+            (event) =>
+              event.type === "session.event"
+              && event.sessionId === summary.sessionId
+              // `event.event` is `unknown` on the control stream, as every consumer of an event
+              // payload in this repo reads it. Structural, so a shape change fails here rather than
+              // in a cast that silently matches nothing.
+              && (event.event as { kind?: unknown }).kind === "user_message",
+          ),
+      { timeout: 30_000, message: "the daemon never recorded the draft's message as a turn" },
+    )
+    .toBe(true);
 
-  /**
-   * 1. The **daemon** made it a PTY binding. `mode` on the summary is written by the binding the
-   *    daemon applied and by nothing else, and resolution by mode is what had to find the pty
-   *    adapter - so this failing means the client's `mode` never reached the wire, which is the
-   *    original bug precisely.
-   */
-  const summary = await spawnedSummary();
-  expect(summary.mode, "the spawn did not produce a pty binding").toBe("pty");
-
-  // 2. ...and carrying **no size**, on the wire and in the adapter's own `start` options. A size here
-  //    would be a guess about a pane that did not exist when the dialog was open; the terminal fits
-  //    itself once it is on screen (step 6). The adapter's side is read from the fake's observation
-  //    file, which records the geometry it was asked for.
-  expect(spawnArgs()).toEqual({ mode: "pty" });
-  const started = daemon!.observations().find((o) => o.type === "start");
-  expect(started, "the spawn never reached the adapter at all").toBeDefined();
-  expect(started).toMatchObject({ type: "start" });
-  expect((started as { cols?: number }).cols).toBeUndefined();
-  expect((started as { rows?: number }).rows).toBeUndefined();
-
-  // 3. The session opens, and its transcript has the agent's line in it - the structure channel works.
-  await page
-    .getByRole("region", { name: "chats" })
-    .getByRole("button", { name: new RegExp(`^open session `), exact: false })
-    .first()
-    .click();
-  await expect(page.getByText(PTY_LINE)).toBeVisible({ timeout: 20_000 });
-
-  /**
-   * 4. **Both views are reachable, with no rebind.** This is the user's actual request: one agent, two
-   *    views, switching free. The switch is only rendered with more than one kind in it, so its holding
-   *    both entries *is* the assertion - and neither of them cost a restart, because the binding was
-   *    born this way.
-   */
-  const views = page.getByRole("group", { name: "session views" });
-  await expect(views.getByRole("button", { name: "Chat" })).toBeVisible();
-  await expect(views.getByRole("button", { name: "Terminal" })).toBeVisible();
-  // And the standing note is the corrected, measured one - block-granular, not "a whole turn".
-  await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
-
-  // 5. Switching really opens the terminal, and the daemon's bytes render in it.
-  await views.getByRole("button", { name: "Terminal" }).click();
-  await expect(
-    page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${summary.sessionId as string}']`),
-  ).toHaveCount(1, { timeout: 20_000 });
-  await expect(page.locator(".xterm-rows")).toContainText(TERMINAL_BYTES, { timeout: 20_000 });
-
-  /**
-   * 6. ...and the terminal **fits the pane**, end to end.
-   *
-   * The whole round trip: the view measures its pane, sends `pty.resize`, the daemon resizes the
-   * child and re-broadcasts a snapshot, and the view renders the new grid. A number bigger than the
-   * 80 columns the child was born at is the only thing that can produce this, so it cannot pass by
-   * coincidence - and it is what the size picker used to be for.
-   */
-  const frame = page.locator("[data-terminal-scale]");
-  await expect.poll(
-    async () => Number(await frame.getAttribute("data-terminal-cols")),
-    { timeout: 20_000 },
-  ).toBeGreaterThan(80);
-
-  expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
+  // Nothing refused anything on the way.
+  await expect(page.getByRole("alert", { name: "spawn failed" })).toHaveCount(0);
 });
 
 /**
- * The vendor that has no PTY adapter, checked against the daemon rather than against the client's
- * belief about it.
+ * The provider chosen in the strip is the vendor the daemon spawns.
  *
- * `vendorSupportsTerminal` is a client-side constant (nothing on the wire advertises which *modes* a
- * machine can execute - `MachineInfo.capabilities` is a `Vendor[]`), so it is exactly the kind of claim
- * that can quietly stop matching the daemon. The daemon really has no `codex` pty adapter — §5.3 closes
- * PTY mode for Codex with measured evidence, and the fake refuses to stand in for a driver that does
- * not exist — so if the client ever sent `mode: "pty"` for codex the spawn would be refused and no
- * session would appear at all, which this test catches as a missing summary.
+ * Kept from the interface-choice suite this file used to be, because it is the one claim there that
+ * survives D10: the strip's provider select is a *client-side* list (`DRAFT_VENDORS`) and its
+ * availability gate reads a roster row the controller assembled out of `daemon.info.result`, so it is
+ * exactly the kind of claim that can quietly stop matching the daemon. The five cases about the
+ * terminal radio and its refusal notes are gone with the control - `SpawnModeChoice` keeps its own
+ * unit tests, and `pty-live-sync.spec.ts` names the two lines that restore the choice.
  */
-test("codex is offered no terminal, and still spawns as a chat session", async ({ page }) => {
+test("the provider chosen in the strip is the vendor the daemon spawns", async ({ page }) => {
   await bootAgainstRealDaemon(page, {
     fake: { vendor: "codex", scripted: [{ kind: "assistant_text", data: { text: CODEX_LINE } }], keepOpen: true },
     /*
       **This daemon cannot resolve `claude`, deliberately - it is the machine CI runs on.**
 
-      The fake stands in for `codex` here, so the *real* Claude driver is registered and probed, and
-      a runner with no Claude Code installed puts a `claude` entry in `unavailable`. That entry used
-      to survive the rewrite below and outrank its `capabilities`, which disabled the Terminal radio
-      this test clicks and hung it for the full timeout - green on any developer machine with the CLI
-      installed, red on every runner without it.
-
-      So the condition is made unconditional rather than left to whatever is on `PATH`: with it, the
-      advertisement's `unavailable: []` is the only thing keeping this test green, and dropping that
-      field again fails here as loudly as it failed in CI. Nothing in this test launches Claude - the
-      spawn is a codex one - so the unresolvable path costs it nothing else.
+      The fake stands in for `codex`, so the *real* Claude driver is registered and probed, and a
+      runner with no Claude Code installed puts a `claude` entry in `unavailable`. Made unconditional
+      rather than left to whatever is on `PATH`, so the advertisement below is the only thing deciding
+      what the strip offers - which is what keeps this test honest on a developer machine that has the
+      CLI and on a runner that does not.
     */
     claudeUnresolvable: true,
-    // Claude's terminal is advertised so the radio starts enabled and the *switch* to codex is what
-    // disables it, which is the behaviour under test. Without it D9 disables the radio for both vendors
-    // and this test would pass without ever exercising the vendor reconciliation.
-    advertise: daemonInfoAdvertising([
-      { vendor: "claude", mode: "sdk" },
-      { vendor: "claude", mode: "pty" },
-      { vendor: "codex", mode: "sdk" },
-    ]),
+    advertise: daemonInfoAdvertising([{ vendor: "codex", mode: "sdk" }], { capabilities: ["codex"] }),
   });
-  await openSpawnDialog(page);
+  await openDraft(page);
 
-  await page.getByRole("radio", { name: "Terminal + chat" }).click();
-  await page.getByRole("combobox", { name: "vendor" }).click();
+  /*
+    `claude` is offered and **disabled** rather than absent: a control that is simply missing for a
+    reason nobody states is indistinguishable from one that is broken, and `capabilities` is
+    legitimately empty on a healthy machine until `daemon.info.result` lands.
+  */
+  await page.getByRole("combobox", { name: "provider" }).click();
+  await expect(page.getByRole("option", { name: "claude" })).toHaveAttribute("data-disabled", "");
   await page.getByRole("option", { name: "codex" }).click();
 
-  // Visible, disabled, and explained - not silently missing. The sentence is the Preview gate now
-  // rather than "Only Claude can run in a terminal": D9 made that false of Claude as well.
-  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
-  await expect(page.getByRole("note", { name: "terminal unavailable, no adapter" }))
-    .toContainText("gated off for the CADRE Preview");
-  // The selection **follows** rather than being ignored at send time, so the control and the outgoing
-  // args cannot disagree in the render the user clicks Spawn in.
-  await expect(page.getByRole("radio", { name: "Chat", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("combobox", { name: "folder" }).click();
+  await page.getByRole("option").first().click();
+  await pick(page, "model", "Default");
+  await page.getByRole("textbox", { name: "message" }).fill("start on the ingest rewrite");
+  await page.getByRole("button", { name: "start chat" }).click();
 
-  /**
-   * And it really spawns - the fallback is a working chat session, not a refusal.
-   *
-   * This is the assertion that keeps the vendor fallback honest: the client dropped the terminal it
-   * had been asked for, and what it sent instead has to be a spawn the daemon accepts.
-   *
-   * This paragraph used to say `daemon.info.result` was dropped on the wire here and that the client
-   * was therefore on its client-side constant. It is not: this test advertises, deliberately, so the
-   * radio starts enabled - `bootAgainstRealDaemon` drops the reply only when `advertise` is omitted,
-   * which is the *first* test in this file. Test 1 is the pre-advertisement path.
-   */
-  await page.getByRole("button", { name: /^Spawn$/ }).click();
   const summary = await spawnedSummary();
   expect(summary.vendor).toBe("codex");
-  expect(summary.mode, "codex must fall back to a chat session, not be refused").toBe("sdk");
-  // The terminal choice was dropped before it reached the wire, rather than sent and refused.
+  expect(summary.mode, "a chat session, not a refusal").toBe("sdk");
   expect(spawnArgs()).toEqual({});
   await expect(page.getByRole("alert", { name: "spawn failed" })).toHaveCount(0);
 });
 
-/**
- * **What a Preview build shows for a healthy machine, and what it must not show.**
- *
- * This test asserted the per-machine half no constant could answer: a daemon advertising `claude` in
- * `sdk` only is the shape a failed `node-pty` load really produces, and the dialog named *the machine*
- * rather than the vendor because "Only Claude can run in a terminal" over a Claude spawn would be
- * false. D9 gated `pty` out of `VENDOR_MODES` for Preview, which makes that arm unreachable - it needs
- * a terminal-capable vendor - and makes the *other* sentence false as well.
- *
- * So the subject moved to the thing that would now go wrong: this machine resolved the CLI, so nothing
- * on screen may blame `node-pty` or send the reader to a different machine. Both are what the reader
- * would act on, and both would waste their time while the gate stands.
- */
-test("a healthy machine is told the mode is gated, not that node-pty failed", async ({ page }) => {
-  await bootAgainstRealDaemon(page, {
-    advertise: daemonInfoAdvertising([
-      { vendor: "claude", mode: "sdk" },
-      { vendor: "codex", mode: "sdk" },
-    ]),
-  });
-  await openSpawnDialog(page);
-
-  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
-  const note = page.getByRole("note", { name: "terminal unavailable, no adapter" });
-  await expect(note).toContainText("gated off for the CADRE Preview");
-  await expect(note).toContainText("no other machine running this build will differ");
-  await expect(note).not.toContainText("node-pty");
-  await expect(page.getByRole("note", { name: "terminal unavailable on machine" })).toHaveCount(0);
-
-  // ...and the spawn that follows is an ordinary chat session, with no `mode` on the wire at all.
-  await page.getByRole("button", { name: /^Spawn$/ }).click();
-  const summary = await spawnedSummary();
-  expect(summary.mode).toBe("sdk");
-  expect(spawnArgs()).toEqual({});
-});
-
-/**
- * The same advertisement, the other way: a daemon that *does* declare the pty adapter keeps the option
- * live and the spawn keeps working, so the gate above cannot pass by disabling Terminal everywhere.
- */
-test("a daemon that advertises the pty adapter still offers Terminal, and it still spawns one", async ({ page }) => {
-  await bootAgainstRealDaemon(page, {
-    fake: { scripted: [{ kind: "assistant_text", data: { text: PTY_LINE } }], keepOpen: true, pty: { output: TERMINAL_BYTES } },
-    advertise: daemonInfoAdvertising([
-      { vendor: "claude", mode: "sdk" },
-      { vendor: "claude", mode: "pty" },
-      { vendor: "codex", mode: "sdk" },
-    ]),
-  });
-  await openSpawnDialog(page);
-
-  const terminal = page.getByRole("radio", { name: "Terminal + chat" });
-  await expect(terminal).toBeEnabled();
-  await terminal.click();
-  await page.getByRole("button", { name: /Spawn in a terminal/ }).click();
-
-  const summary = await spawnedSummary();
-  expect(summary.mode).toBe("pty");
-  expect(spawnArgs()).toEqual({ mode: "pty" });
-});
-
-/**
- * The **third** reason, and the one the shipping copy used to get wrong.
- *
- * A machine that cannot launch the vendor's CLI advertises exactly what the test above it
- * advertises - no `claude/pty` pair - because availability is probed: the daemon drops a vendor from
- * `capabilities` and drops its `(vendor, mode)` pairs in the same pass. The two are told apart only
- * by `capabilities`, and explained by `unavailable`, which carries the resolver's own sentence.
- *
- * Asserted from the shipping bundle rather than in a component test because that is where the two
- * cases actually meet: the note is drawn from a roster row the *controller* assembled out of
- * `daemon.info.result`, and the field it needs was being parsed off the wire and then dropped on the
- * floor. A component test handed a ready-made prop cannot see that.
- */
-test("a daemon that cannot find the CLI names the CLI, and never node-pty", async ({ page }) => {
-  const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code "
-    + "(https://docs.claude.com/en/docs/claude-code/setup), or set CADRE_CLAUDE_PATH to the full path of the executable.";
-  await bootAgainstRealDaemon(page, {
-    advertise: daemonInfoAdvertising(
-      [{ vendor: "codex", mode: "sdk" }],
-      { capabilities: ["codex"], unavailable: [{ vendor: "claude", reason: said }] },
-    ),
-  });
-  await openSpawnDialog(page);
-
-  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
-  const note = page.getByRole("note", { name: "terminal unavailable, no usable cli" });
-  // The consequence, before the reader falls back to Chat and fails there too.
-  await expect(note).toContainText("This machine cannot run Claude at all");
-  await expect(note).toContainText("not in a terminal, and not in a chat");
-  // The daemon's own sentence, carried rather than paraphrased - it names the search and the fixes.
-  await expect(note).toContainText(said);
-  // ...and the diagnosis that would have sent them to a native module is gone.
-  await expect(note).not.toContainText("node-pty");
-  await expect(page.getByRole("note", { name: "terminal unavailable on machine" })).toHaveCount(0);
-  // ...and the Preview gate is not what is said either, which is a claim D9 made worth asserting: the
-  // gate arm used to outrank `cli-missing`, so this reader was shown a paragraph about a product
-  // decision while their actual problem was an install the daemon had already diagnosed.
-  await expect(page.getByRole("note", { name: "terminal unavailable, no adapter" })).toHaveCount(0);
-
-  /*
-    ...and the button underneath it agrees, which it did not until #77.
-
-    This dialog disabled the Terminal radio, printed the sentence above, and then offered a live
-    Spawn button that sent exactly the spawn the sentence said would be refused - so the app's answer
-    arrived twice, once in words and once, seconds later and wordlessly, from the daemon. Asserted
-    through the shipping bundle for the same reason the note is: the gate reads a roster row the
-    *controller* assembled out of `daemon.info.result`, and the machine that produced it here is a
-    real daemon rather than a fixture.
-  */
-  const spawn = page.getByRole("button", { name: "Spawn", exact: true });
-  await expect(spawn).toBeDisabled();
-  const refusal = page.getByRole("note", { name: "spawn unavailable, no usable cli" });
-  await expect(refusal).toContainText("cannot run Claude");
-  await expect(refusal).toContainText("this spawn would be refused");
-  // The consequence here and the cause above it, said **once** - the first render of this printed
-  // all five lines of the daemon's sentence twice in a dialog 360px wide, which reads as a bug in
-  // the app rather than a fact about the machine.
-  await expect(refusal).not.toContainText(said);
-  /*
-    The association is what makes a disabled button - no hover, no title, out of the tab order -
-    explain itself to somebody who cannot see the paragraph beside it. **Both** ids, in order:
-    the consequence at the button, then the cause under Interface, so a reader who follows only
-    the button hears the fix as well as the refusal.
-  */
-  await expect(spawn).toHaveAttribute(
-    "aria-describedby",
-    `${await refusal.getAttribute("id")} ${await note.getAttribute("id")}`,
-  );
-});

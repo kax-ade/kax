@@ -148,6 +148,16 @@ pub struct DaemonHost {
     /// [`DaemonHost::with_default_binding`] — issue #184 — and [`DefaultBinding`] for why it is a
     /// cell rather than an `Option<String>`.
     default_binding: DefaultBinding,
+    /// Answers the `machine.models.*` pair when set. Optional for the same reason `projects` is:
+    /// the tests that only exercise `daemon.info` build a host with nothing else attached.
+    models: Option<Arc<crate::models::ModelsStore>>,
+    /// What a `machine.models.read` should report, which is the whole advertisement — vendor
+    /// harvests and custom ids together — and therefore not something this host can compute.
+    ///
+    /// A closure over the same `AdapterRegistry` and `ModelsStore` `daemon.info` reads, so the two
+    /// answers cannot disagree. `Vec::new` by default rather than a panic: a host built without it
+    /// answers "no models", which is what a daemon with no registry attached honestly has.
+    advertised_models: Arc<dyn Fn() -> Vec<cadre_protocol::generated::MachineModel> + Send + Sync>,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -185,7 +195,26 @@ impl DaemonHost {
             request_shutdown,
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             default_binding: DefaultBinding::unset(),
+            models: None,
+            advertised_models: Arc::new(Vec::new),
         }
+    }
+
+    /// Answer `machine.models.read` / `machine.models.write` from this store.
+    ///
+    /// `advertised` is passed beside it rather than derived from it, because the answer is the
+    /// *whole* list — the vendors' own harvests plus the custom ids — and this host has no registry
+    /// to ask. Handing in the same closure `daemon.info` uses is what keeps one machine from
+    /// describing its models two ways.
+    #[must_use]
+    pub fn with_models(
+        mut self,
+        store: Arc<crate::models::ModelsStore>,
+        advertised: Arc<dyn Fn() -> Vec<cadre_protocol::generated::MachineModel> + Send + Sync>,
+    ) -> Self {
+        self.models = Some(store);
+        self.advertised_models = advertised;
+        self
     }
 
     /// Attribute sessions spawned over the **local socket** to this relay binding.
@@ -375,6 +404,27 @@ impl SessionHost for DaemonHost {
                 ctx.reply(&DaemonEvent::DaemonInfoResult((self.info)()));
                 return;
             }
+            // Answered here rather than through a subsystem host, because there is no subsystem:
+            // this is one file in the state directory. The **local** socket is the person at the
+            // keyboard, so the write permit is unconditional -- the relay path applies the machine
+            // share role instead (`crate::models::RelayModelsHost`).
+            ClientCommand::MachineModelsReadCmd(_) | ClientCommand::MachineModelsWriteCmd(_) => {
+                if let Some(store) = &self.models {
+                    let advertised = Arc::clone(&self.advertised_models);
+                    if let Some(event) = crate::models::answer(
+                        store,
+                        &move || advertised(),
+                        true,
+                        &*self.now,
+                        &command,
+                    ) {
+                        ctx.reply(&event);
+                        return;
+                    }
+                }
+                // No store attached: fall through rather than reply. A daemon built without one
+                // cannot answer, and a silent success would be worse than the caller's own timeout.
+            }
             ClientCommand::DaemonShutdownCmd(_) => {
                 // Ack **before** requesting the shutdown, so the frame is on the wire before
                 // anything starts closing sockets (§7.5).
@@ -539,6 +589,7 @@ mod tests {
         DaemonInfoResult {
             r#type: DaemonInfoResult::TYPE.to_string(),
             adapters: None,
+            models: None,
             bindings: Vec::new(),
             cadre_version: "0.0.0".into(),
             capabilities: Vec::new(),

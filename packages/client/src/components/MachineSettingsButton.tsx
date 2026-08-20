@@ -1,29 +1,38 @@
 import { Settings } from "lucide-react";
+import { useState } from "react";
 import { useT } from "../i18n/index.js";
+import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
 import { FOCUS_RING } from "./ui/focus.js";
 
 /**
- * The gear on a machine row.
+ * The gear on a machine row, and the modal it opens.
  *
- * A stub that renders and does nothing. Track C of the 2026-08-21 design opens
- * `MachineSettingsModal` from it -- "Local folders" and "Models" for this machine.
+ * Open state lives here rather than in `MachineSection` so that the header stays a layout of slots:
+ * the gear and its destination are one unit, and hoisting the boolean would put a piece of machine
+ * settings in a component whose job is the row.
  *
- * Disabled rather than absent, and that is the honest state: the affordance is real and its
- * destination is not built yet, so a control that looks clickable and answers nothing would be the
- * worse lie. Track C removes the `disabled` in the same commit that gives it somewhere to go.
+ * The modal is only *mounted* while open. `SettingsModal` and `WorkspaceSettingsModal` both stay
+ * mounted and take an `open` prop, which is why both carry the render-phase re-seed described in
+ * them -- but those are singletons, and this one is per machine, so a mounted-always version would
+ * hold one modal and one `LocalFoldersSection` subscription per machine in the list.
  */
 export function MachineSettingsButton({ machineId, name }: { machineId: string; name: string }) {
   const t = useT();
-  void machineId;
+  const [open, setOpen] = useState(false);
   return (
-    <button
-      type="button"
-      disabled
-      aria-label={t("session.chatList.machineSettingsAria", { machine: name })}
-      title={t("session.chatList.machineSettingsTitle")}
-      className={`shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS_RING}`}
-    >
-      <Settings className="h-3 w-3" aria-hidden />
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label={t("session.chatList.machineSettingsAria", { machine: name })}
+        title={t("session.chatList.machineSettingsTitle")}
+        className={`shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS_RING}`}
+        onClick={() => setOpen(true)}
+      >
+        <Settings className="h-3 w-3" aria-hidden />
+      </button>
+      {open ? (
+        <MachineSettingsModal open machineId={machineId} machineName={name} onClose={() => setOpen(false)} />
+      ) : null}
+    </>
   );
 }

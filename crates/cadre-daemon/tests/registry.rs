@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
 use cadre_daemon::{AdapterAvailability, AdapterRegistry};
-use cadre_protocol::generated::{MachineCapability, SessionMode, Vendor};
+use cadre_protocol::generated::{MachineCapability, MachineModel, ModelSource, SessionMode, Vendor};
 
 fn adapter(
     id: &str,
@@ -250,4 +250,110 @@ fn an_empty_registry_advertises_nothing() {
     assert!(r.unavailable_vendors().is_empty());
     assert!(r.available_adapters().is_empty());
     assert!(r.modes_for(Vendor::Claude).is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The model advertisement (2026-08-21 design section 5).
+// ---------------------------------------------------------------------------------------------
+
+fn model(vendor: Vendor, id: &str) -> MachineModel {
+    MachineModel {
+        vendor,
+        id: id.to_string(),
+        label: id.to_string(),
+        description: None,
+        source: ModelSource::Vendor,
+    }
+}
+
+/// An adapter whose model list a test can fill *after* registration, which is the shape of the real
+/// thing: a driver learns its list from a session's own handshake, so a registry that has been built
+/// but never used knows nothing.
+fn adapter_with_models(
+    id: &str,
+    vendor: Vendor,
+    probe: Option<AdapterAvailability>,
+) -> (Arc<FakeAdapter>, Arc<std::sync::Mutex<Vec<MachineModel>>>) {
+    let models: Arc<std::sync::Mutex<Vec<MachineModel>>> = Arc::default();
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: id.to_string(),
+        vendor: Some(vendor),
+        probe,
+        models: Arc::clone(&models),
+        ..FakeAdapterOptions::default()
+    });
+    (adapter, models)
+}
+
+/// **The property the whole feature rests on**: nothing is advertised until a session has run, and
+/// the advertisement picks it up when one has.
+///
+/// The "before" half is not an edge case to tolerate -- it is the normal state of every freshly
+/// started daemon, because the design forbids probing for a model list. The wire spells it as an
+/// *absent* field rather than `[]`, and this is where the emptiness it describes is produced.
+#[test]
+fn the_advertisement_is_empty_before_a_session_and_carries_the_models_after_one() {
+    let (adapter, harvest) = adapter_with_models("claude", Vendor::Claude, None);
+    let r = registry(vec![adapter]);
+
+    assert!(
+        r.advertisement().models.is_empty(),
+        "a daemon that has launched nothing must advertise no models"
+    );
+    // Everything else about the machine is already knowable, which is exactly why models are a
+    // separate field rather than a widening of `adapters`.
+    assert_eq!(r.advertisement().capabilities, vec![Vendor::Claude]);
+
+    // A session ran and filed what its handshake reported.
+    *harvest.lock().unwrap() = vec![model(Vendor::Claude, "default"), model(Vendor::Claude, "opus")];
+
+    let ids: Vec<String> = r.advertisement().models.into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, vec!["default".to_string(), "opus".to_string()]);
+}
+
+/// A vendor this machine cannot launch contributes no models, even if a session once harvested some
+/// -- a `claude` uninstalled after a session ran.
+///
+/// Offering one would put a choice in a picker whose every use ends in the spawn failure the
+/// `unavailable` list exists to pre-empt.
+#[test]
+fn an_unavailable_vendor_contributes_no_models() {
+    let (adapter, harvest) = adapter_with_models(
+        "claude",
+        Vendor::Claude,
+        Some(AdapterAvailability::Unavailable("claude is not on PATH".to_string())),
+    );
+    *harvest.lock().unwrap() = vec![model(Vendor::Claude, "opus")];
+    let r = registry(vec![adapter]);
+    assert!(r.advertisement().models.is_empty(), "{:?}", r.advertisement().models);
+    assert_eq!(r.advertisement().unavailable.len(), 1);
+}
+
+/// Two adapters for one vendor share one harvest, so the same model does not appear twice -- and the
+/// order does not depend on which was registered first.
+#[test]
+fn two_adapters_for_one_vendor_do_not_double_its_models() {
+    let (sdk, sdk_harvest) = adapter_with_models("claude", Vendor::Claude, None);
+    let (pty, pty_harvest) = adapter_with_models("claude-pty", Vendor::Claude, None);
+    *sdk_harvest.lock().unwrap() =
+        vec![model(Vendor::Claude, "sonnet"), model(Vendor::Claude, "opus")];
+    *pty_harvest.lock().unwrap() = vec![model(Vendor::Claude, "opus")];
+
+    let forwards = registry(vec![Arc::clone(&sdk), Arc::clone(&pty)]).advertisement().models;
+    let backwards = registry(vec![pty, sdk]).advertisement().models;
+    let ids: Vec<String> = forwards.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
+    assert_eq!(forwards, backwards, "registration order must not change the advertisement");
+}
+
+/// The same id under two vendors is two models. Nothing says two vendors cannot name a model the
+/// same way, and collapsing them would drop one machine's real option.
+#[test]
+fn the_same_model_id_under_two_vendors_is_two_entries() {
+    let (claude, claude_harvest) = adapter_with_models("claude", Vendor::Claude, None);
+    let (codex, codex_harvest) = adapter_with_models("codex-app-server", Vendor::Codex, None);
+    *claude_harvest.lock().unwrap() = vec![model(Vendor::Claude, "shared")];
+    *codex_harvest.lock().unwrap() = vec![model(Vendor::Codex, "shared")];
+    let advertised = registry(vec![claude, codex]).advertisement().models;
+    assert_eq!(advertised.len(), 2, "{advertised:?}");
 }

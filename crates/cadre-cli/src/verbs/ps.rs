@@ -309,6 +309,7 @@ mod tests {
     fn machine(id: &str, name: &str, online: bool, caps: Vec<Vendor>) -> MachineInfo {
         MachineInfo {
             adapters: None,
+            models: None,
             capabilities: caps,
             last_seen_at: TIMESTAMP.into(),
             machine_id: id.into(),

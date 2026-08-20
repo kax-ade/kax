@@ -131,11 +131,16 @@ function relayStore(): ReturnType<typeof createSessionStore> {
 
 beforeEach(() => localStorage.clear());
 
-describe("spawn", () => {
-  /**
-   * The `+` is per machine now, so these render the chat list rather than the switcher: a project is
-   * a name, and the machine row is the first place on screen that can say where a session should run.
-   */
+/**
+ * The `+`, which opens a **draft chat** rather than the spawn dialog it used to open.
+ *
+ * These render the chat list rather than the switcher for the reason they always did: a project is a
+ * name, and the machine row is the first place on screen that can say where a session should run.
+ * What changed is what the click produces - store state and an editor tab, instead of a modal - so
+ * these assert the draft rather than a dialog title. The tab itself is the workbench's, and
+ * `e2e/interactions.spec.ts` is where a real one is opened.
+ */
+describe("new chat", () => {
   function renderChats(store = createSessionStore(), controller = stubController()) {
     render(
       <PlatformProvider value={webPlatform}>
@@ -147,57 +152,55 @@ describe("spawn", () => {
     return { store, controller };
   }
 
-  it("opens the spawn flow for the machine whose + was clicked", async () => {
+  it("creates the machine's draft and a row for it", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
     renderChats(store);
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
 
-    await user.click(screen.getByLabelText("new session on Studio"));
+    await user.click(screen.getByLabelText("new chat on Studio"));
 
-    expect(screen.getByText("Spawn in cadre")).toBeDefined();
-  });
-
-  // One org project on two machines: the pane drew a `+` per checkout and the switcher had to ask
-  // which one. Neither is needed now - the row the reader clicked *is* the answer.
-  it("gives each machine the project can run on its own +", () => {
-    renderChats(relayStore());
-
-    expect(screen.getByLabelText("new session on Studio")).toBeDefined();
-    expect(screen.getByLabelText("new session on Laptop")).toBeDefined();
+    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
+    expect(screen.getByLabelText("open the new chat on Studio, New chat")).toBeDefined();
   });
 
   /**
-   * The mistake the old single button could make: spawning on whichever checkout sorted first is only
-   * noticed after the agent has written files. The machine clicked is the machine spawned on, and the
-   * checkout that travels with the spawn is that machine's.
+   * "Create **or focus**" (D5), which is the property that makes the button safe to press twice.
+   *
+   * A second `+` that reset the draft would discard whatever somebody had already typed into it, and
+   * the row above is the only thing on screen that would have said so.
    */
-  it("spawns on the machine that was clicked, with that machine's checkout", async () => {
+  it("focuses the existing draft rather than replacing it", async () => {
     const user = userEvent.setup();
-    const { controller } = renderChats(relayStore());
+    const store = createSessionStore();
+    machines(store);
+    store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
+    store.getState().setDraft("m-1", { text: "half a thought", vendor: "claude" });
+    renderChats(store);
 
-    await user.click(screen.getByLabelText("new session on Laptop"));
-    // Laptop enumerated codex and not claude, so the vendor has to move with the target - the dialog
-    // refuses the pair, not the machine.
-    await user.click(screen.getByLabelText(/vendor/i));
-    await user.click(await screen.findByText("codex"));
-    await user.click(screen.getByRole("button", { name: /^spawn$/i }));
+    await user.click(screen.getByLabelText("new chat on Studio"));
 
-    expect(controller.spawnTo).toHaveBeenCalledWith(
-      { kind: "worktree.new", projectId: "p-2", base: "main" },
-      "codex",
-      { checkoutId: "co-2", orgProjectId: "org-1" },
-      "m-2",
-    );
+    expect(store.getState().drafts["m-1"]).toMatchObject({ text: "half a thought", vendor: "claude" });
+  });
+
+  /** One draft per machine, so two machines are two drafts and two rows. */
+  it("gives each machine in the workspace its own +", async () => {
+    const user = userEvent.setup();
+    const { store } = renderChats(relayStore());
+
+    await user.click(screen.getByLabelText("new chat on Studio"));
+    await user.click(screen.getByLabelText("new chat on Laptop"));
+
+    expect(Object.keys(store.getState().drafts).sort()).toEqual(["m-1", "m-2"]);
   });
 
   /**
-   * A relay project can be checked out somewhere new, but only on a machine that exists as far as the
-   * relay is concerned. A `machineId` only a session names gets a synthetic "Unknown machine" row so
-   * the session is visible - and that row has no capabilities, no owner to ask and no route to
-   * register a directory, so the `+` on it is refused rather than aiming a spawn at an id nothing can
-   * confirm.
+   * A `machineId` only a session names gets a synthetic "Unknown machine" row so the session is
+   * visible - and that row has no capabilities to advertise and no owner to ask, so a draft aimed
+   * there could offer nothing in its strip and explain nothing. Refused rather than absent: a control
+   * that is simply dead is indistinguishable from a bug.
    */
   it("refuses the + on a machine only a session names", () => {
     const store = relayStore();
@@ -210,14 +213,21 @@ describe("spawn", () => {
     });
     renderChats(store);
 
-    // The real machines still offer it; this one says why it cannot.
-    expect((screen.getByLabelText("new session on Studio") as HTMLButtonElement).disabled).toBe(false);
-    const ghost = screen.getByLabelText("new session on Unknown machine") as HTMLButtonElement;
+    expect((screen.getByLabelText("new chat on Studio") as HTMLButtonElement).disabled).toBe(false);
+    const ghost = screen.getByLabelText("new chat on Unknown machine") as HTMLButtonElement;
     expect(ghost.disabled).toBe(true);
-    expect(ghost.title).toBe("cadre is not registered on Unknown machine");
+    expect(ghost.title).toBe("Unknown machine is not in this workspace's machine list");
   });
 
-  it("is disabled, and says why, for a directory nobody registered", () => {
+  /**
+   * The gate the dialog needed and this does not.
+   *
+   * `SpawnFlow` was refused on a machine with nothing registered, because a path was the one thing it
+   * could not obtain. The strip's `Add folder…` obtains it, so a machine whose only session sits in an
+   * unregistered directory is now a machine you can start a chat on - and the strip is where the
+   * missing folder is reported.
+   */
+  it("offers the + on a machine with nothing registered", () => {
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({
@@ -229,10 +239,7 @@ describe("spawn", () => {
     });
     renderChats(store);
 
-    const button = screen.getByLabelText("new session on Studio");
-    expect(button.hasAttribute("disabled")).toBe(true);
-    // Offered, refused and explained: a control that is simply dead is indistinguishable from a bug.
-    expect(button.getAttribute("title")).toBe("api is not registered on Studio");
+    expect((screen.getByLabelText("new chat on Studio") as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

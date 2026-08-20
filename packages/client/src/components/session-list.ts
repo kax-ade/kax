@@ -159,14 +159,46 @@ export function machineForWorkspace(machine: MachineInfo, workspaceId: string | 
   return !scoped.workspaceId || !workspaceId || scoped.workspaceId === workspaceId;
 }
 
+/**
+ * A folder sessions are running in that no project claims - the "discovered" half of the model.
+ *
+ * The same set `inferred` entries are built from, but reported **per machine** and separately from
+ * the project list, because it answers a different question. The project list asks "what may the
+ * window be scoped to", and in a relay workspace the answer is that workspace's projects and nothing
+ * else (design 2026-08-21 §2 D3). This asks "which folders on this machine could be registered",
+ * which is worth answering in *every* context: a relay machine's unclaimed folders are candidates
+ * for a one-click add even though they are never projects (§3.4).
+ *
+ * Per machine, unlike an inferred entry. `inferred` folds two machines' identical paths into one
+ * entry deliberately - two checkouts of a repo are one project on screen - but a folder is
+ * registered *on a machine*, so an offer that lost which one would address the wrong box.
+ */
+export interface DiscoveredFolder {
+  machineId: string;
+  /** As the machine spells it: the session's own `cwd`, not a normalized form. */
+  path: string;
+  /** What to call it - the directory's own name, as `machine-overview` derived it. */
+  name: string;
+  /** How many sessions on this machine are running there. */
+  sessionCount: number;
+}
+
 export interface ChatListModel {
   /**
    * Projects first - the active workspace's, when an org tree names them, else the daemon's
    * registered ones - then inferred directories, then "Not in project".
+   *
+   * Inferred directories are **absent in a relay context**; see {@link ChatListInput.contextKind}.
    */
   entries: ProjectEntry[];
   /** The selected entry, or the first one when the persisted key names nothing. */
   active?: ProjectEntry;
+  /**
+   * Every unclaimed folder sessions are running in, in every context - including the relay one
+   * where none of them is an entry. See {@link DiscoveredFolder} for why this is a field rather
+   * than "the inferred entries, filtered".
+   */
+  discovered: DiscoveredFolder[];
   /**
    * The active entry's sessions, by host - and the hosts it could be started on, which is not the
    * same set. A machine is listed when it holds sessions in this project, when it holds a path the
@@ -204,6 +236,30 @@ export interface ChatListInput {
    * the row means.
    */
   pendingLocalMachine?: PendingLocalMachine;
+  /**
+   * Which context the window is on, deciding whether unclaimed folders are offered as projects.
+   *
+   * `local` is today's behaviour and the default: every unclaimed session directory becomes an
+   * `inferred` entry. `relay` suppresses them, because a workspace's project list is that
+   * workspace's projects and nothing else (design 2026-08-21 §2 D3). They are still computed and
+   * still reported, as {@link ChatListModel.discovered}.
+   *
+   * **Asked of the context, never inferred from `org`.** Presence-of-tree is the tempting signal and
+   * it is the wrong one: the tree is fetched asynchronously and cleared on a failed fetch, so it
+   * reads a relay context as local for as long as the fetch is outstanding - which would flash every
+   * unclaimed folder into the project list on connect and then take them away again. The looser
+   * fallback rule this module keeps elsewhere (`indexOrg`'s `workspaces[0]`) only picks *between*
+   * workspaces once a tree exists, so it has no equivalent hazard.
+   *
+   * Optional, defaulting to `local`, so a caller that says nothing gets exactly what it got before
+   * this field existed. That is also the safer direction of the two: the failure mode of forgetting
+   * it is extra rows in a relay list, not a machine's sessions silently disappearing.
+   *
+   * **The accepted consequence** (§3.3): a mirrored session in an unregistered folder on a relay
+   * machine is listed nowhere in a relay workspace. It stays visible in the local context, and
+   * registering the folder promotes it into the workspace.
+   */
+  contextKind?: "local" | "relay";
 }
 
 /**
@@ -585,10 +641,17 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  * list to a single host - unreachable grouping in exactly the multi-machine case it is for. The
  * two tails are unchanged either way: a session in a directory no project claims still gets an
  * entry, and one with no usable cwd still lands in "Not in project".
+ *
+ * ...except that the first of those two tails is **not listed in a relay context**
+ * ({@link ChatListInput.contextKind}). It is still built, and every unclaimed folder is reported as
+ * {@link ChatListModel.discovered} in every context, because being registerable and being a project
+ * are different questions.
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
-  const { machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine }
-    = input;
+  const {
+    machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
+    contextKind = "local",
+  } = input;
   const groups = groupSessionsByMachine(machines, sessions, projects);
 
   /** Every daemon project, so an org checkout can resolve to the record its actions address. */
@@ -622,6 +685,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     if (path && !byPath.has(path)) byPath.set(path, entry);
   }
   const inferred = new Map<string, ProjectEntry>();
+  /** Keyed `machineId:cwd:<path>` - per machine, unlike `inferred`. See {@link DiscoveredFolder}. */
+  const discovered = new Map<string, DiscoveredFolder>();
   let none: ProjectEntry | undefined;
 
   /**
@@ -678,9 +743,38 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           entry = entryFor(project.key, project.name, project.sessions[0]?.cwd, "inferred");
           inferred.set(project.key, entry);
         }
+        /*
+          The same folder, recorded a second time per machine so it can be *offered* even where it is
+          not listed. Restricted to roster machines: a synthetic "Unknown machine" group is a report
+          of sessions naming a machine nothing can reach, and `project.add` needs somewhere to send
+          the command, so a folder discovered on one could never be acted on.
+        */
+        const cwd = project.sessions[0]?.cwd;
+        if (cwd && roster.has(group.machine.machineId)) {
+          const key = `${group.machine.machineId}:${project.key}`;
+          const held = discovered.get(key);
+          if (held) held.sessionCount += project.sessions.length;
+          else {
+            discovered.set(key, {
+              machineId: group.machine.machineId,
+              path: cwd,
+              name: project.name,
+              sessionCount: project.sessions.length,
+            });
+          }
+        }
       }
       entry.sessionCount += project.sessions.length;
-      if (entry.key === activeKey) matched.push(...project.sessions);
+      /*
+        An entry that is not in the list cannot be the active one, even when the persisted key names
+        it - which in a relay context is an inferred folder, since that key survives from whichever
+        context wrote it. Without this arm a workspace whose `entries` come out *empty* returns
+        sessions under a project the switcher does not show and `active` cannot resolve to: the
+        fallback below only re-runs the pass when there is an entry to fall back to, so there is
+        nothing else to catch it. That is the scoping leaking rather than an ordering nicety.
+      */
+      const listable = contextKind !== "relay" || entry.kind !== "inferred";
+      if (entry.key === activeKey && listable) matched.push(...project.sessions);
     }
     const paths = candidates.get(group.machine.machineId) ?? [];
     /*
@@ -742,14 +836,24 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const entries = [
     ...(index?.entries ?? []),
     ...registered.values(),
-    ...inferred.values(),
+    // Unclaimed folders are projects only in a local context (D3). They are still in `discovered`.
+    ...(contextKind === "relay" ? [] : inferred.values()),
     ...(none ? [none] : []),
   ];
+  const found = [...discovered.values()];
   const active = entries.find((entry) => entry.key === activeKey) ?? entries[0];
   // The persisted key named nothing (a project was removed, or this is a first run): the model
-  // falls back to the first entry, so re-run the pass to collect its sessions.
+  // falls back to the first entry, so re-run the pass to collect its sessions. Only `hosts` is taken
+  // from the re-run: `entries` and `discovered` do not depend on `activeKey`, and a relay context
+  // makes that load-bearing rather than merely tidy - the re-run's own fallback would otherwise be
+  // resolved against a list whose inferred entries were never in it.
   if (active && active.key !== activeKey) {
-    return { entries, active, hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts };
+    return {
+      entries,
+      active,
+      discovered: found,
+      hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts,
+    };
   }
-  return { entries, active, hosts };
+  return { entries, active, discovered: found, hosts };
 }

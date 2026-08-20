@@ -926,6 +926,83 @@ async fn the_initialize_response_is_retained() {
     assert_eq!(stored["models"][0]["value"], "claude-opus-5");
 }
 
+/// A waiter registered **before** the handshake answers is woken by it, and gets the real
+/// `models[]` array.
+///
+/// This is the property the model advertisement rests on. `Session::spawn` fires the handshake
+/// without waiting for it, so the only way a caller can use the models is to await them beside a
+/// session that is already running — and a waiter that has to poll for the answer either burns CPU
+/// or arrives late. The subscription is therefore taken before the value is read, which is what
+/// makes an answer landing in that window impossible to miss.
+///
+/// Replayed from the recorded corpus rather than hand-built, so the field names are the vendor's:
+/// `value` is the id a spawn sends and `displayName` is what a picker shows, and a rename of either
+/// would fail here rather than silently produce a menu of blank rows.
+#[tokio::test]
+async fn a_waiter_gets_the_recorded_model_list_when_the_handshake_answers() {
+    let (session, _events, mut cli) = scripted();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/recorded/01-basic-turn.jsonl");
+    let corpus = std::fs::read_to_string(path).expect("fixture");
+    let recorded: Value = corpus
+        .lines()
+        .filter(|line| line.starts_with("<< "))
+        .map(|line| serde_json::from_str::<Value>(&line[3..]).expect("json"))
+        .find(|value| value["response"]["response"]["models"].is_array())
+        .expect("the recorded initialize response");
+
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.initialize().await }
+    });
+    let frame = cli.next_frame().await;
+    let request_id = frame["request_id"].as_str().unwrap().to_string();
+
+    // Registered while the answer is still in flight: the whole point.
+    let waiting = tokio::spawn({
+        let session = session.clone();
+        async move { session.initialize_result_within(BUDGET).await }
+    });
+    // A brief yield so the waiter is actually parked before the answer is written. Without it the
+    // test could pass through the fast path (value already present) and prove nothing about the
+    // wake-up.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let mut answer = recorded.clone();
+    answer["response"]["request_id"] = json!(request_id);
+    cli.send(&answer).await;
+
+    settled(pending).await.expect("task").expect("initialize");
+    // **Woken, not timed out.** The waiter's own budget is `BUDGET`, and it re-reads the value after
+    // a timeout rather than reporting absence — so without the wake-up it would still answer
+    // correctly, five seconds later. A tighter bound here is the only thing that tells the two
+    // apart, and five seconds of latency per session start is worth telling apart.
+    let response = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("the waiter was not woken by the answer; it timed out and re-read")
+        .expect("task")
+        .expect("a waiter that was woken");
+    let models = response["models"].as_array().expect("the recorded models array");
+    let ids: Vec<&str> = models.iter().filter_map(|m| m["value"].as_str()).collect();
+    assert!(ids.contains(&"default"), "the vendor's own default id is missing: {ids:?}");
+    assert!(ids.len() >= 2, "only {ids:?} survived the round trip");
+    assert!(
+        models[0]["displayName"].as_str().is_some_and(|name| !name.is_empty()),
+        "a model with no displayName would render as a blank row: {}",
+        models[0]
+    );
+}
+
+/// A session whose handshake never answers reports "no list" rather than hanging.
+///
+/// The bound is the reason the harvest can be a detached task at all: an unbounded wait on a child
+/// that went quiet would leave one task per such session alive for the life of the daemon.
+#[tokio::test(start_paused = true)]
+async fn a_handshake_that_never_answers_times_out_rather_than_hanging() {
+    let (session, _events, _cli) = scripted();
+    assert!(session.initialize_result_within(Duration::from_secs(30)).await.is_none());
+}
+
 /// Messages reach the consumer typed the way CADRE's normalizer needs them.
 ///
 /// Replays the assistant/user pair out of the recorded corpus rather than a hand-built one, so this

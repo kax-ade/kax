@@ -1248,6 +1248,12 @@ impl RelayForwarder {
             // all.
             adapters: if advertised.adapters.is_empty() { None } else { Some(advertised.adapters) },
             capabilities: advertised.capabilities,
+            // Omitted when empty for exactly `adapters`' reason, and the case is more common here:
+            // a machine's vendor model lists are harvested from sessions rather than probed, so a
+            // daemon that has just started genuinely has nothing to say. `[]` would tell the relay
+            // and every client "this machine can run no model at all", which would empty the picker
+            // on every freshly restarted machine.
+            models: if advertised.models.is_empty() { None } else { Some(advertised.models) },
             fence_epoch: lease.as_ref().map(|lease| lease.fence_epoch),
             // Stated, never inferred: a client on the far side of the relay cannot read this
             // machine's platform, and guessing from its own is issue #33.

@@ -174,17 +174,17 @@ test("an empty sidebar points at the project menu rather than offering a second 
  * landed on the sidebar. Merge and discard are the other half; they are on
  * `SessionHeader`, on the session that holds a worktree.
  *
- * Spawn moved once more: a project is a name now, so the `+` sits on each machine row under it
- * rather than beside the project, which is the first surface on screen that can say where a
- * session should run.
+ * Spawn moved twice more. A project is a name now, so the `+` sits on each machine row under it
+ * rather than beside the project - the first surface on screen that can say where a session should
+ * run - and it opens a **draft chat** rather than a dialog (design 2026-08-21 §3.6). The row it puts
+ * under the machine is what this asserts: the editor tab it also opens is `interactions.spec.ts`'s.
  */
-test("the sidebar carries spawn per machine, and marks a project whose VCS cannot be reached", async ({ page }) => {
+test("the sidebar carries a new chat per machine, and marks a project whose VCS cannot be reached", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  // Spawn: one click from the machine row, scoped to the selected project and that machine.
-  await page.getByRole("button", { name: "new session on Studio Workstation" }).click();
-  await expect(page.getByText("Spawn in cadre")).toBeVisible();
-  await page.keyboard.press("Escape");
+  // One click from the machine row, and a placeholder row appears under that machine for the draft.
+  await page.getByRole("button", { name: "new chat on Studio Workstation" }).click();
+  await expect(page.getByRole("button", { name: /open the new chat on Studio Workstation/ })).toBeVisible();
 
   await gotoScenario(page, "sidebar-project-unhealthy");
   await expect(page.getByRole("button", { name: "reconnect cadre" })).toBeVisible();

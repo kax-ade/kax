@@ -318,6 +318,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(first) = bindings.first() {
         default_binding.claim_if_unset(&first.binding_id);
     }
+    // The user-added half of the model advertisement. Built here, shared by all three readers --
+    // `daemon.info`, every binding's `uplink.hello`, and the `machine.models.*` commands -- because
+    // a machine that described its models differently on two channels is the defect
+    // `AdapterRegistry::advertisement` exists to prevent, one field over.
+    let models = Arc::new(crate::models::ModelsStore::new(state_dir.clone()));
+
     let uplinks = options.relay.then(|| {
         Arc::new(crate::bindings::BindingUplinks::new(
             config_dir.clone(),
@@ -340,6 +346,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // and, like the key store, it would compile. Cheap to clone, and every clone shares
                 // one pending-write table, so a clone is the same manager.
                 fs: fs.clone(),
+                // The same store `daemon.info` and the local socket read, so a
+                // `machine.models.write` over one binding is visible everywhere at once. A second
+                // instance would compile and would read the same file -- and would still be wrong
+                // the moment anything here starts caching it.
+                models: Arc::clone(&models),
                 // One client, one trust policy, shared by every binding: two would resolve the
                 // platform trust store twice and could disagree about it.
                 http: Arc::new(crate::http::DaemonHttpTransport::new()),
@@ -353,6 +364,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let info: crate::host::InfoFn = {
         let bound_port = Arc::clone(&bound_port);
         let registry = Arc::clone(&registry);
+        let models_for_info = Arc::clone(&models);
         let state_dir = state_dir.clone();
         let uplinks = uplinks.clone();
         let nonce = nonce.clone();
@@ -361,7 +373,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             // One probe pass for all three fields: `capabilities`, `adapters` and `unavailable` are
             // one statement about this machine, and asking three times would walk `PATH` three
             // times per call — and could answer differently within one message.
-            let advertisement = registry.advertisement();
+            let advertisement = advertisement_with_custom(&registry, &models_for_info);
             let port = bound_port.load(Ordering::SeqCst);
             DaemonInfoResult {
                 r#type: DaemonInfoResult::TYPE.to_string(),
@@ -395,6 +407,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                     .then(|| advertisement.adapters.clone()),
                 unavailable: (!advertisement.unavailable.is_empty())
                     .then(|| advertisement.unavailable.clone()),
+                // Omitted when empty for exactly `adapters`' reason, and the case is the *normal*
+                // one at boot rather than an edge: the vendor lists are harvested from sessions, so
+                // a daemon that has not run one has nothing to report. `[]` would tell the client
+                // "no model can be run here", which would empty the picker on every restart.
+                models: (!advertisement.models.is_empty()).then(|| advertisement.models.clone()),
                 // Ids and URLs only -- never key material (§7.3). Read from the live uplink set
                 // on every call, not captured at boot: this is the field a client uses to decide
                 // whether *this* machine is already enrolled, so a stale answer leaves the desktop
@@ -418,6 +435,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 }
             }),
         )
+        // The same registry and the same store `daemon.info` reads, so `machine.models.read` and
+        // `daemon.info.result.models` cannot answer differently.
+        .with_models(Arc::clone(&models), {
+            let registry = Arc::clone(&registry);
+            let models = Arc::clone(&models);
+            Arc::new(move || advertisement_with_custom(&registry, &models).models)
+        })
         // Cloned rather than moved: the relay uplinks get the same manager below, and an
         // `FsManager` clone shares one pending-write table -- so a chunked `fs.writeFile` that
         // starts on the local socket and is cancelled over the relay refers to the same entry.
@@ -690,6 +714,25 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 ///
 /// Called from [`crate::bindings::BindingUplinks::start_one`], which is the only place an uplink is
 /// composed — so boot and a binding that arrives at runtime get this same chain by construction.
+/// The registry's advertisement with the user's own model ids folded in.
+///
+/// One function, called at **both** advertisement sites, because `daemon.info` and `uplink.hello`
+/// are two spellings of one statement: a machine that offered a custom model locally and not over
+/// the relay would be the same class of defect as one whose `capabilities` and `adapters` disagreed,
+/// which is why `AdapterRegistry::advertisement` answers all three of its fields in one pass.
+///
+/// The registry contributes what the vendors reported; the store contributes what the user added and
+/// drops anything for a vendor this machine cannot launch. See
+/// [`crate::models::ModelsStore::merge_into`].
+pub(crate) fn advertisement_with_custom(
+    registry: &cadre_daemon::AdapterRegistry,
+    models: &crate::models::ModelsStore,
+) -> cadre_daemon::registry::AdapterAdvertisement {
+    let mut advertisement = registry.advertisement();
+    models.merge_into(&mut advertisement);
+    advertisement
+}
+
 pub(crate) fn binding_host(
     binding_id: &str,
     manager: &SessionManager,
@@ -697,10 +740,16 @@ pub(crate) fn binding_host(
     shells: Arc<ShellManager>,
     projects: Arc<ProjectManager>,
     fs: cadre_fs::FsManager,
+    models: Arc<crate::models::ModelsStore>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
+    let advertising_models = Arc::clone(&models);
+    let advertising_store = Arc::clone(&models);
+    let advertising_registry = Arc::clone(&registry);
     let host = SharedMachineHost::new(
         cadre_forwarder::ManagerHost::new(manager.clone(), binding_id.to_owned())
-            .with_advertisement(move || registry.advertisement()),
+            .with_advertisement(move || {
+                advertisement_with_custom(&advertising_registry, &advertising_models)
+            }),
         shells,
     );
     // `RelayProjectHost` wraps rather than replaces, and answers the nine `project.*` and
@@ -717,7 +766,22 @@ pub(crate) fn binding_host(
     // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
     // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
     // which is what `cadre-forwarder`'s live relay test was written against.
-    Arc::new(crate::fs::RelayFsHost::new(Arc::new(host), fs))
+    let host = crate::fs::RelayFsHost::new(Arc::new(host), fs);
+    // And `RelayModelsHost` for the `machine.models.*` pair. Without it they would reach
+    // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
+    // machine's models would see nothing at all but its own deadline, which is exactly how
+    // `project.add` over a relay came to report itself as a timeout.
+    Arc::new(crate::models::RelayModelsHost::new(
+        Arc::new(host),
+        models,
+        {
+            let registry = Arc::clone(&registry);
+            let advertising = Arc::clone(&advertising_store);
+            Arc::new(move || advertisement_with_custom(&registry, &advertising).models)
+        },
+        crate::projects::machine_role_resolver(manager),
+        cadre_daemon_support::projects::iso_clock(),
+    ))
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.
@@ -902,6 +966,7 @@ mod tests {
             test_shells(),
             test_projects(),
             cadre_fs::FsManager::builder().build(),
+            Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -954,6 +1019,7 @@ mod tests {
             test_shells(),
             test_projects(),
             cadre_fs::FsManager::builder().build(),
+            Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
         );
 
         assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
@@ -1002,6 +1068,7 @@ mod tests {
             test_shells(),
             test_projects(),
             cadre_fs::FsManager::builder().build(),
+            Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<cadre_protocol::generated::DaemonEvent>::new()));

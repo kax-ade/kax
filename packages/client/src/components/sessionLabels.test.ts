@@ -110,4 +110,26 @@ describe("session label watch", () => {
 
     expect(refresh).not.toHaveBeenCalled();
   });
+
+  /**
+   * A draft tab, which is not a session and has no transcript to derive a title from.
+   *
+   * Named after the machine, because one draft per machine is the whole model -- so that is the only
+   * thing that tells two draft tabs apart. Falls back to the raw id for a machine the roster does not
+   * name, which is the same rule `panes.tsx` applies to a session it cannot title: the id is still an
+   * answer, and a row of identical "New chat" tabs is not.
+   */
+  it("names a draft tab after its machine, falling back to the machine id", () => {
+    const { store, label } = harness();
+    store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-06-08T10:00:00Z",
+    }]);
+
+    expect(label("draft:m-1")).toBe("New chat · Studio");
+    expect(label("draft:m-unknown")).toBe("New chat · m-unknown");
+    // And a real session is untouched by the branch.
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+    expect(label("s-1")).not.toMatch(/New chat/);
+  });
 });

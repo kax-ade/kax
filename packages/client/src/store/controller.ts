@@ -23,6 +23,7 @@ import type {
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
+import { draftPaneMachineId } from "../workbench/draftPane.js";
 import type { SendFailure, SessionState } from "./store.js";
 import { selectActiveServer, type ActiveScope } from "./context.js";
 import {
@@ -83,7 +84,24 @@ export interface Controller {
    * this method always sent and what leaves the daemon on its by-vendor adapter resolution.
    */
   spawn(machineId: string, vendor: Vendor, cwd: string, args?: Record<string, unknown>): void;
-  spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>, machineId?: string): void;
+  /**
+   * `firstMessage` is the composer-first half of a draft chat (design 2026-08-21 §3.6).
+   *
+   * `SpawnArgs` has no initial-prompt field and the daemon has no pending-input queue, so a chat
+   * created from a draft cannot carry its message with it. It is held here against the spawn's
+   * `requestId` instead and sent through the ordinary {@link Controller.sendInput} the moment the
+   * `created` answering *that* request arrives. Passed **in** rather than registered by a second call
+   * afterwards, because a direct daemon connection dispatches synchronously: `engine.send` can deliver
+   * `created` before it returns, so a caller registering the text after the spawn would already have
+   * missed it.
+   */
+  spawnTo(
+    target: SpawnTargetMsg,
+    vendor: Vendor,
+    args: Record<string, unknown>,
+    machineId?: string,
+    firstMessage?: string,
+  ): void;
   openSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
   attach(sessionId: string): void;
@@ -351,6 +369,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * already spawn); it is about two honest clients never being confused for each other.
    */
   const pendingSpawnRequests = new Set<string>();
+  /**
+   * The first message of a draft chat, waiting for the session it was written for.
+   *
+   * Keyed by the spawn's `requestId` and drained by the `created` that echoes it. See
+   * {@link Controller.spawnTo} for why the text is handed over with the spawn rather than registered
+   * beside it.
+   *
+   * **Correlated strictly, with no positional fallback**, unlike {@link pendingSpawnRequests} above.
+   * That set can afford to retire its oldest entry on an un-correlated answer because being wrong
+   * costs a *banner* pointing at the wrong spawn. Being wrong here would send somebody's prompt into
+   * a conversation they did not write it for -- a colleague's session, over a relay, on a daemon too
+   * old to echo an id. The other outcome is that the draft simply stays on screen with its text
+   * intact beside the session that started, which is recoverable in one click. Every daemon this
+   * client ships against echoes the id (`session.lifecycle` carries `requestId`), so this is the
+   * fail-safe direction rather than a missing feature.
+   */
+  const pendingFirstMessages = new Map<string, { text: string; machineId: string | undefined }>();
   const nextSpawnRequestId = (): string => {
     const entropy = `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`;
     const requestId = `spawn-${entropy}-${++msgCounter}`;
@@ -451,6 +486,34 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
+   * A human turn, on its way to a session.
+   *
+   * A named closure rather than only a method on the returned object, because {@link handle} calls it
+   * too: a draft chat's first message is delivered from inside the `created` handler and must go by
+   * exactly this route, not a second one. Two paths into `session.input` would mean two answers to
+   * "what happens when it does not go", and this one already has one.
+   */
+  function sendInput(sessionId: string, text: string): void {
+    const { userId } = store.getState();
+    /**
+     * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
+     * this id is now a *correlation key*: the daemon echoes it on a refusal, and two clients that
+     * minted the same one would read each other's answers. The draw is the same trick
+     * `nextSpawnRequestId` uses and for the same reason - honest clients never confused for each
+     * other - rather than a security boundary.
+     */
+    const clientMsgId = `${userId}-${Math.random().toString(36).slice(2, 8)}-${++msgCounter}`;
+    // Remembered *before* the send, because a refusal can arrive inside it: `handle` is
+    // synchronous on a direct daemon connection, so the error event can be dispatched before
+    // `engine.send` has returned.
+    rememberSentText(sessionId, clientMsgId, text);
+    send(
+      { type: "session.input", sessionId, userId, text, clientMsgId },
+      { sessionId, failure: () => ({ sessionId, what: "Your message was not sent", draft: text }) },
+    );
+  }
+
+  /**
    * Hand a command to the engine, and remember when it did not go.
    *
    * **A command carrying no text of the user's may not displace one that does**, in either direction,
@@ -537,6 +600,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   function openSession(sessionId: string) {
+    /**
+     * A draft tab is not a session, and must not be treated as one.
+     *
+     * The editor-to-session mirror in `AppShell` calls this for **whatever tab became active**, and a
+     * draft chat rides the session editor under a synthetic id (`workbench/draftPane.ts`). Left
+     * unguarded, focusing a draft tab would write that id into `activeSessionId` and its selection
+     * memory - so a reload would try to restore a session that never existed - and, worse, would
+     * `session.attach` an unknown id. The daemon answers that with an orphan error, which is exactly
+     * the shape the correlation above reads as *a refused spawn*: clicking your own draft tab while a
+     * spawn was in flight would have raised "No session was started" over a spawn that was fine.
+     */
+    if (draftPaneMachineId(sessionId) !== undefined) return;
     store.getState().setActiveSession(sessionId);
     // Deliberately not counted in `attachCounts`: the panel this opens calls `attach` on mount and
     // `detach` on unmount, and one paired source of truth is what keeps the count from drifting up
@@ -1065,6 +1140,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           && !store.getState().sessions.has(event.sessionId)))
     ) {
       if (answeredRequest !== undefined) pendingSpawnRequests.delete(answeredRequest);
+      /**
+       * The draft's message is dropped from the queue, and **left in the draft**.
+       *
+       * There is no session to send it to and there never will be for this request, so keeping the
+       * entry would only leave it to be flushed into whatever `created` came along next. The draft
+       * itself is untouched on purpose (§3.6): the failure notice is already on screen, and the one
+       * thing that must survive a spawn that failed after `addDaemonProject` is what the person
+       * wrote.
+       */
+      if (answeredRequest !== undefined) pendingFirstMessages.delete(answeredRequest);
       // Floored at zero: a correlated refusal is authoritative on its own, so it must not drive the
       // count negative when the fallback gate would not have fired for it.
       spawnsAwaitingAnswer = Math.max(0, spawnsAwaitingAnswer - 1);
@@ -1207,6 +1292,33 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         selectOnNextCreate = false;
         openSession(event.sessionId);
       }
+      /**
+       * The draft's message, delivered into the session it was written for.
+       *
+       * Deliberately **after** `openSession` above, which is what puts `session.attach` on the wire
+       * for this session - so the connection is subscribed before the input goes out, the order a
+       * person typing into an open chat produces. (The *pane* is a React effect away and is not
+       * waited for; nothing about transcript delivery depends on it, because delivery is per
+       * connection rather than per pane.)
+       *
+       * **The entry is retired whenever its request is answered, and only *sent* when the answer is
+       * a spawn landing.** `alreadyKnown` names a repeat `created` for an id - an awakening - and a
+       * draft's message must not be replayed into a conversation that has been running for an hour;
+       * but the entry has still been answered, and leaving it in the map on that branch would keep
+       * it for the life of the connection.
+       *
+       * Retiring the draft is the last step and is what removes the placeholder row - the real
+       * session's own row is already in the roster by now, so the swap happens in one render rather
+       * than as a gap.
+       */
+      const first = event.requestId === undefined ? undefined : pendingFirstMessages.get(event.requestId);
+      if (first !== undefined && event.requestId !== undefined) {
+        pendingFirstMessages.delete(event.requestId);
+        if (!alreadyKnown) {
+          sendInput(event.sessionId, first.text);
+          if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
+        }
+      }
     }
     // The connection has proved it can route these sessions - see `pendingResume`. Under fan-out
     // one result speaks for one machine, so this runs per result rather than once per connect.
@@ -1280,6 +1392,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // lands the local row says nothing about its path rules, and the workbench reads them off
           // the paths themselves rather than off the OS the window is drawn on (#33).
           ...(event.pathStyle === undefined ? {} : { pathStyle: event.pathStyle }),
+          /*
+            Spread for the third time, and for the third time the omission is the statement: a
+            daemon that harvests its model list from real sessions has nothing to say until one has
+            run, so absent means "not known yet" and an empty array would mean "runs no models".
+
+            Without this line the advertisement reaches a relay machine through `MachineInfo` and
+            never reaches the local one, so the composer would offer models on every box except the
+            one in front of you.
+          */
+          ...(event.models === undefined ? {} : { models: event.models }),
         }], "local");
       }
     }
@@ -1472,6 +1594,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // was sent it, so carrying one across a reconnect - or across a switch to another relay context
     // - would let a stranger's echo of a colliding id land as this controller's answer.
     pendingSpawnRequests.clear();
+    /**
+     * The draft messages waiting for a `created` that this connection will never deliver.
+     *
+     * Dropped rather than carried, and the draft they came from is untouched: after a reconnect the
+     * spawn's answer is gone, so the honest state is the one the user can act on -- their words still
+     * in the composer, and the Send button live again.
+     */
+    pendingFirstMessages.clear();
     // And the messages waiting to hear whether they were refused, for exactly the same reason: the
     // answer is never coming from this connection, and a `clientMsgId` that collides after a
     // reconnect would hand back a draft belonging to a command nobody refused.
@@ -1582,15 +1712,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().setSpawnFailure(undefined);
       engine.send({ type: "session.spawn", machineId, vendor, cwd, args, requestId: nextSpawnRequestId() });
     },
-    spawnTo(target, vendor, args, machineId) {
+    spawnTo(target, vendor, args, machineId, firstMessage) {
       selectOnNextCreate = true;
       spawnsAwaitingAnswer += 1;
       store.getState().setSpawnFailure(undefined);
+      const requestId = nextSpawnRequestId();
+      // Registered **before** the send, for the reason `rememberSentText` is: on a direct daemon
+      // connection `engine.send` dispatches synchronously, so the `created` this text belongs to can
+      // arrive inside the call below.
+      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { text: firstMessage, machineId });
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
       engine.send({
-        type: "session.spawn", machineId: machineId ?? "local", vendor, target, args,
-        requestId: nextSpawnRequestId(),
+        type: "session.spawn", machineId: machineId ?? "local", vendor, target, args, requestId,
       });
     },
     openSession,
@@ -1624,25 +1758,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingResume.delete(sessionId);
       engine.send({ type: "session.detach", sessionId });
     },
-    sendInput(sessionId, text) {
-      const { userId } = store.getState();
-      /**
-       * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
-       * this id is now a *correlation key*: the daemon echoes it on a refusal, and two clients that
-       * minted the same one would read each other's answers. The draw is the same trick
-       * `nextSpawnRequestId` uses and for the same reason - honest clients never confused for each
-       * other - rather than a security boundary.
-       */
-      const clientMsgId = `${userId}-${Math.random().toString(36).slice(2, 8)}-${++msgCounter}`;
-      // Remembered *before* the send, because a refusal can arrive inside it: `handle` is
-      // synchronous on a direct daemon connection, so the error event can be dispatched before
-      // `engine.send` has returned.
-      rememberSentText(sessionId, clientMsgId, text);
-      send(
-        { type: "session.input", sessionId, userId, text, clientMsgId },
-        { sessionId, failure: () => ({ sessionId, what: "Your message was not sent", draft: text }) },
-      );
-    },
+    sendInput,
     ptyAttach(sessionId, listener) {
       // Its own engine subscription rather than a shared registry: `engine.onEvent` already
       // multicasts and survives a transport swap, so a per-view handler is the whole mechanism.

@@ -71,12 +71,22 @@ pub fn claude_availability(via: SpawnVia) -> &'static AvailabilityProbe {
     })
 }
 
+/// How long the model harvest waits for the `initialize` answer before giving up.
+///
+/// Generous, and bounded for the reason [`crate::version::PROBE_TIMEOUT`] is: the wait runs in a
+/// detached task, so a slow answer costs nothing at all, while a CLI that never answers must not
+/// leave a task alive for the life of the daemon. Missing the deadline is not an error — the list
+/// simply stays as whatever the previous session left, and the next session tries again.
+const MODEL_HARVEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Debug, Default)]
 pub struct ClaudeAdapter {
     /// Test seam. `None` resolves the real `claude`; production leaves it unset.
     executable: Option<String>,
     /// Test seam. `None` uses the process-wide [`VersionProbe`].
     versions: Option<Arc<VersionProbe>>,
+    /// Test seam. `None` uses the process-wide [`crate::models::model_catalog`].
+    models: Option<Arc<crate::models::ModelCatalog>>,
 }
 
 impl ClaudeAdapter {
@@ -88,7 +98,7 @@ impl ClaudeAdapter {
     /// Pin the executable, for a caller (or a test) that already knows it.
     #[must_use]
     pub fn with_executable(executable: impl Into<String>) -> Self {
-        Self { executable: Some(executable.into()), versions: None }
+        Self { executable: Some(executable.into()), versions: None, models: None }
     }
 
     /// Report versions through `probe` rather than through the process-wide one.
@@ -96,6 +106,20 @@ impl ClaudeAdapter {
     pub fn with_versions(mut self, probe: Arc<VersionProbe>) -> Self {
         self.versions = Some(probe);
         self
+    }
+
+    /// Harvest models into `catalog` rather than into the process-wide one.
+    #[must_use]
+    pub fn with_models(mut self, catalog: Arc<crate::models::ModelCatalog>) -> Self {
+        self.models = Some(catalog);
+        self
+    }
+
+    fn catalog(&self) -> Arc<crate::models::ModelCatalog> {
+        match &self.models {
+            Some(catalog) => Arc::clone(catalog),
+            None => crate::models::model_catalog(),
+        }
     }
 
     /// The one channel the version fact travels on — see
@@ -134,6 +158,18 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn probe(&self) -> Option<AdapterAvailability> {
         Some(claude_availability(SpawnVia::StdProcess).check())
+    }
+
+    /// Whatever the last claude session on this machine learned. Never a probe — see
+    /// [`crate::models`].
+    ///
+    /// `claude_executable_hint` rather than the resolver, and that is what keeps this method free
+    /// of I/O: resolving would walk `PATH`, and this is called once per `daemon.info` and once per
+    /// relay reconnect. Reading the catalog under every key a session could have filed under is the
+    /// cheaper and more honest answer — the harvest knows which path it came from and this does not
+    /// need to.
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        self.catalog().for_vendor(Vendor::Claude)
     }
 
     async fn start(
@@ -181,6 +217,42 @@ impl AgentAdapter for ClaudeAdapter {
         // Before any vendor frame is normalized, so the first line of a transcript says what
         // produced the rest of it. Never fatal — see `version`'s header.
         self.report_version(&sink, &probe_executable).await;
+
+        // The model harvest, in a **detached** task and never awaited here.
+        //
+        // `Session::spawn` fires the `initialize` handshake without waiting for it, so the answer —
+        // which carries `models[]` — lands some milliseconds later. Awaiting it here would put a
+        // vendor round trip on the spawn path for information no spawn needs, which is exactly the
+        // eager probing this design refuses (§5.1: "no probe process on any critical path"). So the
+        // wait happens beside the session, bounded, and its failure is silence.
+        //
+        // The task holds an `Arc<Session>` clone, which is safe to do here in a way
+        // `cadre_claude_sdk::Session::spawn` explains it is *not* for the handshake itself: that
+        // one had to avoid pinning `Inner` for the life of a hung child, and this one is bounded by
+        // `MODEL_HARVEST_TIMEOUT` rather than by the child answering.
+        {
+            let catalog = self.catalog();
+            let session = Arc::clone(&session);
+            let executable = probe_executable.clone();
+            // **Taken here, before the await**, so the answer is filed against the binary this
+            // session started rather than against whatever is on disk when it replies. `claude`
+            // upgrades itself in place, so the two can differ within one handshake -- and a list
+            // stamped with the *new* build's identity would read as current forever. (Raised by an
+            // independent review.)
+            let stamp = catalog.stamp_of(&executable);
+            tokio::spawn(async move {
+                if let Some(response) =
+                    session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await
+                {
+                    catalog.record(
+                        Vendor::Claude,
+                        &executable,
+                        stamp,
+                        crate::models::claude_models_from_initialize(&response),
+                    );
+                }
+            });
+        }
 
         // The pump. Owns the SDK event stream and the correlation table; the session object below
         // only ever *reads* the table, so there is one writer.

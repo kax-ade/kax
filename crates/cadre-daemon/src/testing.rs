@@ -319,6 +319,16 @@ pub struct FakeAdapterOptions {
     /// Defaults to `false`, matching [`crate::adapter::AgentSession::can_set_model`]: a double that
     /// claimed a capability by default would let a T0 test pass against an adapter that has none.
     pub can_set_model: bool,
+    /// What [`crate::adapter::AgentAdapter::models`] answers with.
+    ///
+    /// **Behind a lock so a test can fill it after registration**, which is the shape of the real
+    /// thing rather than a convenience: a driver's list is harvested from a session's own handshake,
+    /// so a registry that has been built but never used knows nothing, and the interesting assertion
+    /// is that the same registry starts advertising once a session has run. A plain `Vec` here could
+    /// only express one of those two states per test.
+    ///
+    /// Empty by default, matching the trait: an adapter with nothing harvested says nothing.
+    pub models: Arc<Mutex<Vec<cadre_protocol::generated::MachineModel>>>,
 }
 
 pub struct FakeAdapter {
@@ -403,6 +413,10 @@ impl AgentAdapter for FakeAdapter {
 
     fn probe(&self) -> Option<AdapterAvailability> {
         self.options.probe.clone()
+    }
+
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        self.options.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError> {

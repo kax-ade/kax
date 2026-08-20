@@ -422,6 +422,22 @@ pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
     fn probe(&self) -> Option<AdapterAvailability> {
         None
     }
+
+    /// The models this adapter's vendor can be started with **on this machine**, as far as any past
+    /// session of it has learned.
+    ///
+    /// **A pure memo read: this must never start a process.** The list comes from
+    /// [`crate::models`], which is filled by sessions — claude's from the `initialize` response it
+    /// already answers, codex's from a `model/list` on a connection already open. So an empty answer
+    /// means "no session of this vendor has run here yet", which the wire spells as *absent* rather
+    /// than as an advertisement of nothing
+    /// (`cadre_protocol::generated::MachineModelsField`).
+    ///
+    /// This is data and not a capability gate; see [`crate::models`] for why the rule in
+    /// [`crate::contract`] against process-disagreeing advertisements does not bind here.
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

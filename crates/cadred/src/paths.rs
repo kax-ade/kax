@@ -91,9 +91,41 @@ pub struct MirrorConfig {
     pub rescan_ms: Option<u64>,
 }
 
+/// `~/.cadre/config.json`'s optional `models` section — the user-added model ids.
+///
+/// One key per vendor, spelled exactly as the vendor is spelled on the wire
+/// (`cadre_protocol::binding::vendor_wire_name`), holding the ids to offer beside whatever the
+/// vendor's own list carries. A hand-editable file, which is why the shape is the flattest one that
+/// can express the setting:
+///
+/// ```json
+/// { "models": { "custom": { "claude": ["claude-opus-5[1m]"], "codex": ["gpt-5.6-sol"] } } }
+/// ```
+///
+/// **The `custom` nesting is not redundant.** It leaves room for the settings this section will
+/// obviously grow — a per-vendor default, a hidden list — without either of them having to be
+/// distinguished from a vendor name at read time. A flat `{"models": {"claude": [...]}}` would make
+/// every future key a vendor until proven otherwise, which is the shape that cannot be extended
+/// without a migration.
+///
+/// `camelCase` for the same reason [`MirrorConfig`] is: this is a file a user may already have on
+/// disk, and the keys beside it are spelled that way.
+///
+/// **An id here is never validated**, and could not be: claude accepts an unknown model and fails
+/// only when a turn runs (measured in `cadre_claude_sdk::Session::set_model`). Refusing an id we
+/// merely do not recognise would reject every model released after this build.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsConfig {
+    /// Vendor wire name -> the ids a human added. Absent and empty are the same thing.
+    #[serde(default)]
+    pub custom: std::collections::BTreeMap<String, Vec<String>>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct CadreConfig {
     mirror: Option<MirrorConfig>,
+    models: Option<ModelsConfig>,
 }
 
 /// Read the mirror section. A missing, unreadable or invalid file yields every default.
@@ -107,6 +139,27 @@ pub fn read_mirror_config(state_dir: &Path) -> MirrorConfig {
         Err(err) => {
             eprintln!("[cadre] config.json is invalid ({err}) -- ignoring it and using mirror defaults");
             MirrorConfig::default()
+        }
+    }
+}
+
+/// Read the models section. A missing, unreadable or invalid file yields no custom ids.
+///
+/// Obeys this module's one rule — a broken optional file must not stop the daemon — so a `models`
+/// section that does not parse costs the user their custom ids and nothing else. That is the right
+/// direction here: without them the pickers still offer every model the vendor itself reported.
+#[must_use]
+pub fn read_models_config(state_dir: &Path) -> ModelsConfig {
+    let Ok(raw) = std::fs::read_to_string(config_path(state_dir)) else {
+        return ModelsConfig::default();
+    };
+    match serde_json::from_str::<CadreConfig>(&raw) {
+        Ok(config) => config.models.unwrap_or_default(),
+        Err(err) => {
+            eprintln!(
+                "[cadre] config.json is invalid ({err}) -- ignoring it and offering no custom models"
+            );
+            ModelsConfig::default()
         }
     }
 }
@@ -153,6 +206,107 @@ fn scratch_path(path: &Path) -> PathBuf {
 /// `InvalidData` when the existing file is not a JSON object, or its `mirror` key is not one; the
 /// underlying `io::Error` when the directory or the file cannot be written.
 pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::Result<PathBuf> {
+    patch_config(state_dir, "mirror", |section| {
+        match enabled {
+            Some(value) => {
+                section.insert("enabled".to_string(), serde_json::Value::Bool(value));
+            }
+            None => {
+                section.remove("enabled");
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Replace the user-added ids for one vendor in `config.json`'s `models.custom`.
+///
+/// The write half of [`read_models_config`], and the only supported way to change the setting other
+/// than editing the file by hand. It holds [`set_mirror_enabled`]'s three rules — patch rather than
+/// re-serialise, absence rather than a written empty, refuse an unparseable file — through the same
+/// [`patch_config`], so there is one implementation of "publish a config change safely" rather than
+/// two that can drift.
+///
+/// **An empty `ids` removes the vendor's key**, and removes `models.custom` and `models` with it
+/// once they are empty. Absence is the spelling that means "no custom models", the same reasoning
+/// `mirror.enabled = None` follows: a file littered with `{"claude": []}` from every vendor a user
+/// ever tried is a file that says nothing, and a reader would have to treat the two as equal
+/// anyway.
+///
+/// **Ids are stored verbatim, de-duplicated, in the order given.** Not sorted: this is a picker's
+/// order and the person who typed it chose it. De-duplicated because the same id twice is one entry
+/// and two rows in a menu.
+///
+/// # Errors
+///
+/// `InvalidData` when the existing file is not a JSON object, or its `models` / `models.custom` keys
+/// are not objects; the underlying `io::Error` when the directory or the file cannot be written.
+pub fn set_custom_models(
+    state_dir: &Path,
+    vendor: &str,
+    ids: &[String],
+) -> std::io::Result<PathBuf> {
+    let mut unique: Vec<String> = Vec::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !unique.iter().any(|seen| seen == trimmed) {
+            unique.push(trimmed.to_string());
+        }
+    }
+    let path = config_path(state_dir);
+    let vendor = vendor.to_string();
+    patch_config(state_dir, "models", move |section| {
+        let custom = section
+            .entry("custom")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        let custom = custom.as_object_mut().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "{} has a `models.custom` key that is not an object; fix it by hand and try again",
+                    path.display()
+                ),
+            )
+        })?;
+        if unique.is_empty() {
+            custom.remove(&vendor);
+        } else {
+            custom.insert(vendor.clone(), serde_json::Value::Array(
+                unique.iter().map(|id| serde_json::Value::String(id.clone())).collect(),
+            ));
+        }
+        if custom.is_empty() {
+            section.remove("custom");
+        }
+        Ok(())
+    })
+}
+
+/// Patch one top-level section of `config.json`, leaving every other key alone.
+///
+/// Extracted from [`set_mirror_enabled`] when [`set_custom_models`] needed the same three rules, so
+/// there is one implementation rather than two that can drift. Each rule is a defect avoided:
+///
+/// - **It patches, it does not re-serialise.** Writing a typed struct over the file would reset every
+///   tuning key the caller did not name and drop unrelated top-level sections. So the document is
+///   parsed as `serde_json::Value` and `edit` is handed the one section it may touch.
+/// - **An unparseable file is refused, never overwritten.** The readers above ignore a broken file so
+///   the daemon still boots; a write must not silently delete what the user was writing.
+/// - **An empty section is removed.** `{"models": {}}` and no `models` key are the same statement, and
+///   leaving the husk behind makes a hand-edited file accumulate them.
+///
+/// The file is not secret (no key material has ever lived in it), so it is written with the ordinary
+/// mode rather than through `write_private_json`'s `0o600`.
+///
+/// # Errors
+///
+/// `InvalidData` when the file is not a JSON object or the named section is not one, whatever `edit`
+/// itself returns, and the underlying `io::Error` when the file cannot be written.
+fn patch_config(
+    state_dir: &Path,
+    section_name: &str,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     let path = config_path(state_dir);
     let invalid = |what: &str| {
         std::io::Error::new(
@@ -173,19 +327,15 @@ pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::R
         Err(err) => return Err(err),
     };
     let root = document.as_object_mut().ok_or_else(|| invalid("is not a JSON object"))?;
-    let mirror = root
-        .entry("mirror")
+    let existing = root
+        .entry(section_name)
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    let section = mirror
+    let section = existing
         .as_object_mut()
-        .ok_or_else(|| invalid("has a `mirror` key that is not an object"))?;
-    match enabled {
-        Some(value) => {
-            section.insert("enabled".to_string(), serde_json::Value::Bool(value));
-        }
-        None => {
-            section.remove("enabled");
-        }
+        .ok_or_else(|| invalid(&format!("has a `{section_name}` key that is not an object")))?;
+    edit(section)?;
+    if section.is_empty() {
+        root.remove(section_name);
     }
     std::fs::create_dir_all(state_dir)?;
     let json = serde_json::to_string_pretty(&document)

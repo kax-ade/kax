@@ -223,6 +223,12 @@ export class MultiMachineTransport implements SessionTransport {
         for (const client of this.clients.values()) client.send(command);
         return;
       case "project.add":
+      // Addressed, never broadcast, and the write is the reason: it replaces one machine's custom
+      // model ids, so sending it to every client in the pool would configure every machine with the
+      // list meant for one. The read is addressed for the symmetric reason — a result carries no
+      // machine id, so a broadcast would return several answers a caller could not attribute.
+      case "machine.models.read":
+      case "machine.models.write":
       case "fs.listDir":
       case "fs.roots":
       // D1's root-scoped operations address a machine, never a session: the daemon serves its own

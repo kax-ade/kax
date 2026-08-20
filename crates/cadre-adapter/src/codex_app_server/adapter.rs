@@ -49,11 +49,13 @@ pub struct CodexAppServerAdapter {
     /// The executable a scripted session should report on. `Connect::Spawn` learns it from the
     /// resolution instead, so production never has to be told.
     version_of: Option<String>,
+    /// Test seam. `None` uses the process-wide [`crate::models::model_catalog`].
+    models: Option<Arc<crate::models::ModelCatalog>>,
 }
 
 impl Default for CodexAppServerAdapter {
     fn default() -> Self {
-        Self { connect: Connect::Spawn, versions: None, version_of: None }
+        Self { connect: Connect::Spawn, versions: None, version_of: None, models: None }
     }
 }
 
@@ -74,6 +76,20 @@ impl CodexAppServerAdapter {
         self.versions = Some(probe);
         self.version_of = Some(executable.into());
         self
+    }
+
+    /// Harvest models into `catalog` rather than into the process-wide one.
+    #[must_use]
+    pub fn with_models(mut self, catalog: Arc<crate::models::ModelCatalog>) -> Self {
+        self.models = Some(catalog);
+        self
+    }
+
+    fn catalog(&self) -> Arc<crate::models::ModelCatalog> {
+        match &self.models {
+            Some(catalog) => Arc::clone(catalog),
+            None => crate::models::model_catalog(),
+        }
     }
 
     /// The one channel the version fact travels on. `await`ed inline at session start rather than
@@ -111,6 +127,12 @@ impl AgentAdapter for CodexAppServerAdapter {
         Some(codex_availability().check())
     }
 
+    /// Whatever the last codex session on this machine learned from `model/list`. Never a probe —
+    /// see [`crate::models`].
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        self.catalog().for_vendor(Vendor::Codex)
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
@@ -125,12 +147,20 @@ impl AgentAdapter for CodexAppServerAdapter {
         let client = JsonRpcClient::new(transport);
         let (sink, events) = queue::channel();
 
+        // The executable this session is driving, resolved once and used twice: as the version
+        // probe's subject and as the model catalog's key. One binding of the two, so a machine
+        // cannot report a version for one `codex` and file a model list under another.
+        let executable = self.version_of.clone().or(spawned_from);
         // Before the handshake, so the first thing in a transcript is what the rest of it was
         // produced by. Never fatal: `report_version` has no failure path — an unreachable or
         // unreadable binary is a value in the event, and the session starts either way.
-        if let Some(executable) = self.version_of.clone().or(spawned_from) {
-            self.report_version(&sink, &executable).await;
+        if let Some(executable) = &executable {
+            self.report_version(&sink, executable).await;
         }
+        // A scripted transport has no path at all. `codex` is the name the resolver's own last
+        // resort uses (`codex::executable`, step 3), so the fallback is a key the harvest could
+        // legitimately have been filed under rather than an invented one.
+        let model_key = executable.unwrap_or_else(|| "codex".to_string());
 
         let approvals: Arc<Mutex<HashMap<String, PendingApproval>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -191,7 +221,117 @@ impl AgentAdapter for CodexAppServerAdapter {
             _sink: sink,
         };
         session.init(&opts).await?;
+
+        // The model harvest, in a **detached** task and never awaited: a `model/list` is one round
+        // trip on a connection that is already open, but it is still a round trip, and nothing about
+        // starting this session needs its answer. §5.1's rule — no probe on a critical path — is
+        // about processes; the same reasoning covers a request that would delay a spawn for
+        // information the spawn does not use.
+        //
+        // After `init`, not before, so the harvest cannot delay the handshake the session does need,
+        // and so a session that failed to start files nothing.
+        {
+            let catalog = self.catalog();
+            let client = Arc::clone(&client);
+            let executable = model_key.clone();
+            // Taken before the await, for the reason the claude adapter gives: the answer must be
+            // filed against the binary this session started.
+            let stamp = catalog.stamp_of(&executable);
+            tokio::spawn(async move {
+                // **Bounded**, and the bound is not optional. `JsonRpcClient::request` settles only
+                // when the server answers or the transport closes, so an app-server that accepts
+                // `model/list` and never replies would keep this task -- and the `Arc` it holds on
+                // the client and its transport -- alive for as long as the child stayed up, long
+                // after the session it belongs to was dropped. `MODEL_LIST_PAGES` bounds the number
+                // of pages, not the wait for one. (Raised by an independent review.)
+                let models = tokio::time::timeout(
+                    MODEL_HARVEST_TIMEOUT,
+                    harvest_codex_models(&client),
+                )
+                .await
+                .unwrap_or_default();
+                catalog.record(Vendor::Codex, &executable, stamp, models);
+            });
+        }
+
         Ok((Box::new(session), events))
+    }
+}
+
+/// How many `model/list` pages one harvest will follow.
+///
+/// The vendor's `limit` "defaults to a reasonable server-side value" and the reply carries a
+/// `nextCursor`, so a single page is not guaranteed to be the whole list. A bound rather than a
+/// `while` loop because this runs unattended against a vendor reply: a server that returned a
+/// cursor pointing at itself would otherwise spin forever in a detached task nobody is watching.
+/// Four pages is far more than either recorded list needs and small enough that the cap is never
+/// the interesting failure.
+const MODEL_LIST_PAGES: usize = 4;
+
+/// How long the whole `model/list` harvest may take.
+///
+/// The same budget the claude side uses, and for the same asymmetry: a slow answer costs nothing
+/// (the task is detached and nothing waits on it) while an answer that never comes must not keep a
+/// task and a transport handle alive for the life of the child.
+const MODEL_HARVEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Ask `model/list`, following `nextCursor` up to [`MODEL_LIST_PAGES`] times.
+///
+/// **Every failure is an empty list, never an error, and a *partial* answer is a failure.** A build
+/// that does not know the method answers a JSON-RPC error, and a session must not be worse off for
+/// having asked: `ModelCatalog::record` treats empty as "learned nothing" and leaves the previous
+/// answer standing, so an older codex simply advertises no models rather than emptying a list a
+/// newer one had filed.
+///
+/// Counting a half-read pagination as a *success* would defeat exactly that rule -- page one
+/// succeeding and page two failing would replace a complete list with a shorter one that looks
+/// complete. So the pages are accumulated and discarded unless the sequence finished, which means
+/// either a `nextCursor` that ran out or a page that returned none. (Raised by an independent
+/// review.)
+///
+/// Running out of [`MODEL_LIST_PAGES`] is likewise not a completion: it means the vendor has more to
+/// say than this function will read, and a truncated menu presented as the whole one is the same
+/// defect a page failure would be.
+async fn harvest_codex_models(
+    client: &JsonRpcClient,
+) -> Vec<cadre_protocol::generated::MachineModel> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut complete = false;
+    for _ in 0..MODEL_LIST_PAGES {
+        let params = match &cursor {
+            Some(cursor) => json!({ "cursor": cursor }),
+            // Every member of `ModelListParams` is optional at the recorded build, so an empty
+            // object is a complete request. Sent as `{}` rather than `null` because the object is
+            // what the schema describes, and `includeHidden` is deliberately left at its default:
+            // the vendor's own word for those is "hidden from the default picker list", and this
+            // list is a picker.
+            None => json!({}),
+        };
+        let Ok(answer) = client.request("model/list", params).await else { break };
+        out.extend(crate::models::codex_models_from_list(&answer));
+        // **The cap is on the aggregate, not on the page.** `codex_models_from_list` allows
+        // `MAX_MODELS_PER_VENDOR` per call, so four pages of it would be four times the bound this
+        // list is copied onto every `daemon.info` and every `uplink.hello` under. Truncating here is
+        // a completion rather than a failure: what was read is the head of the vendor's own order,
+        // which is the part a picker wants. (Raised by an independent review.)
+        if out.len() >= crate::models::MAX_MODELS_PER_VENDOR {
+            out.truncate(crate::models::MAX_MODELS_PER_VENDOR);
+            complete = true;
+            break;
+        }
+        match answer.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+            Some(next) => cursor = Some(next.to_string()),
+            None => {
+                complete = true;
+                break;
+            }
+        }
+    }
+    if complete {
+        out
+    } else {
+        Vec::new()
     }
 }
 
@@ -735,8 +875,166 @@ mod tests {
             .iter()
             .filter_map(|m| m.get("method").and_then(Value::as_str).map(str::to_string))
             .collect();
-        assert_eq!(methods, vec!["initialize", "initialized", "thread/start"]);
+        // The **first three**, not the whole list: `model/list` is fired from a detached task after
+        // `init` returns, so whether it has been written by the time this reads `sent()` is a race.
+        // What this test is about is the order of the three that a thread depends on.
+        assert_eq!(methods[..3], ["initialize", "initialized", "thread/start"]);
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
+    }
+
+    /// `model/list` is asked, and **after** the handshake rather than inside it.
+    ///
+    /// Both halves matter. That it is asked at all is the codex side of the advertisement; that it
+    /// comes after `thread/start` is what keeps it off the critical path -- a session's usability
+    /// must not wait on a menu it does not use.
+    #[tokio::test]
+    async fn a_session_asks_for_the_model_list_after_the_thread_has_started() {
+        let (transport, _session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        assert!(transport.wrote(4).await, "model/list was never sent");
+        let sent = transport.sent();
+        let asked = sent
+            .iter()
+            .position(|m| m.get("method") == Some(&json!("model/list")))
+            .expect("model/list");
+        let thread = sent
+            .iter()
+            .position(|m| m.get("method") == Some(&json!("thread/start")))
+            .expect("thread/start");
+        assert!(asked > thread, "model/list was asked before the thread started");
+        // Every member of `ModelListParams` is optional at the recorded build, so `{}` is a complete
+        // request -- and `includeHidden` is deliberately absent: the vendor's own word for those
+        // models is "hidden from the default picker list", and this list is a picker.
+        assert_eq!(sent[asked]["params"], json!({}));
+    }
+
+    /// The answer reaches the catalog, and only the visible models do.
+    #[tokio::test]
+    async fn the_model_list_answer_is_filed_under_the_executable() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        assert!(
+            adapter.models().is_empty(),
+            "a machine that has run no codex session must advertise no codex models"
+        );
+
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            handshake(&feeding, "t-1").await;
+            assert!(feeding.wrote(4).await, "model/list was never sent");
+            let id = feeding.sent()[3]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "data": [
+                        { "id": "gpt-5.6-sol", "displayName": "Sol", "description": "the default",
+                          "hidden": false, "isDefault": true },
+                        { "id": "internal-eval", "displayName": "Eval", "hidden": true },
+                    ],
+                },
+            }));
+        });
+        let (_session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+
+        // The harvest is a detached task, so the answer lands shortly after `start` returns.
+        for _ in 0..400 {
+            if !adapter.models().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let models = adapter.models();
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(models[0].id, "gpt-5.6-sol");
+        assert_eq!(models[0].label, "Sol");
+        assert_eq!(models[0].vendor, Vendor::Codex);
+    }
+
+    /// A build that does not know `model/list` answers an error, and the session is no worse for
+    /// having asked.
+    #[tokio::test]
+    async fn a_refused_model_list_leaves_the_session_running_and_the_catalog_empty() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            handshake(&feeding, "t-1").await;
+            assert!(feeding.wrote(4).await, "model/list was never sent");
+            let id = feeding.sent()[3]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found" },
+            }));
+        });
+        let (session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+        assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
+        assert!(adapter.models().is_empty(), "a refusal must not become a model");
+    }
+
+    /// A pagination that does not finish is a **failure**, so it cannot replace a complete list
+    /// with a shorter one that looks complete.
+    #[tokio::test]
+    async fn a_half_read_pagination_records_nothing() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        // A good list from an earlier session, which the partial answer must not erase.
+        catalog.record(
+            Vendor::Codex,
+            "codex",
+            None,
+            vec![cadre_protocol::generated::MachineModel {
+                vendor: Vendor::Codex,
+                id: "already-known".to_string(),
+                label: "Known".to_string(),
+                description: None,
+                source: cadre_protocol::generated::ModelSource::Vendor,
+            }],
+        );
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            handshake(&feeding, "t-1").await;
+            assert!(feeding.wrote(4).await, "model/list was never sent");
+            // Page one succeeds and points at a page two...
+            let id = feeding.sent()[3]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "data": [{ "id": "page-one" }], "nextCursor": "c-2" },
+            }));
+            // ...which is refused.
+            assert!(feeding.wrote(5).await, "the cursor was not followed");
+            let id = feeding.sent()[4]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "no" },
+            }));
+        });
+        let (_session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+
+        // Give the detached task room to file whatever it decided to file.
+        for _ in 0..100 {
+            if adapter.models().iter().any(|m| m.id == "page-one") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let models = adapter.models();
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(
+            models[0].id, "already-known",
+            "a half-read pagination replaced a complete list"
+        );
     }
 
     #[tokio::test]

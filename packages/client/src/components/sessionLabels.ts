@@ -19,6 +19,8 @@ import type { StoreApi } from "zustand";
 
 import type { SessionState } from "../store/store.js";
 import type { LabelSource } from "../workbench/panes.js";
+import { draftPaneMachineId } from "../workbench/draftPane.js";
+import { t } from "../i18n/index.js";
 import { sessionTitle } from "./session-list.js";
 
 /** Only the two halves of the store this needs, so a test can pass a real store. */
@@ -56,6 +58,19 @@ export function watchSessionLabels(
     // Read at call time, not captured. See the module comment: a snapshot here is
     // what forced a re-push - and therefore a full label refresh - per notification.
     const state = store.getState();
+    /**
+     * A draft tab, which is not a session and has no title to derive.
+     *
+     * Named after the machine, because that is the only thing that tells two draft tabs apart - one
+     * per machine is the whole model (D5). The label is static, which is what makes it safe that
+     * `labelInputs` below does not watch `machines` or `drafts`: nothing about a draft can change
+     * what this string says.
+     */
+    const draftMachineId = draftPaneMachineId(sessionId);
+    if (draftMachineId !== undefined) {
+      const machine = state.machines.get(draftMachineId);
+      return t("spawn.draft.tabTitle", { machine: machine?.name ?? draftMachineId });
+    }
     const session = state.sessions.get(sessionId);
     return session ? sessionTitle(session, state.transcripts) : undefined;
   });
