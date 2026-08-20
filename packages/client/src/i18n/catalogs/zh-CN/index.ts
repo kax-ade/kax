@@ -1,6 +1,7 @@
 import type { Catalog } from "../en/index.js";
 import { common } from "./common.js";
 import { connection } from "./connection.js";
+import { machine } from "./machine.js";
 import { misc } from "./misc.js";
 import { project } from "./project.js";
 import { session } from "./session.js";
@@ -28,6 +29,7 @@ import { workbench } from "./workbench.js";
 export const zhCN: Catalog = {
   common,
   connection,
+  machine,
   misc,
   project,
   session,
