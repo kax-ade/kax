@@ -11,6 +11,7 @@ import { addFolder } from "../addFolder.js";
 import type { FolderClaim } from "../folderClaims.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { useChatListModel } from "../use-chat-list.js";
+import { closeDraftPane } from "../../workbench/openDraft.js";
 import { DraftStrip } from "./DraftStrip.js";
 import { draftBlocker, folderOptions, selectedFolder, sendDraft } from "./draftSpawn.js";
 
@@ -76,20 +77,39 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   }>();
   const errorId = useId();
   const reasonId = useId();
+  /**
+   * Whether this pane has finished with its draft, in either of the two ways that can happen.
+   *
+   * It exists because the draft going away means two opposite things, and the pane cannot tell them
+   * apart from `drafts[machineId] === undefined` alone:
+   *
+   * - **Not created yet.** A reload reopens the tab from the persisted editor layout before anything
+   *   has put a draft back, so the pane has to mint one or it renders a permanently empty shell.
+   * - **Retired.** Either the spawn succeeded -- the controller discards it on the `created` that
+   *   delivered the message -- or the reader discarded it. Minting another one there would put an
+   *   empty draft straight back in the tab they just emptied, *and* a fresh placeholder row under the
+   *   machine, one render after the session they asked for appeared.
+   *
+   * So it is set by the two acts that retire a draft, and it gates the mint below. `false` again is
+   * not needed: a pane whose draft is retired closes, and a re-opened one is a fresh component.
+   */
+  const [finished, setFinished] = useState(false);
+
+  useEffect(() => {
+    if (draft === undefined && !finished) setDraft(machineId, {});
+  }, [draft, finished, machineId, setDraft]);
 
   /**
-   * A draft the store does not have yet.
+   * Close the tab once the draft it holds is gone for good.
    *
-   * Reached two ways, and both are ordinary. The tab is in the persisted editor layout, so a reload
-   * re-opens it before anything has put a draft back; and a draft can be discarded from a *different*
-   * surface while this pane is open. Creating an empty one is the honest answer to both -- the pane's
-   * whole purpose is to hold an unsent chat for this machine, so an absent one is a blank, not an
-   * error. The alternative (rendering "this draft is gone") would be a dead tab the reader has to
-   * close by hand.
+   * Not part of the two handlers, because only one of them knows when: a successful Send returns
+   * while the spawn is still in flight, and the draft is retired later, by the controller, on the
+   * `created` that proves the message was delivered. So this waits for the store rather than
+   * guessing, which also covers the discard for free.
    */
   useEffect(() => {
-    if (draft === undefined) setDraft(machineId, {});
-  }, [draft, machineId, setDraft]);
+    if (finished && draft === undefined) void closeDraftPane(machineId);
+  }, [finished, draft, machineId]);
 
   const text = draft?.text ?? "";
   const folder = selectedFolder(folders, draft?.path);
@@ -124,6 +144,10 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         text: text.trim(),
         controller,
       });
+      // The spawn is on the wire and nothing threw, so this pane is done with the draft even though
+      // the draft is still here: the controller retires it when the `created` arrives. Setting the
+      // flag now is what stops the mint effect above resurrecting it a render later.
+      setFinished(true);
     } catch (err) {
       // Left on screen with the draft untouched. The person's message is still in the field, which
       // is the point: `addDaemonProject` can succeed and `createCheckout` fail, and a composer that
@@ -272,7 +296,13 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           <button
             type="button"
             aria-label={t("spawn.draft.discardAria")}
-            onClick={() => discardDraft(machineId)}
+            onClick={() => {
+              // The flag first: `discardDraft` publishes synchronously, so setting it afterwards
+              // would leave one render in which the mint effect sees an absent draft and no reason
+              // not to replace it.
+              setFinished(true);
+              discardDraft(machineId);
+            }}
             className={cn(
               "shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground",
               FOCUS_RING,

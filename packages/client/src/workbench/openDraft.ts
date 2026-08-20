@@ -28,3 +28,24 @@ export async function openDraftPane(machineId: string): Promise<void> {
     reportWorkbenchProblem("Could not open the new chat", error);
   }
 }
+
+/**
+ * Close a draft's tab, once the draft is gone for good.
+ *
+ * Two callers' worth of one behaviour: the reader discarded it, or the spawn it started reported
+ * `created` and the controller retired it. Either way the tab now holds nothing, and a tab that
+ * re-mints an empty draft to have something to show is the defect this exists to avoid.
+ *
+ * A failure is **not** reported. Unlike the open, nothing the reader asked for is missing if this does
+ * not happen -- worst case a tab stays on screen holding a blank draft, which is what `+` produces
+ * anyway -- and a workbench problem raised for it would be noise on a path the reader has already
+ * moved on from.
+ */
+export async function closeDraftPane(machineId: string): Promise<void> {
+  try {
+    const { closeSessionEditor } = await import("./panes.js");
+    await closeSessionEditor(draftPaneId(machineId));
+  } catch {
+    // See above.
+  }
+}

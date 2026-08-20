@@ -9,7 +9,7 @@ import { useAvailableModels } from "../useAvailableModels.js";
 import { vendorAvailability } from "../SpawnModeChoice.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
-import { DRAFT_VENDORS, folderHasIsolation, worktreeRunIn } from "./draftSpawn.js";
+import { DRAFT_VENDORS, folderHasIsolation, selectedFolder, worktreeRunIn } from "./draftSpawn.js";
 
 /**
  * The sentinel value of the `Add folder…` entry.
@@ -55,7 +55,13 @@ export function DraftStrip({
   const t = useT();
   const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
   const models = useAvailableModels(machineId, draft.vendor);
-  const selected = folders.find((option) => option.path === draft.path);
+  /*
+    `selectedFolder`, not an `===` on `draft.path`, and the same resolution `DraftPanel` uses for the
+    same reason: a persisted path can be spelt `C:\Repo\` where the daemon now reports `C:/Repo`. With
+    two resolutions the trigger showed "Folder" -- unset -- over a draft Send was perfectly happy to
+    spawn, which is the strip and the button disagreeing about what is chosen.
+  */
+  const selected = selectedFolder(folders, draft.path);
   const project = selected?.project;
   const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project?.projectId ?? "") ?? []));
   const showWorktree = folderHasIsolation(selected);
@@ -69,7 +75,9 @@ export function DraftStrip({
       aria-label={t("spawn.draft.stripAria")}
     >
       <Select
-        value={draft.path ?? ""}
+        // The *resolved* option's path, so the trigger reads back the option it selected rather than
+        // the string that was stored. See `selected` above.
+        value={selected?.path ?? ""}
         onValueChange={(next) => {
           if (next === ADD_FOLDER_VALUE) onAddFolder();
           // The worktree choice belongs to the *folder*: a `worktree.existing:<id>` remembered for

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, ProjectInfo } from "@cadre/protocol";
@@ -285,16 +285,46 @@ describe("the draft itself", () => {
     expect(store.getState().drafts["m-1"]?.runIn).toBeUndefined();
   });
 
-  it("discards the draft on request", async () => {
+  /**
+   * Discard means gone, not blank.
+   *
+   * The pane mints a draft when it finds none, because a reload reopens the tab from the persisted
+   * layout before anything has put one back. That effect has to know the difference between "not
+   * created yet" and "retired", or discarding would put an empty draft straight back in the tab the
+   * reader just emptied - and a fresh placeholder row under the machine with it.
+   */
+  it("discards the draft and does not mint another one", async () => {
     const user = userEvent.setup();
     const { store } = setup();
     await user.type(message(), "never mind");
 
     await user.click(screen.getByLabelText("discard this draft"));
 
-    // Recreated empty by the panel's own mount effect - the tab is still open, and a pane whose whole
-    // purpose is to hold a draft renders a blank one rather than "this is gone".
-    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
-    expect(message().value).toBe("");
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * The same trap on the other route, and the one that would have been visible on every send: the
+   * controller retires the draft on the `created` that delivers the message, which is *after* Send
+   * returns. Without the same guard the pane would mint a replacement one render later, and the row
+   * the real session was supposed to replace would come straight back.
+   */
+  it("does not mint a replacement when the spawn retires the draft", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = setup();
+
+    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /provider/i, "claude");
+    await choose(user, /model/i, "Default");
+    await user.type(message(), "off we go");
+    await user.click(send());
+    expect(controller.spawnTo).toHaveBeenCalled();
+
+    // What the controller does when the `created` answering that spawn arrives.
+    await act(async () => {
+      store.getState().discardDraft("m-1");
+    });
+
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
   });
 });
