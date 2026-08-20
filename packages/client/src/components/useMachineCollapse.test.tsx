@@ -39,16 +39,19 @@ function persisted(): Record<string, unknown> {
 }
 
 /** The hook's own answer, plus a button that toggles it, with nothing else in the way. */
-function Probe({ store, machineId }: { store: StoreApi<SessionState>; machineId: string }) {
+function Probe({ store, machineId, onToggle }: {
+  store: StoreApi<SessionState>; machineId: string; onToggle?: (t: () => void) => void;
+}) {
   return (
     <AppProvider value={{ store, controller: noop() }}>
-      <Answer machineId={machineId} />
+      <Answer machineId={machineId} onToggle={onToggle} />
     </AppProvider>
   );
 }
 
-function Answer({ machineId }: { machineId: string }) {
+function Answer({ machineId, onToggle }: { machineId: string; onToggle?: (t: () => void) => void }) {
   const { collapsed, toggle } = useMachineCollapse(machineId);
+  onToggle?.(toggle);
   return (
     <button type="button" onClick={toggle} data-testid={`fold-${machineId}`}>
       {collapsed ? "folded" : "open"}
@@ -89,6 +92,27 @@ describe("useMachineCollapse", () => {
 
     expect(screen.getByTestId("fold-m-1").textContent).toBe("open");
     expect(persisted().collapsedMachines).toEqual({});
+  });
+
+  /**
+   * Two calls that land before React re-renders must still net out to one fold.
+   *
+   * `setMachineCollapsed` takes a target state, not a flip, and no-ops when the state already
+   * matches -- so a `toggle` that computed its target from the rendered `collapsed` would have both
+   * calls write `true`, the second one swallowed, and the machine left folded.
+   */
+  it("nets out to unfolded when toggled twice before a re-render", () => {
+    const store = createSessionStore();
+    let toggle = () => {};
+    render(<Probe store={store} machineId="m-1" onToggle={(t) => { toggle = t; }} />);
+
+    act(() => {
+      toggle();
+      toggle();
+    });
+
+    expect(store.getState().collapsedMachines).toEqual({});
+    expect(screen.getByTestId("fold-m-1").textContent).toBe("open");
   });
 
   /** The whole point of persisting it: a machine folded away is still folded after a restart. */
@@ -143,6 +167,8 @@ describe("useMachineCollapse", () => {
 
     await user.click(screen.getByTestId("fold-m-1"));
 
+    // Guard first: without this the case passes vacuously against a hook whose toggle does nothing.
+    expect(screen.getByTestId("fold-m-1").textContent).toBe("folded");
     expect(renders).toBe(before);
   });
 });
