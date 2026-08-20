@@ -1392,6 +1392,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // lands the local row says nothing about its path rules, and the workbench reads them off
           // the paths themselves rather than off the OS the window is drawn on (#33).
           ...(event.pathStyle === undefined ? {} : { pathStyle: event.pathStyle }),
+          /*
+            Spread for the third time, and for the third time the omission is the statement: a
+            daemon that harvests its model list from real sessions has nothing to say until one has
+            run, so absent means "not known yet" and an empty array would mean "runs no models".
+
+            Without this line the advertisement reaches a relay machine through `MachineInfo` and
+            never reaches the local one, so the composer would offer models on every box except the
+            one in front of you.
+          */
+          ...(event.models === undefined ? {} : { models: event.models }),
         }], "local");
       }
     }

@@ -860,6 +860,44 @@ describe("connectLocal + the synthesized local machine", () => {
   });
 
   /**
+   * The model list takes the same route as `adapters`, and needs its own case because it is the one
+   * advertisement that reaches a *relay* machine by a different path: `MachineInfo` carries it in the
+   * roster, so a missing spread here is invisible everywhere except the box in front of you - the
+   * composer would offer models on every machine but the local one.
+   */
+  it("files the daemon's model list on the local machine row", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({
+      capabilities: ["claude"],
+      models: [{ vendor: "claude", id: "opus", label: "Opus", source: "vendor" }],
+    }));
+
+    expect(store.getState().machines.get("local")!.models).toEqual([
+      { vendor: "claude", id: "opus", label: "Opus", source: "vendor" },
+    ]);
+  });
+
+  /**
+   * And absent stays absent, for a sharper reason than `adapters` has: a machine's list is harvested
+   * from sessions that have actually run, so *every* freshly started daemon reports nothing. An
+   * invented `[]` would be a daemon claiming it can run no models at all.
+   */
+  it("leaves models absent when the daemon has none to report yet", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({ capabilities: ["claude"] }));
+
+    expect("models" in store.getState().machines.get("local")!).toBe(false);
+  });
+
+  /**
    * A daemon that predates the field says nothing, and "nothing" must not be written down as "none":
    * `advertisesMode` answers false for an empty list, so an invented `[]` would take the terminal
    * option away from every install running an older daemon.
