@@ -26,6 +26,21 @@ export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): Cha
   // `buildChatListModel`.
   const org = useSessionState((s) => s.org);
   const workspaceId = useSessionState((s) => s.active.workspaceId);
+  /*
+    Whether unclaimed session directories are offered as projects. Read from the *context*, not from
+    `org` above: see `ChatListInput.contextKind` for why presence-of-tree is the wrong signal.
+
+    A context the store does not have resolves to `local`, matching the pure function's own default
+    rather than `useAddProjectTarget`'s `pending`. The two differ because their wrong answers cost
+    different things: that hook *dispatches* `project.add`, so guessing local at a relay machine
+    sends a command to the wrong place, while this one only decides what to draw, and the worse
+    failure here is a machine's sessions vanishing from the list. In practice neither arm is
+    reachable - the store is constructed with a local context and sets a relay one before making it
+    active - so this is the tie-break, not a case.
+  */
+  const contextKind = useSessionState((s) =>
+    s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" as const : "local" as const,
+  );
   return useMemo(
     () => buildChatListModel({
       machines,
@@ -36,8 +51,9 @@ export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): Cha
       activeKey,
       org,
       workspaceId,
+      contextKind,
       ...(pendingLocalMachine === undefined ? {} : { pendingLocalMachine }),
     }),
-    [machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine],
+    [machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, pendingLocalMachine],
   );
 }

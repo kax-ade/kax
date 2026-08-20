@@ -499,6 +499,9 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       activeKey: state?.activeProjectKey,
       org: state?.org,
       workspaceId: state?.active.workspaceId,
+      // Mirrors `main.tsx`: this is the scenario harness's copy of the same scope derivation, so a
+      // divergence here would make every scenario render a workbench the real app would not.
+      contextKind: state && state.contexts.get(state.active.contextId)?.kind === "relay" ? "relay" : "local",
     }),
   );
 }

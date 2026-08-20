@@ -183,6 +183,10 @@ async function main(): Promise<void> {
         activeKey: s.activeProjectKey,
         org: s.org,
         workspaceId: s.active.workspaceId,
+        // Same rule as `useChatListModel`, and it has to be: the whole point of scoping the
+        // workbench through this model is that the tree and the chat list agree about which project
+        // the window is on, and two different entry lists is exactly that disagreement.
+        contextKind: s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" : "local",
       }),
     );
     return scopeCache;
