@@ -147,41 +147,40 @@ test("Start daemon runs the engine's start and then reconnects through the contr
 });
 
 /**
- * The scenario starts the daemon itself before this runs, because that is the only way the right is
- * real: the engine grants `canStop` on the result of the `daemon start` that spawned the daemon and
- * on nothing else, and that result is where the app records the boot nonce (§7.5, #340).
+ * The scenario starts the daemon itself before this runs, which is still the honest setup even though
+ * the right no longer depends on it: a panel that started the daemon is the ordinary case.
  */
-test("Stop is sent only for a daemon this app started", async ({ page }) => {
+test("Stop reaches the engine for a daemon this app started", async ({ page }) => {
   await gotoScenario(page, "daemon-app-started");
   await page.getByLabel("stop daemon").click();
   await expect
     .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).includes("stop"))
     .toBe(true);
-  /*
-   * **And it named the boot**, which is the half "stop was called" cannot see. `cadre daemon stop`
-   * is unrestricted when no nonce is named (§7.5 - right for a person in a terminal), so a stop the
-   * app sends without one is a stop that has opted out of D3 and would kill an adopted daemon just
-   * as happily. The nonce is the app's claim of authorship, so asserting it is asserting the gate.
-   *
-   * Every stop, not the last one: an ungated stop followed by a gated one must not read as a pass.
-   *
-   * The literal is `DAEMON_NONCE` in `src/scenarios/registry.tsx`, spelled out here rather than
-   * imported: a spec that pulled the registry in would load the whole scenario module into the
-   * runner's process for one string.
-   */
-  expect(await page.evaluate(() => window.__cadreDaemonStopNonces ?? [])).toEqual(["boot-4f2a91"]);
   await expect(page.getByLabel("daemon state")).toContainText("stopped");
 });
 
-test("an adopted daemon is never asked to stop, whatever the user clicks", async ({ page }) => {
+/**
+ * **The dead end this replaced.** A daemon that outlives the app is adopted by the next one, and the
+ * app used to offer no Stop for it at all - so the daemon the app itself left running could never be
+ * stopped from the app again, and the panel said "stop it there" about a terminal that had long since
+ * closed.
+ *
+ * D3's adopt-never-kill rule is withdrawn: `cadre daemon stop` has always stopped any daemon whose
+ * token it can read, and the app reads the same token as the same user. `foreground` is the strongest
+ * case for the old rule - a terminal really is watching that one - so it is the case asserted here:
+ * if Stop is offered for this, it is offered for every adopted daemon.
+ */
+test("an adopted daemon can be stopped, and says where it came from", async ({ page }) => {
   await gotoScenario(page, "daemon-adopted-foreground");
 
-  await expect(page.getByLabel("stop daemon")).toHaveCount(0);
-  // The log affordance is still there, so the panel is live rather than merely missing controls.
-  await page.getByLabel("open daemon log folder").click();
-  const calls = await page.evaluate(() => window.__cadreDaemonCalls ?? []);
-  expect(calls).toContain("reveal");
-  expect(calls).not.toContain("stop");
+  // The origin is still named - the note is information now, not an instruction to go elsewhere.
+  await expect(page.getByLabel("daemon origin")).toContainText("cadre up");
+  await expect(page.getByLabel("daemon origin")).not.toContainText("stop it there");
+
+  await page.getByLabel("stop daemon").click();
+  await expect
+    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).includes("stop"))
+    .toBe(true);
 });
 
 test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) => {

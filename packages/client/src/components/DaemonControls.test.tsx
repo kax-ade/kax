@@ -191,13 +191,18 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("shows where to stop an adopted foreground daemon and offers no Stop (D3)", () => {
+  /**
+   * The origin is still shown, and Stop is now offered beside it. Previously this panel named a
+   * terminal and refused to act, which left a daemon the app itself had outlived unstoppable from the
+   * app - the dead end that withdrew D3's adopt-never-kill rule.
+   */
+  it("names an adopted foreground daemon and still offers Stop", () => {
     mount(<DaemonActions />, controls({ status: runningStatus("foreground", false) }));
 
     expect(screen.getByLabelText("daemon origin").textContent)
-      .toBe("This daemon was started from a terminal (cadre up, pid 61176) - stop it there.");
-    expect(screen.queryByLabelText("stop daemon")).toBeNull();
-    expect(screen.queryByLabelText("restart daemon")).toBeNull();
+      .toBe("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
+    expect(screen.queryByLabelText("stop daemon")).not.toBeNull();
+    expect(screen.queryByLabelText("restart daemon")).not.toBeNull();
   });
 
   it("offers Stop for a daemon this session started", () => {
@@ -291,14 +296,17 @@ describe("LocalDaemonSettings", () => {
       .toBe("cadred 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex");
   });
 
-  it("shows the origin of an adopted foreground daemon and refuses to offer Stop", () => {
+  it("shows the origin of an adopted foreground daemon and offers Stop anyway", () => {
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("foreground", false) }));
 
-    expect(screen.getByLabelText("daemon origin").textContent).toContain("stop it there");
-    expect(screen.queryByLabelText("stop daemon")).toBeNull();
+    const origin = screen.getByLabelText("daemon origin").textContent;
+    expect(origin).toContain("which is watching it");
+    // The instruction is gone with the refusal that made it necessary.
+    expect(origin).not.toContain("stop it there");
+    expect(screen.queryByLabelText("stop daemon")).not.toBeNull();
   });
 
-  it("warns about protocol skew and offers Restart only when it may stop the daemon", () => {
+  it("warns about protocol skew and offers Restart whoever started the daemon", () => {
     const restart = vi.fn();
     const { unmount } = mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true, "0.0.9"), restart }));
 
@@ -309,9 +317,13 @@ describe("LocalDaemonSettings", () => {
     expect(restart).toHaveBeenCalledTimes(1);
     unmount();
 
+    // The skew remedy no longer sends the reader to a terminal: the app can perform the restart for
+    // an adopted daemon, so the note says the same thing whoever started it.
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("foreground", false, "0.0.9") }));
-    expect(screen.getByLabelText("daemon protocol skew").textContent).toContain("restart it where you started it");
-    expect(screen.queryByLabelText("restart daemon")).toBeNull();
+    const adoptedSkew = screen.getByLabelText("daemon protocol skew").textContent;
+    expect(adoptedSkew).toContain("Restart it to match.");
+    expect(adoptedSkew).not.toContain("restart it where you started it");
+    expect(screen.queryByLabelText("restart daemon")).not.toBeNull();
   });
 
   // The settings block is where a user goes to manage the daemon, so the everyday restart - no
