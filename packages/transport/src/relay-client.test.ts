@@ -164,6 +164,28 @@ describe("RelayTransportClient", () => {
     expect(JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!)).toEqual({ type: "session.list" });
   });
 
+  /*
+    The shipped defect: `fs.roots` is not a session command, and the scope table only named three
+    commands, so it was sealed as `{ scope: "session", sessionId: undefined }` - a key lookup that
+    misses, after which `emitFrame` returns having sent nothing at all. The symptom was a client
+    waiting out its own deadline: `ETIMEDOUT: fs.roots.result timed out for '<machineId>'`, with no
+    frame on the wire and nothing in any log to say why. Asserted on the frame rather than on a
+    reply because "nothing was sent" is the whole of the bug.
+  */
+  it("sends a root-scoped fs command machine-scoped, under the machine key", async () => {
+    await client.connect();
+    client.send({ type: "fs.roots", machineId: MACHINE_ID, requestId: "r-1" });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const frame = uplink.frames[0] as { scope: string; sessionId?: string; nonce: string; ciphertext: string };
+    expect(frame.scope).toBe("machine");
+    // The relay refuses a session-scoped frame with no session id as malformed, so an absent
+    // `sessionId` here is not cosmetic - see `RelayFrame.Room` in payloads.go.
+    expect(frame.sessionId).toBeUndefined();
+    expect(JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!)).toEqual(
+      { type: "fs.roots", machineId: MACHINE_ID, requestId: "r-1" },
+    );
+  });
+
   it("sends the offer signal and prefers the open data channel for frames", async () => {
     const peer = makeControllablePeer();
     client = new RelayTransportClient({

@@ -63,8 +63,6 @@ export interface RelayTransportClientOptions {
   pinnedMachinePublicKey?: string;
 }
 
-const MACHINE_SCOPE_COMMANDS = new Set(["client.hello", "session.list", "session.spawn"]);
-
 /** Authenticate a user keypair against the 0a relay REST surface. Exported for the GUI registry client. */
 export async function relayAuthenticate(
   relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
@@ -289,17 +287,30 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   /**
-   * Which scope key seals this command, and which room it routes to. A `binary.frame` carries its
-   * routing in the header rather than at the top level, and a headerless one is machine-scoped —
-   * the same rule the text commands follow, read from one field further in.
+   * Which scope key seals this command, and which room it routes to.
+   *
+   * **A command with no `sessionId` is machine-scoped.** Read off the command rather than matched
+   * against a list of names, because the list was wrong and silently so: it held `client.hello`,
+   * `session.list` and `session.spawn`, and every *other* sessionless command fell through to
+   * `{ scope: "session", sessionId: undefined }`. That lookup then misses `sessionKeys.get("")`,
+   * and {@link emitFrame} returns having sent nothing — so the caller waits out its own deadline
+   * with no frame on the wire and no line in any log. `fs.roots` over a relay was in that hole,
+   * which is how browsing a machine from the desktop app produced
+   * `ETIMEDOUT: fs.roots.result timed out for '<machineId>'`; so were the other seven `fs.*`
+   * commands, `request.cancel`, and all of `project.*` and `worktree.*`.
+   *
+   * The relay requires this rule rather than merely permitting it: `RelayFrame.Room`
+   * (`services/api/internal/relay/payloads.go`) refuses a session-scoped frame carrying no session
+   * id as malformed, so such a frame had nowhere to be delivered even sealed.
+   *
+   * A `binary.frame` carries its routing in the header rather than at the top level, and a
+   * headerless one is machine-scoped — the same rule, read one field further in.
    */
   private scopeOf(command: ClientCommandMsg): { scope: "machine" | "session"; sessionId?: string } {
-    if (MACHINE_SCOPE_COMMANDS.has(command.type)) return { scope: "machine" };
-    if (command.type === "binary.frame") {
-      const sessionId = command.header.sessionId;
-      return sessionId === undefined ? { scope: "machine" } : { scope: "session", sessionId };
-    }
-    return { scope: "session", sessionId: (command as { sessionId: string }).sessionId };
+    const sessionId = command.type === "binary.frame"
+      ? command.header.sessionId
+      : (command as { sessionId?: string }).sessionId;
+    return sessionId === undefined ? { scope: "machine" } : { scope: "session", sessionId };
   }
 
   private keyFor(command: ClientCommandMsg): string | undefined {
