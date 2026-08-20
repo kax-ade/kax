@@ -77,7 +77,12 @@ impl ModelsStore {
             let Some(vendor) = vendor_from_wire(vendor_name) else { continue };
             for id in ids.iter().take(MAX_CUSTOM_PER_VENDOR) {
                 let id = id.trim();
-                if id.is_empty() {
+                // Bounded and control-character-free, by the same rule and for the same reason the
+                // vendor harvest applies: this file is hand-edited, so an id somebody pasted a
+                // whole document into would otherwise be copied onto every `daemon.info` answer and
+                // every `uplink.hello`. Dropped rather than truncated -- a truncated id is a
+                // different model. (Raised by an independent review.)
+                if id.is_empty() || !cadre_adapter::models::is_wire_safe(id) {
                     continue;
                 }
                 out.push(MachineModel {
@@ -478,6 +483,25 @@ mod tests {
         .expect("write");
         let ids: Vec<String> = ModelsStore::new(&dir).custom().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["sol".to_string()]);
+    }
+
+    #[test]
+    fn an_id_no_picker_could_use_is_skipped_rather_than_advertised() {
+        // `config.json` is hand-edited, so an id somebody pasted a document into would otherwise be
+        // copied onto every `daemon.info` answer and every `uplink.hello`. Dropped rather than
+        // truncated: a truncated id is a different model. (Raised by an independent review.)
+        let dir = temp_dir("unsafe-id");
+        let huge = "x".repeat(cadre_adapter::models::MAX_MODEL_STRING_BYTES + 1);
+        std::fs::write(
+            crate::paths::config_path(&dir),
+            serde_json::to_string(&serde_json::json!({
+                "models": { "custom": { "claude": [huge, "with\nnewline", "fine"] } },
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+        let ids: Vec<String> = ModelsStore::new(&dir).custom().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["fine".to_string()]);
     }
 
     #[test]

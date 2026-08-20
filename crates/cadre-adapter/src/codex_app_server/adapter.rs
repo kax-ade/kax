@@ -234,9 +234,23 @@ impl AgentAdapter for CodexAppServerAdapter {
             let catalog = self.catalog();
             let client = Arc::clone(&client);
             let executable = model_key.clone();
+            // Taken before the await, for the reason the claude adapter gives: the answer must be
+            // filed against the binary this session started.
+            let stamp = catalog.stamp_of(&executable);
             tokio::spawn(async move {
-                let models = harvest_codex_models(&client).await;
-                catalog.record(Vendor::Codex, &executable, models);
+                // **Bounded**, and the bound is not optional. `JsonRpcClient::request` settles only
+                // when the server answers or the transport closes, so an app-server that accepts
+                // `model/list` and never replies would keep this task -- and the `Arc` it holds on
+                // the client and its transport -- alive for as long as the child stayed up, long
+                // after the session it belongs to was dropped. `MODEL_LIST_PAGES` bounds the number
+                // of pages, not the wait for one. (Raised by an independent review.)
+                let models = tokio::time::timeout(
+                    MODEL_HARVEST_TIMEOUT,
+                    harvest_codex_models(&client),
+                )
+                .await
+                .unwrap_or_default();
+                catalog.record(Vendor::Codex, &executable, stamp, models);
             });
         }
 
@@ -254,17 +268,36 @@ impl AgentAdapter for CodexAppServerAdapter {
 /// the interesting failure.
 const MODEL_LIST_PAGES: usize = 4;
 
+/// How long the whole `model/list` harvest may take.
+///
+/// The same budget the claude side uses, and for the same asymmetry: a slow answer costs nothing
+/// (the task is detached and nothing waits on it) while an answer that never comes must not keep a
+/// task and a transport handle alive for the life of the child.
+const MODEL_HARVEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Ask `model/list`, following `nextCursor` up to [`MODEL_LIST_PAGES`] times.
 ///
-/// **Every failure is an empty list, never an error.** A build that does not know the method answers
-/// a JSON-RPC error, and a session must not be worse off for having asked: `ModelCatalog::record`
-/// treats empty as "learned nothing" and leaves the previous answer standing, so an older codex
-/// simply advertises no models rather than emptying a list a newer one had filed.
+/// **Every failure is an empty list, never an error, and a *partial* answer is a failure.** A build
+/// that does not know the method answers a JSON-RPC error, and a session must not be worse off for
+/// having asked: `ModelCatalog::record` treats empty as "learned nothing" and leaves the previous
+/// answer standing, so an older codex simply advertises no models rather than emptying a list a
+/// newer one had filed.
+///
+/// Counting a half-read pagination as a *success* would defeat exactly that rule -- page one
+/// succeeding and page two failing would replace a complete list with a shorter one that looks
+/// complete. So the pages are accumulated and discarded unless the sequence finished, which means
+/// either a `nextCursor` that ran out or a page that returned none. (Raised by an independent
+/// review.)
+///
+/// Running out of [`MODEL_LIST_PAGES`] is likewise not a completion: it means the vendor has more to
+/// say than this function will read, and a truncated menu presented as the whole one is the same
+/// defect a page failure would be.
 async fn harvest_codex_models(
     client: &JsonRpcClient,
 ) -> Vec<cadre_protocol::generated::MachineModel> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut complete = false;
     for _ in 0..MODEL_LIST_PAGES {
         let params = match &cursor {
             Some(cursor) => json!({ "cursor": cursor }),
@@ -277,12 +310,29 @@ async fn harvest_codex_models(
         };
         let Ok(answer) = client.request("model/list", params).await else { break };
         out.extend(crate::models::codex_models_from_list(&answer));
+        // **The cap is on the aggregate, not on the page.** `codex_models_from_list` allows
+        // `MAX_MODELS_PER_VENDOR` per call, so four pages of it would be four times the bound this
+        // list is copied onto every `daemon.info` and every `uplink.hello` under. Truncating here is
+        // a completion rather than a failure: what was read is the head of the vendor's own order,
+        // which is the part a picker wants. (Raised by an independent review.)
+        if out.len() >= crate::models::MAX_MODELS_PER_VENDOR {
+            out.truncate(crate::models::MAX_MODELS_PER_VENDOR);
+            complete = true;
+            break;
+        }
         match answer.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()) {
             Some(next) => cursor = Some(next.to_string()),
-            None => break,
+            None => {
+                complete = true;
+                break;
+            }
         }
     }
-    out
+    if complete {
+        out
+    } else {
+        Vec::new()
+    }
 }
 
 /// `item/permissions/requestApproval` — the one approval whose reply is a permission *grant*
@@ -926,6 +976,65 @@ mod tests {
         driver.await.unwrap();
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
         assert!(adapter.models().is_empty(), "a refusal must not become a model");
+    }
+
+    /// A pagination that does not finish is a **failure**, so it cannot replace a complete list
+    /// with a shorter one that looks complete.
+    #[tokio::test]
+    async fn a_half_read_pagination_records_nothing() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        // A good list from an earlier session, which the partial answer must not erase.
+        catalog.record(
+            Vendor::Codex,
+            "codex",
+            None,
+            vec![cadre_protocol::generated::MachineModel {
+                vendor: Vendor::Codex,
+                id: "already-known".to_string(),
+                label: "Known".to_string(),
+                description: None,
+                source: cadre_protocol::generated::ModelSource::Vendor,
+            }],
+        );
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            handshake(&feeding, "t-1").await;
+            assert!(feeding.wrote(4).await, "model/list was never sent");
+            // Page one succeeds and points at a page two...
+            let id = feeding.sent()[3]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "data": [{ "id": "page-one" }], "nextCursor": "c-2" },
+            }));
+            // ...which is refused.
+            assert!(feeding.wrote(5).await, "the cursor was not followed");
+            let id = feeding.sent()[4]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "no" },
+            }));
+        });
+        let (_session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+
+        // Give the detached task room to file whatever it decided to file.
+        for _ in 0..100 {
+            if adapter.models().iter().any(|m| m.id == "page-one") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let models = adapter.models();
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(
+            models[0].id, "already-known",
+            "a half-read pagination replaced a complete list"
+        );
     }
 
     #[tokio::test]

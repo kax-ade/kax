@@ -795,6 +795,9 @@ mod tests {
         catalog.record(
             Vendor::Claude,
             "/usr/bin/claude",
+            // No stamp: the path does not exist on a CI box, and an unstampable entry is kept for
+            // the life of the process by design (`ModelCatalog::get`).
+            None,
             vec![cadre_protocol::generated::MachineModel {
                 vendor: Vendor::Claude,
                 id: "default".to_string(),

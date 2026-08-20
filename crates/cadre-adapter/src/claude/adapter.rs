@@ -234,6 +234,12 @@ impl AgentAdapter for ClaudeAdapter {
             let catalog = self.catalog();
             let session = Arc::clone(&session);
             let executable = probe_executable.clone();
+            // **Taken here, before the await**, so the answer is filed against the binary this
+            // session started rather than against whatever is on disk when it replies. `claude`
+            // upgrades itself in place, so the two can differ within one handshake -- and a list
+            // stamped with the *new* build's identity would read as current forever. (Raised by an
+            // independent review.)
+            let stamp = catalog.stamp_of(&executable);
             tokio::spawn(async move {
                 if let Some(response) =
                     session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await
@@ -241,6 +247,7 @@ impl AgentAdapter for ClaudeAdapter {
                     catalog.record(
                         Vendor::Claude,
                         &executable,
+                        stamp,
                         crate::models::claude_models_from_initialize(&response),
                     );
                 }

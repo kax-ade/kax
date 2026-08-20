@@ -56,6 +56,36 @@ pub use crate::version::Stamp;
 /// failure.
 pub const MAX_MODELS_PER_VENDOR: usize = 64;
 
+/// The longest an id, a label or a description may be before the entry is dropped.
+///
+/// **A bound on a string, not only on the count**, and the count cap is not a substitute for it: 64
+/// models of 1 MiB each is 64 MiB copied onto every `daemon.info` answer and every `uplink.hello`,
+/// which every client parses on connect. Neither vendor comes close (the longest recorded
+/// description at claude 2.1.218 is 78 bytes), so a string over this is not a long name -- it is a
+/// vendor reply this code has misread, or a `config.json` somebody pasted a file into.
+///
+/// The whole *string* is dropped rather than truncated, and where the string is the **id** the whole
+/// entry goes with it: a truncated id is a different model, and silently offering one is worse than
+/// not offering the entry at all.
+pub const MAX_MODEL_STRING_BYTES: usize = 512;
+
+/// Whether a string is fit to put in a model id, label or description.
+///
+/// Two rules. **Bounded**, per [`MAX_MODEL_STRING_BYTES`]. And **no control characters**, which
+/// matters most for the id: it is passed to a vendor CLI as an argument and written into a session
+/// binding, so a newline in it is a value nothing downstream is expecting. Applied to the label and
+/// the description too, because those reach a UI, where a stray `\r` is a rendering surprise rather
+/// than a name.
+///
+/// Applied at the *parse*, so a bad entry never enters the catalog -- the alternative, filtering at
+/// every read, is three places to forget. `pub` because `cadred` applies the same rule to the
+/// hand-edited `config.json`, and two spellings of "fit for the wire" would drift.
+/// (Raised by an independent review.)
+#[must_use]
+pub fn is_wire_safe(value: &str) -> bool {
+    value.len() <= MAX_MODEL_STRING_BYTES && !value.chars().any(char::is_control)
+}
+
 /// Read claude's `models[]` out of an `initialize` response.
 ///
 /// Tolerant by construction, and every branch of that tolerance is deliberate: this parses a vendor
@@ -75,13 +105,15 @@ pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
         return out;
     };
     for entry in entries {
-        let Some(id) = entry.get("value").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) =
+            entry.get("value").and_then(Value::as_str).filter(|s| !s.is_empty() && is_wire_safe(s))
+        else {
             continue;
         };
         let label = entry
             .get("displayName")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && is_wire_safe(s))
             .unwrap_or(id);
         out.push(MachineModel {
             vendor: Vendor::Claude,
@@ -90,7 +122,7 @@ pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
             description: entry
                 .get("description")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && is_wire_safe(s))
                 .map(str::to_string),
             source: ModelSource::Vendor,
         });
@@ -121,13 +153,15 @@ pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
         if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let Some(id) = entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) =
+            entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty() && is_wire_safe(s))
+        else {
             continue;
         };
         let label = entry
             .get("displayName")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && is_wire_safe(s))
             .unwrap_or(id);
         out.push(MachineModel {
             vendor: Vendor::Codex,
@@ -136,7 +170,7 @@ pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
             description: entry
                 .get("description")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && is_wire_safe(s))
                 .map(str::to_string),
             source: ModelSource::Vendor,
         });
@@ -198,17 +232,33 @@ impl ModelCatalog {
     /// previous answer standing, and a machine that has never succeeded stays at "unknown", which
     /// is the state the wire is designed to carry.
     ///
-    /// The stamp is re-taken here rather than passed in, so the recorded identity is the file as it
-    /// was when the answer arrived.
-    pub fn record(&self, vendor: Vendor, executable: &str, models: Vec<MachineModel>) {
+    /// **The stamp is the caller's, taken when the session started** -- see [`Self::stamp_of`], and
+    /// this is the fix an independent review produced. Re-taking it here would stamp the answer with
+    /// whatever is on disk *now*: a `claude` that upgraded itself between the spawn and the handshake
+    /// answering would have the old build's model list filed under the new build's identity, where
+    /// [`Self::get`] would then read it as current for the rest of the daemon's life. Taking it up
+    /// front makes that case a mismatch, which is exactly what the memo is for.
+    pub fn record(
+        &self,
+        vendor: Vendor,
+        executable: &str,
+        stamp: Option<Stamp>,
+        models: Vec<MachineModel>,
+    ) {
         if models.is_empty() {
             return;
         }
-        let stamp = (self.stamp)(executable);
         self.memo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((vendor, executable.to_string()), (stamp, models));
+    }
+
+    /// The on-disk identity of `executable`, for a caller about to start a session it will harvest
+    /// from later. Pass the result to [`Self::record`]; see there for why the timing matters.
+    #[must_use]
+    pub fn stamp_of(&self, executable: &str) -> Option<Stamp> {
+        (self.stamp)(executable)
     }
 
     /// What was harvested for this (vendor, executable), if it is still current.
@@ -248,10 +298,17 @@ impl ModelCatalog {
     /// rule `AdapterRegistry::advertisement` applies to `adapters`.
     #[must_use]
     pub fn for_vendor(&self, vendor: Vendor) -> Vec<MachineModel> {
-        let paths: Vec<String> = {
+        let mut paths: Vec<String> = {
             let memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             memo.keys().filter(|(v, _)| *v == vendor).map(|(_, path)| path.clone()).collect()
         };
+        // **Sorted before the de-duplication, not only after it**, and the difference is not
+        // cosmetic: the loop below keeps the *first* entry it meets for an id, so two executables
+        // reporting one id with different labels would otherwise resolve to whichever the `HashMap`
+        // iterated first. Sorting the paths makes the winner "the alphabetically first executable" --
+        // arbitrary, but *stable*, and a stable arbitrary answer is what stops a client diffing
+        // machine records from seeing a change nothing caused. (Raised by an independent review.)
+        paths.sort();
         let mut out: Vec<MachineModel> = Vec::new();
         for path in paths {
             for model in self.get(vendor, &path) {
@@ -390,7 +447,8 @@ mod tests {
         let catalog = ModelCatalog::with_stamp(move |_| {
             Some(Stamp { len: on_disk.load(std::sync::atomic::Ordering::SeqCst), modified_ms: 0 })
         });
-        catalog.record(Vendor::Claude, "/usr/bin/claude", vec![model("opus")]);
+        let stamp = catalog.stamp_of("/usr/bin/claude");
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
         assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
         size.store(11, std::sync::atomic::Ordering::SeqCst);
         assert!(
@@ -405,7 +463,7 @@ mod tests {
         // `fs::metadata` never resolves. Discarding on that basis would mean the harvest never
         // survived the session that made it.
         let catalog = ModelCatalog::with_stamp(|_| None);
-        catalog.record(Vendor::Codex, "codex", vec![model("gpt")]);
+        catalog.record(Vendor::Codex, "codex", None, vec![model("gpt")]);
         assert_eq!(catalog.get(Vendor::Codex, "codex").len(), 1);
     }
 
@@ -414,9 +472,60 @@ mod tests {
         // A slow handshake and a vendor with no models look identical from here, and replacing a
         // working list with nothing would empty every client's menu for the daemon's whole life.
         let catalog = ModelCatalog::with_stamp(stamped(1));
-        catalog.record(Vendor::Claude, "/usr/bin/claude", vec![model("opus")]);
-        catalog.record(Vendor::Claude, "/usr/bin/claude", Vec::new());
+        let stamp = catalog.stamp_of("/usr/bin/claude");
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, Vec::new());
         assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_between_the_spawn_and_the_answer_does_not_look_current() {
+        // The window an independent review found: `claude` upgrades itself in place, so the binary
+        // that starts a session can be replaced before its handshake answers. Stamping the answer
+        // with what is on disk *then* would file the old build's models under the new build's
+        // identity, where `get` reads them as current for the rest of the daemon's life.
+        let size = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(10));
+        let on_disk = std::sync::Arc::clone(&size);
+        let catalog = ModelCatalog::with_stamp(move |_| {
+            Some(Stamp { len: on_disk.load(std::sync::atomic::Ordering::SeqCst), modified_ms: 0 })
+        });
+        // The session starts, and takes the stamp of the binary it is driving.
+        let at_spawn = catalog.stamp_of("/usr/bin/claude");
+        // The binary is replaced while the handshake is in flight.
+        size.store(11, std::sync::atomic::Ordering::SeqCst);
+        catalog.record(Vendor::Claude, "/usr/bin/claude", at_spawn, vec![model("opus")]);
+        assert!(
+            catalog.get(Vendor::Claude, "/usr/bin/claude").is_empty(),
+            "a list harvested from a binary that has since been replaced read as current"
+        );
+    }
+
+    #[test]
+    fn a_string_no_picker_could_use_costs_its_entry_and_not_the_list() {
+        // Neither vendor comes close to the bound (the longest recorded claude description is 78
+        // bytes), so a string over it is a reply this code has misread. A control character in an
+        // *id* matters more than its length: the id is passed to a vendor CLI as an argument.
+        let huge = "x".repeat(MAX_MODEL_STRING_BYTES + 1);
+        let response = json!({
+            "models": [
+                { "value": huge },
+                { "value": "with\nnewline" },
+                { "value": "opus", "displayName": huge, "description": "with\u{7f}del" },
+            ],
+        });
+        let models = claude_models_from_initialize(&response);
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(models[0].id, "opus");
+        // The unusable label and description are dropped, not the model: the id is what a spawn
+        // needs, and the label falls back to it.
+        assert_eq!(models[0].label, "opus");
+        assert_eq!(models[0].description, None);
+
+        // Same rule on the other vendor's parse, asserted separately rather than assumed to track.
+        let result = json!({ "data": [{ "id": "with\rreturn" }, { "id": "gpt-5.6-sol" }] });
+        let codex = codex_models_from_list(&result);
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].id, "gpt-5.6-sol");
     }
 
     #[test]
@@ -424,11 +533,41 @@ mod tests {
         // Two adapters for one vendor may resolve two paths; the advertisement must not depend on
         // which the map iterated first.
         let catalog = ModelCatalog::with_stamp(stamped(1));
-        catalog.record(Vendor::Claude, "/a/claude", vec![model("sonnet"), model("opus")]);
-        catalog.record(Vendor::Claude, "/b/claude", vec![model("opus")]);
+        catalog.record(
+            Vendor::Claude,
+            "/a/claude",
+            catalog.stamp_of("/a/claude"),
+            vec![model("sonnet"), model("opus")],
+        );
+        catalog.record(
+            Vendor::Claude,
+            "/b/claude",
+            catalog.stamp_of("/b/claude"),
+            vec![model("opus")],
+        );
         let ids: Vec<String> =
             catalog.for_vendor(Vendor::Claude).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
         assert!(catalog.for_vendor(Vendor::Codex).is_empty(), "vendors do not bleed into each other");
+
+        // **And which duplicate wins is stable**, not whichever the `HashMap` iterated first. Two
+        // executables reporting one id with different labels is the case that makes the difference
+        // visible; a client diffing machine records must not see a change nothing caused. (Raised by
+        // an independent review.)
+        let labelled = |path: &str, label: &str| {
+            let mut m = model("opus");
+            m.label = label.to_string();
+            catalog.record(Vendor::Claude, path, catalog.stamp_of(path), vec![m]);
+        };
+        labelled("/a/claude", "from a");
+        labelled("/b/claude", "from b");
+        for _ in 0..20 {
+            let winner = catalog
+                .for_vendor(Vendor::Claude)
+                .into_iter()
+                .find(|m| m.id == "opus")
+                .expect("opus");
+            assert_eq!(winner.label, "from a", "the winning duplicate moved between reads");
+        }
     }
 }
