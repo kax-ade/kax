@@ -1059,15 +1059,28 @@ test("an adopted foreground daemon says where it came from, and can still be sto
   const block = page.getByLabel("local daemon");
   await expect(block).toBeVisible();
   await expect(block.getByLabel("daemon state")).toContainText("running");
-  await expect(block.getByLabel("daemon origin"))
+  // Visible *and* exact. `toHaveText` is satisfied by an element that is present but hidden, so text
+  // alone would let the note be styled out of existence while this case stayed green - the same
+  // silent loss of disclosure, arriving through CSS rather than through logic.
+  const origin = block.getByLabel("daemon origin");
+  await expect(origin).toBeVisible();
+  await expect(origin)
     .toHaveText("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
   // Both, and together: they share one gate (`canOfferStop`), so an assertion on only one of them
   // would keep passing if that gate came back for the other.
-  await expect(page.getByLabel("stop daemon")).toHaveCount(1);
-  await expect(page.getByLabel("restart daemon")).toHaveCount(1);
+  //
+  // `toBeEnabled` rather than a count, because a count of 1 is satisfied by a button that is present
+  // and unpressable - which is exactly how the withdrawn gating would look if it came back as a
+  // `disabled` attribute instead of a missing element.
+  await expect(page.getByLabel("stop daemon")).toBeEnabled();
+  await expect(page.getByLabel("restart daemon")).toBeEnabled();
 });
 
-test("a daemon this app started is the one case Stop is offered", async ({ page }) => {
+// Not "the one case Stop is offered" any more — #347 offers it for every running daemon, and the
+// case above asserts exactly that. What is still particular to an app-started daemon is the
+// *silence*: `daemonOriginNote` returns null when this session started it, so there is no note to
+// read, which is the `toHaveCount(0)` below.
+test("a daemon this app started offers Stop and names no origin", async ({ page }) => {
   await gotoScenario(page, "daemon-app-started");
 
   const block = page.getByLabel("local daemon");
