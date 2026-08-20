@@ -117,12 +117,17 @@ export const project = {
   },
 
   projectActions: {
-    newSessionAria: "new session",
-    notRegisteredTitle: "{{name}} is not a registered project",
-    noProjectSelectedTitle: "No project selected",
-    newSessionInAria: "new session in {{name}}",
-    newSessionInTitle: "New session in {{name}}",
-    newSessionOnAria: "new session on {{machine}}",
+    /*
+     * The `+` on a machine row. It opens a **draft chat** rather than a spawn dialog (design
+     * 2026-08-21 §3.6), so it names the thing it creates rather than the act of spawning.
+     *
+     * `newChatUnknown` is the one refusal left: a synthetic machine row, invented because a session
+     * named a machine the roster does not have. There is nothing to advertise capabilities and nobody
+     * to ask about it, so a draft aimed there could offer nothing and explain nothing.
+     */
+    newChatAria: "new chat on {{machine}}",
+    newChatTitle: "New chat on {{machine}}",
+    newChatUnknown: "{{machine}} is not in this workspace's machine list",
 
     /*
      * Share, and reconnect below it, are plurals whose two branches say *different things* rather

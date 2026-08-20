@@ -227,20 +227,24 @@ describe("the pending This machine row", () => {
   });
 
   /*
-    The whole ask, in one case: *one* click. The dialog is hoisted out of the row precisely so that the
-    roster refresh replacing the pending row cannot unmount it - so this asserts against a render where
-    the row is still there, which is the harder of the two orders.
+    The whole ask, in one case: *one* click.
+
+    It used to end in `findByRole("dialog")`, and the dialog had to be hoisted out of this row so the
+    roster refresh replacing the pending row could not unmount it. A draft has neither problem: it is
+    store state keyed by the id the relay just minted, so the hoisting is gone rather than moved, and
+    what this asserts is the draft against that id. The tab it also opens belongs to the workbench and
+    is `e2e/enrol-this-machine.spec.ts`'s to prove.
   */
-  it("enrols and opens the spawn dialog from a single click", async () => {
+  it("enrols and opens a draft chat on the new machine from a single click", async () => {
     const user = userEvent.setup();
-    const { daemon } = renderChats(controls(), relayStore({ idleLocal: true }));
+    const { daemon, store } = renderChats(controls(), relayStore({ idleLocal: true }));
 
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
     expect(daemon.addThisMachine).toHaveBeenCalledWith({ relayUrl: RELAY_URL, workspaceId: "ws-1" });
     // Nothing else. The daemon watches `bindings/` and starts the uplink itself.
     expect(daemon.restart).not.toHaveBeenCalled();
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(store.getState().drafts["m-this-box"]).toEqual({ machineId: "m-this-box" });
   });
 
   /*
@@ -248,17 +252,17 @@ describe("the pending This machine row", () => {
     the dialog opens; anything else, restart *offered* in a banner and no dialog, because the machine
     was on the relay and still offline until the daemon rebooted. `cadred` reconciles `bindings/` while
     it runs, so the state of the local daemon has stopped being part of this click - one click, one
-    dialog, no banner, whatever the daemon happens to be doing.
+    draft, no banner, whatever the daemon happens to be doing.
   */
-  it("opens the dialog and no banner however busy the local daemon is", async () => {
+  it("opens the draft and no banner however busy the local daemon is", async () => {
     const user = userEvent.setup();
     // Never dialled, which is what a restored relay context looks like and used to be the ambiguous
     // case the banner existed for.
-    const { daemon } = renderChats();
+    const { daemon, store } = renderChats();
 
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(store.getState().drafts["m-this-box"]).toBeDefined();
     expect(screen.queryByRole("status")).toBeNull();
     expect(daemon.restart).not.toHaveBeenCalled();
     expect(daemon.stop).not.toHaveBeenCalled();

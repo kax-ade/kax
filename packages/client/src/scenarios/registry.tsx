@@ -46,7 +46,8 @@ import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/Re
 import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
-import { SpawnFlow } from "../components/SpawnFlow.js";
+import { DraftPanel } from "../components/draft/DraftPanel.js";
+import type { DraftChat } from "../store/drafts.js";
 import { ShellPanelStrip } from "../components/shell/ShellPanelStrip.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
@@ -1058,62 +1059,21 @@ function seedDiffableWorktree(store: StoreApi<SessionState>, sessionId: string):
 }
 
 /**
- * The spawn dialog, on the surface a user actually reaches, with the interface choice on `chosen`.
+ * A machine, a project on it and a draft chat, ready to be posed.
  *
- * Driven rather than posed: the radio is **clicked**, so a screenshot of the terminal variant is
- * evidence that choosing it really reveals the costs and the size picker - not that a plausible-looking
- * control exists. `SpawnFlow` is reached through the `+` on a machine row in the chat list; rendered
- * directly here because the dialog is what the shot is of.
+ * The scenarios below render `DraftPanel` directly rather than through the pane machinery, for the
+ * same reason `OpenSpawnFlow` -- the helper this replaced -- rendered its dialog directly: the
+ * composer is what the shot is of, and the editor part around it is another scenario's subject.
+ *
+ * The draft is **seeded** rather than driven through clicks, and that is a real difference from the
+ * dialog it replaced. `SpawnFlow`'s radios had to be clicked because the click was the claim; a
+ * draft's selections are persisted state, so seeding them is precisely the shape somebody returning
+ * to a draft sees, and there is no transient control a click would be evidence of.
  */
-function OpenSpawnFlow({ chosen }: { chosen: "chat" | "terminal" }) {
-  /**
-   * `document`, not a host ref - and the first screenshot is why.
-   *
-   * `SpawnFlow` renders inside a Radix `Dialog`, which **portals to `document.body`**, so the radios are
-   * never descendants of anything this component returns. Scoped to a ref (the way
-   * a component whose own button is in the panel it renders) the click
-   * silently found nothing and the shot showed `Chat` selected while claiming to show the terminal
-   * variant - a plausible-looking control proving nothing, which is the exact failure these screenshots
-   * exist to catch.
-   *
-   * `useEffect` rather than `useLayoutEffect`: the portal's children are mounted by the time passive
-   * effects run, and a layout effect can race them.
-   */
-  useEffect(() => {
-    if (chosen !== "terminal") return;
-    let frame = 0;
-    let cancelled = false;
-    const tryClick = () => {
-      if (cancelled) return;
-      const radios = [...document.querySelectorAll<HTMLButtonElement>("[role='radio']")];
-      const target = radios.find((radio) => radio.textContent === "Terminal + chat");
-      if (target) {
-        target.click();
-        return;
-      }
-      // Bounded, and it has to be a *retry* rather than a single attempt: Radix mounts the dialog's
-      // portalled children through `Presence`, so they are not reliably in the document by the time this
-      // parent's effect runs. `markReady` in `scenarios/main.tsx` waits for the loading gate and two
-      // frames before the shot is taken, which is comfortably more than this needs.
-      if ((frame += 1) < 60) requestAnimationFrame(tryClick);
-      else throw new Error("OpenSpawnFlow: the 'Terminal + chat' radio never appeared");
-    };
-    tryClick();
-    return () => {
-      cancelled = true;
-    };
-  }, [chosen]);
-
-  // One known path on one machine, which is the local-project shape: no `orgProject`, so the Path
-  // select stays out of the way and these shots keep framing the choice they are about.
-  return (
-    <SpawnFlow
-      machineId={SIDEBAR_PROJECT.machineId}
-      entryName={SIDEBAR_PROJECT.name}
-      paths={[pathOption(SIDEBAR_PROJECT)]}
-      onClose={() => {}}
-    />
-  );
+function seedDraft(store: StoreApi<SessionState>, draft: Partial<DraftChat>, machineId = SIDEBAR_PROJECT.machineId): void {
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+  store.getState().setDraft(machineId, draft);
 }
 
 /**
@@ -3749,90 +3709,67 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "spawn-interface-chat",
-    title: "Spawn - the interface choice, defaulting to chat",
+    id: "spawn-draft-empty",
+    title: "New chat - nothing chosen yet, and nothing red about it",
     description:
-      "The gap this closes: `SpawnArgs.mode` and cols/rows have always been on the wire and the daemon "
-      + "has always resolved the adapter by mode, but no spawn surface ever set one - so every session was "
-      + "born `sdk`, where no terminal exists, and reaching one cost a T1 restart. Chat stays the default "
-      + "(§3), and the default's own trade is stated rather than left to be discovered.",
+      "What `+` on a machine row opens now. The modal that collected folder / vendor / interface / "
+      + "worktree and then left an empty session to type into is gone (design 2026-08-21 §3.6); the "
+      + "composer collects all of it, with the strip docked above the input (D4, layout B). Every unset "
+      + "control is **neutral** - no warning colour, no asterisk, no red ring (D7) - and the only thing "
+      + "reporting incompleteness is the dead Send and the one line beside it, which names the next "
+      + "control rather than complaining. The interface radio pair is absent by decision (D10): the pty "
+      + "gate leaves it one selectable value.",
     render() {
       const { store, controller } = createScenarioContext();
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, {});
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
     },
   },
   {
-    id: "spawn-interface-chat-light",
-    title: "Spawn - the interface choice, defaulting to chat (light)",
-    description: "The same choice on a light theme.",
+    id: "spawn-draft-empty-light",
+    title: "New chat - nothing chosen yet (light)",
+    description: "The same neutral strip on a light theme, where a stray warning colour would show worst.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, {});
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
     },
   },
   {
-    id: "spawn-interface-terminal",
-    title: "Spawn - a session born with a terminal, and what it costs",
+    id: "spawn-draft-ready",
+    title: "New chat - every control set, and the worktree one that only some folders get",
     description:
-      "Choosing `Terminal + chat` needs no confirmation dialog, because nothing is running yet - that is "
-      + "the whole point of choosing here rather than rebinding later. What it does need is the costs, "
-      + "since none of them is discoverable afterwards: no Allow / Deny prompt exists in this mode at all "
-      + "(no `permission_request` event is produced, so 3c routing and 3e escalation are inert, not "
-      + "degraded), the Permissions select above stops applying, and chat fills in a block at a time. The "
-      + "size is the same picker the rebind surfaces use (§7.3), fixed for the binding's life.",
+      "A draft somebody came back to: folder, provider, model and text all persisted (D6), so Send is "
+      + "live and no reason line is drawn at all. The fourth control is the point of the shot - it exists "
+      + "only because this folder's VCS reports `isolation: worktree` (D9), which is why a plain "
+      + "directory's strip is three controls wide and this one is four. `Default` is the vendor's own id "
+      + "for its default model, not an invention of CADRE's, and it is dropped from `SpawnArgs` rather "
+      + "than sent - so this spawn is byte-identical to the one the dialog sent.",
     render() {
       const { store, controller } = createScenarioContext();
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="terminal" />);
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "default",
+        runIn: "worktree.new",
+        text: "Port the shell subsystem to the Rust daemon and keep the approval routing intact.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
     },
   },
   {
-    id: "spawn-interface-terminal-light",
-    title: "Spawn - a session born with a terminal (light)",
-    description: "The same costs and size picker on a light theme.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="terminal" />);
-    },
-  },
-  {
-    id: "spawn-interface-no-pty-adapter",
-    title: "Spawn - the machine has the CLI and the mode is gated",
+    id: "spawn-draft-vendor-unavailable",
+    title: "New chat - the machine cannot run the provider this draft names",
     description:
-      "This machine lists `claude` in `capabilities`, so the daemon resolved the executable - and the "
-      + "Terminal option is still disabled, because D9 gates the mode out of Preview for every vendor. "
-      + "It used to be the `node-pty` case and the only one that could say so, on the argument that the "
-      + "CLI being here earned the diagnosis; that arm needs a terminal-capable vendor and is "
-      + "unreachable while the gate stands, and naming a native module here would send somebody after "
-      + "a fault CADRE has not got. Kept as the shot that proves it does not.",
-    render() {
-      const { store, controller } = createScenarioContext();
-      seedMachines(store, [{
-        ...machine("machine-studio", "Studio Workstation", true, ["claude", "codex"]),
-        adapters: [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }],
-      }]);
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
-    },
-  },
-  {
-    id: "spawn-interface-cli-missing",
-    title: "Spawn - the machine has no CLI to run at all",
-    description:
-      "The same empty advertisement as the shot above and a different cause, which is the whole "
-      + "reason this scenario exists: availability is probed, so a machine with no Claude Code drops "
-      + "the vendor from `capabilities` *and* drops its `(vendor, mode)` pairs. Told as `node-pty` - "
-      + "which is what this note used to say - it sends somebody to debug a native module for a CLI "
-      + "they never installed. The daemon's own sentence is carried verbatim, because it names the "
-      + "executable it looked for and both fixes.",
+      "The one blocker that gets a whole note rather than a line, because it is the only one whose fix is "
+      + "off-screen. A persisted draft can name a provider the machine has since stopped advertising - a "
+      + "CLI uninstalled, a `capabilities` list that came back shorter - and the note carries the daemon's "
+      + "own sentence, which names the executable it looked for and both ways to fix it. The reader is "
+      + "*not* silently switched to the other vendor: the selection is theirs, and a strip that quietly "
+      + "changed it would send a spawn nobody asked for.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [{
@@ -3845,95 +3782,8 @@ export const SCENARIOS: Scenario[] = [
             + "full path of the executable.",
         }],
       }]);
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
-    },
-  },
-  {
-    id: "spawn-vendor-unavailable-remote",
-    title: "Spawn - a machine across a relay that cannot run the vendor",
-    description:
-      "The same refusal without the daemon's words, which is every machine that is not the one the "
-      + "user is sitting at: `capabilities` crosses a relay and `unavailable` does not, so this "
-      + "machine has said *that* it cannot run Claude and nothing about why. The gate still closes - "
-      + "Spawn is dead and the sentence beside it says whose machine and which vendor - and the "
-      + "fallback names the executable and the path variable from facts the resolvers own rather "
-      + "than paraphrasing a search this client did not perform. The machine is named, because a "
-      + "relay target is not \"this machine\".",
-    render() {
-      const { store, controller } = createScenarioContext();
-      seedMachines(store, [{
-        ...machine("machine-studio", "Studio Workstation", true, ["codex"]),
-        adapters: [{ vendor: "codex", mode: "sdk" }],
-      }]);
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
-    },
-  },
-  {
-    id: "spawn-path-per-session",
-    title: "Spawn - the path is chosen when the session is",
-    description:
-      "The control at the top is the change: the project no longer carries a path, so the dialog asks "
-      + "for one. Both of this machine's known checkouts are offered - including `cadre-review`, which "
-      + "this daemon has never been told about (no `daemonProjectId`), registered on the way to the "
-      + "spawn rather than beforehand. `New path` is offered because the probe of "
-      + "`/machines/{id}/owner` came back 200; on a machine you do not own the list is all there is.",
-    render() {
-      const { store, controller } = createScenarioContext();
-      activateServer(store);
-      seedMachines(store, [MACHINES[0]]);
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
-      return renderComponent(store, controller, (
-        <SpawnFlow
-          machineId="machine-studio"
-          entryName="cadre"
-          orgProject={SPAWN_ORG_PROJECT}
-          paths={[
-            pathOption(SIDEBAR_PROJECT, SPAWN_ORG_PROJECT.checkouts[0]),
-            { path: "C:/work/cadre-review", checkout: SPAWN_ORG_PROJECT.checkouts[1]! },
-          ]}
-          fetchImpl={ownedMachineFetch()}
-          onClose={() => {}}
-        />
-      ));
-    },
-  },
-  {
-    id: "spawn-path-none-not-yours",
-    title: "Spawn - nowhere to run, on somebody else's machine",
-    description:
-      "The refusal that has to be legible rather than absent. The project is checked out nowhere on "
-      + "this machine and the owner probe is not this user, so there is no path to offer and no way to "
-      + "add one - `New path` is gone rather than disabled, and the sentence says whose machine and who "
-      + "could fix it. Registering a directory on a machine is an owner-only write, so \"unknown\" is "
-      + "read as \"not yours\" here: an unreachable relay must not unlock a write path.",
-    render() {
-      const { store, controller } = createScenarioContext();
-      activateServer(store);
-      // A machine that *can* run the vendor, so the only refusal on screen is the one this shot is
-      // about - `MACHINES[1]` advertises codex only, and two refusals at once teach neither.
-      seedMachines(store, [machine("machine-peer", "Peer Desktop", true, ["claude", "codex"], "posix")]);
-      const conceal = (async (url: string) => {
-        if (String(url).endsWith("/auth/challenge")) {
-          return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
-        }
-        if (String(url).endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "scenario-token" }) };
-        return { ok: false, status: 401, json: async () => ({}), text: async () => "" };
-      }) as unknown as typeof fetch;
-      return renderComponent(store, controller, (
-        <SpawnFlow
-          machineId="machine-peer"
-          entryName="ingest-rewrite"
-          orgProject={{ ...SPAWN_ORG_PROJECT, projectId: "org-project-fresh", name: "ingest-rewrite", checkouts: [] }}
-          paths={[]}
-          fetchImpl={conceal}
-          onClose={() => {}}
-        />
-      ));
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: "Start on the ingest rewrite." });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
     },
   },
   {
@@ -6218,14 +6068,16 @@ export const SCENARIOS: Scenario[] = [
    * added. It joins the workspace when the local daemon restarts"*, with `[Restart now]` beside it -
    * because `cadred` read its bindings once at boot and this window could not prove a stop would not
    * kill somebody's running agent. The daemon reconciles `bindings/` while it runs, so the click ends
-   * in the dialog it was always meant to end in and there is no banner left to shoot.
+   * where it was always meant to and there is no banner left to shoot.
    */
   {
     id: "sidebar-this-machine-added",
     title: "Sidebar - This machine, just added",
     description:
-      "After the click: enrolled, and the spawn dialog open against the id the relay just gave this "
-      + "box. No restart banner, because the running daemon picks the binding up on its own.",
+      "After the click: enrolled, with a draft chat waiting under the id the relay just gave this box. "
+      + "It used to be a spawn dialog; creating a chat is a composer now (design 2026-08-21 §3.6), so "
+      + "what the click leaves behind is a row rather than a modal. No restart banner either way, "
+      + "because the running daemon picks the binding up on its own.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgUnenrolledWorkspace(store);
@@ -6233,7 +6085,30 @@ export const SCENARIOS: Scenario[] = [
         store,
         withoutRelayDial(controller),
         <AutoClickByLabel label="add this machine to the workspace">{sidebarFrame()}</AutoClickByLabel>,
-        scenarioDaemon(daemonRunning("app", true, "0.1.0", [])),
+        scenarioDaemon(daemonRunning("app", true, "0.1.0", []), {
+          /*
+            The roster refresh, which the relay performs in production and which nothing here would
+            otherwise stand in for. It matters more than it used to: the pending row's own state used
+            to carry a dialog, and what the click produces now is a *row under the enrolled machine* -
+            so without the machine in the roster there is no section for that row to appear in, and
+            the scenario would photograph the click having apparently done nothing.
+          */
+          machineAdd: async (input) => {
+            recordDaemonCall("machineAdd");
+            store.getState().setMachines(
+              [machine(SCENARIO_ENROLLED_MACHINE_ID, "this-machine", true, ["claude", "codex"], "windows")],
+              RELAY_USER.serverId,
+            );
+            return {
+              machineId: SCENARIO_ENROLLED_MACHINE_ID,
+              workspaceId: input.workspaceId ?? "workspace-core",
+              bindingId: SCENARIO_ENROLLED_BINDING_ID,
+              name: input.name ?? "this-machine",
+              membership: { userId: "user-scenario", role: "member" as const },
+              bindingWritten: true,
+            };
+          },
+        }),
       );
     },
   },

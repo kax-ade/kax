@@ -48,12 +48,18 @@ test("an empty workspace offers this box as a row you can add", async ({ page })
  * bindings at boot, so the enrolment left the machine on the relay and offline, a dialog aimed at it
  * could only fail on Spawn, and what the click produced was a banner offering a restart. `cadred`
  * reconciles `bindings/` while it runs now, so the local daemon's state has stopped mattering here —
- * one click, one dialog, and no banner to dismiss.
+ * one click, one draft chat, and no banner to dismiss.
+ *
+ * The dialog it used to end in is gone with `SpawnFlow` (design 2026-08-21 §3.6). What the click
+ * leaves is a draft under the machine the relay just named, which is a stronger claim than the dialog
+ * was: the dialog was owned by the row that enrolment *removes*, and this row belongs to the machine
+ * that replaced it.
  */
-test("one click enrols and goes straight to the spawn dialog, with no restart banner", async ({ page }) => {
+test("one click enrols and leaves a draft chat on the new machine, with no restart banner", async ({ page }) => {
   await gotoScenario(page, "sidebar-this-machine-added");
 
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("button", { name: /open the new chat on this-machine/ })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   // The absence is the assertion: anything here saying so would be the apparatus back.
   await expect(page.getByRole("status").filter({ hasText: "This machine was added" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Restart now" })).toHaveCount(0);

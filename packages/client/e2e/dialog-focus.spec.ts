@@ -35,9 +35,16 @@ async function focusAfterClose(page: Page): Promise<{ label: string | null; text
   });
 }
 
+/*
+  There were three, and the spawn dialog was the middle one. It is gone with `SpawnFlow` -- creating a
+  chat is a composer in an editor tab now, not a modal (design 2026-08-21 §3.6) -- so this drives two.
+
+  Two is still the claim: the fix lives in `ui/dialog.tsx`, and a per-caller one would pass for one of
+  these and fail for the other. What is lost with the third is breadth rather than the argument, and
+  the honest replacement would be a *third dialog* rather than a spawn surface that no longer exists.
+*/
 for (const [what, scenario, opener, dialogShows] of [
   ["settings", "connected-empty", "open settings", "Settings"],
-  ["the spawn dialog", "sidebar-default", "new session on Studio Workstation", "Spawn in cadre"],
   ["the workspace dialog", "sidebar-default", "add workspace", "Add a workspace"],
 ] as const) {
   test(`${what} hands focus back to the control that opened it`, async ({ page }) => {

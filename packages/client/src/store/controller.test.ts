@@ -1916,3 +1916,149 @@ describe("SpawnFailureNotice is shown against the spawn that caused it", () => {
     expect(store.getState().spawnFailure?.reason).toBe("spawn requires cwd or target");
   });
 });
+
+/**
+ * A draft chat's first message, and how it finds the session it was written for.
+ *
+ * `SpawnArgs` has no initial-prompt field and the daemon has no pending-input queue, so the text
+ * cannot travel with the spawn. It is held against the spawn's `requestId` and sent through the
+ * ordinary `session.input` path on the `created` that echoes it (design 2026-08-21 §3.6). These are
+ * the seams a component test with a mocked controller cannot reach: `DraftPanel.test.tsx` proves the
+ * text is handed to `spawnTo`, and says nothing about whether anything ever delivers it.
+ */
+describe("a draft chat's first message", () => {
+  const requestIdOf = (engine: { sent: ClientCommandMsg[] }, index = 0): string =>
+    engine.sent
+      .filter((c): c is Extract<ClientCommandMsg, { type: "session.spawn" }> => c.type === "session.spawn")
+      .map((c) => c.requestId as string)[index] as string;
+
+  const inputs = (engine: { sent: ClientCommandMsg[] }) =>
+    engine.sent.filter((c): c is Extract<ClientCommandMsg, { type: "session.input" }> => c.type === "session.input");
+
+  const createdFor = (requestId: string | undefined, sessionId: string): DaemonEventMsg => ({
+    type: "session.lifecycle", sessionId, change: "created",
+    ...(requestId === undefined ? {} : { requestId }),
+    summary: {
+      sessionId, machineId: "m-1", vendor: "claude", cwd: "/x", name: "x", status: "running",
+      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, state: "alive" as const,
+    },
+  });
+
+  it("sends the text into the session the spawn produced, and retires the draft", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    store.getState().setDraft("m-1", { path: "/work", vendor: "claude", model: "default", text: "do the thing" });
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "do the thing");
+    expect(inputs(engine)).toHaveLength(0);
+
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    expect(inputs(engine)).toMatchObject([{ sessionId: "app-new", text: "do the thing" }]);
+    // Retired, which is what removes the placeholder row - the real session's own row is already in
+    // the roster by the time this runs.
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * The order matters: the pane has to be open and attached before the input goes out, or the
+   * optimistic echo and the daemon's own turn arrive the wrong way round.
+   */
+  it("opens the session before it sends, not after", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "hello");
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    const attachAt = engine.sent.findIndex((c) => c.type === "session.attach" && c.sessionId === "app-new");
+    const inputAt = engine.sent.findIndex((c) => c.type === "session.input");
+    expect(attachAt).toBeGreaterThanOrEqual(0);
+    expect(attachAt).toBeLessThan(inputAt);
+  });
+
+  /**
+   * **A refused spawn does not send the message, and does not clear the draft.**
+   *
+   * The failure notice is already on screen; the one thing that must survive a spawn that failed is
+   * what the person wrote. Nothing here touches `drafts`.
+   */
+  it("drops the queued message on a refusal, and leaves the draft whole", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    store.getState().setDraft("m-1", { path: "/work", vendor: "claude", model: "default", text: "keep me" });
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "keep me");
+    const requestId = requestIdOf(engine);
+    engine.fire({
+      type: "session.event", sessionId: "app-dead", seq: -1, ts: "2026-06-15T09:30:00.000Z", requestId,
+      event: { kind: "error", data: { message: "cwd does not exist" } },
+    });
+
+    expect(store.getState().spawnFailure?.reason).toBe("cwd does not exist");
+    expect(store.getState().drafts["m-1"]).toMatchObject({ text: "keep me" });
+    // And the queue entry is gone, so a later `created` cannot flush it into an unrelated session.
+    engine.fire(createdFor(requestId, "app-other"));
+    expect(inputs(engine)).toHaveLength(0);
+  });
+
+  /**
+   * Strict correlation, with **no** positional fallback -- unlike the refusal tracker beside it.
+   *
+   * Being wrong there costs a banner pointing at the wrong spawn. Being wrong here would send
+   * somebody's prompt into a conversation they did not write it for. So a `created` carrying no
+   * `requestId` delivers nothing, and the draft stays on screen with its text intact.
+   */
+  it("delivers nothing when the daemon echoes no requestId", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    store.getState().setDraft("m-1", { text: "mine" });
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "mine");
+    engine.fire(createdFor(undefined, "app-maybe-theirs"));
+
+    expect(inputs(engine)).toHaveLength(0);
+    expect(store.getState().drafts["m-1"]).toMatchObject({ text: "mine" });
+  });
+
+  /**
+   * A repeat `created` for an id is an *awakening*, not a spawn landing. A draft's message must never
+   * be replayed into a conversation that has been running for an hour.
+   */
+  it("does not deliver on a repeat created for a session it already saw", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "first");
+    const requestId = requestIdOf(engine);
+    engine.fire(createdFor(requestId, "app-new"));
+    expect(inputs(engine)).toHaveLength(1);
+
+    // A second spawn queues its own text; the awakening of the *first* session must not take it.
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", "second");
+    engine.fire(createdFor(requestIdOf(engine, 1), "app-new"));
+
+    expect(inputs(engine)).toHaveLength(1);
+  });
+
+  /**
+   * A draft tab is not a session. `AppShell` mirrors the active editor back through `openSession`, so
+   * focusing one would otherwise `session.attach` an id the daemon has never heard of -- and an orphan
+   * error on an unknown session is exactly what the correlation above reads as a refused spawn.
+   */
+  it("openSession refuses a draft pane id, so nothing is attached and nothing is made active", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.openSession("draft:m-1");
+
+    expect(engine.sent).toEqual([]);
+    expect(store.getState().activeSessionId).toBeUndefined();
+  });
+});
