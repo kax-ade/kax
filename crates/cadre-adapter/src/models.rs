@@ -550,24 +550,47 @@ mod tests {
         assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
         assert!(catalog.for_vendor(Vendor::Codex).is_empty(), "vendors do not bleed into each other");
 
-        // **And which duplicate wins is stable**, not whichever the `HashMap` iterated first. Two
-        // executables reporting one id with different labels is the case that makes the difference
-        // visible; a client diffing machine records must not see a change nothing caused. (Raised by
-        // an independent review.)
-        let labelled = |path: &str, label: &str| {
-            let mut m = model("opus");
-            m.label = label.to_string();
-            catalog.record(Vendor::Claude, path, catalog.stamp_of(path), vec![m]);
-        };
-        labelled("/a/claude", "from a");
-        labelled("/b/claude", "from b");
-        for _ in 0..20 {
+    }
+
+    /// **Which duplicate wins is stable**, not whichever the `HashMap` iterated first.
+    ///
+    /// Two executables reporting one id with different labels is the case that makes the difference
+    /// visible; a client diffing machine records must not see a change nothing caused. (Raised by an
+    /// independent review.)
+    ///
+    /// # Why this shape, and not a loop over one catalog
+    ///
+    /// The first version of this test read one catalog twenty times and **survived deleting the
+    /// sort** — `std::collections::HashMap` seeds its `RandomState` once per instance, so twenty
+    /// reads of one map see one order and a loop proves only that the map is not reshuffling itself.
+    /// A fresh catalog per attempt is what varies the order, and eight paths per attempt is what
+    /// makes an unsorted answer overwhelmingly unlikely to be the alphabetically first one: an
+    /// unsorted implementation passes an attempt with probability about 1/8, so it passes twelve
+    /// attempts with probability about 1e-11. Recorded because the flaw was found by mutation and
+    /// not by reading.
+    #[test]
+    fn the_winning_duplicate_does_not_depend_on_map_order() {
+        const ATTEMPTS: usize = 12;
+        // `/a` sorts first; the rest exist only to give an unsorted implementation somewhere else to
+        // land. Registered in an order that is not the sorted one, so the input does not do the
+        // sorting for us.
+        let paths = ["/h/claude", "/c/claude", "/a/claude", "/g/claude", "/b/claude", "/e/claude", "/f/claude", "/d/claude"];
+        for attempt in 0..ATTEMPTS {
+            let catalog = ModelCatalog::with_stamp(stamped(1));
+            for path in paths {
+                let mut entry = model("opus");
+                entry.label = format!("from {path}");
+                catalog.record(Vendor::Claude, path, catalog.stamp_of(path), vec![entry]);
+            }
             let winner = catalog
                 .for_vendor(Vendor::Claude)
                 .into_iter()
                 .find(|m| m.id == "opus")
                 .expect("opus");
-            assert_eq!(winner.label, "from a", "the winning duplicate moved between reads");
+            assert_eq!(
+                winner.label, "from /a/claude",
+                "attempt {attempt} resolved the duplicate from map order rather than a stable rule"
+            );
         }
     }
 }
