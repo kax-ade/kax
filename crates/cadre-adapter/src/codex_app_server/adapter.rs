@@ -825,8 +825,107 @@ mod tests {
             .iter()
             .filter_map(|m| m.get("method").and_then(Value::as_str).map(str::to_string))
             .collect();
-        assert_eq!(methods, vec!["initialize", "initialized", "thread/start"]);
+        // The **first three**, not the whole list: `model/list` is fired from a detached task after
+        // `init` returns, so whether it has been written by the time this reads `sent()` is a race.
+        // What this test is about is the order of the three that a thread depends on.
+        assert_eq!(methods[..3], ["initialize", "initialized", "thread/start"]);
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
+    }
+
+    /// `model/list` is asked, and **after** the handshake rather than inside it.
+    ///
+    /// Both halves matter. That it is asked at all is the codex side of the advertisement; that it
+    /// comes after `thread/start` is what keeps it off the critical path -- a session's usability
+    /// must not wait on a menu it does not use.
+    #[tokio::test]
+    async fn a_session_asks_for_the_model_list_after_the_thread_has_started() {
+        let (transport, _session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        assert!(transport.wrote(4).await, "model/list was never sent");
+        let sent = transport.sent();
+        let asked = sent
+            .iter()
+            .position(|m| m.get("method") == Some(&json!("model/list")))
+            .expect("model/list");
+        let thread = sent
+            .iter()
+            .position(|m| m.get("method") == Some(&json!("thread/start")))
+            .expect("thread/start");
+        assert!(asked > thread, "model/list was asked before the thread started");
+        // Every member of `ModelListParams` is optional at the recorded build, so `{}` is a complete
+        // request -- and `includeHidden` is deliberately absent: the vendor's own word for those
+        // models is "hidden from the default picker list", and this list is a picker.
+        assert_eq!(sent[asked]["params"], json!({}));
+    }
+
+    /// The answer reaches the catalog, and only the visible models do.
+    #[tokio::test]
+    async fn the_model_list_answer_is_filed_under_the_executable() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        assert!(
+            adapter.models().is_empty(),
+            "a machine that has run no codex session must advertise no codex models"
+        );
+
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            handshake(&feeding, "t-1").await;
+            assert!(feeding.wrote(4).await, "model/list was never sent");
+            let id = feeding.sent()[3]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "data": [
+                        { "id": "gpt-5.6-sol", "displayName": "Sol", "description": "the default",
+                          "hidden": false, "isDefault": true },
+                        { "id": "internal-eval", "displayName": "Eval", "hidden": true },
+                    ],
+                },
+            }));
+        });
+        let (_session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+
+        // The harvest is a detached task, so the answer lands shortly after `start` returns.
+        for _ in 0..400 {
+            if !adapter.models().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let models = adapter.models();
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(models[0].id, "gpt-5.6-sol");
+        assert_eq!(models[0].label, "Sol");
+        assert_eq!(models[0].vendor, Vendor::Codex);
+    }
+
+    /// A build that does not know `model/list` answers an error, and the session is no worse for
+    /// having asked.
+    #[tokio::test]
+    async fn a_refused_model_list_leaves_the_session_running_and_the_catalog_empty() {
+        let transport = ScriptedTransport::new(None);
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_models(Arc::clone(&catalog));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            handshake(&feeding, "t-1").await;
+            assert!(feeding.wrote(4).await, "model/list was never sent");
+            let id = feeding.sent()[3]["id"].clone();
+            feeding.feed(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found" },
+            }));
+        });
+        let (session, _events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+        assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
+        assert!(adapter.models().is_empty(), "a refusal must not become a model");
     }
 
     #[tokio::test]

@@ -904,12 +904,18 @@ impl Session {
     /// correctness argument: [`Notify::notify_waiters`] wakes only waiters that already exist, so
     /// checking first and then waiting would lose an answer that landed in between and stall for
     /// the full timeout on the common fast path.
+    ///
+    /// **And the value is re-read after a timeout rather than reported as absent.** A deadline is
+    /// not evidence that nothing arrived — a notification can be missed by a `Notify` this session
+    /// never had a waiter on, and a future version could fill the value without waking anything.
+    /// Answering "no list" while holding one would be a lie the caller has no way to check, and the
+    /// re-read costs one uncontended lock.
     pub async fn initialize_result_within(&self, within: std::time::Duration) -> Option<Value> {
         let arrived = self.inner.initialize_arrived.notified();
         if let Some(value) = self.initialize_result() {
             return Some(value);
         }
-        tokio::time::timeout(within, arrived).await.ok()?;
+        let _ = tokio::time::timeout(within, arrived).await;
         self.initialize_result()
     }
 

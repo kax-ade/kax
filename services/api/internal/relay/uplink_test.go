@@ -145,6 +145,95 @@ func TestAnAbsentAdapterListIsNotAnEmptyOne(t *testing.T) {
 	}
 }
 
+// The same absent/empty distinction one field over, and it matters more for models than for
+// adapters: a machine's model lists are harvested from sessions rather than probed, so *every*
+// freshly started daemon sends no `models` at all. A relay that turned that into `[]` would tell
+// each client that a machine which has simply not run a session yet can run no model.
+func TestAnAbsentModelListIsNotAnEmptyOne(t *testing.T) {
+	t.Parallel()
+	silent, err := DecodeUplinkMessage(json.RawMessage(`{"type":"uplink.hello","sessions":[]}`))
+	if err != nil {
+		t.Fatalf("a hello with no models was refused: %v", err)
+	}
+	if silent.Models != nil {
+		t.Fatalf("an absent models became %v", silent.Models)
+	}
+
+	explicit, err := DecodeUplinkMessage(json.RawMessage(`{"type":"uplink.hello","sessions":[],"models":[]}`))
+	if err != nil {
+		t.Fatalf("a hello advertising no models was refused: %v", err)
+	}
+	if explicit.Models == nil {
+		t.Fatalf("an explicit empty models became absent")
+	}
+
+	encoded, err := json.Marshal(toMachineInfo(Machine{ID: "m-1"}, MachineAdvertisement{}, true))
+	if err != nil {
+		t.Fatalf("cannot encode a MachineInfo: %v", err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatalf("cannot read the encoded MachineInfo: %v", err)
+	}
+	if _, present := members["models"]; present {
+		t.Fatalf("an unadvertised models reached the wire: %s", encoded)
+	}
+}
+
+// The relay forwards a model list and interprets none of it: which models a machine can run is a
+// question only that machine can answer.
+func TestAModelListIsCopiedOntoMachineInfoVerbatim(t *testing.T) {
+	t.Parallel()
+	hello := `{"type":"uplink.hello","sessions":[],"capabilities":["claude"],"models":[
+		{"vendor":"claude","id":"opus","label":"Opus","description":"Best","source":"vendor"},
+		{"vendor":"claude","id":"mine","label":"mine","source":"custom"}
+	]}`
+	message, err := DecodeUplinkMessage(json.RawMessage(hello))
+	if err != nil {
+		t.Fatalf("a hello carrying models was refused: %v", err)
+	}
+	if len(message.Models) != 2 {
+		t.Fatalf("models = %+v, want two", message.Models)
+	}
+	if message.Models[0].Description == nil || *message.Models[0].Description != "Best" {
+		t.Errorf("the description did not survive: %+v", message.Models[0])
+	}
+	// Absent stays absent: an empty string would render as a blank line under the model's name.
+	if message.Models[1].Description != nil {
+		t.Errorf("an absent description became %q", *message.Models[1].Description)
+	}
+	if message.Models[1].Source != ModelSourceCustom {
+		t.Errorf("source = %q, want custom", message.Models[1].Source)
+	}
+
+	info := toMachineInfo(
+		Machine{ID: "m-1"},
+		MachineAdvertisement{Capabilities: message.Capabilities, Models: message.Models},
+		true,
+	)
+	if len(info.Models) != 2 || info.Models[0].ID != "opus" {
+		t.Fatalf("MachineInfo.models = %+v", info.Models)
+	}
+}
+
+// A malformed entry fails the whole hello rather than being copied on to clients as a spawnable
+// option. The same choice the vendor list makes, for the same reason: this is a closed contract both
+// ends ship together, not a hint a newer peer may extend.
+func TestAMalformedModelIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, hello := range map[string]string{
+		"unknown vendor": `{"type":"uplink.hello","sessions":[],"models":[{"vendor":"claud","id":"a","label":"a","source":"vendor"}]}`,
+		"no id":          `{"type":"uplink.hello","sessions":[],"models":[{"vendor":"claude","label":"a","source":"vendor"}]}`,
+		"empty label":    `{"type":"uplink.hello","sessions":[],"models":[{"vendor":"claude","id":"a","label":"","source":"vendor"}]}`,
+		"unknown source": `{"type":"uplink.hello","sessions":[],"models":[{"vendor":"claude","id":"a","label":"a","source":"guessed"}]}`,
+		"not an object":  `{"type":"uplink.hello","sessions":[],"models":["opus"]}`,
+	} {
+		if _, err := DecodeUplinkMessage(json.RawMessage(hello)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
 func TestDecodeUplinkMessage(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

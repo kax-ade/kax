@@ -280,6 +280,17 @@ export type DaemonShutdownCmdMsg = z.infer<typeof DaemonShutdownCmd>;
  */
 export const MachineModelsReadCmd = z.object({
   type: z.literal("machine.models.read"),
+  /**
+   * Which machine to ask, in the sense {@link ProjectAddCmd}'s `machineId` has: it addresses the
+   * command, and the daemon that receives it does not check it against its own id — a daemon can
+   * only answer for itself.
+   *
+   * Required rather than optional, and that is what makes the pair routable. `MultiMachineTransport`
+   * dispatches a sessionless command by its `machineId` and broadcasts the ones that carry none
+   * (`packages/transport/src/multi-machine.ts`); broadcasting a *write* would configure every
+   * machine in the pool with one machine's model list.
+   */
+  machineId: MachineId,
   requestId: RequestId.optional(),
 });
 export type MachineModelsReadCmdMsg = z.infer<typeof MachineModelsReadCmd>;
@@ -302,6 +313,8 @@ export type MachineModelsReadCmdMsg = z.infer<typeof MachineModelsReadCmd>;
  */
 export const MachineModelsWriteCmd = z.object({
   type: z.literal("machine.models.write"),
+  /** Which machine to configure. See {@link MachineModelsReadCmd}. */
+  machineId: MachineId,
   vendor: Vendor,
   /** The complete set of user-added ids for `vendor`. An empty array removes them all. */
   ids: z.array(z.string().min(1)),

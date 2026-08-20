@@ -541,6 +541,9 @@ mod tests {
         let command = ClientCommand::MachineModelsReadCmd(
             cadre_protocol::generated::MachineModelsReadCmd {
                 r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+                // Addressing, not a check: a daemon can only answer for itself, so it does not
+                // compare this against its own id. See the schema.
+                machine_id: "m-1".to_string(),
                 request_id: Some("r-1".to_string()),
             },
         );
@@ -553,6 +556,7 @@ mod tests {
     fn write_command(ids: &[&str]) -> ClientCommand {
         ClientCommand::MachineModelsWriteCmd(cadre_protocol::generated::MachineModelsWriteCmd {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
             ids: ids.iter().map(|s| (*s).to_string()).collect(),
             request_id: Some("w-1".to_string()),

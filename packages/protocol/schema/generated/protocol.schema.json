@@ -2922,12 +2922,16 @@
           "type": "string",
           "const": "machine.models.read"
         },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
         "requestId": {
           "$ref": "#/$defs/RequestId"
         }
       },
       "required": [
-        "type"
+        "type",
+        "machineId"
       ],
       "additionalProperties": true
     },
@@ -2961,6 +2965,9 @@
           "type": "string",
           "const": "machine.models.write"
         },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
         "vendor": {
           "$ref": "#/$defs/Vendor"
         },
@@ -2977,6 +2984,7 @@
       },
       "required": [
         "type",
+        "machineId",
         "vendor",
         "ids"
       ],

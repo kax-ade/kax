@@ -2492,6 +2492,8 @@ pub type MachineModelsField = Vec<MachineModel>;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineModelsReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
@@ -2524,6 +2526,8 @@ impl MachineModelsResult {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineModelsWriteCmd {
     pub ids: Vec<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
