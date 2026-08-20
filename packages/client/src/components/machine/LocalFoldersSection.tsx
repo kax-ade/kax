@@ -8,7 +8,7 @@ import { folderName, normalizePath } from "../machine-overview.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
-import { discoveredFolders } from "./discoveredFolders.js";
+import { useChatListModel } from "../use-chat-list.js";
 
 /**
  * "These are the folders I work in on this machine" -- the answer design 2026-08-21 §3.4 gives to a
@@ -28,16 +28,29 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
   const t = useT();
   const controller = useController();
   const allProjects = useSessionState(useShallow((s) => [...s.projects.values()]));
-  const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const org = useSessionState((s) => s.org);
 
   const registered = useMemo(
     () => allProjects.filter((project) => project.machineId === machineId),
     [allProjects, machineId],
   );
-  const discovered = useMemo(
-    () => discoveredFolders(machineId, { sessions, projects: allProjects, org }),
-    [machineId, sessions, allProjects, org],
+  /*
+    The chat list's own answer, filtered to this machine, rather than a second derivation.
+
+    This section originally computed the set itself, because the track that exposed it was landing in
+    parallel. Two spellings of "which folders are unregistered" is one too many: the interesting rules
+    live in `buildChatListModel` -- a session inside a *subtree* of a claimed folder belongs to that
+    folder, an org checkout claims a path even where the machine has no daemon project for it, and a
+    folder held by a workspace that is not the active one is not free -- and a copy would drift on
+    exactly those.
+
+    `discovered` is per machine and does not depend on the active project, which is what makes it
+    usable from here; see `DiscoveredFolder`.
+  */
+  const discovered = useChatListModel().discovered;
+  const discoveredHere = useMemo(
+    () => discovered.filter((folder) => folder.machineId === machineId),
+    [discovered, machineId],
   );
 
   const [browseOpen, setBrowseOpen] = useState(false);
@@ -157,11 +170,11 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
           {t("machine.folders.discoveredHeading")}
         </h4>
         <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredLead")}</p>
-        {discovered.length === 0 ? (
+        {discoveredHere.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredEmpty")}</p>
         ) : (
           <ul className="flex flex-col gap-1">
-            {discovered.map((folder) => (
+            {discoveredHere.map((folder) => (
               <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{folderName(folder.path)}</span>

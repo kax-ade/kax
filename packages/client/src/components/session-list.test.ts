@@ -601,6 +601,58 @@ describe("buildChatListModel workspace scoping", () => {
     expect(model.entries.map((entry) => entry.kind)).toEqual(["inferred"]);
     expect(model.discovered).toEqual([]);
   });
+
+  /*
+    The two cases below moved here from a second derivation of this set that machine settings carried
+    while the two tracks landed in parallel. They are the reason there is now only one: an org
+    checkout claims a folder even with no daemon project behind it, and it claims a *subtree* of it on
+    a path boundary - and a copy of the rule would have drifted on exactly those.
+  */
+  it("does not offer a folder an org checkout claims with no daemon project behind it", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { machineId: "m-1", cwd: "D:/scratch/api" })],
+      projects: [],
+      transcripts: new Map(),
+      // Different case and separators from the session's cwd: the same folder, spelled the way a
+      // relay stored it.
+      org: orgTree([
+        {
+          workspaceId: "ws-core",
+          name: "Core",
+          projects: [orgProject("op-1", "ws-core", "api", [checkout("op-1", "m-1", "d:\\scratch\\API", null)])],
+        },
+      ]),
+      workspaceId: "ws-core",
+      contextKind: "relay",
+    });
+
+    expect(model.discovered).toEqual([]);
+  });
+
+  it("does not offer a subtree of an org checkout, but does offer a sibling sharing its prefix", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-deep", { machineId: "m-1", cwd: "D:/scratch/api/packages/client" }),
+        session("s-near", { machineId: "m-1", cwd: "D:/scratch/api-tools" }),
+      ],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([
+        {
+          workspaceId: "ws-core",
+          name: "Core",
+          projects: [orgProject("op-1", "ws-core", "api", [checkout("op-1", "m-1", "D:/scratch/api", null)])],
+        },
+      ]),
+      workspaceId: "ws-core",
+      contextKind: "relay",
+    });
+
+    // `api-tools` is not inside `api`: a prefix has to end on a path boundary.
+    expect(model.discovered.map((folder) => folder.path)).toEqual(["D:/scratch/api-tools"]);
+  });
 });
 
 describe("buildChatListModel hosts", () => {

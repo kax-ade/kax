@@ -75,6 +75,15 @@ function stubController(over: Partial<Controller> = {}): Controller {
 
 function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; org?: OrgTree } = {}) {
   const store = createSessionStore();
+  /*
+    The roster, always. `ChatListModel.discovered` offers a folder only on a machine the roster names,
+    because `project.add` has to have somewhere to go -- so a store with sessions and no machine
+    reports nothing to register. That is not reachable from the product: this modal opens from a gear
+    on a machine row, and those rows are built from the roster.
+  */
+  store.getState().setMachines([
+    { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+  ]);
   if (options.projects) {
     store.getState().applyEvent({ type: "project.list.result", projects: options.projects });
   }
