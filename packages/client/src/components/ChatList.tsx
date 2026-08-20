@@ -145,7 +145,14 @@ export function ChatList({
                     ? "session.chatList.thisMachineNotAdded"
                     : host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline",
                 )}
-                className={cn("h-1.5 w-1.5 shrink-0 rounded-full", host.online ? "bg-ok" : "bg-muted-foreground")}
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  /* Hollow rather than grey while pending. The label already said "not on this server
+                     yet", but the dot was painted `bg-muted-foreground` - the *offline* swatch - so the
+                     row was read as an unreachable machine by anyone looking at it rather than listening
+                     to it, which is exactly how it got reported. */
+                  host.pending ? "border border-muted-foreground" : host.online ? "bg-ok" : "bg-muted-foreground",
+                )}
               />
               <span className="min-w-0 flex-1 truncate">{host.name}</span>
               {host.pending ? (

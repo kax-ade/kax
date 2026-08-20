@@ -195,6 +195,20 @@ describe("the pending This machine row", () => {
     expect(screen.queryByLabelText("machine offline")).toBeNull();
   });
 
+  /*
+    The sentence was right and the paint was not, which is how this shipped bug was reported: "my
+    machine showed up but it's offline". `bg-muted-foreground` is the offline swatch, so a pending row
+    drew a dot indistinguishable from an unreachable machine and only the `aria-label` disagreed.
+    Asserted on the class because here the colour *is* the message - there is no other output to read.
+  */
+  it("paints the pending dot as a hollow ring rather than the offline swatch", () => {
+    renderChats();
+
+    const dot = screen.getByLabelText("not on this server yet");
+    expect(dot.className).not.toContain("bg-muted-foreground");
+    expect(dot.className).toContain("border");
+  });
+
   it("offers nothing on a machine the relay already lists for this box", () => {
     const bound = controls({
       status: {
