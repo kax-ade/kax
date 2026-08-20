@@ -155,6 +155,36 @@ describe("MachineSettingsModal - local folders", () => {
     expect(screen.getByText("Every folder with a session in it is already registered.")).toBeTruthy();
   });
 
+  it("sends one registration when two routes reach the same folder at once", async () => {
+    let release = () => {};
+    const controller = stubController({
+      addDaemonProject: vi.fn(async (_m: string, path: string) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { projectId: "p-new", path };
+      }),
+      // Browse lands on the very folder the Discovered row offers, which is how the two routes
+      // collide: the row's Add is disabled while its own add is in flight, and Browse is not.
+      browseRoots: vi.fn(async () => ({ home: "D:/scratch/api", roots: [{ name: "D:", path: "D:" }], separator: "/" })),
+    } as unknown as Partial<Controller>);
+    renderModal(seed({ sessions: [session()] }), controller);
+
+    const add = () => screen.getByLabelText("register D:/scratch/api") as HTMLButtonElement;
+    await userEvent.click(add());
+    await waitFor(() => expect(add().disabled).toBe(true));
+
+    await userEvent.click(screen.getByText("Browse…"));
+    await screen.findByText("Browse m-1");
+    await userEvent.click(screen.getByText("Select"));
+
+    release();
+    await waitFor(() => expect(add().disabled).toBe(false));
+    // Both claim-check against the same `allProjects` snapshot, so both would see `free`:
+    // `addFolder` cannot catch this and the synchronous in-flight guard has to.
+    expect(controller.addDaemonProject).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the path picker from Browse and registers what it returns", async () => {
     const controller = stubController();
     renderModal(seed(), controller);

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
@@ -41,9 +41,22 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
   );
 
   const [browseOpen, setBrowseOpen] = useState(false);
-  /** The path an add is in flight for, so its own row can say so without disabling the others. */
-  const [pending, setPending] = useState<string | undefined>();
   const [notice, setNotice] = useState<string | undefined>();
+
+  /**
+   * The adds in flight, by normalized path -- a ref, and mirrored into state only for rendering.
+   *
+   * The ref is the one that decides, because the guard has to be *synchronous*. A `useState` set
+   * would be read from the render that queued the click, so an Add clicked twice, or a row's Add
+   * followed by a Browse to the same folder, would both see an empty set and send two
+   * registrations for one path. `addFolder` cannot catch that either: both calls claim-check against
+   * the same `allProjects` snapshot, so both see `free`.
+   *
+   * Per path rather than one scalar, so a slow add does not disable the other rows and a second
+   * finishing first does not re-enable the first.
+   */
+  const inFlight = useRef(new Set<string>()).current;
+  const [busy, setBusy] = useState<readonly string[]>([]);
 
   /**
    * The move confirm, and the promise `addFolder` is waiting on.
@@ -52,11 +65,31 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
    * anything is sent -- so the callback cannot be a plain predicate. Holding the `resolve` beside
    * the claim is what lets a click on either button finish a call that is already running.
    */
-  const [confirm, setConfirm] = useState<{ claim: FolderClaim; path: string; resolve: (ok: boolean) => void }>();
-  const confirmMove = useRef(
+  const [confirm, setConfirm] = useState<{ claim: FolderClaim; path: string }>();
+  /**
+   * The same `resolve`, reachable from cleanup.
+   *
+   * Unmounting while the confirm is open -- closing machine settings, or the machine row going away
+   * underneath it -- would otherwise abandon the promise forever: the only resolvers were the two
+   * dialog buttons, which are gone with it, so the parked `addFolder` never returns and never runs
+   * its `finally`. Cleanup answers it as a decline, which is the same thing the user did by closing.
+   */
+  const parked = useRef<((moved: boolean) => void) | undefined>(undefined);
+  const settle = useCallback((moved: boolean) => {
+    parked.current?.(moved);
+    parked.current = undefined;
+    setConfirm(undefined);
+  }, []);
+  useEffect(() => () => settle(false), [settle]);
+
+  const confirmMove = useCallback(
     (path: string) => (claim: FolderClaim) =>
-      new Promise<boolean>((resolve) => setConfirm({ claim, path, resolve })),
-  ).current;
+      new Promise<boolean>((resolve) => {
+        parked.current = resolve;
+        setConfirm({ claim, path });
+      }),
+    [],
+  );
 
   const add = useCallback(
     async (path: string) => {
@@ -71,16 +104,20 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
         setNotice(t("machine.folders.alreadyRegistered", { path }));
         return;
       }
-      setPending(path);
+      const key = normalizePath(path);
+      if (inFlight.has(key)) return;
+      inFlight.add(key);
+      setBusy([...inFlight]);
       try {
         await addFolder({ machineId, path }, { projects: allProjects, org }, controller, confirmMove(path));
       } catch (err) {
         setNotice(t("machine.folders.addFailed", { path, message: err instanceof Error ? err.message : String(err) }));
       } finally {
-        setPending(undefined);
+        inFlight.delete(key);
+        setBusy([...inFlight]);
       }
     },
-    [registered, t, machineId, allProjects, org, controller, confirmMove],
+    [registered, t, inFlight, machineId, allProjects, org, controller, confirmMove],
   );
 
   return (
@@ -136,7 +173,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={pending === folder.path}
+                  disabled={busy.includes(normalizePath(folder.path))}
                   aria-label={t("machine.folders.addAria", { path: folder.path })}
                   onClick={() => void add(folder.path)}
                 >
@@ -184,14 +221,8 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
         <MoveFolderConfirm
           path={confirm.path}
           holder={claimProjectName(confirm.claim) ?? ""}
-          onCancel={() => {
-            confirm.resolve(false);
-            setConfirm(undefined);
-          }}
-          onConfirm={() => {
-            confirm.resolve(true);
-            setConfirm(undefined);
-          }}
+          onCancel={() => settle(false)}
+          onConfirm={() => settle(true)}
         />
       ) : null}
     </div>

@@ -1,5 +1,4 @@
 import type { OrgTree, ProjectInfo, SessionSummary } from "@cadre/protocol";
-import { claimFor } from "../folderClaims.js";
 import { NO_DIRECTORY_KEY, groupSessionsByMachine, normalizePath } from "../machine-overview.js";
 
 /**
@@ -30,6 +29,45 @@ export interface DiscoveredFolder {
 }
 
 /**
+ * Every org checkout on this machine, as something `groupSessionsByMachine` will file sessions under.
+ *
+ * A checkout can name a path with no daemon project behind it -- registered on the relay by someone
+ * else, never registered on this machine -- and the grouping knows nothing about the org tree, so
+ * those folders would come back as "discovered" despite a workspace already holding them.
+ *
+ * Filtering them out afterwards with `claimFor` was the first attempt and it was subtly wrong: it
+ * compares the candidate path alone, so an org checkout at `/repo` suppressed `/repo` and still
+ * offered `/repo/packages/client`, where the identical *daemon* project would have claimed both.
+ * Feeding them in as projects instead means the longest-boundary-prefix rule applies to org and
+ * daemon claims identically, which is the point -- there is one rule and it lives in
+ * `machine-overview`, not two spellings of it.
+ *
+ * The `as` is what it looks like: `byProject` reads `projectId`, `machineId`, `path` and `name` and
+ * nothing else, and there is no honest `vcs` or `health` to invent for a checkout the machine has
+ * never seen. The ids are prefixed so they cannot collide with a real daemon project id; nothing
+ * outside this function ever sees them, because a session filed under one is a session this function
+ * drops.
+ */
+function orgCheckoutsAsProjects(machineId: string, org: OrgTree | undefined): ProjectInfo[] {
+  if (org === undefined) return [];
+  const out: ProjectInfo[] = [];
+  for (const workspace of org.workspaces) {
+    for (const project of workspace.projects) {
+      for (const checkout of project.checkouts) {
+        if (checkout.machineId !== machineId) continue;
+        out.push({
+          projectId: `org-checkout:${checkout.checkoutId}`,
+          machineId,
+          name: project.name,
+          path: checkout.path,
+        } as unknown as ProjectInfo);
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * The unregistered folders on `machineId`, in the order their sessions appear.
  *
  * Grouping is delegated to `groupSessionsByMachine` rather than reimplemented, which buys the two
@@ -40,6 +78,9 @@ export interface DiscoveredFolder {
  * A one-element machine roster is passed deliberately. The full roster is not needed -- the caller
  * only ever asks about one machine -- and synthesising the row means this also answers for a machine
  * that no roster lists, which is exactly the case where nothing is registered.
+ *
+ * The org search spans every workspace in the tree, not the active one, for the reason `claimFor`
+ * gives: scoping it would offer a folder another workspace holds as free.
  */
 export function discoveredFolders(
   machineId: string,
@@ -47,34 +88,25 @@ export function discoveredFolders(
 ): DiscoveredFolder[] {
   const sessions = [...input.sessions].filter((session) => session.machineId === machineId);
   if (sessions.length === 0) return [];
-  const projects = [...input.projects];
+  const claimants = [...input.projects, ...orgCheckoutsAsProjects(machineId, input.org)];
 
   const [group] = groupSessionsByMachine(
     [{ machineId, name: machineId, online: false, capabilities: [], lastSeenAt: "" }],
     sessions,
-    projects,
+    claimants,
   );
   if (group === undefined) return [];
 
   const found: DiscoveredFolder[] = [];
   const seen = new Set<string>();
   for (const project of group.projects) {
-    // A group with a project id is registered by construction; the no-directory bucket is not a
-    // folder anyone can add.
+    // A group with a project id is claimed by construction -- by a daemon project or, via the
+    // synthetic entries above, by an org checkout. The no-directory bucket is not a folder anyone
+    // can add.
     if (project.projectId !== null) continue;
     if (project.key === NO_DIRECTORY_KEY) continue;
     const path = project.sessions[0]?.cwd;
     if (path === undefined || path === "") continue;
-
-    /*
-     * Registered *anywhere the viewer can see*, not merely registered as a daemon project. An org
-     * checkout can name a path whose `daemonProjectId` is still null -- registered on the relay by
-     * someone else, never registered on this machine -- and `groupSessionsByMachine` knows nothing
-     * about the org tree, so it would still file those sessions under an unregistered directory.
-     * Offering an Add for a folder the workspace already holds would put the user through the
-     * move-confirm for a folder that is already exactly where they want it.
-     */
-    if (claimFor(machineId, path, { projects, org: input.org }).kind !== "free") continue;
 
     const key = normalizePath(path);
     if (seen.has(key)) continue;
