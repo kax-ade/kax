@@ -39,6 +39,10 @@ deploy/backups/
 
 # Rust / Tauri build output
 target/
+# `--target-dir target-unlocked`, which is what you build into while another session's daemon
+# holds `target/debug/cadre.exe`. Ignored for the same reason `target/` is, and worth naming
+# explicitly: a 125 MB rlib under it was rejected by GitHub's file-size hook once already.
+target-unlocked/
 packages/client/src-tauri/gen/
 
 # P2P spike: standalone npm lockfile (deps pinned via package.json ranges)
