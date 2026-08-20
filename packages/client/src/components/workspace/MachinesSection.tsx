@@ -22,9 +22,9 @@ import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
  *
  * The empty state used to read "no machines paired", which is a true sentence with nothing to do next
  * — and it was the *first* thing a new user saw, because signing in registers a credential and never a
- * machine (#51). It is now the offer. `useEnrolThisMachine` is called here as well as in `ChatList`, so
- * the two hold independent restart banners; that is deliberate rather than shared state, because the
- * banner belongs beside the click that earned it and neither surface can see the other.
+ * machine (#51). It is now the offer. One click enrols this box and the running daemon brings the
+ * uplink up on its own, so the button's whole story ends with the roster refresh — there is no restart
+ * to schedule and no banner to carry it.
  */
 export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const server = useSessionState(selectActiveServer);
@@ -71,22 +71,6 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           </Button>
         </div>
       </div>
-      {enrolment.restartPending ? (
-        <p role="status" className="rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground">
-          {enrolment.canRestart
-            ? "This machine was added. It joins the workspace when the local daemon restarts."
-            : "This machine was added. It joins the workspace the next time the local daemon starts."}
-          {enrolment.canRestart ? (
-            <button
-              type="button"
-              className="ml-2 rounded border border-border px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
-              onClick={enrolment.restartNow}
-            >
-              Restart now
-            </button>
-          ) : null}
-        </p>
-      ) : null}
       {enrolment.error !== null ? (
         <p role="alert" className="text-xs text-destructive">
           {/* The CLI's own sentence: it names the owner-or-admin gate, which is what tells a member to

@@ -212,16 +212,21 @@ describe("WorkspaceDialog duplicate names", () => {
 });
 
 /**
- * The Join box takes an auth key as well as an invite code, and which of the two calls it makes is not
- * always a guess.
+ * The Join box takes an auth key as well as an invite code, and what decides which call it makes is
+ * whether *anything identified* the secret — not which of the two it resembles.
  *
- * A bare paste claims nothing, so the shape is guessed at and the other call is tried when the guess
- * turns out wrong. A `cadre://join?key=` link *says* which kind it carries - and there the fallback is
- * not a second chance, it is a workspace **bearer key** posted to the invite-redeem endpoint on the way
- * to reporting a failure the first call already explained.
+ * A `cadre://join?key=` link says which kind it carries. A bare paste says nothing, but the two
+ * formats do not overlap (10 base32 characters against 43 of base64url), so a shape the classifier
+ * calls definite is as good as a claim: the fallback there could only ever fire when the first call
+ * failed for an unrelated reason, and its whole effect was to post the secret to a second endpoint that
+ * could not use it, where it lands in that endpoint's request logs.
  *
- * No daemon provider here on purpose: `LocalDaemonContext` defaults to inert, so the enrolment fails
- * for certain, which is precisely the state in which a fallback would fire.
+ * A paste matching **neither** format still goes to both, and that is the part deliberately kept.
+ * Relay-minted secrets are opaque here; nothing refuses a shape, so a format the relay adds tomorrow
+ * keeps working.
+ *
+ * No daemon provider in most of these on purpose: `LocalDaemonContext` defaults to inert, so the
+ * enrolment fails for certain, which is precisely the state in which a fallback would fire.
  */
 describe("WorkspaceDialog join secrets", () => {
   beforeEach(() => localStorage.clear());
@@ -248,29 +253,85 @@ describe("WorkspaceDialog join secrets", () => {
   });
 
   /*
-   * The other half of the same rule: a bare paste carries no claim, so 43 characters of base64url is a
-   * guess, and the guess being wrong has to cost a round trip rather than a refusal. Relay-minted
-   * secrets are opaque here; a client that validated their shape would start refusing ones the relay
-   * accepts.
+   * **The narrowing.** A bare paste of 43 base64url characters cannot be an invite code under today's
+   * formats, so a failed enrolment is a failed enrolment - not a reason to hand a workspace bearer key
+   * to the invite-redeem endpoint. This used to fall back and this asserts that it no longer does.
+   *
+   * Delete the `shape !== "unknown"` branch in `WorkspaceDialog` and this goes red: `joinWorkspace`
+   * gets the key.
    */
-  it("falls back to redeeming a bare paste whose shape was guessed wrong", async () => {
+  it("does not offer a bare auth key to the invite endpoint when the enrolment fails", async () => {
     const controller = await join(KEY);
 
-    await waitFor(() => expect(controller.joinWorkspace).toHaveBeenCalledWith(KEY));
+    await waitFor(() => expect(screen.getByText(/cannot add a machine/)).toBeDefined());
+    expect(controller.joinWorkspace).not.toHaveBeenCalled();
   });
 
   /*
-    A key redeemed while something was running on the daemon. `cadred` reads its bindings at boot, so
-    the machine is on the relay and still offline until it restarts - and this is the only surface that
-    can say so, because the paste happened here and the sidebar's own banner belongs to a different
-    hook instance. So the dialog stays open on purpose: closing it would leave the user with a machine
-    that is inexplicably not there.
-  */
-  it("keeps the dialog open to say the enrolled machine is waiting for a restart", async () => {
+   * The same rule in the other direction, which the old fallback also got wrong: a 10-character
+   * base32 code cannot be an auth key, so a rejected invite must not then be redeemed as one.
+   */
+  it("does not offer a bare invite code to the enrolment endpoint when the join fails", async () => {
     const user = userEvent.setup();
     const { store, controller } = seed([]);
-    // Connected, roster answered, one session alive: the daemon is provably *busy*, so the restart is
-    // offered rather than taken.
+    (controller.joinWorkspace as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("that invite has expired"),
+    );
+    const daemon = busyDaemon();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={daemon}>
+          <WorkspaceDialog onClose={vi.fn()} />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), "ABCDEFGH23");
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    await waitFor(() => expect(screen.getByText("that invite has expired")).toBeDefined());
+    expect(daemon.addThisMachine).not.toHaveBeenCalled();
+  });
+
+  /*
+   * And a paste that is neither shape still tries both, because refusing shapes is what this file is
+   * not allowed to start doing. The relay is the only party that knows what it minted.
+   */
+  it("still tries both calls for a paste matching neither format", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    (controller.joinWorkspace as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("no such invite"),
+    );
+    const daemon = busyDaemon();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={daemon}>
+          <WorkspaceDialog onClose={vi.fn()} />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), "a-secret-of-some-other-shape");
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    await waitFor(() => expect(daemon.addThisMachine).toHaveBeenCalled());
+    expect(controller.joinWorkspace).toHaveBeenCalledWith("a-secret-of-some-other-shape");
+  });
+
+  /*
+    A key redeemed on a daemon with work on it. This used to keep the dialog open to carry a banner -
+    "the machine is on the relay and offline until the daemon restarts" - because `cadred` read its
+    bindings at boot. It reconciles them while it runs now, so a successful paste has nothing left to
+    explain and the dialog closes like every other success.
+  */
+  it("closes on a successful key paste, with no restart to explain", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    // Connected, roster answered, one session alive: provably *busy*, which is the state that used to
+    // produce the banner instead of a close.
     store.getState().setConnection("connected", undefined, "local");
     store.getState().applyEvent(
       {
@@ -289,20 +350,16 @@ describe("WorkspaceDialog join secrets", () => {
       },
       "local",
     );
-    /*
-      A host that really unmounts on close, rather than a spy that records one - because the two are
-      not the same test. `restartPending` flips inside `enrol`, one microtask before the close would
-      run, so a spy-only assertion can be satisfied by a render that happens *before* the close and
-      passes either way. Unmounting is what production does with `onClose`, and a banner that survives
-      it is the only proof the dialog stayed.
-    */
+    // A host that really unmounts on close rather than a spy that records one: what is asserted is
+    // that the dialog goes away, which only an unmount shows.
     function Host() {
       const [open, setOpen] = useState(true);
       return open ? <WorkspaceDialog onClose={() => setOpen(false)} /> : <p>closed</p>;
     }
+    const daemon = busyDaemon();
     render(
       <AppProvider value={{ store, controller }}>
-        <LocalDaemonContext.Provider value={busyDaemon()}>
+        <LocalDaemonContext.Provider value={daemon}>
           <Host />
         </LocalDaemonContext.Provider>
       </AppProvider>,
@@ -312,16 +369,10 @@ describe("WorkspaceDialog join secrets", () => {
     await user.type(screen.getByLabelText("invite code"), `cadre://join?key=${KEY}`);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
-    const banner = await screen.findByRole("status");
-    expect(banner.textContent).toContain("restarts");
-    expect(screen.getByRole("button", { name: "Restart now" })).toBeDefined();
-    /*
-      Then let the rest of the submit run. `restartPending` flips *inside* `enrol`, a microtask before
-      the dialog would close, so the banner is on screen either way at the line above - and asserting
-      there proves nothing. What is being asserted is that the close never comes.
-    */
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(screen.queryByText("closed")).toBeNull();
-    expect(screen.getByRole("status")).toBeDefined();
+    await waitFor(() => expect(screen.getByText("closed")).toBeDefined());
+    expect(daemon.addThisMachine).toHaveBeenCalled();
+    // Nothing was stopped or started on the way. The uplink comes up by itself.
+    expect(daemon.restart).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

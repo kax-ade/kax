@@ -14,10 +14,9 @@ import { gotoScenario } from "./_ready";
  * ## Why here and not only in a component test
  *
  * `AddThisMachine.test.tsx` mounts `ChatList` and asserts the branches. What it cannot assert is that
- * the offer survives the *shell*: the row is drawn by the sidebar's own host grouping, the spawn dialog
- * is hoisted out of the row it came from (because a successful enrolment is exactly what removes that
- * row), and the restart banner sits in the same scroll region as the list. All three are claims about
- * composition, so they belong in a real page.
+ * the offer survives the *shell*: the row is drawn by the sidebar's own host grouping, and the spawn
+ * dialog is hoisted out of the row it came from, because a successful enrolment is exactly what removes
+ * that row. Both are claims about composition, so they belong in a real page.
  *
  * Its own file because CI shards by file. Nothing below shares state - each test navigates to its own
  * scenario - so no `describe.serial`.
@@ -42,30 +41,22 @@ test("an empty workspace offers this box as a row you can add", async ({ page })
 });
 
 /**
- * The click, on a daemon whose idleness is unproven - which is the ordinary case, because a restored
+ * The click, on a daemon whose idleness is unproven — which is the ordinary case, because a restored
  * relay context never dials the local daemon.
  *
- * So: enrolled, restart *offered* rather than taken (a stop is graceful-then-force whatever is running
- * under it), and **no spawn dialog** - `cadred` read its bindings at boot, so the machine is on the
- * relay and still offline, and a dialog aimed at it could only fail on Spawn.
+ * That used to be the *hard* case, and this test used to assert the consequence: `cadred` read its
+ * bindings at boot, so the enrolment left the machine on the relay and offline, a dialog aimed at it
+ * could only fail on Spawn, and what the click produced was a banner offering a restart. `cadred`
+ * reconciles `bindings/` while it runs now, so the local daemon's state has stopped mattering here —
+ * one click, one dialog, and no banner to dismiss.
  */
-test("one click enrols and asks before restarting, without opening a dead spawn dialog", async ({ page }) => {
-  await gotoScenario(page, "sidebar-this-machine-restart");
+test("one click enrols and goes straight to the spawn dialog, with no restart banner", async ({ page }) => {
+  await gotoScenario(page, "sidebar-this-machine-added");
 
-  const banner = page.getByRole("status").filter({ hasText: "This machine was added" });
-  await expect(banner).toBeVisible();
-  await expect(banner.getByRole("button", { name: "Restart now" })).toBeEnabled();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  // The CLI refused nothing, so nothing is in the error slot: the banner is the whole answer.
-  await expect(page.getByRole("alert")).toHaveCount(0);
-});
-
-/** Dismiss leaves the enrolment standing - the binding keeps until the daemon next boots. */
-test("the banner can be dismissed without restarting", async ({ page }) => {
-  await gotoScenario(page, "sidebar-this-machine-restart");
-
-  await page.getByRole("button", { name: "Dismiss" }).click();
-
+  await expect(page.getByRole("dialog")).toBeVisible();
+  // The absence is the assertion: anything here saying so would be the apparatus back.
   await expect(page.getByRole("status").filter({ hasText: "This machine was added" })).toHaveCount(0);
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Restart now" })).toHaveCount(0);
+  // The CLI refused nothing, so nothing is in the error slot either.
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

@@ -66,8 +66,8 @@ export function ChatList({
   const t = useT();
   /*
     The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than inside
-    `useChatListModel` because the switcher reads that model too and would otherwise get a second copy
-    of this hook's state - so a restart deferred by one would be invisible to the other's banner.
+    `useChatListModel` because the switcher reads that model too, and a second copy of this hook would
+    give the two surfaces two `busy` latches and two error slots for one act.
   */
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
   const { active, entries, hosts } = useChatListModel(enrolment.pending);
@@ -166,10 +166,10 @@ export function ChatList({
                     // A `problem` is already rendered below as the section's error, and `null` means
                     // nothing was attempted; either way there is nothing to open.
                     if (outcome === null || !("machineId" in outcome)) return;
-                    /* Not while a restart is owed. The machine is on the relay, but this daemon is not
-                       carrying its uplink yet, so it is offline and the dialog's Spawn could only fail.
-                       The banner - and its [Restart now] - is the next step the user can actually take. */
-                    if (!outcome.restartDeferred) setEnrolledTarget(outcome.machineId);
+                    /* Straight into the spawn dialog. The daemon reconciles `bindings/` while it runs,
+                       so by the time somebody has picked a directory the uplink is up - where this used
+                       to have to check whether a restart was still owed and open nothing if it was. */
+                    setEnrolledTarget(outcome.machineId);
                   }}
                 />
               ) : (
@@ -192,36 +192,10 @@ export function ChatList({
             </ul>
           </div>
         ))}
-        {enrolment.restartPending ? (
-          <div
-            role="status"
-            className="mx-1 mb-1 rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground"
-          >
-            {/* Two sentences, because the user can act on only one of them. A running daemon can be
-                restarted from here whoever started it (#347 withdrew adopt-never-kill); the other
-                sentence is for when there is no running daemon to restart - an unanswered probe, or a
-                port held by something else - where all that can be promised is the next start. */}
-            <p>{enrolment.canRestart ? t("session.chatList.restartPending") : t("session.chatList.restartElsewhere")}</p>
-            <div className="mt-1.5 flex gap-2">
-              {enrolment.canRestart ? (
-                <button
-                  type="button"
-                  className="rounded border border-border px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
-                  onClick={enrolment.restartNow}
-                >
-                  {t("session.chatList.restartNow")}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
-                onClick={enrolment.dismissRestart}
-              >
-                {t("session.chatList.restartDismiss")}
-              </button>
-            </div>
-          </div>
-        ) : null}
+        {/* No banner between the list and the error. There used to be one carrying "this machine
+            was added; it joins the workspace when the local daemon restarts", with [Restart now]
+            beside it. The daemon picks the binding up on its own, so the sentence has nothing left to
+            say and the button has nothing left to do. */}
         {enrolment.error !== null ? (
           <p role="alert" className="mx-1 mb-1 px-2 py-1 text-xs text-destructive">
             {/* The CLI's own sentence. It names the role gate an ordinary member hits, which is what

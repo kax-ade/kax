@@ -8,20 +8,26 @@
  * tuple in the daemon's config directory. Nothing in the GUI ever created one, so a user who joined a
  * server and a workspace saw an empty roster and no way to add the box they were sitting at.
  *
- * # Why a binding on disk is not a machine on the roster
+ * # The daemon picks a new binding up on its own, so nothing here schedules a restart
  *
- * `cadred` reads `bindings/` **once, when it boots** (`crates/cadred/src/daemon.rs`), so a binding
- * written under a running daemon is inert until that daemon restarts. Every function here exists to
- * keep those two facts apart: what the config directory says, and what the process is actually doing.
- * The daemon's own `bindings` (via `daemon.info`, which `cadre daemon status --json` embeds) is the
- * only honest answer to the second, which is why it — and not the enrolment's own success — is what
- * decides whether a restart is owed.
+ * `cadred` used to read `bindings/` once, at boot, and this file used to carry the consequence: a
+ * predicate deciding whether a restart could be taken silently, a banner for when it could not, and a
+ * sentence telling people to run `cadre daemon restart`. All of it is gone. The daemon now watches
+ * `bindings/` and reconciles — `crates/cadred/src/bindings.rs` — so writing a binding *is* bringing
+ * the uplink up, and the flow is: enrol, binding written, uplink live, roster refreshed.
+ *
+ * What survives is the distinction that mattered underneath all of it: **what the config directory
+ * says is not what the process is doing.** {@link bindingState} answers the second, off the daemon's
+ * own `bindings` (via `daemon.info`, which `cadre daemon status --json` embeds), because that is the
+ * only honest source — and it is what decides whether to *offer* an enrolment at all. A wrong guess
+ * there mints a second machine row for one box, which is the one mistake with no undo: the relay
+ * serves no machine-delete.
  *
  * These are pure functions over a {@link DaemonStatus}; the hook that calls them is
  * `useEnrolThisMachine.ts`.
  */
 
-import type { DaemonStatus, MachineAdded } from "../platform/localDaemon.js";
+import type { DaemonStatus } from "../platform/localDaemon.js";
 
 /** The relay and workspace an enrolment would target. */
 export interface EnrolmentTarget {
@@ -53,6 +59,20 @@ export function sameRelay(a: string, b: string): boolean {
  * `machineForWorkspace` applies to roster rows and for the same reason: a single-workspace relay
  * scopes nothing, and treating silence as a mismatch would offer to enrol a machine that is already
  * there.
+ *
+ * # This is two of the three legs of the one-machine invariant
+ *
+ * The engine's rule is `(relayUrl, workspaceId, accountId)` —
+ * `cadred::paths::binding_serves`, which is what actually *enforces* it, at the mint site. The third
+ * leg is missing here because `DaemonBindingInfo` does not carry an account id: §7.3 keeps
+ * `daemon.info` to ids and URLs, and adding one is a protocol change this does not make.
+ *
+ * The consequence is one-directional and safe. Without the account leg this matches **more** than the
+ * engine does, so the row is offered *less* often than it strictly could be: a box another account on
+ * this machine already enrolled reads as bound, and the second human has to use
+ * `cadre machine add` rather than the button. That is the right way round — the mistake with no undo
+ * is offering an enrolment that mints a second machine row, because the relay serves no
+ * machine-delete.
  */
 function servesTarget(
   binding: { relayUrl: string; workspaceId?: string },
@@ -86,72 +106,4 @@ export function bindingState(
   const bindings = status.info?.bindings;
   if (bindings === undefined) return "unknown";
   return bindings.some((binding) => servesTarget(binding, target)) ? "bound" : "unbound";
-}
-
-/**
- * Whether the daemon has to (re)start before an enrolment's uplink comes up.
- *
- * Keyed on the **binding id** rather than on `MachineAdded.bindingWritten`, because those answer
- * different questions. `bindingWritten: false` means the binding was already on disk, which is what a
- * second click looks like — and a binding written by a *first* click that was never followed by a
- * restart is also already on disk. Only the running daemon's own list can tell those apart.
- *
- * A daemon that is **not running** owes one too: it is carrying no uplink at all, so the enrolment
- * stays inert until something boots. *How* — a start or a restart — is the caller's, because the two
- * are gated differently (`canOfferStart` against `canOfferStop`); this only says one is owed.
- *
- * `null` — no probe has settled — owes one as well, which is the opposite of what {@link bindingState}
- * does with the same value, deliberately. The two are asked at opposite ends of the act: `bindingState`
- * decides whether to *offer* an enrolment, where a wrong guess mints a second relay row for one box, so
- * it says `"unknown"` and offers nothing. This is asked *after* a redemption already succeeded, so
- * there is no second row left to risk — only the question of whether anything picked the binding up,
- * and nothing here says anything did. The cost of the conservative answer is the same one the
- * bindings-absent branch below already accepts: a restart offered that was not needed, against a
- * machine that silently never comes online. `WorkspaceDialog`'s pasted-key path reaches exactly this
- * state, because a paste does not wait for the daemon probe.
- */
-export function restartOwed(status: DaemonStatus | null, added: MachineAdded): boolean {
-  if (status === null) return true;
-  if (status.state !== "running") return true;
-  const bindings = status.info?.bindings;
-  // An older daemon that reports no bindings cannot be checked, so assume the uplink is missing: the
-  // cost is an offered restart that was not needed, against a machine that never comes online.
-  if (bindings === undefined) return true;
-  return !bindings.some((binding) => binding.bindingId === added.bindingId);
-}
-
-/**
- * Whether a restart may be taken silently, or has to be offered.
- *
- * The user's rule is "restart when idle, ask otherwise", and `"unknown"` counts as *asking*. There is
- * no zero-cost authoritative answer available here — `daemon.info` carries no session count, and in a
- * relay context this client is often not connected to its own daemon at all — so the only positive
- * evidence of idleness is a local context that has been *answered* and reports nothing running.
- * Anything else shows the banner.
- *
- * **"Connected" is not the same fact as "answered", and the difference is a whole round trip.**
- * `connectLocal` marks the context connected on the line *before* it sends `session.list`
- * (`controller.ts`), so a client that took an empty `sessions` map as idleness would take it during
- * the window where nothing has been asked — and a click landing there restarts the daemon through
- * whatever is running under it. `localSessionsListed` is the flag that closes that window; without
- * it this function reads silence as evidence, which is the one thing its own docstring forbids.
- *
- * Erring this way is deliberate: a needless click is an annoyance, and a silent restart through
- * somebody's running agent destroys work.
- */
-export function mayRestartSilently(evidence: {
-  /** Whether this client currently holds a connection to its own daemon. */
-  localConnected: boolean;
-  /**
-   * Whether a roster has ever come back on that connection. See
-   * {@link RelayContext.sessionsListed} — connected and unanswered is silence, not idleness.
-   */
-  localSessionsListed: boolean;
-  /** Running sessions the local context knows about. Only meaningful when listed. */
-  runningLocalSessions: number;
-  /** A daemon that is not up has nothing to interrupt, so starting it is never destructive. */
-  daemonRunning: boolean;
-}): boolean {
-  if (!evidence.daemonRunning) return true;
-  return evidence.localConnected && evidence.localSessionsListed && evidence.runningLocalSessions === 0;
 }

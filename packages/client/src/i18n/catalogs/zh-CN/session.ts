@@ -93,10 +93,6 @@ export const session = {
     addThisMachineAria: "将本机添加到工作区",
     addThisMachineTitle: "添加本机并在其上启动会话",
     addingThisMachine: "正在添加本机…",
-    restartPending: "已添加本机。本地守护进程重启后它将加入工作区。",
-    restartNow: "立即重启",
-    restartElsewhere: "已添加本机。本地守护进程下次启动时它将加入工作区。",
-    restartDismiss: "忽略",
   },
 
   sessionHeader: {

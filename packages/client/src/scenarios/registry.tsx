@@ -2373,13 +2373,9 @@ function seedOrgVirtualProject(store: StoreApi<SessionState>): void {
  * The reported symptom (#51): joined a server, joined a workspace, and the roster is **empty**.
  *
  * No machines, because that is the state a new member is in - signing in registered a credential, and
- * nothing has ever enrolled this box. `idleLocal` additionally dials the local daemon and leaves it
- * with no sessions, which is the only state that lets the restart after enrolment be taken silently.
+ * nothing has ever enrolled this box.
  */
-function seedOrgUnenrolledWorkspace(
-  store: StoreApi<SessionState>,
-  options: { idleLocal?: boolean } = {},
-): void {
+function seedOrgUnenrolledWorkspace(store: StoreApi<SessionState>): void {
   activateServer(store);
   seedMachines(store, []);
   store.getState().setOrgTree({
@@ -2400,18 +2396,13 @@ function seedOrgUnenrolledWorkspace(
   store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
   store.getState().setActiveProjectKey("org:org-project-fresh");
   /*
-    Idleness, one way or the other - and by default *not* proven. `createScenarioContext` connects the
-    context that is active when it runs, which is `local`, so without this line every scenario seeded
-    here inherits "connected to my own daemon, zero sessions" and the enrolment click takes its silent
-    restart. That is the wrong fixture for the ordinary case: a restored relay context never dialled the
-    local daemon, so this client cannot know whether a stop would kill somebody's running agent.
+    Not connected to the local daemon, which is the ordinary case and used to be the *interesting* one:
+    a restored relay context never dials it, so this client could not prove the daemon was idle and the
+    enrolment click had to offer a restart instead of taking one. Nothing turns on it now - the daemon
+    reconciles `bindings/` on its own - and the line stays because it is what a restored relay context
+    really looks like.
   */
-  if (options.idleLocal === true) {
-    store.getState().setConnection("connected", undefined, "local");
-    store.getState().applyEvent({ type: "session.list.result", sessions: [] }, "local");
-  } else {
-    store.getState().setConnection("disconnected", undefined, "local");
-  }
+  store.getState().setConnection("disconnected", undefined, "local");
 }
 
 /**
@@ -6172,19 +6163,20 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /**
-   * One click later, on the ambiguous machine: enrolled, and **not** restarted.
+   * One click later: enrolled, and straight into the spawn dialog.
    *
-   * `cadred` reads its bindings once at boot, and this window has never dialled the local daemon (a
-   * restored relay context does not), so it has no evidence that a stop would not kill somebody's
-   * running agent. The enrolment stands, the banner says what is owed, and no spawn dialog opens -
-   * the machine is on the relay but offline until the restart, so a dialog could only fail.
+   * This is the scenario the rework is visible in. It used to photograph a banner - *"This machine was
+   * added. It joins the workspace when the local daemon restarts"*, with `[Restart now]` beside it -
+   * because `cadred` read its bindings once at boot and this window could not prove a stop would not
+   * kill somebody's running agent. The daemon reconciles `bindings/` while it runs, so the click ends
+   * in the dialog it was always meant to end in and there is no banner left to shoot.
    */
   {
-    id: "sidebar-this-machine-restart",
-    title: "Sidebar - This machine, awaiting a restart",
+    id: "sidebar-this-machine-added",
+    title: "Sidebar - This machine, just added",
     description:
-      "After the click, on a daemon whose idleness is unproven: added, with the restart offered rather "
-      + "than taken, and no spawn dialog over it.",
+      "After the click: enrolled, and the spawn dialog open against the id the relay just gave this "
+      + "box. No restart banner, because the running daemon picks the binding up on its own.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgUnenrolledWorkspace(store);

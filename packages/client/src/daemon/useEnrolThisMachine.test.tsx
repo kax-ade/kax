@@ -197,9 +197,9 @@ describe("useEnrolThisMachine, the click", () => {
     let outcome: unknown;
     await act(async () => { outcome = await seen.current!.enrol(); });
 
-    // `restartDeferred`, because this store never dialled the local daemon: the enrolment stands but the
-    // machine is offline until a restart, which is the caller's cue not to open a spawn flow against it.
-    expect(outcome).toEqual({ machineId: "m-this-box", restartDeferred: true });
+    // Just the id. There is nothing to defer: the running daemon reconciles `bindings/` and brings
+    // the uplink up on its own, so the caller may open a spawn flow immediately.
+    expect(outcome).toEqual({ machineId: "m-this-box" });
     expect(daemon.addThisMachine).toHaveBeenCalledWith({ relayUrl: RELAY_URL, workspaceId: "ws-1" });
     expect(controller.connectRelayFanout).toHaveBeenCalled();
   });
@@ -233,73 +233,43 @@ describe("useEnrolThisMachine, the click", () => {
     expect(outcome).toEqual({ problem: "only an owner or admin can mint a workspace auth key" });
     expect(daemon.restart).not.toHaveBeenCalled();
     expect(controller.connectRelayFanout).not.toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(false);
-  });
-});
-
-/*
-  `cadred` reads its bindings once, at boot, so an enrolment is invisible until the daemon restarts -
-  and a stop is graceful-then-force whatever is running under it. So the rule is "restart when idle,
-  ask otherwise", with *positive evidence of idleness only*: a needless click is an annoyance, and a
-  silent restart through somebody's running agent destroys work.
-*/
-describe("useEnrolThisMachine, the restart", () => {
-  it("restarts silently when connected to its own daemon and nothing is running", async () => {
-    const daemon = controls();
-    const { seen } = mount(daemon, relayStore({ localConnected: true, localSessions: [] }));
-
-    let outcome: unknown;
-    await act(async () => { outcome = await seen.current!.enrol(); });
-
-    expect(daemon.restart).toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(false);
-    // Nothing deferred, so the caller may go straight on to spawning: the uplink is on its way up.
-    expect(outcome).toEqual({ machineId: "m-this-box", restartDeferred: false });
   });
 
-  it("asks rather than restarting through a running session", async () => {
-    const daemon = controls();
-    const { seen } = mount(
-      daemon,
-      relayStore({ localConnected: true, localSessions: [session(), session({ sessionId: "s-2" })] }),
-    );
+  /**
+   * **The rework, as an assertion.** A running daemon is left strictly alone: it watches `bindings/`
+   * and starts the uplink itself, so there is nothing for this hook to stop, start or offer.
+   *
+   * This used to be the branch that took a restart when it could prove the daemon was idle and put a
+   * banner up when it could not. Both are gone; the daemon never restarts for an enrolment.
+   */
+  it("never touches a running daemon, whatever it might be running", async () => {
+    for (const store of [
+      // Idle and provably so, which used to be the case that earned a silent restart.
+      relayStore({ localConnected: true, localSessions: [] }),
+      // Busy, which used to earn the banner.
+      relayStore({ localConnected: true, localSessions: [session()] }),
+      // Never dialled, which used to earn the banner too.
+      relayStore(),
+    ]) {
+      const daemon = controls();
+      const { seen } = mount(daemon, store);
 
-    await act(async () => { await seen.current!.enrol(); });
+      let outcome: unknown;
+      await act(async () => { outcome = await seen.current!.enrol(); });
 
-    expect(daemon.restart).not.toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(true);
-  });
-
-  // Silence is not evidence. Never having dialled the daemon looks exactly like nothing running.
-  it("asks when it never asked its own daemon what was running", async () => {
-    const daemon = controls();
-    const { seen } = mount(daemon, relayStore());
-
-    await act(async () => { await seen.current!.enrol(); });
-
-    expect(daemon.restart).not.toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(true);
-  });
-
-  // A dead session is not work in progress, so it is not a reason to interrupt the user.
-  it("counts only sessions actually executing", async () => {
-    const daemon = controls();
-    const { seen } = mount(
-      daemon,
-      relayStore({ localConnected: true, localSessions: [session({ state: "dead", status: "ended" })] }),
-    );
-
-    await act(async () => { await seen.current!.enrol(); });
-
-    expect(daemon.restart).toHaveBeenCalled();
+      expect(outcome).toEqual({ machineId: "m-this-box" });
+      expect(daemon.restart).not.toHaveBeenCalled();
+      expect(daemon.stop).not.toHaveBeenCalled();
+      expect(daemon.start).not.toHaveBeenCalled();
+    }
   });
 
   /*
-    A stopped daemon has nothing to interrupt, and `restart` would refuse it: it is gated on
-    `canOfferStop`, so it would report "this daemon was not started by this app" - wrong, and
-    unactionable. A start is what brings the new binding up.
+    The one branch that survives, and it is not a restart. A daemon that is not running carries no
+    uplink and has nothing watching `bindings/`, so the binding sits inert until something boots -
+    and a start interrupts nothing by definition, because the process is not there.
   */
-  it("starts a stopped daemon rather than asking it to restart", async () => {
+  it("starts a stopped daemon, because a binding nothing is watching stays inert", async () => {
     const daemon = controls({ status: STOPPED });
     const { seen } = mount(daemon);
 
@@ -307,70 +277,20 @@ describe("useEnrolThisMachine, the restart", () => {
 
     expect(daemon.start).toHaveBeenCalled();
     expect(daemon.restart).not.toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(false);
   });
 
   /*
-    Idle, and started by somebody else - `cadre up` in a terminal, say. It still gets restarted, and
-    the gate that decides is idleness rather than provenance: adopt-never-kill was withdrawn (#347) on
-    the grounds that the app runs as the same user with the same token as `cadre daemon restart`, so
-    a click here is an order from someone entitled to give it. What a restart must not do is end
-    somebody's running agent, and that is a question about sessions, not about who spawned the process.
+    Except when the port is held by a stranger. `canOfferStart` is false there, and a start would be a
+    second daemon fighting for a port rather than a fix - the conflict is a thing to report.
   */
-  it("restarts an idle daemon this app did not start", async () => {
-    const daemon = controls({ status: running([], false) });
-    const { seen } = mount(daemon, relayStore({ localConnected: true, localSessions: [] }));
+  it("does not start a daemon whose port is held by something else", async () => {
+    const daemon = controls({
+      status: { state: "failed", url: "ws://127.0.0.1:7878", canStart: false },
+    });
+    const { seen } = mount(daemon);
 
     await act(async () => { await seen.current!.enrol(); });
 
-    expect(daemon.restart).toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(false);
-  });
-
-  /*
-    The same foreign daemon with work on it. Provenance buys nothing here either - the running session
-    does: the enrolment stands, and the restart is offered rather than taken.
-  */
-  it("asks before interrupting a busy daemon it did not start", async () => {
-    const daemon = controls({ status: running([], false) });
-    const { seen } = mount(daemon, relayStore({ localConnected: true, localSessions: [session()] }));
-
-    await act(async () => { await seen.current!.enrol(); });
-
-    expect(daemon.restart).not.toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(true);
-    expect(seen.current?.canRestart).toBe(true);
-  });
-
-  /*
-    The binding id, not `bindingWritten`. A second click on a row the roster has not caught up with
-    reports `bindingWritten: false` - and so does a first click whose restart never happened. Only the
-    running daemon's own list separates "already picked up" from "on disk and inert".
-  */
-  it("owes nothing when the running daemon already carries the new binding", async () => {
-    const daemon = controls({ status: running([binding({ bindingId: "b-new", workspaceId: "ws-other" })]) });
-    const { seen } = mount(daemon, relayStore({ localConnected: true, localSessions: [] }));
-
-    await act(async () => { await seen.current!.enrol(); });
-
-    expect(daemon.restart).not.toHaveBeenCalled();
     expect(daemon.start).not.toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(false);
-  });
-
-  it("takes the deferred restart on demand, and lets it be dismissed", async () => {
-    const daemon = controls();
-    const { seen } = mount(daemon, relayStore());
-
-    await act(async () => { await seen.current!.enrol(); });
-    expect(seen.current?.restartPending).toBe(true);
-
-    act(() => seen.current!.restartNow());
-    expect(daemon.restart).toHaveBeenCalled();
-    expect(seen.current?.restartPending).toBe(false);
-
-    await act(async () => { await seen.current!.enrol(); });
-    act(() => seen.current!.dismissRestart());
-    expect(seen.current?.restartPending).toBe(false);
   });
 });

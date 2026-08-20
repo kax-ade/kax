@@ -126,15 +126,14 @@ function CreateJoinTabs({
   const [busy, setBusy] = useState(false);
 
   /**
-   * Runs one create/join/enrol and closes the dialog after it - unless the work says `"stay"`.
+   * Runs one create/join/enrol and closes the dialog after it.
    *
-   * The one caller that says so is the auth-key paste whose restart could not be taken. Enrolling
-   * writes a binding and `cadred` reads those at boot, so a machine added while something was running
-   * on the daemon is on the relay and still offline until it restarts. That sentence has to be read,
-   * and the banner carrying it belongs to this hook instance: closing on success would unmount it and
-   * leave the user with a machine that is inexplicably not there.
+   * It used to be able to *not* close, for the auth-key paste whose restart could not be taken: the
+   * machine was on the relay and still offline, and the banner saying so had to survive long enough
+   * to be read. The daemon reconciles `bindings/` while it runs, so a successful paste has nothing
+   * left to explain and the dialog closes on every success again.
    */
-  async function run(work: () => Promise<void | "stay">): Promise<void> {
+  async function run(work: () => Promise<void>): Promise<void> {
     setBusy(true);
     setProblem("");
     try {
@@ -150,7 +149,8 @@ function CreateJoinTabs({
        * simpler than tracking whether the earlier one landed.
        */
       await controller.switchContext({ contextId: server.serverId });
-      if (await work() !== "stay") onDone();
+      await work();
+      onDone();
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     } finally {
@@ -233,50 +233,57 @@ function CreateJoinTabs({
               return;
             }
             /*
-             * Two kinds of secret, one box - and whether the second call is even tried turns on
-             * whether anything *said* which kind this is.
+             * Two kinds of secret, one box - and whether a second call is tried at all turns on
+             * whether *anything* identified this one, not on which kind it looks like.
              *
-             * A `cadre://join` link says so in its parameter, and `parsed.kind` carries that claim
-             * here. There is nothing to guess and so nothing to fall back to: trying the other call
+             * A `cadre://join` link says which it carries in its parameter, and `parsed.kind` brings
+             * that claim here. Nothing to guess, so nothing to fall back to: trying the other call
              * anyway would hand a workspace **bearer key** to the invite-redeem endpoint on the way to
              * reporting a failure the first call had already explained.
              *
-             * A bare paste claims nothing, so `classifyWorkspaceSecret` guesses - and a guess is all
-             * it is. This file's standing rule is that relay-minted secrets are opaque and a client
-             * validating their shape starts refusing ones the relay accepts, which is why the wrong
-             * guess costs a round trip rather than a refusal: whichever call was not tried is tried
-             * next, and only both failing is reported. The message kept is the one from the *likelier*
-             * shape, because that is the one whose failure is informative - "this code is expired"
-             * beats "not a valid auth key" for something that was a code.
+             * A bare paste claims nothing, so `classifyWorkspaceSecret` guesses. **A definite guess is
+             * treated exactly like a link's claim**, and that is a deliberate narrowing of what this
+             * used to do: the two formats do not overlap - an invite code is exactly 10 characters of
+             * base32 and an auth key is 43 of base64url, by `invite.ts`'s own documentation - so a
+             * string the guess calls an `authKey` *cannot* be an invite code, and vice versa. The
+             * fallback could therefore only ever fire when the first call failed for an unrelated
+             * reason (expired, network, wrong workspace), and its whole effect was to post the secret
+             * to a second endpoint that could not use it, where it lands in that endpoint's request
+             * logs. Same relay and same operator, so low severity - and it bought nothing, in either
+             * direction.
+             *
+             * `"unknown"` still tries both, and that is the part not being narrowed. This file's
+             * standing rule is that relay-minted secrets are opaque and a client validating their shape
+             * starts refusing ones the relay accepts; nothing here *refuses* a shape. A paste that
+             * matches neither format is still sent to both endpoints, and only both failing is
+             * reported - so a format the relay adds tomorrow keeps working. The message kept is the one
+             * from the likelier shape, because that is the one whose failure is informative.
              */
             const secret = parsed.code;
             const joinWorkspace = () => controller.joinWorkspace(secret).then(() => undefined);
-            const enrolWithKey = async (): Promise<void | "stay"> => {
+            const enrolWithKey = async (): Promise<void> => {
               const outcome = await enrolment.enrol(secret);
               // The CLI's own sentence, carried back on the call rather than read out of the hook's
               // state - which this tick has not seen yet. It names the owner-or-admin gate, which is
               // the difference between "ask an admin for a key" and "that key is wrong".
               if (outcome === null) throw new Error("This app cannot add a machine on this platform.");
               if ("problem" in outcome) throw new Error(outcome.problem);
-              // The restart the enrolment needs and could not take. See `run`.
-              return outcome.restartDeferred ? "stay" : undefined;
             };
-            if (parsed.kind !== undefined) {
-              void run(parsed.kind === "authKey" ? enrolWithKey : joinWorkspace);
+            const shape = parsed.kind ?? classifyWorkspaceSecret(secret);
+            if (shape !== "unknown") {
+              void run(shape === "authKey" ? enrolWithKey : joinWorkspace);
               return;
             }
-            const [first, second] = classifyWorkspaceSecret(secret) === "authKey"
-              ? [enrolWithKey, joinWorkspace]
-              : [joinWorkspace, enrolWithKey];
             void run(async () => {
               try {
-                await first();
+                await joinWorkspace();
               } catch (firstError) {
                 try {
-                  await second();
+                  await enrolWithKey();
                 } catch {
-                  // The first failure, deliberately: it is the one about the shape the paste actually
-                  // had, and reporting the fallback's would explain a call the user never asked for.
+                  // The first failure, deliberately: it is the one about the call this paste was most
+                  // likely meant for, and reporting the fallback's would explain a call the user never
+                  // asked for.
                   throw firstError;
                 }
               }
@@ -296,24 +303,6 @@ function CreateJoinTabs({
             </p>
           </div>
           {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
-          {/* The key was redeemed; the daemon has not picked the binding up. Same two sentences the
-              sidebar banner carries, said here because this is where the paste happened and the
-              dialog deliberately did not close on it. */}
-          {enrolment.restartPending ? (
-            <div role="status" className="rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground">
-              <p>{enrolment.canRestart ? t("session.chatList.restartPending") : t("session.chatList.restartElsewhere")}</p>
-              <div className="mt-1.5 flex gap-2">
-                {enrolment.canRestart ? (
-                  <Button type="button" variant="outline" size="sm" onClick={enrolment.restartNow}>
-                    {t("session.chatList.restartNow")}
-                  </Button>
-                ) : null}
-                <Button type="button" variant="ghost" size="sm" onClick={onDone}>
-                  {t("session.chatList.restartDismiss")}
-                </Button>
-              </div>
-            </div>
-          ) : null}
           <Button type="submit" disabled={busy || !inviteCode.trim()}>
             {t("project.workspaceDialog.joinCta")}
           </Button>

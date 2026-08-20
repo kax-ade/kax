@@ -1711,10 +1711,6 @@ export function createSessionStore(options: {
           get().patchContext(target, (ctx) => {
             for (const s of event.sessions) ctx.sessions.set(s.sessionId, s);
             for (const sessionId of retract) ctx.liveEventAt.delete(sessionId);
-            // The roster has answered, which is a different fact from the socket being open. An
-            // empty `sessions` map only means "nothing is running" from here on. See
-            // {@link RelayContext.sessionsListed}.
-            ctx.sessionsListed = true;
           });
           const dropped = forgetPtyStateForNonPty(get(), event.sessions);
           if (dropped) set(dropped);

@@ -234,23 +234,30 @@ describe("the pending This machine row", () => {
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
     expect(daemon.addThisMachine).toHaveBeenCalledWith({ relayUrl: RELAY_URL, workspaceId: "ws-1" });
-    expect(daemon.restart).toHaveBeenCalled();
+    // Nothing else. The daemon watches `bindings/` and starts the uplink itself.
+    expect(daemon.restart).not.toHaveBeenCalled();
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
   /*
-    The machine exists on the relay after this click, but the daemon read its bindings at boot and has
-    not rebooted, so the relay lists it *offline*. A spawn dialog aimed at it could only fail - so the
-    banner is what the click produces, and the dialog waits for the restart.
+    **The rework, at the surface.** This used to be two cases: idle daemon, restart taken silently and
+    the dialog opens; anything else, restart *offered* in a banner and no dialog, because the machine
+    was on the relay and still offline until the daemon rebooted. `cadred` reconciles `bindings/` while
+    it runs, so the state of the local daemon has stopped being part of this click - one click, one
+    dialog, no banner, whatever the daemon happens to be doing.
   */
-  it("does not open the spawn dialog while the restart is still owed", async () => {
+  it("opens the dialog and no banner however busy the local daemon is", async () => {
     const user = userEvent.setup();
-    renderChats();
+    // Never dialled, which is what a restored relay context looks like and used to be the ambiguous
+    // case the banner existed for.
+    const { daemon } = renderChats();
 
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status")).toBeDefined();
+    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(daemon.restart).not.toHaveBeenCalled();
+    expect(daemon.stop).not.toHaveBeenCalled();
   });
 
   it("shows the CLI's own refusal and leaves the row clickable again", async () => {
@@ -267,43 +274,5 @@ describe("the pending This machine row", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     // Re-enabled: a button that stayed disabled after a refusal makes the retry impossible.
     expect((screen.getByLabelText("add this machine to the workspace") as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  /*
-    `cadred` reads its bindings once at boot, and this client has no evidence the local daemon is idle
-    (it never dialled it - a relay context is restored without one). So the enrolment stands and the
-    restart is offered rather than taken.
-  */
-  it("offers the restart instead of taking it when idleness is unproven", async () => {
-    const user = userEvent.setup();
-    const { daemon } = renderChats();
-
-    await user.click(screen.getByLabelText("add this machine to the workspace"));
-
-    expect(daemon.restart).not.toHaveBeenCalled();
-    const banner = screen.getByRole("status");
-    expect(banner.textContent).toContain("restarts");
-    await user.click(screen.getByRole("button", { name: "Restart now" }));
-    expect(daemon.restart).toHaveBeenCalled();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  /*
-    A daemon a contributor started with `cadre up` used to be untouchable here - §7.5's
-    adopt-never-kill, withdrawn in #347 on the grounds that this app runs as the same user with the
-    same token as `cadre daemon restart`. So provenance no longer decides; idleness does, and an idle
-    daemon is restarted whoever started it, with no banner to read.
-  */
-  it("restarts an idle daemon it did not start, without asking", async () => {
-    const user = userEvent.setup();
-    const { daemon } = renderChats(
-      controls({ status: { ...unboundDaemon(), canStop: false } }),
-      relayStore({ idleLocal: true }),
-    );
-
-    await user.click(screen.getByLabelText("add this machine to the workspace"));
-
-    expect(daemon.restart).toHaveBeenCalled();
-    expect(screen.queryByRole("status")).toBeNull();
   });
 });
