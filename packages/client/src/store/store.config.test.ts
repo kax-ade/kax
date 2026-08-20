@@ -1,0 +1,403 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SETTINGS_DOC, createLocalConfigStore, type ConfigStore } from "./configStore.js";
+import {
+  adoptConfig,
+  adoptCredentials,
+  configWritesSettled,
+  createSessionStore,
+  flushConfigWritesForTests,
+  forgetLocalSettings,
+  persistSettingsNow,
+  resetConfigLocationForTests,
+  resetCredentialLocationForTests,
+  resolveSettings,
+  settingsFromDocument,
+} from "./store.js";
+
+/** A config store standing in for `~/.cadre/gui/`, with the writes observable. */
+function machineStore(seed?: Record<string, string>) {
+  const documents = new Map<string, string>(Object.entries(seed ?? {}));
+  const writes: { name: string; body: string }[] = [];
+  const store: ConfigStore = {
+    external: true,
+    async read(name) {
+      return documents.get(name);
+    },
+    async write(name, body) {
+      writes.push({ name, body });
+      documents.set(name, body);
+    },
+    async list() {
+      return [];
+    },
+    async remove(name) {
+      documents.delete(name);
+    },
+    async importLegacyThemes() { return 0; },
+  };
+  return { store, documents, writes };
+}
+
+function settingsIn(documents: Map<string, string>) {
+  return JSON.parse(documents.get(SETTINGS_DOC) ?? "{}") as Record<string, unknown>;
+}
+
+describe("resolveSettings", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  it("reads the machine's document when there is one", async () => {
+    const { store } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "warm-refined" }) });
+    const resolved = await resolveSettings(store);
+    expect(resolved.external).toBe(true);
+    expect(resolved.settings.themeId).toBe("warm-refined");
+  });
+
+  it("falls back to localStorage when the machine holds no document yet", async () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    const { store, writes } = machineStore();
+    const resolved = await resolveSettings(store);
+    expect(resolved.external).toBe(true);
+    expect(resolved.settings.themeId).toBe("warm-refined");
+    // And writes nothing itself: `persistSettingsNow` does the first external write, after
+    // `adoptCredentials`, so `servers` is redacted by then. See the note on `resolveSettings`.
+    expect(writes).toEqual([]);
+  });
+
+  /**
+   * Absent licenses the migration; **empty does not**. A machine that has written config before must
+   * never have a stale webview blob adopted over the top of it.
+   */
+  it("does not adopt the localStorage copy over a document that exists and is empty", async () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    // The empty string, not `"{}"`: that is the value a truthiness check would get wrong, and the
+    // whole reason `read` promises `undefined` for absent rather than reusing falsiness.
+    const { store } = machineStore({ [SETTINGS_DOC]: "" });
+    const resolved = await resolveSettings(store);
+    expect(resolved.settings.themeId).toBe("quiet-editorial"); // the default, not the stale copy
+  });
+
+  /**
+   * A packaged window has the bridge but the read can still fail. Throwing would refuse to start over
+   * a theme preference; trusting the machine anyway would discard the only copy there is.
+   */
+  it("stays on localStorage when the machine read fails, and reports why", async () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    const store: ConfigStore = {
+      ...createLocalConfigStore(),
+      external: true,
+      async read() {
+        throw new Error("no such file");
+      },
+    };
+    const resolved = await resolveSettings(store);
+    expect(resolved.external).toBe(false);
+    expect(resolved.problem).toContain("no such file");
+    expect(resolved.settings.themeId).toBe("warm-refined");
+  });
+
+  it("applies every legacy upgrade to a document, not only to localStorage", async () => {
+    // The oldest shape: one identity under `relayUser`, and the ungrouped `activeProjectKey`.
+    const { store } = machineStore({
+      [SETTINGS_DOC]: JSON.stringify({
+        relayUser: {
+          relayUrl: "http://relay.test",
+          userId: "u-1",
+          publicKey: "pk",
+          secretKey: "sk",
+          displayName: "Yihao",
+        },
+        activeProjectKey: "cwd:d:/repo",
+      }),
+    });
+    const resolved = await resolveSettings(store);
+    expect(resolved.settings.servers.map((server) => server.serverId)).toEqual(["http://relay.test#u-1"]);
+    expect(resolved.settings.selectionMemory.projects).toEqual({ "local\n": "cwd:d:/repo" });
+  });
+});
+
+describe("writing settings to the machine", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  it("sends changes to the config store instead of localStorage once adopted", async () => {
+    const { store, documents } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setThemeId("warm-refined");
+    await flushConfigWritesForTests();
+
+    expect(settingsIn(documents).themeId).toBe("warm-refined");
+    // Not a second copy in the webview profile, which is the whole point of the move.
+    expect(localStorage.getItem("cadre.settings")).toBeNull();
+  });
+
+  /**
+   * A whole-document write started twice can land in either order, and out of order the *older* blob
+   * is the one left on disk. Serialised, the last write is the last intent.
+   */
+  it("serialises writes, so the last change is the one on disk", async () => {
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    const first = new Promise<void>((resolve) => { release = resolve; });
+    const store: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write(_name, body) {
+        const themeId = (JSON.parse(body) as { themeId: string }).themeId;
+        if (order.length === 0) await first; // hold the first write open
+        order.push(themeId);
+      },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setThemeId("first");
+    session.getState().setThemeId("second");
+    release?.();
+    await flushConfigWritesForTests();
+
+    expect(order).toEqual(["first", "second"]);
+  });
+
+  it("keeps the app running when a write fails, and says so", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write() { throw new Error("disk full"); },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setThemeId("warm-refined");
+    await flushConfigWritesForTests();
+
+    expect(session.getState().themeId).toBe("warm-refined");
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  /**
+   * The migration's ordering, end to end: once the machine holds the accounts, the config document
+   * must not carry them - they are the device secret key and the `usk`, and they belong in
+   * `~/.cadre/accounts`.
+   *
+   * The redaction is `credentialsAreExternal`, a *second* module flag, so this also pins the order
+   * `main.tsx` adopts the two in: credentials first, config second. The other way round leaves a
+   * window where writes route to the machine while redaction is still off.
+   */
+  it("does not write servers into the config document once the machine holds the accounts", async () => {
+    const server = {
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk-secret",
+      displayName: "Yihao",
+      usk: "usk-secret",
+    };
+    localStorage.setItem("cadre.settings", JSON.stringify({ servers: [server] }));
+    const { store, documents } = machineStore();
+    const credentials = { external: true, async load() { return []; }, async upsert() {}, async signOut() {} };
+    // Exactly the order `main.tsx` evaluates them in.
+    const servers = adoptCredentials({ servers: [server], external: true });
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ servers, settings, credentials });
+
+    persistSettingsNow(session);
+    await flushConfigWritesForTests();
+
+    const written = JSON.stringify(settingsIn(documents));
+    expect(written).not.toContain("sk-secret");
+    expect(written).not.toContain("usk-secret");
+    expect(settingsIn(documents).servers).toEqual([]);
+  });
+
+  /**
+   * The other side of that trade, said out loud rather than discovered.
+   *
+   * When the machine credential store could **not** be read - a missing sidecar, a broken install -
+   * the accounts are still in the settings blob, and that blob is what moves to the config document.
+   * Redacting them there would destroy the only copy and sign the user out, so they are written. The
+   * exposure is not new and is not worse: they were in `localStorage`, which is XSS-reachable from
+   * the page; `~/.cadre/gui/settings.json` is `0o600` where the OS has modes. `credentials.ts`
+   * records the same "no encryption at rest" caveat for `~/.cadre` generally.
+   */
+  it("keeps servers in the document when the machine could not hold the accounts", async () => {
+    const server = {
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk-secret",
+      displayName: "Yihao",
+    };
+    const { store, documents } = machineStore();
+    // `external: false` is what `resolveCredentials` returns when the machine store did not answer.
+    const servers = adoptCredentials({ servers: [server], external: false });
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ servers, settings });
+
+    persistSettingsNow(session);
+    await flushConfigWritesForTests();
+
+    expect(settingsIn(documents).servers).toHaveLength(1);
+  });
+
+  it("clears the localStorage copy only after the machine has one", async () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    const { store, documents } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    persistSettingsNow(session);
+    await flushConfigWritesForTests();
+    expect(settingsIn(documents).themeId).toBe("warm-refined");
+
+    forgetLocalSettings();
+    expect(localStorage.getItem("cadre.settings")).toBeNull();
+  });
+});
+
+/**
+ * The two data-loss paths an independent review found, and the smallest sequences that show them.
+ */
+describe("the migration's failure modes", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  /**
+   * `saveSettings` is synchronous and only *queues* the write, so clearing the `localStorage` copy on
+   * the next line meant a rejected `invoke` left **no** copy anywhere. The clearing has to wait for
+   * the write, and hear whether it landed.
+   */
+  it("reports a failed write, so the local copy is not cleared over nothing", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    const store: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write() { throw new Error("read-only filesystem"); },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    persistSettingsNow(session);
+    expect(await configWritesSettled()).toBe(false);
+    // So boot does not clear, and the only copy survives for the next launch to find.
+    expect(localStorage.getItem("cadre.settings")).not.toBeNull();
+
+    error.mockRestore();
+  });
+
+  it("confirms a landed write, which is what licenses the clearing", async () => {
+    const { store } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    persistSettingsNow(session);
+    expect(await configWritesSettled()).toBe(true);
+  });
+
+  /**
+   * A launch that is *not* migrating must not write at all. It used to rewrite the whole document
+   * from the snapshot it had just read, which turns two open windows from ordinary
+   * last-writer-wins into "whichever started later silently reverts the other" - with no user change
+   * involved.
+   */
+  it("does not rewrite the document on a launch that read one", async () => {
+    const { store, writes } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ themeId: "warm-refined" }) });
+    const resolved = await resolveSettings(store);
+    expect(resolved.migrated).toBe(false);
+
+    // What `main.tsx` does with that answer.
+    const session = createSessionStore({ settings: adoptConfig(resolved, store) });
+    if (resolved.migrated) persistSettingsNow(session);
+    await flushConfigWritesForTests();
+
+    expect(writes).toEqual([]);
+  });
+
+  it("does write on the launch that has something to migrate", async () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    const { store, writes } = machineStore();
+    const resolved = await resolveSettings(store);
+    expect(resolved.migrated).toBe(true);
+
+    const session = createSessionStore({ settings: adoptConfig(resolved, store) });
+    if (resolved.migrated) persistSettingsNow(session);
+    await flushConfigWritesForTests();
+
+    expect(writes).toHaveLength(1);
+  });
+
+  /**
+   * The credential-stranding case. Credentials on `localStorage` because the sidecar is missing,
+   * config on the machine because the direct IPC works: the accounts move into the config document,
+   * `localStorage` is cleared, and the *next* launch has to find them again. It does, because the
+   * migration source is now the settings this launch actually resolved rather than `localStorage`.
+   */
+  it("hands the credential migration the servers from wherever the settings came from", async () => {
+    const server = {
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk-secret",
+      displayName: "Yihao",
+    };
+    // The state the previous launch left: accounts in the document, nothing in localStorage.
+    const { store } = machineStore({ [SETTINGS_DOC]: JSON.stringify({ servers: [server] }) });
+
+    const resolved = await resolveSettings(store);
+
+    // This is what `main.tsx` now passes to `resolveCredentials`, instead of `readPersistedServers()`.
+    expect(resolved.settings.servers.map((candidate) => candidate.serverId)).toEqual([server.serverId]);
+    expect(localStorage.getItem("cadre.settings")).toBeNull();
+  });
+});
+
+describe("settingsFromDocument", () => {
+  it("reads an absent document as the defaults rather than throwing", () => {
+    expect(settingsFromDocument(undefined).themeId).toBe("quiet-editorial");
+  });
+
+  it("reads a corrupt document as the defaults rather than throwing", () => {
+    expect(settingsFromDocument("{not valid json").themeId).toBe("quiet-editorial");
+  });
+});

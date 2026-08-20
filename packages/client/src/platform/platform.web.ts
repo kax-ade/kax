@@ -1,4 +1,5 @@
 import { BUILD_VERSION } from "./buildVersion.js";
+import { createLocalConfigStore } from "../store/configStore.js";
 import { createLocalCredentialStore } from "../store/credentials.js";
 import { readPersistedServers } from "../store/store.js";
 import type { Platform } from "./types.js";
@@ -13,6 +14,9 @@ export const webPlatform: Platform = {
   // XSS-reachable. Narrowing that means not persisting a permanent secret key in the page at all,
   // which is a different change from this one.
   credentials: createLocalCredentialStore(readPersistedServers),
+  // `localStorage` again, and for the same reason: a tab has no `~/.cadre`. The settings document
+  // keeps its historical `cadre.settings` key, so nothing about browser mode changed.
+  config: createLocalConfigStore(),
   // There is no Tauri runtime to ask, so the version comes from the bundle it was built into.
   async getAppVersion() {
     return BUILD_VERSION;

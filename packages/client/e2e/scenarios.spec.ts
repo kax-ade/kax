@@ -1040,7 +1040,20 @@ test("a crash on start shows the log tail inline with the log affordances", asyn
   await expect(page.getByLabel("show full daemon log")).toBeVisible();
 });
 
-test("an adopted foreground daemon says where to stop it and offers no Stop", async ({ page }) => {
+/*
+  Rewritten to the semantics #347 introduced, not to a preference of this change.
+
+  That PR ("let the app stop any daemon, withdrawing adopt-never-kill") deliberately made Stop and
+  Restart available for *any* running daemon - `DaemonControls.mirrorStatus` says so in as many
+  words, "now that Stop is offered for any daemon", and `status.ts` records that the gate "used to
+  require `canStop`". It left this assertion, and the scenario's own description, behind; both said
+  no Stop was offered, so `main` was red on a test contradicting the code it tested.
+
+  What survives the rewrite is the half that was never about the buttons: an adopted daemon still has
+  to say *where* it came from, because "running, started by something else" is the state a reader
+  cannot otherwise account for.
+*/
+test("an adopted foreground daemon says where it came from, and can still be stopped", async ({ page }) => {
   await gotoScenario(page, "daemon-adopted-foreground");
 
   const block = page.getByLabel("local daemon");
@@ -1048,8 +1061,10 @@ test("an adopted foreground daemon says where to stop it and offers no Stop", as
   await expect(block.getByLabel("daemon state")).toContainText("running");
   await expect(block.getByLabel("daemon origin"))
     .toHaveText("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
-  await expect(page.getByLabel("stop daemon")).toHaveCount(0);
-  await expect(page.getByLabel("restart daemon")).toHaveCount(0);
+  // Both, and together: they share one gate (`canOfferStop`), so an assertion on only one of them
+  // would keep passing if that gate came back for the other.
+  await expect(page.getByLabel("stop daemon")).toHaveCount(1);
+  await expect(page.getByLabel("restart daemon")).toHaveCount(1);
 });
 
 test("a daemon this app started is the one case Stop is offered", async ({ page }) => {

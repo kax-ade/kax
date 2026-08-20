@@ -1,3 +1,4 @@
+import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
@@ -533,6 +534,7 @@ function scenarioPlatform(): Platform {
     hasLocalDaemon: false,
     localDaemon: null,
   credentials: emptyCredentialStore,
+  config: emptyConfigStore,
     // The real build version, not a fixture string: the About panel's whole job is to print a
     // number a bug report can quote, and a screenshot of a placeholder proves nothing about that.
     async getAppVersion() { return BUILD_VERSION; },
@@ -5852,7 +5854,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "daemon-adopted-foreground",
     title: "Daemon Adopted (started from a terminal)",
-    description: "A contributor's cadre up, adopted: the origin copy says where to stop it and no Stop is offered (D3).",
+    description: "A contributor's cadre up, adopted: the origin copy says where it came from, and Stop is still offered (#347 withdrew adopt-never-kill).",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);

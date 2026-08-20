@@ -16,7 +16,27 @@ export function bootstrapPlatformThemes(
   const reader = platform.themeReader();
   if (!reader) return;
 
-  void loadUserThemes(reader, onWarn).then((user) => {
-    if (user.length) store.getState().setAvailableThemes(mergeThemes(BUILTIN_THEMES, user));
-  });
+  /*
+    Bring pre-unification themes across before listing, once.
+
+    Themes used to be files in `$APPCONFIG/themes`, written by the page through `tauri-plugin-fs`.
+    That plugin is gone, so without this a user who had exported one would find it silently missing -
+    the reader would list an empty directory and report no error. Idempotent, and a no-op on the web
+    target and in any window with no IPC bridge.
+
+    Chained rather than awaited in parallel: the import has to finish before the list, or a first
+    launch would race it and show the themes only after a restart.
+  */
+  void platform.config
+    .importLegacyThemes()
+    .then((copied) => {
+      if (copied > 0) console.info(`[cadre] brought ${copied} theme(s) across from the previous location`);
+    })
+    // Reported, not fatal: the built-ins are already applied and a failed import costs the user's own
+    // themes rather than the app.
+    .catch((error: unknown) => { onWarn(`could not import themes from the previous location: ${String(error)}`); })
+    .then(() => loadUserThemes(reader, onWarn))
+    .then((user) => {
+      if (user.length) store.getState().setAvailableThemes(mergeThemes(BUILTIN_THEMES, user));
+    });
 }

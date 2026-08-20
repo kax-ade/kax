@@ -10,7 +10,11 @@ if (typeof globalThis.localStorage === "undefined") {
     removeItem: (key: string) => { delete store[key]; },
     clear: () => { Object.keys(store).forEach(key => delete store[key]); },
     key: (index: number) => Object.keys(store)[index] ?? null,
-    length: Object.keys(store).length,
+    // A getter, not a value. `length: Object.keys(store).length` evaluated **once**, at stub
+    // creation, so it was frozen at 0 for the life of the process - which meant any code that
+    // enumerates storage (`for (i < localStorage.length) key(i)`, the only way to list keys) saw
+    // nothing under test and passed for the wrong reason. Real `Storage` recomputes it; so does this.
+    get length() { return Object.keys(store).length; },
   } as Storage;
 }
 
