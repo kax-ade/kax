@@ -384,6 +384,45 @@ impl SqliteConversationStore {
         .await
     }
 
+    /// Publish a migration's rows **and** its marker in one transaction.
+    ///
+    /// Two calls would not do. Saving the rows and then failing to mark the migration leaves a boot
+    /// that has already imported the flags and a file that will import them again — so a user who
+    /// clears one in between has it resurrected by the next restart, which is the exact failure the
+    /// marker exists to prevent. Marking first and then failing to save would lose the import
+    /// instead. One transaction has neither half. (Raised by an independent review.)
+    ///
+    /// # Errors
+    ///
+    /// Whatever the transaction failed with; nothing is left applied.
+    pub async fn commit_session_meta_migration(
+        &self,
+        records: Vec<crate::session_meta::SessionMetaRecord>,
+        key: &str,
+        at: &str,
+    ) -> Result<(), ConversationError> {
+        let key = key.to_string();
+        let at = at.to_string();
+        self.with_db(move |db| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let outcome = replace_session_meta(db, &records).and_then(|()| {
+                db.execute(
+                    "INSERT INTO daemon_meta (key, value) VALUES (?, ?) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, at],
+                )?;
+                Ok(())
+            });
+            if outcome.is_err() {
+                let _ = db.execute_batch("ROLLBACK");
+                return outcome;
+            }
+            db.execute_batch("COMMIT")?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn with_db<T, F>(&self, work: F) -> Result<T, ConversationError>
     where
         F: FnOnce(&Connection) -> Result<T, ConversationError> + Send + 'static,
@@ -770,16 +809,20 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
     {
         Ok(self
             .with_db(move |db| {
-                // **`ORDER BY updated_at, rowid`, and both halves are load-bearing.** `updated_at`
-                // is the eviction order the in-memory set keeps, so reading it back this way is what
-                // makes a restart resume the same queue rather than an arbitrary one. `rowid` breaks
-                // the tie between two rows changed inside one clock tick — which is every row when
-                // the daemon's clock is a test's frozen one — and falls back to write order, because
-                // `save` replaces the whole table in one transaction and so hands out rowids in the
-                // order it was given.
+                // **`ORDER BY rowid`, which is exactly the order `save` was given.** The eviction
+                // queue is what this order *is* — a restart that re-read the rows in some other
+                // order would evict a different session than the daemon that wrote them would have —
+                // and `save` replaces the whole table in one transaction, so SQLite hands out rowids
+                // in write order and nothing else is needed. If `save` ever stops replacing the whole
+                // table, this has to change with it.
+                //
+                // **Not `updated_at` first**, which an earlier draft used and an independent review
+                // was right to call the weaker key: it is a wall clock, so a machine whose clock goes
+                // backwards would sort a row that was *just* changed to the front of the queue and
+                // evict it next. The column is kept because it is worth having in the table, not
+                // because anything sorts by it.
                 let mut stmt = db.prepare(
-                    "SELECT session_id, name, done, updated_at FROM session_meta \
-                     ORDER BY updated_at, rowid",
+                    "SELECT session_id, name, done, updated_at FROM session_meta ORDER BY rowid",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok(crate::session_meta::SessionMetaRecord {

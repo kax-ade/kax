@@ -72,14 +72,23 @@ fn broadcast_summaries(sink: &Sink) -> Vec<SessionSummary> {
         .collect()
 }
 
-/// The real store, in a temp `cadre.db`. Held concretely so a test can hand the same handle to two
-/// managers in turn, which is how a restart is simulated.
+/// The real store, in a temp `cadre.db`. The path is returned separately so a test can **close this
+/// handle and open a second one over the same file**, which is what a restart actually is — sharing
+/// one open connection between two managers would prove only that they share a cache.
 fn temp_store(name: &str) -> (PathBuf, Arc<SqliteConversationStore>) {
+    let path = temp_db(name);
+    (path.clone(), Arc::new(SqliteConversationStore::new(path)))
+}
+
+fn temp_db(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cadre-meta-daemon-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("cadre.db");
-    (path.clone(), Arc::new(SqliteConversationStore::new(path)))
+    dir.join("cadre.db")
+}
+
+fn open_store(path: &PathBuf) -> Arc<SqliteConversationStore> {
+    Arc::new(SqliteConversationStore::new(path))
 }
 
 fn meta(store: &Arc<SqliteConversationStore>) -> Arc<dyn SessionMetaStore> {
@@ -409,12 +418,17 @@ async fn filing_a_session_writes_it_to_the_store() {
 /// discovery re-registers every transcript it finds, and it does so synchronously under the state
 /// lock — which is exactly why the metadata is read from the database *before* this and never during
 /// it.
+///
+/// The first store is **closed** before the second is opened, so what is under test is the file
+/// rather than a shared connection. (An earlier version shared one handle; pointed out by an
+/// independent review.)
 #[tokio::test]
 async fn a_filed_mirror_is_still_filed_after_a_restart() {
-    let (_, store) = temp_store("restart");
+    let path = temp_db("restart");
 
     // Daemon one: file the mirror away.
     {
+        let store = open_store(&path);
         let h = Harness::build(HarnessOptions {
             session_meta_store: Some(meta(&store)),
             ..HarnessOptions::default()
@@ -425,9 +439,11 @@ async fn a_filed_mirror_is_still_filed_after_a_restart() {
         // already `dead`. That is the ordinary condition of the sessions this feature is for.
         h.manager.handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
         assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
+        store.close().await.expect("close");
     }
 
-    // Daemon two: a fresh manager, the same database, the same transcript re-discovered.
+    // Daemon two: a fresh manager over a freshly opened database, the same transcript re-discovered.
+    let store = open_store(&path);
     let next = Harness::build(HarnessOptions {
         session_meta_store: Some(meta(&store)),
         session_ids: vec!["s-2"],
@@ -444,7 +460,11 @@ async fn a_filed_mirror_is_still_filed_after_a_restart() {
 }
 
 /// Rehydration is a *read at boot*, so a session registered before it would come back un-filed.
-/// Pinned so the ordering in `cadred::daemon::start` cannot be quietly rearranged.
+///
+/// What this pins is the seam, not the composition root: rehydration happens where a summary is
+/// built, so a summary built first is never revisited. `cadred::daemon::start` calling
+/// `hydrate_session_meta` before mirror discovery is the *consequence*, and nothing here can fail if
+/// that call moves — said out loud because an earlier docstring claimed otherwise.
 #[tokio::test]
 async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
     let (_, store) = temp_store("ordering");
@@ -508,6 +528,73 @@ async fn without_a_store_the_flag_still_works_in_memory() {
     h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
     assert_eq!(replies.errors(), Vec::<String>::new());
     assert_eq!(summary_of(&h, "s-1").done, Some(true));
+}
+
+/// **A failed boot read must not become permanent data loss.**
+///
+/// Every write replaces the whole table, and a failed `load` leaves the set empty — so publishing it
+/// would `DELETE` every row the daemon could not read. A transient lock or a permission problem would
+/// turn into a wiped table on the very next rename. So a failed read turns writing off for the rest of
+/// this daemon's life, and the next boot that can read the table recovers.
+///
+/// The store below fails only its `load`, which is what separates this from
+/// `an_unreadable_store_costs_the_metadata_and_not_the_boot`: a store whose `save` also fails would
+/// pass this either way. (Raised by an independent review.)
+#[tokio::test]
+async fn a_failed_boot_read_stops_writing_rather_than_emptying_the_table() {
+    struct UnreadableButWritable {
+        saves: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl SessionMetaStore for UnreadableButWritable {
+        async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
+            Err(std::io::Error::other("the database is locked").into())
+        }
+
+        async fn save(&self, _records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
+            self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(Arc::new(UnreadableButWritable { saves: Arc::clone(&saves) })),
+        ..HarnessOptions::default()
+    })
+    .await;
+    h.manager.hydrate_session_meta().await;
+
+    let replies = Sink::new();
+    h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+    h.manager.handle(rename("s-1", "still usable"), &ctx("c-a", Some(ALICE), &replies)).await;
+
+    assert_eq!(replies.errors(), Vec::<String>::new(), "the gestures are not refused");
+    let summary = summary_of(&h, "s-1");
+    assert_eq!(summary.done, Some(true), "and they apply in memory");
+    assert_eq!(summary.name, "still usable");
+    assert_eq!(
+        saves.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "but nothing was published over rows the daemon could not read"
+    );
+}
+
+/// …and a manager whose read *succeeded* writes normally, so the suppression above cannot be
+/// satisfied by never writing at all.
+#[tokio::test]
+async fn a_successful_boot_read_leaves_writing_on() {
+    let (_, store) = temp_store("hydrate-ok");
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    })
+    .await;
+    h.manager.hydrate_session_meta().await;
+    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(stored_ids(&store).await, vec!["s-1".to_string()]);
+    store.close().await.expect("close");
 }
 
 /// D5: the command states a value rather than toggling one, so a retry is safe. It is also answered
@@ -683,9 +770,10 @@ async fn the_cap_evicts_the_oldest_flag_from_the_table_but_not_from_the_roster()
 /// lock.
 #[tokio::test]
 async fn a_renamed_mirror_keeps_its_name_after_a_restart() {
-    let (_, store) = temp_store("rename-restart");
+    let path = temp_db("rename-restart");
 
     {
+        let store = open_store(&path);
         let h = Harness::build(HarnessOptions {
             session_meta_store: Some(meta(&store)),
             ..HarnessOptions::default()
@@ -695,8 +783,10 @@ async fn a_renamed_mirror_keeps_its_name_after_a_restart() {
         assert_eq!(summary_of(&h, "mirror-1").name, "x", "precondition: the directory basename");
         h.manager.handle(rename("mirror-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
         assert_eq!(summary_of(&h, "mirror-1").name, "the deploy one");
+        store.close().await.expect("close");
     }
 
+    let store = open_store(&path);
     let next = Harness::build(HarnessOptions {
         session_meta_store: Some(meta(&store)),
         ..HarnessOptions::default()
@@ -720,9 +810,10 @@ async fn a_renamed_mirror_keeps_its_name_after_a_restart() {
 /// the stored value has to win.
 #[tokio::test]
 async fn a_stored_name_beats_the_one_a_spawn_supplies() {
-    let (_, store) = temp_store("rename-spawn");
+    let path = temp_db("rename-spawn");
 
     {
+        let store = open_store(&path);
         let h = Harness::build(HarnessOptions {
             session_meta_store: Some(meta(&store)),
             ..HarnessOptions::default()
@@ -732,9 +823,11 @@ async fn a_stored_name_beats_the_one_a_spawn_supplies() {
         assert_eq!(summary_of(&h, "s-1").name, "x", "precondition: the spawn's own name");
         h.manager.handle(rename("s-1", "Refactor scheduler"), &quiet_ctx("c-a", Some(ALICE))).await;
         h.manager.stop_all().await;
+        store.close().await.expect("close");
     }
 
     // A fresh manager whose id generator mints the same `s-1`, then the same spawn again.
+    let store = open_store(&path);
     let next = Harness::build(HarnessOptions {
         session_meta_store: Some(meta(&store)),
         ..HarnessOptions::default()

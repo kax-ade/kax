@@ -438,6 +438,21 @@ pub(crate) struct State {
     /// stale capture. (Raised by an independent review.)
     pub meta_save_gate: Arc<tokio::sync::Mutex<()>>,
 
+    /// Whether the metadata in [`Self::session_meta`] may be published back to the store.
+    ///
+    /// `true` unless a boot read actually **failed**, which is the one case where the in-memory set is
+    /// not a superset of the table's contents. Every write replaces the whole table
+    /// (`SessionMetaStore::save`), so publishing an empty set after a failed read would delete every
+    /// row the daemon could not read — a transient lock or a permission problem turning into
+    /// permanent data loss on the next rename. Suppressing the write costs the durability of this
+    /// session's changes and nothing else; the next boot that *can* read the table recovers.
+    ///
+    /// Deliberately `true` for a manager that never hydrates at all: there is nothing to distrust
+    /// there, and treating "never asked" as "read failed" would silently stop persisting for every
+    /// embedder that does not call [`crate::SessionManager::hydrate_session_meta`]. (Raised by an
+    /// independent review.)
+    pub session_meta_writable: bool,
+
     pub stopping_all: bool,
     pub next_epoch: u64,
     /// Stamps [`LiveConversation::generation`]. Separate from `next_epoch`, which counts agent
@@ -494,6 +509,7 @@ impl State {
                 deps_meta_cap,
             ),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
+            session_meta_writable: true,
             stopping_all: false,
             next_epoch: 0,
             next_generation: 0,

@@ -102,8 +102,15 @@ impl SessionMetaRecord {
 /// `save` replaces the whole set rather than upserting one row, and that is load-bearing rather than
 /// lazy. The in-memory [`SessionMetaSet`] is the single authority on both the contents *and* the
 /// eviction order, so publishing it whole means eviction needs no second code path and two racing
-/// writers cannot leave the table holding a mixture of two answers. At a cap of 512 rows the whole
-/// rewrite is one small transaction.
+/// writers *inside one daemon* cannot leave the table holding a mixture of two answers. At a cap of
+/// 512 rows the whole rewrite is one small transaction.
+///
+/// **The cost, said out loud: two daemons sharing one state directory are last-writer-wins.** Each
+/// hydrates a snapshot and each republishes its own, so the second to write drops rows the first
+/// added. That is not new — `done.json` replaced its whole file for exactly the same reason and lost
+/// exactly the same way — and fixing it properly means per-row writes, which would hand the eviction
+/// policy a second implementation. Recorded rather than fixed here. (Raised by an independent
+/// review.)
 #[async_trait::async_trait]
 pub trait SessionMetaStore: Send + Sync {
     /// Every row, **least-recently-changed first**. A store with no rows yet is an empty list.
@@ -354,7 +361,15 @@ pub enum LegacyFold {
 ///
 /// That marker is the whole reason this is not "fold whenever the table is empty": a user who files
 /// two sessions, folds, then un-files both would otherwise have them resurrected by the next
-/// restart.
+/// restart. The rows and the marker go down in **one transaction**
+/// ([`crate::conversation::store::SqliteConversationStore::commit_session_meta_migration`]) so no
+/// crash can leave one without the other.
+///
+/// **The file's ids go in front of the table's rows, not behind them.** Eviction takes the front, so
+/// at the cap the loser has to be a bare legacy flag rather than a row that may carry a name a person
+/// typed. It is also the truthful order: every id in the file predates the table. (Both the ordering
+/// and the atomicity above were raised by an independent review; the first draft appended the legacy
+/// ids and would have evicted named rows in their favour.)
 ///
 /// # Errors
 ///
@@ -370,28 +385,39 @@ pub async fn fold_legacy_done_file(
         return Ok(LegacyFold::AlreadyDone);
     }
     let ids = read_legacy_done_ids(path).await?;
-    let mut folded = 0usize;
-    if !ids.is_empty() {
-        // The table's own rows first: they are authoritative (a row may carry a name the file never
-        // knew about) and they are newer, so the ids the file contributes join at the back of the
-        // eviction queue.
-        let mut merged = store.load().await?;
-        for session_id in ids {
-            if merged.iter().any(|record| record.session_id == session_id) {
-                continue;
-            }
-            merged.push(SessionMetaRecord {
-                session_id,
-                name: None,
-                done: true,
-                updated_at: now.to_string(),
-            });
-            folded += 1;
+    let existing = if ids.is_empty() { Vec::new() } else { store.load().await? };
+    // Whatever the table already knows about wins outright: the file holds ids and nothing else,
+    // while a row may carry a name. A repeat inside the file itself collapses here too, so the count
+    // returned is sessions carried over rather than lines read.
+    let mut carried: Vec<SessionMetaRecord> = Vec::new();
+    for session_id in ids {
+        if existing.iter().any(|record| record.session_id == session_id)
+            || carried.iter().any(|record| record.session_id == session_id)
+        {
+            continue;
         }
-        let set = SessionMetaSet::from_records(merged, cap);
-        store.save(set.records()).await?;
+        carried.push(SessionMetaRecord {
+            session_id,
+            name: None,
+            done: true,
+            // `now`, because the file records no time of its own. It is later than the table's
+            // timestamps and sits *earlier* in the queue, which is only consistent because the write
+            // order is what the store reads back (see `SessionMetaStore::load`).
+            updated_at: now.to_string(),
+        });
     }
-    store.set_migration_flag(LEGACY_DONE_MIGRATION, now).await?;
+    if carried.is_empty() {
+        // Nothing to carry, and the marker still goes down: the point is that the file is never read
+        // again, not that something came out of it.
+        store.set_migration_flag(LEGACY_DONE_MIGRATION, now).await?;
+        return Ok(LegacyFold::Folded(0));
+    }
+    let folded = carried.len();
+    carried.extend(existing);
+    let set = SessionMetaSet::from_records(carried, cap);
+    store
+        .commit_session_meta_migration(set.records().to_vec(), LEGACY_DONE_MIGRATION, now)
+        .await?;
     Ok(LegacyFold::Folded(folded))
 }
 
@@ -624,6 +650,53 @@ mod tests {
             fold_legacy_done_file(&dir.join("done.json"), &store, 512, T).await.unwrap(),
             LegacyFold::AlreadyDone
         );
+        store.close().await.unwrap();
+    }
+
+    /// **At the cap the legacy flag loses, not the name.** A bare `done` id out of a retired file is
+    /// worth less than a row carrying a name somebody typed, and eviction takes the front of the
+    /// queue — so the file's ids have to go in front. The first draft appended them and would have
+    /// evicted the named row instead. (Raised by an independent review.)
+    #[tokio::test]
+    async fn folding_at_the_cap_evicts_the_legacy_flag_and_keeps_the_name() {
+        let dir = TempDir::new("cadre-meta-fold-cap");
+        let path = dir.join("done.json");
+        std::fs::write(&path, r#"{"sessions":["s-old"]}"#).unwrap();
+        let store = SqliteConversationStore::new(dir.join("cadre.db"));
+        store
+            .save(&[SessionMetaRecord {
+                session_id: "s-named".to_string(),
+                name: Some("the deploy one".to_string()),
+                done: false,
+                updated_at: T.to_string(),
+            }])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fold_legacy_done_file(&path, &store, 1, T).await.unwrap(),
+            LegacyFold::Folded(1)
+        );
+        let rows = store.load().await.unwrap();
+        assert_eq!(rows.len(), 1, "the cap holds");
+        assert_eq!(rows[0].session_id, "s-named", "and the named row is what survived");
+        store.close().await.unwrap();
+    }
+
+    /// A repeat inside the file collapses, so the count is sessions carried over rather than lines
+    /// read.
+    #[tokio::test]
+    async fn folding_collapses_a_repeated_id_inside_the_file() {
+        let dir = TempDir::new("cadre-meta-fold-dup");
+        let path = dir.join("done.json");
+        std::fs::write(&path, r#"{"sessions":["s-1","s-1"]}"#).unwrap();
+        let store = SqliteConversationStore::new(dir.join("cadre.db"));
+
+        assert_eq!(
+            fold_legacy_done_file(&path, &store, 512, T).await.unwrap(),
+            LegacyFold::Folded(1)
+        );
+        assert_eq!(store.load().await.unwrap().len(), 1);
         store.close().await.unwrap();
     }
 }

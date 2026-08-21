@@ -1579,11 +1579,19 @@ impl SessionManager {
     /// publishes the set *as it stands now* rather than the snapshot its own mutation produced —
     /// without which two viewers filing and un-filing one session inside a single write could leave
     /// the earlier of the two answers in the table. (Raised by an independent review.)
+    ///
+    /// **Suppressed entirely if the boot read failed.** `save` replaces the whole table, so publishing
+    /// a set that a failed `load` left empty would delete every row the daemon could not read — a
+    /// transient lock becoming permanent loss on the next rename. See
+    /// [`crate::state::State::session_meta_writable`].
     async fn persist_session_meta(&self, session_id: &str) {
         let Some(store) = self.inner.deps.session_meta_store.clone() else { return };
         let gate = self.inner.with_state(|state| Arc::clone(&state.meta_save_gate));
         let _held = gate.lock().await;
-        let records = self.inner.with_state(|state| state.session_meta.records().to_vec());
+        let records = self.inner.with_state(|state| {
+            state.session_meta_writable.then(|| state.session_meta.records().to_vec())
+        });
+        let Some(records) = records else { return };
         if let Err(err) = store.save(&records).await {
             self.inner.with_state(|state| {
                 state.emit_error(
@@ -1602,9 +1610,11 @@ impl SessionManager {
     /// read before the first one is built. Call this before mirror discovery starts, or the sessions
     /// it registers in the first sweep come back un-named and un-filed.
     ///
-    /// A store that cannot be read leaves the set empty and says so — names and flags are
-    /// list-tidying conveniences, and refusing to boot over them would be a daemon nobody can log in
-    /// to in order to fix the database.
+    /// A store that cannot be read leaves the set empty, says so, **and turns writing off** for the
+    /// rest of this daemon's life — see [`crate::state::State::session_meta_writable`], because every
+    /// write replaces the whole table and an empty set would otherwise delete the rows the read could
+    /// not see. Names and flags are list-tidying conveniences either way, and refusing to boot over
+    /// them would be a daemon nobody can log in to in order to fix the database.
     pub async fn hydrate_session_meta(&self) {
         let Some(store) = self.inner.deps.session_meta_store.clone() else { return };
         let cap = self.inner.deps.session_meta_cap;
@@ -1612,10 +1622,15 @@ impl SessionManager {
             Ok(records) => self.inner.with_state(|state| {
                 state.session_meta =
                     cadre_daemon_support::session_meta::SessionMetaSet::from_records(records, cap);
+                state.session_meta_writable = true;
             }),
-            Err(err) => eprintln!(
-                "[cadre] the session metadata could not be read ({err}) -- starting with none"
-            ),
+            Err(err) => {
+                eprintln!(
+                    "[cadre] the session metadata could not be read ({err}) -- starting with none, \
+                     and no change will be saved until a restart reads it"
+                );
+                self.inner.with_state(|state| state.session_meta_writable = false);
+            }
         }
     }
 
