@@ -19,23 +19,32 @@ export const spawn = {
   /**
    * The composer-first chat, which replaced `SpawnFlow`'s modal (design 2026-08-21 §3.6).
    *
-   * Every `*Aria` here names a control on the strip above the composer input. They are lower case
+   * Every `*Aria` here names a control on the composer card's footer row. They are lower case
    * against their visible twin's title case for the reason {@link spawnFlow} gives: the DOM carries
    * both and the two are free to diverge in translation.
    */
   draft: {
     /** The editor tab. `{{machine}}` is a machine's own name and is never translated. */
     tabTitle: "New chat · {{machine}}",
-    /** The strip's accessible name, so its four controls are announced as one group. */
-    stripAria: "new chat settings",
-    emptyTitle: "New chat",
+    /** The control row's accessible name, so its controls are announced as one group. */
+    controlsAria: "new chat settings",
     /**
-     * The one sentence in the empty body. It names the three things the strip needs and stops there:
-     * a fourth clause about worktrees would be wrong for most folders, and this is read once.
+     * The line above the centred composer, and the only prose the surface carries.
+     *
+     * It replaced a title plus a sentence naming the three controls to set. That sentence was written
+     * for a layout in which the controls were a strip at the far edge of the pane; with them inside
+     * the card under the field, pointing at them in prose is telling somebody to look at what they are
+     * already looking at -- and the disabled Send still names whichever one is missing (D7).
      */
-    emptyBody: "Choose a folder, a provider and a model on {{machine}}, then say what you want done.",
+    greeting: "What are we working on?",
     folderAria: "folder",
     folderPlaceholder: "Folder",
+    /**
+     * A machine heading in the folder menu, when that machine is not reachable. `{{machine}}` is its
+     * own name and is never translated -- which is the reason the marker is a whole key rather than a
+     * word appended to the name by the component.
+     */
+    machineOffline: "{{machine}} (offline)",
     /** U+2026. Registers a folder on this machine; see `DraftPanel` for where it leads today. */
     addFolder: "Add folder…",
     providerAria: "provider",
@@ -59,6 +68,47 @@ export const spawn = {
     placeholder: "Ask anything",
     sendAria: "start chat",
     discardAria: "discard this draft",
+    attachAria: "attach files",
+    /**
+     * One sentence per reason the paperclip is dead, carried on its `title`.
+     *
+     * All three are about *where the bytes would go*: an attachment is staged into the session's own
+     * working directory (see `attachmentAdapter`), so a chat with no directory yet has nowhere to put
+     * one. Phrased as the next step rather than as a refusal, in the shape D7 gives a dead Send.
+     */
+    attachNoFolder: "Choose a folder first - attached files are saved in it.",
+    /**
+     * The one that is not obvious: `run in` a *new* worktree means the directory is cut by the spawn
+     * and does not exist while the draft is being written. An existing worktree has a path, so this
+     * names the way out rather than only the obstacle.
+     */
+    attachNewWorktree:
+      "A new worktree does not exist until the chat starts, so there is nowhere to put a file yet. Pick an existing one under “run in” to attach.",
+    /** The pathological case: a working directory this client cannot name in a message. */
+    attachUnplaceable: "Files cannot be attached to this folder.",
+    /** The list of chips under the field, so they are announced as one group. */
+    attachmentsAria: "attachments",
+    /** `{{name}}` is the file's own name, placed rather than translated. */
+    attachmentRemoveAria: "remove {{name}}",
+    /** The row of quick-start chips below the composer. */
+    recentAria: "recent folders",
+    /**
+     * One chip. Both placeholders are proper nouns - a path and a machine name - so the whole label
+     * is punctuation around two things that are never translated.
+     */
+    recentChipAria: "use {{path}} on {{machine}}",
+    /**
+     * The confirm before a folder on another machine overwrites an unsent chat there.
+     *
+     * Only shown when the target machine's draft has something in it. Drafts are per machine and
+     * durable, so moving this one onto a machine that already holds text would discard writing nobody
+     * asked to discard - the one outcome here that cannot be undone.
+     */
+    migrateConfirmTitle: "Move this chat to {{machine}}?",
+    migrateConfirmBody:
+      "{{machine}} already has an unsent chat. Moving this one there replaces it, and what was typed in it is lost.",
+    migrateConfirmCta: "Move and replace",
+    migrateCancel: "Cancel",
     /**
      * The one line that explains a disabled Send, in the shape `composerReason` established (D7).
      * Phrased as an instruction rather than a complaint: nothing has gone wrong, there is just a

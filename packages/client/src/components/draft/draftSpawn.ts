@@ -139,8 +139,14 @@ export function draftTarget(
   return { kind: "worktree.existing", worktreeId };
 }
 
-/** The `runIn` value that names a worktree. */
-export function worktreeRunIn(worktree: WorktreeInfo): string {
+/**
+ * The `runIn` value that names a worktree.
+ *
+ * Structural in its parameter rather than taking a whole `WorktreeInfo`, because two callers ask it
+ * of something narrower: the attach placement only needs an id and a path, and a test of it should
+ * not have to mint a status block and a timestamp to say which worktree it means.
+ */
+export function worktreeRunIn(worktree: { worktreeId: string }): string {
   return `worktree.existing:${worktree.worktreeId}`;
 }
 
@@ -273,4 +279,139 @@ export async function sendDraft(params: {
     ...modelArgs(model),
   };
   controller.spawnTo(draftTarget(projectId, folder.project, runIn), draft.vendor, args, machineId, text);
+}
+
+/**
+ * One machine's folders, as the folder control groups them.
+ *
+ * The control folds the machine choice into the folder choice (the `+` used to ask for a machine
+ * first, then a folder on it), so the machine is a *heading* in one menu rather than a control of
+ * its own. That is only coherent if every machine's folders arrive together, which is what this is.
+ */
+export interface MachineFolderGroup {
+  machineId: string;
+  /** The machine's own name, never translated. Falls back to its id when nothing has named it. */
+  name: string;
+  online: boolean;
+  folders: SpawnPathOption[];
+}
+
+/**
+ * The shape {@link machineFolderGroups} needs out of a `HostGroup`, and nothing more.
+ *
+ * Structural rather than the interface itself, so `draftSpawn` does not import the chat list's
+ * model to describe four fields - and so a test can hand it four fields.
+ */
+export interface FolderHost {
+  machineId: string;
+  name: string;
+  online: boolean;
+  paths: readonly SpawnPathOption[];
+  /** The not-yet-enrolled local row. Never a spawn target; see `PENDING_LOCAL_MACHINE_ID`. */
+  pending?: true;
+}
+
+/** The roster row this needs: a name and a liveness, both of which may be missing. */
+export interface FolderMachine {
+  machineId: string;
+  name?: string | undefined;
+  online?: boolean | undefined;
+}
+
+/**
+ * Every folder a chat could start in, on **every** machine, grouped by the machine that holds it.
+ *
+ * {@link folderOptions} answers the same question for one machine and is still what the pane resolves
+ * `draft.path` against - a draft's path is only ever a path on *its own* machine. This is what the
+ * control offers, which is a wider set, because choosing a folder elsewhere is how a chat moves.
+ *
+ * Precedence inside a group is `folderOptions`': a host path wins a collision with a daemon project,
+ * because only the host path carries the org checkout and dropping it would make the spawn register
+ * a second one.
+ *
+ * Order is *the draft's own machine first*, then online machines, then offline ones, each by name.
+ * The reader is almost always staying put, and a menu that opens on somebody else's laptop makes the
+ * common case the one that needs scrolling.
+ */
+export function machineFolderGroups(input: {
+  hosts: readonly FolderHost[];
+  projects: readonly ProjectInfo[];
+  machines: readonly FolderMachine[];
+  /** The draft's machine, which sorts first. */
+  machineId: string;
+}): MachineFolderGroup[] {
+  const groups = new Map<string, MachineFolderGroup>();
+  const seen = new Map<string, Set<string>>();
+
+  function ensure(machineId: string, name: string, online: boolean): MachineFolderGroup {
+    const existing = groups.get(machineId);
+    if (existing !== undefined) return existing;
+    const created: MachineFolderGroup = { machineId, name, online, folders: [] };
+    groups.set(machineId, created);
+    seen.set(machineId, new Set());
+    return created;
+  }
+
+  function push(group: MachineFolderGroup, option: SpawnPathOption): void {
+    const key = normalizePath(option.path);
+    const already = seen.get(group.machineId);
+    if (already === undefined || already.has(key)) return;
+    already.add(key);
+    group.folders.push(option);
+  }
+
+  for (const machine of input.machines) {
+    ensure(machine.machineId, machine.name ?? machine.machineId, machine.online ?? false);
+  }
+  for (const host of input.hosts) {
+    // The pending local row is an *offer to enrol*, not a machine: it has no relay id, so a folder
+    // listed under it would name a spawn target nothing can confirm. See `PENDING_LOCAL_MACHINE_ID`.
+    if (host.pending) continue;
+    const group = ensure(host.machineId, host.name, host.online);
+    group.name = host.name;
+    group.online = host.online;
+    for (const option of host.paths) push(group, option);
+  }
+  for (const project of input.projects) {
+    // A machine the roster has not named yet still holds the folder, and dropping it would make a
+    // registered directory disappear from the one menu that lists them.
+    push(ensure(project.machineId, project.machineId, false), { path: project.path, project });
+  }
+
+  return [...groups.values()]
+    .filter((group) => group.folders.length > 0)
+    .sort((a, b) => rank(a, input.machineId) - rank(b, input.machineId) || a.name.localeCompare(b.name));
+}
+
+function rank(group: MachineFolderGroup, own: string): number {
+  if (group.machineId === own) return 0;
+  return group.online ? 1 : 2;
+}
+
+/**
+ * The separator inside a folder option's `Select` value.
+ *
+ * The control's value has to carry *both* halves of the choice - which machine, which folder - and
+ * Radix values are plain strings. U+241F is the printable glyph for "unit separator": it is not a
+ * path character on any platform CADRE runs on and it is not in a relay-minted machine id, so the
+ * split below can never land inside either half. It also carries no `:`, so it cannot collide with
+ * `DraftControls`' `ADD_FOLDER_VALUE` sentinel.
+ */
+const FOLDER_VALUE_SEP = "␟";
+
+export function encodeFolderValue(machineId: string, path: string): string {
+  return `${machineId}${FOLDER_VALUE_SEP}${path}`;
+}
+
+/**
+ * Read a folder value back, or `undefined` for anything that is not one.
+ *
+ * Defensive rather than asserting: the sentinel entry and any future one flow through the same
+ * `onValueChange`, and a control that threw on an unrecognised value would take the pane with it.
+ */
+export function decodeFolderValue(value: string): { machineId: string; path: string } | undefined {
+  const at = value.indexOf(FOLDER_VALUE_SEP);
+  if (at <= 0) return undefined;
+  const path = value.slice(at + FOLDER_VALUE_SEP.length);
+  return path === "" ? undefined : { machineId: value.slice(0, at), path };
 }
