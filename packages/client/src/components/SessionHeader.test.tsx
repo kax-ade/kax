@@ -293,6 +293,30 @@ describe("SessionHeader", () => {
       expect(controller.setSessionDone).not.toHaveBeenCalled();
     });
 
+    /*
+      The case the gate was corrected for (spec D4), and the one the test above cannot see: that one
+      sets `status: "running"` *and* `state: "alive"`, so it passes under either predicate.
+
+      `status` says the conversation is ongoing and stays `running` for a long time whether or not
+      anything is executing it, so keying on it blocked Done on very nearly every session. `state` is
+      the "what is running this now" axis, and `dead` is the ordinary resting state of a healthy
+      conversation somebody will resume tomorrow.
+    */
+    it("offers Done for a resting session whose status is still running", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ status: "running", state: "dead" })} />
+        </AppProvider>,
+      );
+
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: /^done$/i });
+      expect(button.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(button);
+      expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", true);
+    });
+
     /**
      * The other direction is **not** blocked while it runs: un-marking is the recovery path for a
      * filed conversation that got awakened, and the daemon allows it.

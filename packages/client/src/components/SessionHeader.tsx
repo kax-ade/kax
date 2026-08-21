@@ -33,20 +33,32 @@ const UNDO_WINDOW_MS = 12_000;
  * Why the Done button will not act, in the order the daemon refuses it.
  *
  * The same shape as `SessionPanel`'s `composerReason` and for the same reason: the daemon's refusals
- * are already written down (`refuse_observer`, then the running check), so this is the pane stating
+ * are already written down (`refuse_observer`, then the liveness check), so this is the pane stating
  * them *before* the click rather than a second authorization check. `undefined` when there is
  * nothing to explain.
  *
- * **`running` only blocks the marking direction.** Clearing `done` on a running session is allowed
- * by design - it is the recovery path when a filed conversation gets awakened - so a reader looking
- * at a done session that started moving again is offered the way out rather than told to wait.
+ * **Keyed on `state`, not on `status`** (spec D4). `status` says the *conversation* is ongoing and
+ * stays `running` for a long time whether or not anything is executing it, so gating on it blocked
+ * Done on very nearly every session. `state` is the "what is running this now" axis, and its `dead`
+ * value is documented as the ordinary resting state of a healthy conversation somebody will resume
+ * tomorrow - which is exactly the session a person wants to file.
+ *
+ * **Liveness only blocks the marking direction.** Clearing `done` on a live session is allowed by
+ * design - it is the recovery path when a filed conversation gets awakened - so a reader looking at a
+ * done session that started moving again is offered the way out rather than told to wait.
  *
  * A key resolved per call, not a `const`: a module-scope string would freeze whatever language was
  * loaded when this file was first imported.
  */
-function setDoneReason(status: string | undefined, isObserver: boolean, done: boolean): string | undefined {
+function setDoneReason(
+  state: SessionSummary["state"] | undefined,
+  isObserver: boolean,
+  done: boolean,
+): string | undefined {
   if (isObserver) return translate("session.sessionHeader.doneObserver");
-  if (!done && status === "running") return translate("session.sessionHeader.doneRunning");
+  // Absent reads as `dead`, matching the schema's own default: a daemon that predates the field is
+  // not asserting that something is running.
+  if (!done && state !== undefined && state !== "dead") return translate("session.sessionHeader.doneRunning");
   return undefined;
 }
 
@@ -73,7 +85,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   const userId = useSessionState(selectViewerUserId);
   const isObserver = (viewers?.find((v) => v.userId === userId)?.role ?? "collaborator") === "observer";
   const done = session.done === true;
-  const doneReason = setDoneReason(session.status, isObserver, done);
+  const doneReason = setDoneReason(session.state, isObserver, done);
   const doneReasonId = useId();
   /**
    * The `session.setDone` **this reader asked for**, while its undo is still live: the value, and the
@@ -114,7 +126,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
     asked !== undefined
     && asked.sessionId === session.sessionId
     && session.done === asked.value
-    && setDoneReason(session.status, isObserver, asked.value) === undefined
+    && setDoneReason(session.state, isObserver, asked.value) === undefined
       ? asked.value
       : undefined;
 
