@@ -449,6 +449,42 @@ describe("controller", () => {
     expect(engine.sent).toContainEqual({ type: "session.rename", sessionId: "s-1", name: "My task" });
   });
 
+  /**
+   * `session.setDone` states the value it wants, so both directions go on the wire as sent - a
+   * toggle would be the bug D5 exists to avoid, since this command crosses a relay and a retry of a
+   * toggle flips twice.
+   *
+   * The return is "it left this client", which the header's undo affordance is gated on.
+   */
+  it("setSessionDone sends session.setDone with the value asked for", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    expect(controller.setSessionDone("s-1", true)).toBe(true);
+    expect(controller.setSessionDone("s-1", false)).toBe(true);
+    expect(engine.sent).toEqual([
+      { type: "session.setDone", sessionId: "s-1", done: true },
+      { type: "session.setDone", sessionId: "s-1", done: false },
+    ]);
+    // Delivered, so nothing is filed as a failure.
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  it("setSessionDone reports a non-delivery and says so to its caller", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    engine.send = () => false;
+    const controller = createController(store, engine);
+
+    expect(controller.setSessionDone("s-1", true)).toBe(false);
+    // No `draft`: this carries none of the user's text, so it must not displace a failed message
+    // that is holding the only copy of what somebody typed.
+    const failure = store.getState().sendFailures.get("s-1");
+    expect(failure?.sessionId).toBe("s-1");
+    expect(failure?.what).toMatch(/mark done/i);
+    expect(failure?.draft).toBeUndefined();
+  });
+
   it("spawnTo sends session.spawn with a worktree target", () => {
     const store = createSessionStore();
     const engine = fakeEngine();

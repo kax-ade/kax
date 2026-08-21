@@ -105,6 +105,24 @@ export interface Controller {
   ): void;
   openSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
+  /**
+   * Declare a conversation finished, or take that back.
+   *
+   * **Fire-and-forget, like {@link Controller.renameSession} and for the same reasons.** There is no
+   * result event to correlate a promise against: the daemon answers a *successful* `session.setDone`
+   * by re-broadcasting the whole `SessionSummary` through `emit_lifecycle`, which every viewer gets
+   * and which is not this caller's answer to anything, and it answers a refusal with an ordinary
+   * `session.event` error - the channel the transcript already renders. Wrapping that in a promise
+   * would mean inventing a deadline for a command whose only failure mode already has a surface.
+   *
+   * **States the value rather than toggling**, because it crosses a relay and a retried toggle flips
+   * twice (protocol §D5). Sending `done: true` twice is the same as sending it once.
+   *
+   * The boolean is **"it left this client"**, never "the daemon agreed", and it exists for one
+   * caller: the undo affordance (§D8) must not offer to reverse something that never went anywhere.
+   * A non-delivery also writes the usual `SendFailureNotice` for the session.
+   */
+  setSessionDone(sessionId: string, done: boolean): boolean;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
   sendInput(sessionId: string, text: string): void;
@@ -1906,6 +1924,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // rename is submitted - the store only changes when the daemon answers - so on a dead
         // connection this is the only place the name the user typed still exists.
         { sessionId, failure: () => ({ sessionId, what: "Your rename was not sent", draft: name }) },
+      );
+    },
+    setSessionDone(sessionId, done) {
+      return send(
+        { type: "session.setDone", sessionId, done },
+        // No `draft`: there is nothing of the user's text in this, so it takes the textless slot and
+        // cannot displace a failed message or a failed rename that is still holding the only copy of
+        // what somebody typed (see `send`).
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: done ? "Your \"mark done\" was not sent" : "Your \"not done\" was not sent",
+          }),
+        },
       );
     },
     attach(sessionId) {

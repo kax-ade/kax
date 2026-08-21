@@ -795,9 +795,23 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         name: group.machine.name,
         online: group.machine.online,
         known: roster.has(group.machine.machineId),
-        sessions: matched.sort(
-          (a, b) => time(lastActivityAt(b, transcripts, liveEventAt)) - time(lastActivityAt(a, transcripts, liveEventAt)),
-        ),
+        sessions: matched.sort((a, b) => {
+          /*
+            Two keys, and the second one is the *whole* of the old comparator rather than a variant
+            of it. A session somebody declared finished sinks below the ones that are not, and
+            inside each of those two runs the list is still ordered by activity exactly as before -
+            which is the half worth stating, because it is what makes this a sort rather than a
+            group: nothing is hidden, nothing is folded, and a done session is still findable at the
+            place its own recency puts it among its peers.
+
+            `=== true` rather than a truthiness test, because absent means not done (protocol §3.1)
+            and a `SessionSummary` from a daemon that has never heard of the field must land in the
+            not-done partition rather than anywhere its `undefined` happens to sort.
+          */
+          const doneRank = (a.done === true ? 1 : 0) - (b.done === true ? 1 : 0);
+          if (doneRank !== 0) return doneRank;
+          return time(lastActivityAt(b, transcripts, liveEventAt)) - time(lastActivityAt(a, transcripts, liveEventAt));
+        }),
         paths,
       });
     }

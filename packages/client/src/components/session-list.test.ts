@@ -698,6 +698,54 @@ describe("buildChatListModel hosts", () => {
 
     expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-old", "s-new"]);
   });
+
+  /**
+   * The Done sort (design §3.3, D6): two keys, and the second one has to be the *old* comparator
+   * rather than something like it.
+   *
+   * Both halves are asserted in one list on purpose. A test that only checked "the done ones are at
+   * the bottom" would pass for an implementation that partitioned and then forgot to sort inside
+   * each partition - which is the failure a reader would actually notice, because the sidebar's
+   * whole promise is that the row you touched last is the row nearest the top.
+   */
+  it("sorts done sessions last and keeps the activity order inside each partition", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-done-old", { done: true, modifiedAt: "2026-06-15T07:00:00.000Z" }),
+        session("s-active-old", { modifiedAt: "2026-06-15T08:00:00.000Z" }),
+        session("s-done-new", { done: true, modifiedAt: "2026-06-15T10:00:00.000Z" }),
+        session("s-active-new", { modifiedAt: "2026-06-15T09:00:00.000Z" }),
+      ],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    // The newest session in the list is a done one, and it is still below the *oldest* active one:
+    // that is the first key winning. Within each run, newest first: that is the second key intact.
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual([
+      "s-active-new",
+      "s-active-old",
+      "s-done-new",
+      "s-done-old",
+    ]);
+  });
+
+  // Absence means not done (protocol §3.1), so a summary from a daemon that has never heard of the
+  // field must sort in the not-done partition rather than wherever `undefined` lands.
+  it("treats an absent done as not done", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-done", { done: true, modifiedAt: "2026-06-15T10:00:00.000Z" }),
+        session("s-unset", { modifiedAt: "2026-06-15T08:00:00.000Z" }),
+      ],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-unset", "s-done"]);
+  });
 });
 
 describe("lastActivityAt", () => {
