@@ -251,6 +251,33 @@ async fn adds_the_size_columns_to_a_database_written_by_the_previous_schema() {
     store.close().await.unwrap();
 }
 
+/// **The eviction queue round-trips.** `SessionMetaSet` is capped and evicts from the front, so the
+/// order `load` hands back is not decoration: a restart that re-read the rows in some other order
+/// would evict a different session than the daemon that wrote them would have.
+///
+/// Both halves of `ORDER BY updated_at, rowid` are exercised — the first two rows share a timestamp
+/// and are separated only by write order, the third is newer and must come last however the ids
+/// sort.
+#[tokio::test]
+async fn reads_session_meta_back_in_the_order_it_was_written() {
+    use crate::session_meta::{SessionMetaRecord, SessionMetaStore};
+
+    let (_dir, _path, store) = temp_store();
+    let row = |id: &str, at: &str| SessionMetaRecord {
+        session_id: id.into(),
+        name: None,
+        done: true,
+        updated_at: at.into(),
+    };
+    store.save(&[row("z", "T1"), row("a", "T1"), row("m", "T2")]).await.unwrap();
+
+    assert_eq!(
+        store.load().await.unwrap().iter().map(|r| r.session_id.clone()).collect::<Vec<_>>(),
+        ["z".to_string(), "a".to_string(), "m".to_string()]
+    );
+    store.close().await.unwrap();
+}
+
 /// **A new *table* is idempotent on an existing database where a new *column* is not** — proved,
 /// not assumed.
 ///
