@@ -682,6 +682,8 @@ pub enum ClientCommand {
     SessionDetach(SessionDetach),
     /// `type`: `session.rename`
     SessionRename(SessionRename),
+    /// `type`: `session.setDone`
+    SessionSetDone(SessionSetDone),
     /// `type`: `turn.acquire`
     TurnAcquire(TurnAcquire),
     /// `type`: `turn.release`
@@ -815,6 +817,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.rename") => serde_json::from_value(value)
                 .map(Self::SessionRename)
+                .map_err(D::Error::custom),
+            Some("session.setDone") => serde_json::from_value(value)
+                .map(Self::SessionSetDone)
                 .map_err(D::Error::custom),
             Some("turn.acquire") => serde_json::from_value(value)
                 .map(Self::TurnAcquire)
@@ -4598,6 +4603,24 @@ impl SessionRotateKeyEvent {
     pub const TYPE: &'static str = "session.rotate-key";
 }
 
+/// `#/$defs/SessionSetDone`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSetDone {
+    pub done: bool,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionSetDone {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.setDone";
+}
+
 /// `#/$defs/SessionSetModel`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -4670,6 +4693,8 @@ pub struct SessionSummary {
     #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub conversation_id: Option<ConversationId>,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub done: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
     #[serde(rename = "lastSeq")]

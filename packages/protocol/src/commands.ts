@@ -242,6 +242,29 @@ export type SessionDetachMsg = z.infer<typeof SessionDetach>;
 export const SessionRename = z.object({ type: z.literal("session.rename"), sessionId: SessionId, name: z.string().min(1) });
 export type SessionRenameMsg = z.infer<typeof SessionRename>;
 
+/**
+ * Declare a conversation finished, or take that back — the `Done` gesture.
+ *
+ * **States the value rather than toggling it**, and that is the point: this crosses a relay, so a
+ * retried toggle flips twice and lands on the opposite of what the user asked for. A caller that says
+ * what it wants is safe to retry and safe to send twice from two clients.
+ *
+ * A *write*, so the daemon refuses an observer through the same `refuse_observer` gate as every other
+ * write. Setting `done: true` on a running session is also refused — filing something that is
+ * actively editing your repo hides work in progress. Clearing it is always allowed, because that is
+ * the recovery path when a filed session gets awakened.
+ *
+ * Nothing about the encrypted transcript archive (`/archives/*`); see
+ * `docs/superpowers/specs/2026-08-22-session-done-design.md` §1.
+ */
+export const SessionSetDone = z.object({
+  type: z.literal("session.setDone"),
+  sessionId: SessionId,
+  done: z.boolean(),
+  requestId: RequestId.optional(),
+});
+export type SessionSetDoneMsg = z.infer<typeof SessionSetDone>;
+
 export const TurnAcquire = z.object({
   type: z.literal("turn.acquire"),
   sessionId: SessionId,
@@ -368,6 +391,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   ClientHello,
   SessionDetach,
   SessionRename,
+  SessionSetDone,
   TurnAcquire,
   TurnRelease,
   RoleGrant,

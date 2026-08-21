@@ -1002,6 +1002,9 @@
           "$ref": "#/$defs/SessionRename"
         },
         {
+          "$ref": "#/$defs/SessionSetDone"
+        },
+        {
           "$ref": "#/$defs/TurnAcquire"
         },
         {
@@ -5139,6 +5142,30 @@
       ],
       "additionalProperties": false
     },
+    "SessionSetDone": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.setDone"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "done"
+      ],
+      "additionalProperties": false
+    },
     "SessionSetModel": {
       "type": "object",
       "properties": {
@@ -5275,6 +5302,9 @@
         "endpoint": {
           "type": "string",
           "minLength": 1
+        },
+        "done": {
+          "type": "boolean"
         }
       },
       "required": [
