@@ -1002,6 +1002,7 @@ mod tests {
             summary: SessionSummary {
                 conversation_id: None,
                 cwd: cwd.to_string(),
+                done: None,
                 endpoint: None,
                 last_seq: -1,
                 machine_id: "cli".to_string(),

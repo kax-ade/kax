@@ -397,6 +397,9 @@ impl SessionManager {
             );
             summary.project_id = p.project_id.clone();
             summary.worktree_id = p.worktree_id.clone();
+            // Rehydration. A spawn *can* land on an id that is already filed — `session.fork` and an
+            // awakening both reuse one — so the flag is read here rather than assumed absent.
+            state.apply_done(&mut summary);
             let conversation_id = p
                 .conversation_id
                 .clone()
@@ -473,7 +476,9 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let summary = discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
+            let mut summary =
+                discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
+            state.apply_done(&mut summary);
             state.register(session_id, summary, started, binding_id, None);
         });
     }
@@ -503,8 +508,13 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let summary =
+            let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
+            // **The rehydration that matters.** A mirrored session's id is derived from its
+            // transcript and is therefore stable across restarts, so this is the path on which a flag
+            // set before a restart comes back — and it is synchronous under the state lock, which is
+            // why the flags were loaded at boot rather than read from disk here.
+            state.apply_done(&mut summary);
             state.summaries.insert(session_id.to_string(), summary);
             if let Some(binding_id) = binding_id {
                 state.session_bindings.insert(session_id.to_string(), binding_id);
@@ -1395,6 +1405,148 @@ impl SessionManager {
             state.arm_turn(session_id, who, &ctx.connection_id);
             state.emit_turn(session_id, None);
         });
+    }
+
+    // ------------------------------------------------------------ done flags
+
+    /// `session.setDone` — file a finished conversation away, or bring it back.
+    ///
+    /// Spec `docs/superpowers/specs/2026-08-22-session-done-design.md` §3.2. The ordering is
+    /// [`Self::acquire_turn`]'s, and it is the ordering rather than the checks that matters: every
+    /// refusal is decided, and the whole mutation performed, inside **one** `with_state`, so nothing
+    /// can change between "may this caller write" and the write. The four steps are
+    ///
+    /// 1. **the liveness precondition** — `done: true` is refused unless the conversation's *derived*
+    ///    state is `dead` (design D4). Filing something a process is executing hides work in
+    ///    progress, and refusing keeps the gesture from having to decide whether to interrupt an
+    ///    agent mid-turn. **`done: false` is always allowed**, because that is the recovery path: a
+    ///    filed session somebody has since awakened must be un-filable.
+    ///
+    ///    **The axis is `state`, not `status`**, and the difference is the whole feature. `status`
+    ///    says whether the *conversation* is ongoing and stays `running` for a long time whether or
+    ///    not anything is executing it, so gating on it refuses Done for almost every session a
+    ///    person would want to file. `state` is exactly the "what is executing this right now"
+    ///    question, and `dead` is the resting state of a perfectly healthy conversation.
+    /// 2. **existence** — an unknown session is answered by name, as `session.rename` answers it,
+    ///    never dropped silently. It comes second, exactly as in `acquire_turn`: `state_of` answers
+    ///    `dead` for a session it has never heard of, so the precondition cannot swallow the refusal.
+    /// 3. **`refuse_observer`** — the write gate every other write in this daemon shares (design D3).
+    ///    An observer must not re-file somebody else's work. This is the whole reason the flag is
+    ///    daemon-side state rather than a client-side filter: a filter would need no permission.
+    /// 4. **mutate, then emit.** [`crate::state::State::emit_lifecycle`] broadcasts the whole
+    ///    `SessionSummary`, so no new event type is needed and every viewer — plus every later
+    ///    `session.list.result` — sees the flag.
+    ///
+    /// The store write happens **after** the guard drops, and its failure is reported into the
+    /// session's own stream rather than refusing the gesture: the flag is already applied in memory,
+    /// so a disk that will not take it costs durability, exactly as a failed `open_binding` costs the
+    /// binding row and not the running agent.
+    pub(crate) async fn set_done(
+        &self,
+        cmd: &cadre_protocol::generated::SessionSetDone,
+        ctx: &ReplyContext,
+    ) {
+        let session_id = cmd.session_id.clone();
+        // `true` means the set changed and is worth persisting; `false` means refused *or* idempotent.
+        // A retried `setDone` that changes nothing still gets its lifecycle answer (design D5 makes
+        // the command retry-safe, and a caller waiting on a reply must get one) but must not rewrite
+        // the file.
+        let changed = self.inner.with_state(|state| {
+            // **State first, matching `acquire_turn`, and before the session lookup** -- read from
+            // `state_of`, the *derived* axis, never from `summary.state`. The stored field is a
+            // placeholder that `publishable` overwrites on every emit (`discovered_summary` puts
+            // `occupied` in it deliberately, as the cautious value should one ever escape underived),
+            // so gating on it would refuse every discovered mirror while showing the reader a `dead`
+            // row -- the gate and the UI disagreeing about one session.
+            //
+            // An unknown session answers `dead` here, which is what leaves the existence check below
+            // free to produce the refusal a caller can act on.
+            let derived = state.state_of(&session_id);
+            if cmd.done && derived != SessionState::Dead {
+                let message = if derived == SessionState::Occupied {
+                    // The occupant, named. `occupied_refusal`'s sentence ends in what take-over would
+                    // do about it, which is the actual remedy here too.
+                    state.occupied_refusal(&session_id)
+                } else {
+                    "an agent is running this conversation right now -- stop it or let it finish \
+                     before marking it done"
+                        .to_string()
+                };
+                state.reply_error(ctx, &session_id, &message, cmd.request_id.as_deref());
+                return false;
+            }
+            if !state.summaries.contains_key(&session_id) {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("unknown session {session_id}"),
+                    cmd.request_id.as_deref(),
+                );
+                return false;
+            }
+            let who = identity_of(ctx, None);
+            if state.refuse_observer(ctx, &session_id, &who.user_id) {
+                return false;
+            }
+            let changed = state.done.set(&session_id, cmd.done);
+            // The summary is the wire's copy and `publishable` clones it, so the flag has to land
+            // here as well as in the set. `None` for `false`, because the protocol omits the field
+            // rather than sending it as `false` (spec 3.1).
+            if let Some(summary) = state.summaries.get_mut(&session_id) {
+                summary.done = if cmd.done { Some(true) } else { None };
+            }
+            state.emit_lifecycle(
+                &session_id,
+                SessionLifecycleChange::Created,
+                cmd.request_id.clone(),
+            );
+            changed
+        });
+        if !changed {
+            return;
+        }
+        let Some(store) = self.inner.deps.done_store.clone() else { return };
+        // **Ordered, and re-read.** The state mutex ordered the mutation above; it cannot order the
+        // writes, which run on whatever task delivered each command. So writers queue on a fair gate
+        // and each publishes the set *as it stands now* rather than the snapshot its own mutation
+        // produced -- without which two viewers filing and un-filing one session inside a single
+        // write could leave the earlier of the two answers on disk. (Raised by an independent
+        // review.)
+        let gate = self.inner.with_state(|state| Arc::clone(&state.done_save_gate));
+        let _held = gate.lock().await;
+        let ids = self.inner.with_state(|state| state.done.ids().to_vec());
+        if let Err(err) = store.save(&ids).await {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    &session_id,
+                    &format!("the done flag was applied but could not be saved: {err}"),
+                    None,
+                );
+            });
+        }
+    }
+
+    /// Read the persisted done flags into memory. **Called once, at boot.**
+    ///
+    /// The whole reason [`crate::state::State::done`] is a set rather than a store handle: a summary
+    /// is built under the state lock, where nothing may await, so the file has to have been read
+    /// before the first one is built. Call this before mirror discovery starts, or the sessions it
+    /// registers in the first sweep come back un-filed.
+    ///
+    /// A store that cannot be read leaves the set empty and says so — the flags are a list-tidying
+    /// convenience, and refusing to boot over them would be a daemon nobody can log in to in order to
+    /// fix the file.
+    pub async fn hydrate_done_flags(&self) {
+        let Some(store) = self.inner.deps.done_store.clone() else { return };
+        let cap = self.inner.deps.done_cap;
+        match store.load().await {
+            Ok(ids) => self.inner.with_state(|state| {
+                state.done = cadre_daemon_support::done::DoneSet::from_ids(ids, cap);
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the done flags could not be read ({err}) -- starting with none marked done"
+            ),
+        }
     }
 
     // ------------------------------------------------------------- take-over
