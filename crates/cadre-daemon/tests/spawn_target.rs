@@ -147,6 +147,7 @@ async fn resolves_target_spawns_names_legacy_cwd_spawns_and_renames_sessions() {
                 r#type: SessionRename::TYPE.to_string(),
                 session_id: "s-2".to_string(),
                 name: "Renamed".to_string(),
+                request_id: None,
             }),
             &owner,
         )

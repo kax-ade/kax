@@ -1111,7 +1111,12 @@ mod tests {
         // produced before that arrive anyway.
         let heard = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&heard);
-        let subscription = channel.on_data(Box::new(move |chunk: &[u8]| {
+        // `_subscription` rather than `let _ =`: the underscore is load-bearing, not cosmetic.
+        // `Subscription` is a drop guard, so `let _ = ...` would unsubscribe on the spot, whereas a
+        // named binding lives to the end of the scope. Today's replay lands *inside* `on_data`, so
+        // this one call site would survive the wrong spelling — the first `emit` anyone adds below
+        // it would not, and would fail as a silently empty `heard` rather than as a compile error.
+        let _subscription = channel.on_data(Box::new(move |chunk: &[u8]| {
             sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
         }));
         assert_eq!(&*heard.lock().unwrap(), &["first".to_string()], "the first bytes were dropped");

@@ -441,12 +441,27 @@ describe("controller", () => {
     expect(engine.sent).toContainEqual({ type: "worktree.openReview", worktreeId: "w-1" });
   });
 
-  it("renameSession sends session.rename", () => {
+  /**
+   * A rename carries a `requestId`, and a fresh one per call.
+   *
+   * Not decoration: renaming is permission-gated, so an observer's is refused - and the name they
+   * typed exists nowhere but this client, because the row reverts the moment the rename is
+   * submitted. An unattributed refusal leaves a client with two renames in flight guessing which
+   * draft to hand back. Two calls, two ids, so the correlation is actually a key.
+   */
+  it("renameSession sends session.rename with a fresh requestId", () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
     controller.renameSession("s-1", "My task");
-    expect(engine.sent).toContainEqual({ type: "session.rename", sessionId: "s-1", name: "My task" });
+    controller.renameSession("s-2", "My other task");
+
+    const renames = engine.sent.filter((c) => c.type === "session.rename");
+    expect(renames).toEqual([
+      { type: "session.rename", sessionId: "s-1", name: "My task", requestId: expect.any(String) },
+      { type: "session.rename", sessionId: "s-2", name: "My other task", requestId: expect.any(String) },
+    ]);
+    expect(new Set(renames.map((c) => (c as { requestId: string }).requestId)).size).toBe(2);
   });
 
   /**

@@ -371,6 +371,7 @@ async fn rename_publishes_the_new_name() {
                 r#type: SessionRename::TYPE.to_string(),
                 session_id: "s-1".to_string(),
                 name: "the good one".to_string(),
+                request_id: None,
             }),
             &quiet_ctx("test", None),
         )

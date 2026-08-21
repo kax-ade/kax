@@ -893,11 +893,24 @@ impl State {
     }
 
     /// The one refusal every write gate shares. `true` when the caller was refused.
-    pub fn refuse_observer(&mut self, ctx: &ReplyContext, session_id: &str, user_id: &str) -> bool {
+    ///
+    /// `answers` is the `requestId` of the command being refused, forwarded to
+    /// [`Self::reply_error`] so the client can attribute the refusal. It is a parameter rather than
+    /// a hard-coded `None` because this gate is the *only* thing that refuses a permitted-but-not-
+    /// for-you write: an observer's `session.rename` reaches nothing else, so a `None` here loses
+    /// the name they typed no matter what the arm around it forwards. Callers whose command carries
+    /// no correlation key pass `None`.
+    pub fn refuse_observer(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        user_id: &str,
+        answers: Option<&str>,
+    ) -> bool {
         if self.effective_role(session_id, user_id) != Role::Observer {
             return false;
         }
-        self.reply_error(ctx, session_id, "observer role is read-only", None);
+        self.reply_error(ctx, session_id, "observer role is read-only", answers);
         true
     }
 
