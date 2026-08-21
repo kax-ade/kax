@@ -90,6 +90,22 @@ export const spawn = {
     dismiss: "关闭",
   },
 
+  sendFailure: {
+    message: "您的消息未发送",
+    rename: "您的重命名未发送",
+    markDone: "您的“标记为完成”未发送",
+    notDone: "您的“取消完成”未发送",
+    keystrokes: "您的按键未发送",
+    terminalSwitch: "您切换到终端的操作未发送",
+    stop: "您的停止请求未发送",
+    decision: "您的“{{decision}}”决定未发送",
+    takeOver: "您的接管请求未发送",
+    roleChange: "您对 {{userId}} 的角色变更未发送",
+    keyboardRequest: "您索取键盘的请求未发送",
+    keyboardRelease: "您释放键盘的操作未发送",
+    refused: "守护进程拒绝了该操作",
+  },
+
   shareDialog: {
     title: "共享机器 {{machineId}}",
     closeAria: "关闭共享",

@@ -239,7 +239,22 @@ export const SessionDetach = z.object({
 });
 export type SessionDetachMsg = z.infer<typeof SessionDetach>;
 
-export const SessionRename = z.object({ type: z.literal("session.rename"), sessionId: SessionId, name: z.string().min(1) });
+/**
+ * Give a conversation the name a person typed.
+ *
+ * `requestId` is optional and carries the same meaning it does on {@link SessionSetDone}: it is what
+ * lets a refusal be attributed to *this* rename rather than to renaming in general. That became
+ * load-bearing when the rename was permission-gated — an observer's rename is now refused, and
+ * without a correlation key the client cannot tell which of two in-flight renames the daemon turned
+ * down, so it cannot hand the right draft back. Optional rather than required because a client that
+ * predates the field must keep renaming.
+ */
+export const SessionRename = z.object({
+  type: z.literal("session.rename"),
+  sessionId: SessionId,
+  name: z.string().min(1),
+  requestId: RequestId.optional(),
+});
 export type SessionRenameMsg = z.infer<typeof SessionRename>;
 
 /**

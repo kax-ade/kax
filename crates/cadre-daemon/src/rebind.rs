@@ -264,7 +264,7 @@ impl SessionManager {
                 return Plan::Done;
             }
             let who = identity_of(ctx, None);
-            if state.refuse_observer(ctx, session_id, &who.user_id) {
+            if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                 return Plan::Done;
             }
             let session = state.sessions.get(session_id).expect("checked above");

@@ -209,12 +209,45 @@ export const spawn = {
   sendFailureNotice: {
     ariaLabel: "not sent",
     /**
-     * `{{what}}` is the action that failed, phrased by whoever recorded the failure; `{{reason}}` is
-     * the daemon's. Both arrive as text and are placed, not translated, here.
+     * `{{what}}` is the action that failed, already resolved to the reader's language by whoever
+     * recorded the failure (see {@link sendFailure}); `{{reason}}` is the daemon's own words and is
+     * placed verbatim, because no catalog here can hold a string the daemon composed.
      */
     withReason: "{{what}}: {{reason}}",
     noConnection: "{{what}} - there is no connection to the daemon. Reconnect and send it again.",
     dismiss: "Dismiss",
+  },
+
+  /**
+   * The `what` half of a {@link sendFailureNotice}: which action of the reader's did not take
+   * effect.
+   *
+   * Here rather than at the call site because `store/controller.ts` is not a component and has no
+   * `useT()` - it resolves each of these through `t(...)` at the moment the failure is recorded.
+   * Resolving *per call* is the rule (`SessionHeader.setDoneReason` says the same): a module-level
+   * `const` would freeze whichever language happened to be loaded when the module was imported.
+   */
+  sendFailure: {
+    message: "Your message was not sent",
+    rename: "Your rename was not sent",
+    markDone: 'Your "mark done" was not sent',
+    notDone: 'Your "not done" was not sent',
+    keystrokes: "Your keystrokes were not sent",
+    terminalSwitch: "Your switch to the terminal was not sent",
+    stop: "Your stop request was not sent",
+    /** `{{decision}}` is the wire enum the user chose (`approve`, `deny`, ...), never translated. */
+    decision: 'Your "{{decision}}" decision was not sent',
+    takeOver: "Your take-over was not sent",
+    /** `{{userId}}` is an id and is never translated. */
+    roleChange: "Your role change for {{userId}} was not sent",
+    keyboardRequest: "Your request for the keyboard was not sent",
+    keyboardRelease: "Your release of the keyboard was not sent",
+    /**
+     * The catch-all for a refusal that arrives with no idea which command caused it - a terminal
+     * session's error, where the daemon names a reason but nothing correlates it back to a
+     * keystroke. Deliberately vague: naming the wrong action would be worse than naming none.
+     */
+    refused: "The daemon refused that",
   },
 
   shareDialog: {

@@ -1203,7 +1203,7 @@ impl SessionManager {
                 return Plan::Refused;
             };
             let who = identity_of(ctx, None);
-            if state.refuse_observer(ctx, session_id, &who.user_id) {
+            if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                 return Plan::Refused;
             }
             // **D12: take-over is native-only.** Refused here, by name, rather than left to fail
@@ -1392,7 +1392,7 @@ impl SessionManager {
                 return;
             }
             let who = identity_of(ctx, None);
-            if state.refuse_observer(ctx, session_id, &who.user_id) {
+            if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                 return;
             }
             if state
@@ -1487,7 +1487,7 @@ impl SessionManager {
                 return false;
             }
             let who = identity_of(ctx, None);
-            if state.refuse_observer(ctx, &session_id, &who.user_id) {
+            if state.refuse_observer(ctx, &session_id, &who.user_id, cmd.request_id.as_deref()) {
                 return false;
             }
             let now = state.now();
@@ -1527,10 +1527,11 @@ impl SessionManager {
     /// `session.setDone` refuses a running conversation because filing one hides work in progress
     /// (design D4), while naming one describes it, which is if anything most useful while it runs.
     ///
-    /// **The refusal cannot be attributed to a specific request**: `SessionRename` carries no
-    /// `requestId` (unlike `SessionSetDone`), so `reply_error` is passed `None` and a client that
-    /// sent two renames at once learns only that one of them was refused. Adding the field is a
-    /// protocol change and deliberately not made here.
+    /// **Every refusal is attributed**, through the optional `requestId` `SessionRename` now
+    /// carries alongside `SessionSetDone`'s. That matters precisely because of the gate above: an
+    /// observer's rename is refused, and the name they typed exists nowhere but their own client —
+    /// which can only hand it back if it can tell *which* rename the daemon turned down. Both the
+    /// existence refusal and `refuse_observer` forward it, as does the lifecycle emit on success.
     pub(crate) async fn rename(
         &self,
         cmd: &cadre_protocol::generated::SessionRename,
@@ -1543,12 +1544,12 @@ impl SessionManager {
                     ctx,
                     &session_id,
                     &format!("unknown session {session_id}"),
-                    None,
+                    cmd.request_id.as_deref(),
                 );
                 return false;
             }
             let who = identity_of(ctx, None);
-            if state.refuse_observer(ctx, &session_id, &who.user_id) {
+            if state.refuse_observer(ctx, &session_id, &who.user_id, cmd.request_id.as_deref()) {
                 return false;
             }
             let now = state.now();
@@ -1559,7 +1560,11 @@ impl SessionManager {
             if let Some(summary) = state.summaries.get_mut(&session_id) {
                 summary.name = cmd.name.clone();
             }
-            state.emit_lifecycle(&session_id, SessionLifecycleChange::Created, None);
+            state.emit_lifecycle(
+                &session_id,
+                SessionLifecycleChange::Created,
+                cmd.request_id.clone(),
+            );
             changed
         });
         if changed {
@@ -1665,7 +1670,7 @@ impl SessionManager {
             // field is the fallback for a connection with no `client.hello`, and it never applies
             // over the relay, which stamps `ctx.identity` over anything the sender claimed.
             let who = identity_of(ctx, Some(&command.user_id));
-            if state.refuse_observer(ctx, &session_id, &who.user_id) {
+            if state.refuse_observer(ctx, &session_id, &who.user_id, None) {
                 return Route::Done;
             }
             match state.state_of(&session_id) {
@@ -1791,7 +1796,7 @@ impl SessionManager {
             };
             let can_scope = session.can_scope_approvals(&command.request_id);
             let who = identity_of(ctx, Some(&command.user_id));
-            if state.refuse_observer(ctx, &command.session_id, &who.user_id) {
+            if state.refuse_observer(ctx, &command.session_id, &who.user_id, None) {
                 return;
             }
             // "Don't ask again for this session", from an agent that will ask again.

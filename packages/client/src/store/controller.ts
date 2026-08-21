@@ -24,6 +24,16 @@ import type {
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
+/**
+ * `t`, not `useT()`: this module is not a component, so there is no hook to call.
+ *
+ * Every use below resolves its key **inside** the `failure` thunk or at the moment the failure is
+ * recorded, never into a module-level `const`. That is the same rule `SessionHeader.setDoneReason`
+ * follows and for the same reason: a table of strings built at module scope freezes whichever
+ * language happened to be loaded when this file was first imported, and the controller is
+ * constructed once and outlives every locale switch the reader makes.
+ */
+import { t as translate } from "../i18n/index.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import type { SendFailure, SessionState } from "./store.js";
 import { selectActiveServer, type ActiveScope } from "./context.js";
@@ -565,7 +575,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     rememberSentText(sessionId, clientMsgId, text);
     send(
       { type: "session.input", sessionId, userId, text, clientMsgId },
-      { sessionId, failure: () => ({ sessionId, what: "Your message was not sent", draft: text }) },
+      { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );
   }
 
@@ -1233,7 +1243,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (message !== "") {
           store.getState().setSendFailure(refused.sessionId, {
             sessionId: refused.sessionId,
-            what: "Your message was not sent",
+            what: translate("spawn.sendFailure.message"),
             reason: message,
             draft: refused.text,
           });
@@ -1261,7 +1271,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       } else if (ptyAttachCounts.has(event.sessionId) && message !== "") {
         store.getState().setSendFailure(event.sessionId, {
           sessionId: event.sessionId,
-          what: "The daemon refused that",
+          what: translate("spawn.sendFailure.refused"),
           reason: message,
         });
       }
@@ -1919,11 +1929,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     openSession,
     renameSession(sessionId, name) {
       send(
-        { type: "session.rename", sessionId, name },
+        // Minted the same way every other correlated command's is (`nextRequestId`), and sent even
+        // though nothing awaits it here: the id is what lets the daemon's refusal name *this*
+        // rename. Renaming is permission-gated, so an observer's is refused - and the name they
+        // typed exists nowhere but this client, which cannot hand back the right one if two renames
+        // are in flight and the error says only that "a" rename was turned down.
+        { type: "session.rename", sessionId, name, requestId: nextRequestId() },
         // The typed name goes back with the notice. The row reverts to the old name the moment the
         // rename is submitted - the store only changes when the daemon answers - so on a dead
         // connection this is the only place the name the user typed still exists.
-        { sessionId, failure: () => ({ sessionId, what: "Your rename was not sent", draft: name }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.rename"), draft: name }) },
       );
     },
     setSessionDone(sessionId, done) {
@@ -1936,7 +1951,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           sessionId,
           failure: () => ({
             sessionId,
-            what: done ? "Your \"mark done\" was not sent" : "Your \"not done\" was not sent",
+            what: translate(done ? "spawn.sendFailure.markDone" : "spawn.sendFailure.notDone"),
           }),
         },
       );
@@ -2078,7 +2093,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // No draft: these are keystrokes, and the terminal has not echoed them (the echo comes back
         // from the PTY), so there is no text of the user's to hand back. What matters is that a
         // keystroke which reached nothing does not look like one that was typed.
-        { sessionId, failure: () => ({ sessionId, what: "Your keystrokes were not sent" }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.keystrokes") }) },
       );
     },
     resizePty(sessionId, cols, rows) {
@@ -2111,7 +2126,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // The terminal tab opens on the click, not on the answer, so a rebind that never left leaves
         // a pane sitting on "Waiting for the terminal..." for a session that was never asked to
         // restart. `TerminalView` renders this notice, which is what turns that wait into a reason.
-        { sessionId, failure: () => ({ sessionId, what: "Your switch to the terminal was not sent" }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.terminalSwitch") }) },
       );
     },
     interrupt(sessionId) {
@@ -2120,14 +2135,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { type: "session.interrupt", sessionId, userId },
         // A stop that never left has to say so. Silence reads as a stop the daemon ignored, and the
         // next thing the user does about that is press it again — or give up and kill the session.
-        { sessionId, failure: () => ({ sessionId, what: "Your stop request was not sent" }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
       );
     },
     decide(sessionId, requestId, decision) {
       const { userId } = store.getState();
       send(
         { type: "permission.decision", sessionId, requestId, userId, decision, scope: "once" },
-        { sessionId, failure: () => ({ sessionId, what: `Your "${decision}" decision was not sent` }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.decision", { decision }) }) },
       );
     },
     takeover(sessionId, force = false) {
@@ -2143,7 +2158,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // spawn over the relay - would take the window this one asked for.
       if (!send(
         { type: "session.takeover", sessionId, userId, force, clientMsgId: `${userId}-${++msgCounter}` },
-        { sessionId, failure: () => ({ sessionId, what: "Your take-over was not sent" }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.takeOver") }) },
       )) selectOnNextCreate = false;
     },
     grantRole(sessionId, userId, role) {
@@ -2151,19 +2166,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { type: "role.grant", sessionId, userId, role },
         // Named, because the control snaps back to the role the store still holds: without the name
         // an owner cannot tell which of several viewers the failed change was for.
-        { sessionId, failure: () => ({ sessionId, what: `Your role change for ${userId} was not sent` }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.roleChange", { userId }) }) },
       );
     },
     acquireTurn(sessionId) {
       send(
         { type: "turn.acquire", sessionId },
-        { sessionId, failure: () => ({ sessionId, what: "Your request for the keyboard was not sent" }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.keyboardRequest") }) },
       );
     },
     releaseTurn(sessionId) {
       send(
         { type: "turn.release", sessionId },
-        { sessionId, failure: () => ({ sessionId, what: "Your release of the keyboard was not sent" }) },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.keyboardRelease") }) },
       );
     },
     addProject(machineId, path) {
