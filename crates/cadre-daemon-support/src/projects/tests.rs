@@ -268,6 +268,66 @@ async fn adds_a_git_project_persists_lists_removes() {
 }
 
 #[tokio::test]
+async fn re_adding_a_folder_answers_with_the_project_that_already_holds_it() {
+    let (vcs, store) = registry_with(&CAPS);
+    let registry = ProjectRegistry::new(vcs, Arc::clone(&store) as Arc<dyn ProjectStore>, counter_ids());
+    registry.hydrate().await.unwrap();
+
+    let first = registry.add("m1", "/home/repo").await.unwrap();
+    let again = registry.add("m1", "/home/repo").await.unwrap();
+
+    // The same project, not a second one wearing the same path.
+    assert_eq!(first.project_id, again.project_id);
+    assert_eq!(registry.list().len(), 1);
+    assert_eq!(store.load().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_same_path_on_another_machine_is_a_different_folder() {
+    let (vcs, store) = registry_with(&CAPS);
+    let registry = ProjectRegistry::new(vcs, store, counter_ids());
+    registry.hydrate().await.unwrap();
+
+    let here = registry.add("m1", "/home/repo").await.unwrap();
+    let there = registry.add("m2", "/home/repo").await.unwrap();
+
+    // Nothing about one machine's filesystem says anything about another's.
+    assert_ne!(here.project_id, there.project_id);
+    assert_eq!(registry.list().len(), 2);
+}
+
+/// The reason the rule belongs here rather than in a client.
+///
+/// `add` awaits detection, the default ref and the health probe *before* it touches the registry, so
+/// a check placed above those awaits would be passed by both of these calls before either inserted.
+/// Held across the search and the insert, one of them loses.
+#[tokio::test]
+async fn two_concurrent_adds_of_one_folder_register_it_once() {
+    let (vcs, store) = registry_with(&CAPS);
+    let registry = Arc::new(ProjectRegistry::new(
+        vcs,
+        Arc::clone(&store) as Arc<dyn ProjectStore>,
+        counter_ids(),
+    ));
+    registry.hydrate().await.unwrap();
+
+    let (a, b) = {
+        let one = Arc::clone(&registry);
+        let two = Arc::clone(&registry);
+        tokio::join!(
+            tokio::spawn(async move { one.add("m1", "/home/repo").await }),
+            tokio::spawn(async move { two.add("m1", "/home/repo").await }),
+        )
+    };
+    let a = a.unwrap().unwrap();
+    let b = b.unwrap().unwrap();
+
+    assert_eq!(a.project_id, b.project_id, "both callers must be told the same project");
+    assert_eq!(registry.list().len(), 1);
+    assert_eq!(store.load().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn adds_a_plain_dir_as_the_none_provider() {
     let (vcs, store) = registry_with(&CAPS);
     let registry = ProjectRegistry::new(vcs, store, Arc::new(|| "prj-2".to_string()));

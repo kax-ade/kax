@@ -10,12 +10,21 @@ import { normalizePath } from "./machine-overview.js";
  * "Add folder…", and the project dropdown -- and a hook would make two of them re-render for an
  * answer they only need inside a click handler.
  *
- * **This is not an invariant, and callers must not treat it as one.** The relay has no unique index
- * on `ProjectCheckout(machineId, path)` and `ProjectRegistry::add` never scans for an existing path,
- * so the rule holds only over claims this viewer can see. Two clients registering one path at once,
- * or a claim inside a workspace the viewer cannot read, still produces a duplicate. What this buys
- * is that the *common* case -- one person, one folder, two projects -- is caught and offered as a
- * move rather than silently creating the second claim.
+ * **This is not where the rule is enforced, and callers must not rely on it as if it were.**
+ *
+ * The daemon enforces it, in `ProjectRegistry::add`, and that is the right place: one daemon owns one
+ * machine's registry (`daemon.lock` is a one-daemon-per-state-dir guard), so a check there has a
+ * single writer and admits no race. `project.add` is idempotent per folder as a result -- a path
+ * already registered is answered with the project that holds it.
+ *
+ * What this module is for is the *decision* the daemon cannot make: which project a folder should
+ * belong to when an **org project** already holds it. Those rows live in the relay's database, any
+ * client can write them, and there is no single writer -- so this is also the layer where a genuine
+ * race remains. It is narrower than it looks: given the daemon's guarantee, `daemonProjectId` is a
+ * unique proxy for "this folder on this machine", so closing it needs a unique index on
+ * `ProjectCheckout(daemonProjectId)` rather than anything path-shaped.
+ *
+ * Reading a stale snapshot here therefore costs a missed confirm dialog, not a duplicate project.
  */
 export type FolderClaim =
   | { kind: "free" }
