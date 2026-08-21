@@ -2173,6 +2173,37 @@ const SIDEBAR_PROJECT: ProjectInfo = {
   health: "ok",
 };
 
+/**
+ * A plain directory on the same machine: no VCS, so no `run in` control and no worktree to attach
+ * into. It is here to give the quick-start chips a second folder to draw on the draft's own machine.
+ */
+const SCRATCH_PROJECT: ProjectInfo = {
+  projectId: "project-scratch",
+  machineId: "machine-studio",
+  name: "api",
+  path: "D:/scratch/api",
+  vcs: {
+    kind: "none",
+    refKind: "none",
+    capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
+  },
+  health: "ok",
+};
+
+/** The same shape on the *other* machine, which is what makes a chip a move rather than a change. */
+const LAPTOP_PROJECT: ProjectInfo = {
+  projectId: "project-laptop-relay",
+  machineId: "machine-laptop",
+  name: "relay",
+  path: "C:/work/relay",
+  vcs: {
+    kind: "none",
+    refKind: "none",
+    capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
+  },
+  health: "ok",
+};
+
 const SIDEBAR_WORKTREES: WorktreeInfo[] = [
   { worktreeId: "wt-main", projectId: "project-cadre", ref: "main", path: "C:/work/cadre", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
   { worktreeId: "wt-sidebar", projectId: "project-cadre", ref: "feat/sidebar", path: "C:/work/cadre-sidebar", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
@@ -3763,11 +3794,13 @@ export const SCENARIOS: Scenario[] = [
     description:
       "What `+` on a machine row opens now. The modal that collected folder / vendor / interface / "
       + "worktree and then left an empty session to type into is gone (design 2026-08-21 §3.6); the "
-      + "composer collects all of it, with the strip docked above the input (D4, layout B). Every unset "
-      + "control is **neutral** - no warning colour, no asterisk, no red ring (D7) - and the only thing "
-      + "reporting incompleteness is the dead Send and the one line beside it, which names the next "
-      + "control rather than complaining. The interface radio pair is absent by decision (D10): the pty "
-      + "gate leaves it one selectable value.",
+      + "composer collects all of it, centred in the pane with its controls **inside** the card rather "
+      + "than in a strip above it (D4 as superseded 2026-08-21). That is the whole of the shot: the "
+      + "surface reads as a place to start a chat, not as a transcript that happens to be empty. Every "
+      + "unset control is **neutral** - no warning colour, no asterisk, no red ring (D7) - and the only "
+      + "thing reporting incompleteness is the dead Send and the one line under the card, which names "
+      + "the next control rather than complaining. The interface radio pair is absent by decision "
+      + "(D10): the pty gate leaves it one selectable value.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
@@ -3778,7 +3811,9 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "spawn-draft-empty-light",
     title: "New chat - nothing chosen yet (light)",
-    description: "The same neutral strip on a light theme, where a stray warning colour would show worst.",
+    description:
+      "The same neutral card on a light theme, where a stray warning colour would show worst - and "
+      + "where the card's border has to separate it from the background on its own, with no shadow.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
       seedMachines(store, [MACHINES[0]]);
@@ -3793,7 +3828,7 @@ export const SCENARIOS: Scenario[] = [
       "A draft somebody came back to: folder, provider, model and text all persisted (D6), so Send is "
       + "live and no reason line is drawn at all. The fourth control is the point of the shot - it exists "
       + "only because this folder's VCS reports `isolation: worktree` (D9), which is why a plain "
-      + "directory's strip is three controls wide and this one is four. `Default` is the vendor's own id "
+      + "directory's card carries three controls and this one carries four. `Default` is the vendor's own id "
       + "for its default model, not an invention of CADRE's, and it is dropped from `SpawnArgs` rather "
       + "than sent - so this spawn is byte-identical to the one the dialog sent.",
     render() {
@@ -3817,7 +3852,7 @@ export const SCENARIOS: Scenario[] = [
       + "off-screen. A persisted draft can name a provider the machine has since stopped advertising - a "
       + "CLI uninstalled, a `capabilities` list that came back shorter - and the note carries the daemon's "
       + "own sentence, which names the executable it looked for and both ways to fix it. The reader is "
-      + "*not* silently switched to the other vendor: the selection is theirs, and a strip that quietly "
+      + "*not* silently switched to the other vendor: the selection is theirs, and a control that quietly "
       + "changed it would send a spawn nobody asked for.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -3833,6 +3868,92 @@ export const SCENARIOS: Scenario[] = [
       }]);
       seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: "Start on the ingest rewrite." });
       return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-attach",
+    title: "New chat - the paperclip, live because the worktree already exists",
+    description:
+      "An attachment is staged into the session's own working directory (D4-A), which is why the "
+      + "paperclip is a function of `run in` rather than of the folder alone. Here `run in` names an "
+      + "**existing** worktree, so that directory is on disk now and the control is live. Compare the "
+      + "ready shot above, whose draft defaults to a *new* worktree: there the same control is dead, "
+      + "because the directory it would write into is cut by the spawn and does not exist yet. Nothing "
+      + "is said in red about it - the reason rides on the control's title, in the shape D7 gives a "
+      + "dead Send.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "default",
+        runIn: "worktree.existing:wt-sidebar",
+        text: "Compare this profile against the one from before the block rewrite.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-recent-folders",
+    title: "New chat - quick-start chips, one of them on another machine",
+    description:
+      "The folder control lists every folder on every machine, which is right for browsing and wrong "
+      + "for the common case: the reader is starting another chat where they were ten minutes ago. The "
+      + "chips are that folder, already on screen, ordered by the sessions the chat list already holds. "
+      + "The last one wears a machine name because it is **not** on this draft's machine - clicking it "
+      + "moves the whole draft there (text, provider and model carried over, `run in` dropped), which "
+      + "is a bigger action than the others and has to look like one. A chip is only drawn for a "
+      + "directory the picker also offers: a session `cwd` in an unregistered folder would set a path "
+      + "nothing resolves, and the folder control would silently show its placeholder.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [SIDEBAR_PROJECT, SCRATCH_PROJECT, LAPTOP_PROJECT],
+      });
+      store.getState().applyEvent({
+        type: "worktree.list.result",
+        projectId: "project-cadre",
+        worktrees: SIDEBAR_WORKTREES,
+      });
+      seedSession(store, claudeSession("chip-api", "D:/scratch/api", {
+        machineId: "machine-studio", name: "Sketch the ingest endpoint", startedAt: minutesAgo(12),
+      }));
+      seedSession(store, claudeSession("chip-laptop", "C:/work/relay", {
+        machineId: "machine-laptop", vendor: "codex", name: "Port the CLI smoke test", startedAt: minutesAgo(40),
+      }));
+      store.getState().setDraft(SIDEBAR_PROJECT.machineId, { path: SIDEBAR_PROJECT.path });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-narrow",
+    title: "New chat - in a pane half the window wide",
+    description:
+      "The surface has no minimum width of its own: it is an editor, so a split, a wide sidebar or a "
+      + "small window all hand it whatever is left. The claim under test is that the control row "
+      + "**wraps** rather than clipping or scrolling sideways - four controls plus a paperclip do not "
+      + "fit on one line here, and a control pushed off the edge is a control that cannot be set at "
+      + "all. The card stays centred and keeps its padding; only the row reflows.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "default",
+        runIn: "worktree.new",
+        text: "Trim the archive manifest so a resumed tail does not re-read the epoch table.",
+      });
+      return renderComponent(
+        store,
+        controller,
+        <div className="mx-auto h-full w-[27rem] border-x border-border">
+          <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
+        </div>,
+      );
     },
   },
   {

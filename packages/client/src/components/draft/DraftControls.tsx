@@ -1,111 +1,183 @@
-import { FolderOpen } from "lucide-react";
+import { Bot, Cpu, FolderOpen, GitBranch } from "lucide-react";
 import type { Vendor, WorktreeInfo } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select.js";
 import type { ModelOption } from "../useAvailableModels.js";
 import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
-import { DRAFT_VENDORS, folderHasIsolation, selectedFolder, worktreeRunIn } from "./draftSpawn.js";
+import {
+  DRAFT_VENDORS,
+  decodeFolderValue,
+  encodeFolderValue,
+  folderHasIsolation,
+  worktreeRunIn,
+  type MachineFolderGroup,
+} from "./draftSpawn.js";
 
 /**
  * The sentinel value of the `Add folder…` entry.
  *
  * A value rather than a separate control, because the choice a reader is making is "which folder" and
  * "one that is not listed yet" is one of the answers. `:` keeps it out of the space of absolute paths
- * on every platform CADRE runs on, so it can never collide with a real option.
+ * on every platform CADRE runs on, so it can never collide with a real option -- and it carries no
+ * `␟`, so `decodeFolderValue` reads it as "not a folder" rather than as a machine called `draft`.
  */
 export const ADD_FOLDER_VALUE = "draft:add-folder";
 
 /**
- * The controls a chat needs before it can exist, docked above the composer input.
+ * The controls a chat needs before it can exist, on the footer row of the composer card.
  *
- * **Layout B** (design 2026-08-21 §2 D4): a strip *above* the field rather than inline with it or in
- * the pane header. Above, because these are properties of the message about to be sent and a header
- * would read as properties of the pane; and not inline, because four controls plus a growing textarea
- * on one row is a row that reflows while somebody types into it.
+ * **Inside the card, under the field** (design 2026-08-21 §2 D4 as amended 2026-08-21 -- the original
+ * D4 docked this strip *above* an input pinned to the bottom of the pane, "layout B"). The new-chat
+ * surface centres the composer, and a card whose field and controls are one bordered block is what
+ * makes the whole thing read as a single place to start rather than as an empty transcript with a
+ * toolbar over it. The controls still sit under the text for the reason layout B put them above it:
+ * four triggers beside a growing textarea is a row that reflows while somebody types into it.
  *
  * **Everything unset is neutral** (D7). No warning colour, no red ring, no asterisk: a chat nobody
  * has configured yet is a new chat, not an error, and the one thing that reports incompleteness is
- * the disabled Send and the single line of text beside it -- exactly as `composerReason` does for a
- * session that cannot be typed into.
+ * the disabled Send and the single line of text below it -- exactly as `composerReason` does for a
+ * session that cannot be typed into. The leading icons are what make an unset control read as its
+ * subject rather than as an empty box, which is the job a placeholder alone was doing badly.
  *
  * **There is no interface (chat/terminal) control** (D10). `TERMINAL_CAPABLE_VENDORS` is empty under
  * the Preview pty gate, so the choice `SpawnFlow` offered has one selectable value; it returns with
  * the gate rather than living here as a radio pair that cannot move.
+ *
+ * **There is no machine control either**, and that is the other half of this change: the machine is a
+ * *heading* inside the folder menu. Choosing "which machine" before "which folder" was asking the
+ * reader to answer a question they only ever answered by way of the folder anyway.
  */
-export function DraftStrip({
+export function DraftControls({
   draft,
-  folders,
+  groups,
+  folder,
   worktrees,
   models,
   model,
   runIn,
   machine,
   disabled = false,
+  attach,
   onPatch,
+  onPickFolder,
   onAddFolder,
 }: {
   draft: DraftChat;
-  /** Every folder a session could start in on this machine. See `folderOptions`. */
-  folders: readonly SpawnPathOption[];
-  /** The chosen folder's worktrees, if it has a daemon project that can hold any. */
-  worktrees: readonly WorktreeInfo[];
-  models: readonly ModelOption[];
+  /** Every folder on every machine, grouped by the one that holds it. See `machineFolderGroups`. */
+  groups: readonly MachineFolderGroup[];
   /**
-   * The **resolved** model and run-in, and the reason they are props rather than derived here.
+   * The **resolved** folder, model and run-in, and the reason all three are props rather than derived
+   * here.
    *
    * A draft is durable and everything it names can go away underneath it. Resolving in two places is
-   * how the strip and Send came to disagree - the control drew its placeholder because Radix matched
+   * how the controls and Send came to disagree - the control drew its placeholder because Radix matched
    * no item, while Send stayed live and passed the dead value on - so `DraftPanel` resolves once and
    * both halves read the same answer. See its own comment.
    */
+  folder: SpawnPathOption | undefined;
+  /** The chosen folder's worktrees, if it has a daemon project that can hold any. */
+  worktrees: readonly WorktreeInfo[];
+  models: readonly ModelOption[];
   model: string | undefined;
   runIn: string;
   machine: MachineAdvertisement | undefined;
   /** True while a send is in flight: the spawn carries the render it was pressed in. */
   disabled?: boolean;
+  /** The paperclip, rendered by the panel because it owns the staged files. Placed first in the row. */
+  attach?: React.ReactNode;
   onPatch: (patch: Partial<DraftChat>) => void;
+  /**
+   * A folder was chosen, on `machineId` - which is **not** necessarily the draft's own machine.
+   *
+   * The panel decides what that means: a folder here is a patch, a folder elsewhere moves the whole
+   * draft to that machine. Neither decision belongs in a control that draws a menu.
+   */
+  onPickFolder: (machineId: string, path: string) => void;
   /** Opens the route that registers a folder. See `DraftPanel` for where that goes and why. */
   onAddFolder: () => void;
 }) {
   const t = useT();
-  const selected = selectedFolder(folders, draft.path);
-  const project = selected?.project;
-  const showWorktree = folderHasIsolation(selected);
+  const project = folder?.project;
+  const showWorktree = folderHasIsolation(folder);
+  /*
+    The value the trigger reads back, and it names the *draft's* machine rather than the group the
+    option was picked from. A path only ever belongs to the machine whose draft holds it: choosing one
+    elsewhere moves the draft, so by the time this renders again the two agree.
+  */
+  const folderValue = folder === undefined ? "" : encodeFolderValue(draft.machineId, folder.path);
 
   return (
     <div
       // `flex-wrap`: a narrow pane puts the worktree control on a second line rather than squeezing
       // four triggers until the paths in them are unreadable.
-      className="flex flex-wrap items-center gap-1 px-2 pt-2"
+      className="flex flex-wrap items-center gap-1"
       role="group"
-      aria-label={t("spawn.draft.stripAria")}
+      aria-label={t("spawn.draft.controlsAria")}
     >
+      {attach}
+
       <Select
-        // The *resolved* option's path, so the trigger reads back the option it selected rather than
-        // the string that was stored. See `selectedFolder`.
-        value={selected?.path ?? ""}
+        value={folderValue}
         disabled={disabled}
         onValueChange={(next) => {
-          if (next === ADD_FOLDER_VALUE) onAddFolder();
-          // The worktree choice belongs to the *folder*: a `worktree.existing:<id>` remembered for
-          // one repository names a worktree the next one has never heard of, and the spawn would be
-          // refused by the daemon with a message about an id nobody typed.
-          else onPatch({ path: next, runIn: undefined });
+          if (next === ADD_FOLDER_VALUE) {
+            onAddFolder();
+            return;
+          }
+          const picked = decodeFolderValue(next);
+          // Defensive rather than asserting: every entry in this menu flows through one handler, and
+          // a control that threw on a value it did not mint would take the pane down with it.
+          if (picked !== undefined) onPickFolder(picked.machineId, picked.path);
         }}
       >
         <SelectTrigger aria-label={t("spawn.draft.folderAria")} className={TRIGGER}>
-          <FolderOpen className="mr-1 h-3 w-3 shrink-0 opacity-70" aria-hidden />
+          <FolderOpen className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
           <SelectValue placeholder={t("spawn.draft.folderPlaceholder")} />
         </SelectTrigger>
-        <SelectContent side="top">
-          {folders.map((option) => (
-            <SelectItem key={option.path} value={option.path}>
-              {option.path}
-            </SelectItem>
+        <SelectContent>
+          {groups.map((group) => (
+            <SelectGroup key={group.machineId}>
+              {/*
+                The machine, as a heading. Its name is a proper noun and is never translated; only
+                the offline marker around it is, which is why that is a whole key rather than a word
+                glued to the end of the name.
+              */}
+              <SelectLabel className="text-[11px] font-medium text-muted-foreground">
+                {group.online ? group.name : t("spawn.draft.machineOffline", { machine: group.name })}
+              </SelectLabel>
+              {group.folders.map((option) => (
+                <SelectItem
+                  key={option.path}
+                  value={encodeFolderValue(group.machineId, option.path)}
+                  /*
+                    Listed but not selectable while the machine is down, rather than dropped. A folder
+                    that vanishes from the menu is indistinguishable from one that was never
+                    registered, and the machine being offline is a fact worth showing - it is the
+                    reason, and it is temporary.
+                  */
+                  disabled={!group.online}
+                >
+                  {option.path}
+                </SelectItem>
+              ))}
+            </SelectGroup>
           ))}
+          {/*
+            One `Add folder…`, and it registers on the draft's *own* machine. Per-group entries would
+            offer to add a folder to a box the reader is not looking at, through a settings dialog
+            that would then be for a different machine than the one they were browsing.
+          */}
           <SelectItem value={ADD_FOLDER_VALUE}>{t("spawn.draft.addFolder")}</SelectItem>
         </SelectContent>
       </Select>
@@ -123,9 +195,10 @@ export function DraftStrip({
         onValueChange={(next) => onPatch({ vendor: next as Vendor, model: undefined })}
       >
         <SelectTrigger aria-label={t("spawn.draft.providerAria")} className={TRIGGER}>
+          <Bot className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
           <SelectValue placeholder={t("spawn.draft.providerPlaceholder")} />
         </SelectTrigger>
-        <SelectContent side="top">
+        <SelectContent>
           {/*
             Both vendors, always, with the one this machine cannot run **disabled rather than
             absent** - `SpawnFlow` made the argument and it is unchanged: a control that is simply
@@ -152,9 +225,10 @@ export function DraftStrip({
         disabled={disabled || models.length === 0}
       >
         <SelectTrigger aria-label={t("spawn.draft.modelAria")} className={TRIGGER}>
+          <Cpu className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
           <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
         </SelectTrigger>
-        <SelectContent side="top">
+        <SelectContent>
           {models.map((model) => (
             <SelectItem key={model.id} value={model.id}>
               {model.label}
@@ -166,7 +240,7 @@ export function DraftStrip({
       {/*
         The fourth control, and only for a folder whose VCS reports isolation (D9). Absent for a
         plain directory rather than disabled, because "run in a worktree" is not a thing that folder
-        can ever do - and a strip that grows a dead control for every non-git folder is the widening
+        can ever do - and a row that grows a dead control for every non-git folder is the widening
         this decision exists to avoid.
       */}
       {showWorktree && project ? (
@@ -174,9 +248,10 @@ export function DraftStrip({
         // merged or discarded reads as "new worktree" here *and* at the spawn. See the props.
         <Select value={runIn} disabled={disabled} onValueChange={(next) => onPatch({ runIn: next })}>
           <SelectTrigger aria-label={t("spawn.draft.worktreeAria")} className={TRIGGER}>
+            <GitBranch className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
             <SelectValue />
           </SelectTrigger>
-          <SelectContent side="top">
+          <SelectContent>
             <SelectItem value="worktree.new">
               {t("spawn.draft.newWorktree", {
                 refKind: project.vcs.refKind,
@@ -203,13 +278,13 @@ export function DraftStrip({
 /**
  * One trigger shape for all four, and deliberately not the field shape.
  *
- * `SelectTrigger`'s own class is `h-9 w-full` -- right for a stacked form, wrong for a toolbar, where
- * four full-width rows is the dialog this replaced. `w-auto` lets each control be as wide as its
- * content and `max-w` stops a deep path pushing the rest off the strip.
+ * `SelectTrigger`'s own class is `h-9 w-full` -- right for a stacked form, wrong for a control row,
+ * where four full-width rows is the dialog this replaced. `w-auto` lets each control be as wide as its
+ * content and `max-w` stops a deep path pushing the rest off the row.
  */
 const TRIGGER = cn(
-  "h-7 w-auto max-w-[16rem] gap-1 px-2 text-xs shadow-none",
-  // No border and no fill until it is hovered or open: the strip is chrome above a text field, and
-  // four outlined boxes over one is a form. Neutral in every state (D7).
-  "bg-transparent hover:bg-accent data-[state=open]:bg-accent",
+  "h-7 w-auto max-w-[16rem] gap-1 rounded-full px-2.5 text-xs shadow-none",
+  // No border and no fill until it is hovered or open: these are chrome under a text field, and four
+  // outlined boxes below one is a form. Neutral in every state (D7).
+  "border-transparent bg-transparent hover:bg-accent data-[state=open]:bg-accent",
 );
