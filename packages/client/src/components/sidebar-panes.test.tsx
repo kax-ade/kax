@@ -432,3 +432,112 @@ describe("chat list rows", () => {
     expect(within(screen.getByLabelText("chats")).getByText("Mirror the codex run")).toBeDefined();
   });
 });
+
+/**
+ * One thing is on screen, so one row is lit.
+ *
+ * The two markers are separate on purpose -- a draft id must never reach `activeSessionId`, because
+ * that field is the selection memory and the wire -- so the sidebar is where they are resolved
+ * against each other, and that resolution is what these cases pin.
+ *
+ * The class rather than a rendered colour: jsdom computes no Tailwind, and `styles.test.ts` already
+ * proves these two utilities compile to real declarations. What is testable here is which row gets
+ * which one.
+ */
+describe("chat list highlighting", () => {
+  const ACTIVE = "bg-foreground/[0.16]";
+  const HOVER = "hover:bg-foreground/[0.08]";
+
+  /** The row's wash lives on the `li`, not on the button that carries the label. */
+  function washOf(label: RegExp | string): string {
+    return screen.getByLabelText(label).closest("li")?.className ?? "";
+  }
+
+  it("lights the open session and leaves the others at rest", () => {
+    const store = createSessionStore();
+    seed(store);
+    // A second *named* session, because the seeded ones are untitled and would give two rows the
+    // same accessible name.
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        session("s-1", { projectId: "p-1", name: "Fix the transport race" }),
+        session("s-2", { projectId: "p-1", name: "Port the shell subsystem" }),
+      ],
+    });
+    store.getState().setActiveSession("s-1");
+    renderSidebar(store);
+
+    expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+    expect(washOf(/open session Port the shell subsystem/)).not.toContain(ACTIVE);
+    // Not merely un-lit: a row at rest still has to answer the pointer.
+    expect(washOf(/open session Port the shell subsystem/)).toContain(HOVER);
+  });
+
+  it("lights the draft whose pane is open", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setDraft("m-1", { text: "unsent" });
+    store.getState().setActiveDraft("m-1");
+    renderSidebar(store);
+
+    expect(washOf(/unsent/)).toContain(ACTIVE);
+  });
+
+  /**
+   * The case the marker exists for. Before it, opening a new chat moved nothing -- the previously
+   * open session stayed lit under a pane that had nothing to do with it, and the draft's own row lit
+   * up never.
+   */
+  it("puts the session's highlight out behind an open draft", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setActiveSession("s-1");
+    store.getState().setDraft("m-1", { text: "unsent" });
+    store.getState().setActiveDraft("m-1");
+    renderSidebar(store);
+
+    expect(washOf(/unsent/)).toContain(ACTIVE);
+    expect(washOf(/open session Fix the transport race/)).not.toContain(ACTIVE);
+  });
+
+  /** A draft that exists but is not on screen is a row like any other. */
+  it("leaves a draft row unlit when its pane is not the one showing", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setActiveSession("s-1");
+    store.getState().setDraft("m-1", { text: "unsent" });
+    renderSidebar(store);
+
+    expect(washOf(/unsent/)).not.toContain(ACTIVE);
+    expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+  });
+
+  /**
+   * The marker is set the instant the editor says a draft tab became active, which is *before* the
+   * panel mounts and mints the draft -- and it names a machine this list may not be drawing at all
+   * under the current project. Neither case may put every light out: "nothing is selected" is a
+   * statement, and it would be a false one.
+   */
+  it("keeps the session lit when the marker names a draft with no row", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setActiveSession("s-1");
+    store.getState().setActiveDraft("m-1");
+    renderSidebar(store);
+
+    expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+  });
+
+  it("keeps the session lit when the marker names a machine that is not listed", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setActiveSession("s-1");
+    store.getState().setDraft("m-elsewhere", { text: "on a machine this project does not reach" });
+    store.getState().setActiveDraft("m-elsewhere");
+    renderSidebar(store);
+
+    expect(screen.queryByLabelText(/on a machine this project does not reach/)).toBeNull();
+    expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+  });
+});

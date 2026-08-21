@@ -64,6 +64,38 @@ export function putDraft(drafts: DraftMap, machineId: string, patch: Partial<Dra
   return trim(next);
 }
 
+/**
+ * Whether a draft is a thing that exists, or only a pane someone has open.
+ *
+ * **The folder is what makes a new chat real.** Until one is chosen the draft cannot be sent, cannot
+ * be told apart from every other empty one, and names nothing a reader would come looking for -- so
+ * it lives exactly as long as its tab, and closing that tab is the end of it. Choosing a folder is
+ * what promotes it: from there it is persisted, it keeps its row under the machine, and it survives
+ * being closed, because from there it holds a decision worth losing.
+ *
+ * Text is deliberately not enough on its own. It would make a stray keystroke durable and leave a
+ * row that cannot say where it would run, and the folder is the field the person has to fill in
+ * anyway before anything can happen.
+ */
+export function draftIsDurable(draft: DraftChat | undefined): boolean {
+  return draft !== undefined && draft.path !== undefined;
+}
+
+/**
+ * The drafts worth writing to the settings document. See {@link draftIsDurable}.
+ *
+ * Filtered at the persistence boundary rather than at the write, so an in-flight draft is a normal
+ * store entry for as long as its pane is open -- the pane, its row and the mint effect all read
+ * `drafts[machineId]` and none of them should have to know about this.
+ */
+export function durableDrafts(drafts: DraftMap): DraftMap {
+  const kept: DraftMap = {};
+  for (const [machineId, draft] of Object.entries(drafts)) {
+    if (draftIsDurable(draft)) kept[machineId] = draft;
+  }
+  return kept;
+}
+
 export function clearDraft(drafts: DraftMap, machineId: string): DraftMap {
   if (drafts[machineId] === undefined) return drafts;
   const next = { ...drafts };

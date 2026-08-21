@@ -3,7 +3,9 @@ import {
   MAX_DRAFTS,
   MAX_DRAFT_TEXT,
   clearDraft,
+  draftIsDurable,
   draftIsSpawnable,
+  durableDrafts,
   emptyDrafts,
   loadDrafts,
   putDraft,
@@ -103,3 +105,47 @@ describe("loadDrafts", () => {
     expect(loaded["m-0"]).toBeUndefined();
   });
 });
+
+/**
+ * The folder is what makes a new chat a thing rather than a pane. Everything here is that one rule,
+ * seen from the two sides that enforce it: what survives being written down, and what survives its
+ * tab being closed.
+ */
+describe("draftIsDurable", () => {
+  it("is the folder, and only the folder", () => {
+    expect(draftIsDurable({ machineId: "m-1", path: "C:/work/cadre" })).toBe(true);
+    expect(draftIsDurable({ machineId: "m-1" })).toBe(false);
+  });
+
+  /**
+   * Text is deliberately not enough. It would make a stray keystroke durable and leave a row under
+   * the machine that cannot say where it would run.
+   */
+  it("is not text, however much of it there is", () => {
+    expect(draftIsDurable({ machineId: "m-1", vendor: "claude", model: "default", text: "hello" }))
+      .toBe(false);
+  });
+
+  it("has nothing to say about a draft that is not there", () => {
+    expect(draftIsDurable(undefined)).toBe(false);
+  });
+});
+
+describe("durableDrafts", () => {
+  it("keeps the ones with a folder and drops the rest", () => {
+    let drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/cadre", text: "keep me" });
+    drafts = putDraft(drafts, "m-2", { text: "typed, but nowhere to run" });
+    drafts = putDraft(drafts, "m-3", { path: "/home/me/api" });
+    expect(Object.keys(durableDrafts(drafts))).toEqual(["m-1", "m-3"]);
+  });
+
+  it("leaves the kept entries exactly as they were", () => {
+    const drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/cadre", vendor: "codex" });
+    expect(durableDrafts(drafts)["m-1"]).toEqual(drafts["m-1"]);
+  });
+
+  it("answers an empty map for an empty one", () => {
+    expect(durableDrafts(emptyDrafts())).toEqual({});
+  });
+});
+

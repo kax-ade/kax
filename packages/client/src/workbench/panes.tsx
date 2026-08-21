@@ -198,6 +198,17 @@ function showSessionView(sessionId: string, kind: SessionViewKind): void {
 /** The open inputs, so labels can be refreshed and tabs found by session. */
 const openInputs = new Set<SessionInputLike>();
 
+/**
+ * Who wants to know that a session tab went away, keyed by nothing because there is one event.
+ *
+ * Module scope beside `openInputs`, and for the same reason: `track` is the one place every input's
+ * lifetime is observed, and it runs inside the registration closure while a listener is added from
+ * outside it. Only the draft panes actually care today -- a closed draft with no folder is discarded
+ * rather than left as a row nobody can explain -- but the event is about the tab, not about drafts,
+ * so it is not narrowed to them here.
+ */
+const closeListeners = new Set<(sessionId: string) => void>();
+
 /** Test/inspection seam: which sessions are mounted, and how many times each. */
 export function mountedSessionPanes(): string[] {
   return [...panes.values()].map((entry) => entry.sessionId);
@@ -311,6 +322,29 @@ export function sessionRefFromResource(resource: URI): { sessionId: string } | u
   return sessionId ? { sessionId } : undefined;
 }
 
+/**
+ * Whether a tab is one the editor layout should remember across a restart.
+ *
+ * A **draft** tab is not, and this is the one predicate that decides it.
+ *
+ * A restored draft tab put the new-chat surface on screen at boot with nothing selected -- the
+ * greeting filling the editor area before the reader had asked for anything -- and it did so even
+ * for a draft that had since been sent, because the pane re-mints one when the tab comes back
+ * holding nothing (`DraftPanel`'s mint effect). Refusing the serialization is what makes "nothing
+ * selected" look like nothing.
+ *
+ * Nothing is lost with it. A draft worth keeping is one with a folder chosen (`draftIsDurable`),
+ * that one is persisted in the settings document rather than in the editor layout, and it keeps its
+ * row under its machine -- so it comes back one click away instead of unbidden. A draft *without* a
+ * folder does not survive the close at all, which is the same rule seen from the other side.
+ *
+ * Module level, beside the resource helpers, for the reason this file's test header gives: the
+ * serializer itself needs a live workbench, and this is the half of it that is a decision.
+ */
+export function sessionEditorIsPersistable(sessionId: string): boolean {
+  return draftPaneMachineId(sessionId) === undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -322,6 +356,8 @@ interface SessionPaneApi {
   /** The session shown by the active editor, if the active editor is a session. */
   activeSessionId(): string | undefined;
   onDidChangeActiveSession(listener: (sessionId: string | undefined) => void): Disposable;
+  /** A session tab was closed. Fires for draft tabs too, under their synthetic id. */
+  onDidCloseSession(listener: (sessionId: string) => void): Disposable;
   /** Test seam: set the dirty flag of an open session input. */
   setSessionDirty(sessionId: string, dirty: boolean): void;
   isSessionDirty(sessionId: string): boolean;
@@ -335,6 +371,7 @@ const INERT: SessionPaneApi = {
   closeSession: async () => {},
   activeSessionId: () => undefined,
   onDidChangeActiveSession: () => ({ dispose() {} }),
+  onDidCloseSession: () => ({ dispose() {} }),
   setSessionDirty: () => {},
   isSessionDirty: () => false,
   dispose: () => {},
@@ -722,8 +759,9 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         // a class this module cannot name statically without an eager VS Code
         // import. It returns a `SessionEditorInput`, which *is* one.
         class {
-          canSerialize(): boolean {
-            return true;
+          /** See {@link sessionEditorIsPersistable}: draft tabs are deliberately not remembered. */
+          canSerialize(editor: unknown): boolean {
+            return sessionEditorIsPersistable((editor as SessionEditorInput).sessionId);
           }
           serialize(editor: unknown): string | undefined {
             const input = editor as SessionEditorInput;
@@ -753,7 +791,12 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
     function track(input: SessionEditorInput): SessionEditorInput {
       openInputs.add(input);
-      input.onWillDispose(() => openInputs.delete(input));
+      input.onWillDispose(() => {
+        openInputs.delete(input);
+        // Copied before the walk: a listener that disposes itself on the event would otherwise
+        // mutate the set being iterated.
+        for (const listener of [...closeListeners]) listener(input.sessionId);
+      });
       return input;
     }
 
@@ -848,6 +891,10 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           const active = editorService.activeEditor;
           listener(active instanceof SessionEditorInput ? active.sessionId : undefined);
         });
+      },
+      onDidCloseSession(listener) {
+        closeListeners.add(listener);
+        return { dispose() { closeListeners.delete(listener); } };
       },
       // Dirty state belongs to the session's tab, which is now its only one - the
       // composer draft it stands for lives in the chat view of that same tab.

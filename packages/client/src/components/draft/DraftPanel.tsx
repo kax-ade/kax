@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { SendHorizontal, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../../react/context.js";
@@ -132,8 +132,8 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * It exists because the draft going away means two opposite things, and the pane cannot tell them
    * apart from `drafts[machineId] === undefined` alone:
    *
-   * - **Not created yet.** A reload reopens the tab from the persisted editor layout before anything
-   *   has put a draft back, so the pane has to mint one or it renders a permanently empty shell.
+   * - **Not created yet.** A pane can in principle be opened for a machine that has no draft yet, and
+   *   then it has to mint one or it renders a permanently empty shell.
    * - **Retired.** The spawn succeeded -- the controller discards it on the `created` that delivered
    *   the message -- or the reader discarded it, or it moved to another machine. Minting another one
    *   there would put an empty draft straight back in the tab they just emptied, *and* a fresh
@@ -143,9 +143,24 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * not needed: a pane whose draft is retired closes, and a re-opened one is a fresh component.
    */
   const [finished, setFinished] = useState(false);
+  /**
+   * Whether this pane has ever held a draft, which is the second thing gating the mint.
+   *
+   * `finished` covers the three retirements the pane performs itself. It does **not** cover the
+   * fourth way a draft can vanish underneath a mounted pane: the tab being closed with no folder
+   * chosen, which the store discards on the way out (`closeDraft`). That discard publishes before
+   * the pane unmounts, so with `finished` alone the mint effect gets one last render in which it
+   * sees an absent draft, no reason not to replace it, and puts an empty one straight back -- which
+   * is the whole of what closing an unfilled new chat was supposed to throw away.
+   *
+   * A ref rather than state: nothing renders differently for it, and it must be true *during* the
+   * render that first sees a draft rather than one render later.
+   */
+  const held = useRef(draft !== undefined);
+  if (draft !== undefined) held.current = true;
 
   useEffect(() => {
-    if (draft === undefined && !finished) setDraft(machineId, {});
+    if (draft === undefined && !finished && !held.current) setDraft(machineId, {});
   }, [draft, finished, machineId, setDraft]);
 
   /**

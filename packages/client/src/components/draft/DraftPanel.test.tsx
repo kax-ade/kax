@@ -712,3 +712,29 @@ describe("attachments", () => {
     expect(writeFile).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * The mint effect is a cold-start backstop: a pane opened for a machine with no draft mints one, or
+ * it renders a permanently empty shell. It must not double as a resurrection.
+ *
+ * Closing an unfilled new chat discards the draft (`closeDraft`), and that discard publishes to a
+ * still-mounted pane. Without the `held` guard the effect gets one last render, sees an absent draft
+ * and no reason not to replace it, and puts an empty one straight back -- which is the whole of what
+ * closing the tab was supposed to throw away.
+ */
+describe("the mint effect", () => {
+  it("mints a draft for a machine that has none", () => {
+    const { store } = setup();
+    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
+  });
+
+  it("does not put back a draft the close discarded", () => {
+    const { store } = setup();
+    expect(store.getState().drafts["m-1"]).toBeDefined();
+
+    // What `AppShell` does on the editor input's `onWillDispose`, while the pane is still mounted.
+    act(() => store.getState().closeDraft("m-1"));
+
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+});
