@@ -51,6 +51,16 @@ impl ProjectRegistry {
 
     /// Detect what kind of repository `path` is, register it, and persist.
     ///
+    /// **Idempotent per folder.** A folder already registered on this machine is returned as it
+    /// stands rather than registered a second time, which is where the one-folder-one-project rule
+    /// actually lives. This daemon is the only writer of its own registry -- `daemon.lock` is a
+    /// one-daemon-per-state-dir guard -- so enforcing it here needs no coordination and admits no
+    /// race, where the same rule applied in a client is only as good as that client's last snapshot
+    /// and two of them both see "free".
+    ///
+    /// **Scoped to this machine**, because the same absolute path on another box is a different
+    /// folder and must stay registrable there.
+    ///
     /// # Errors
     /// When detection fails outright (no provider claimed it *and* `none` is unregistered), when
     /// the provider cannot report health or a default ref, or when the store cannot be written.
@@ -93,10 +103,39 @@ impl ProjectRegistry {
             health: provider.health(&detect.root, config.as_ref()).await?,
         };
 
-        self.projects
-            .lock()
-            .expect("projects")
-            .push(project.clone());
+        /*
+            The check and the insert are one critical section, deliberately.
+
+            Everything above this point awaits -- detection, the default ref, the health probe -- so a
+            check placed before them could be passed by two concurrent `project.add`s before either
+            reached the insert, and the duplicate would be back. Held across the search and the push,
+            with no `await` between them, there is no interleaving for a second command to use.
+
+            `paths_equal` compares lexically and case-sensitively. That is enough here because both
+            sides are a `detect.root` from the same provider on the same filesystem -- the canonical
+            repo root, not what the caller typed -- so the same folder yields the same string, and two
+            sub-paths of one repository already collapse to one root before they get here.
+        */
+        let already = {
+            let mut projects = self.projects.lock().expect("projects");
+            let held = projects
+                .iter()
+                .find(|existing| {
+                    existing.machine_id == project.machine_id
+                        && cadre_vcs::path::paths_equal(&existing.path, &project.path)
+                })
+                .cloned();
+            if held.is_none() {
+                projects.push(project.clone());
+            }
+            held
+        };
+        // Returned rather than refused: "add the folder I am already working in" is a request that
+        // has been satisfied, and the caller wants the project it names. Nothing changed, so nothing
+        // is persisted.
+        if let Some(held) = already {
+            return Ok(held);
+        }
         self.persist().await?;
         Ok(project)
     }
