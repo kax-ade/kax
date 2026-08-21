@@ -197,6 +197,58 @@ export const session = {
     minutesLeft: "{{count}}m left",
   },
 
+  /**
+   * The pinned strip above the composer: what the agent is doing, and the plan / sub-agent board.
+   *
+   * Deliberately **not** reusing `sessionPanel.activityAria` / `activityBusy` / `activityIdle`,
+   * which look like they would fit and do not: those three describe the *terminal* activity dot in
+   * PTY mode, they are selected on by the PTY tests, and one editorial change would then govern two
+   * unrelated surfaces.
+   *
+   * Each verb is its own key rather than a `{{verb}}` interpolation. A verb phrase cannot be
+   * translated on its own -- "Reading" and "Running" inflect differently in most languages, and
+   * several need the object before the verb -- so the whole sentence is the unit, per the module
+   * note above.
+   */
+  agent: {
+    activityAria: "agent activity",
+    reading: "Reading {{target}}…",
+    editing: "Editing {{target}}…",
+    writing: "Writing {{target}}…",
+    running: "Running {{target}}…",
+    searching: "Searching {{target}}…",
+    fetching: "Fetching {{target}}…",
+    delegating: "Delegating {{target}}…",
+    planning: "Planning…",
+    thinking: "Thinking…",
+    working: "Working…",
+    /** The same ten again with nothing to name -- an in-flight call whose input carried no target. */
+    readingBare: "Reading…",
+    editingBare: "Editing…",
+    writingBare: "Writing…",
+    runningBare: "Running…",
+    searchingBare: "Searching…",
+    fetchingBare: "Fetching…",
+    delegatingBare: "Delegating…",
+    waiting: "Waiting for you",
+    stop: "Stop",
+    stopAria: "Stop the agent",
+    stopHint: "esc to interrupt",
+    boardAria: "plan and sub-agents",
+    boardExpand: "Show the plan and sub-agents",
+    boardCollapse: "Hide the plan and sub-agents",
+    boardPlan: "Plan {{done}}/{{total}}",
+    boardPlanCleared: "Plan cleared",
+    boardNoPlan: "No plan",
+    boardAgentsRunning_one: "{{count}} agent running",
+    boardAgentsRunning_other: "{{count}} agents running",
+    boardAgentsDone_one: "{{count}} agent finished",
+    boardAgentsDone_other: "{{count}} agents finished",
+    agentRunning: "running",
+    agentDone: "done",
+    agentFailed: "failed",
+  },
+
   transcript: {
     agentSpeaker: "Agent",
     unnamedSpeaker: "A person",

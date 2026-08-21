@@ -246,6 +246,42 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
+ * A turn in flight: a plan, two sub-agents, and a file being read right now.
+ *
+ * The `state_update` and the delegations carry timestamps relative to **now** rather than the
+ * fixture clock, because the strip they feed shows elapsed time. A fixed 2026-06 timestamp would
+ * render "1274:03" in every screenshot and change on every run, which is the opposite of the
+ * determinism a fixture is for.
+ *
+ * @param secondsIn how long the turn has been going when the shot is taken.
+ */
+export function agentActivityTranscript(secondsIn = 12): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Port the activity strip and wire the interrupt." }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    {
+      kind: "plan",
+      data: {
+        entries: [
+          { content: "Derive the activity from the transcript", status: "completed", priority: "high" },
+          { content: "Emit a plan for Claude's TodoWrite", status: "completed", priority: "high" },
+          { content: "Mount the strip above the composer", status: "in_progress", priority: "high" },
+          { content: "Wire session.interrupt end to end", status: "pending", priority: "medium" },
+          { content: "Screenshot every new scenario", status: "pending", priority: "low" },
+        ],
+      },
+      ts: ago(secondsIn - 1),
+    },
+    { kind: "tool_call", data: { toolCallId: "task-1", name: "Task", input: { description: "audit the transport for the same defect", subagent_type: "Explore" } }, ts: ago(secondsIn - 2) },
+    { kind: "tool_call", data: { toolCallId: "task-2", name: "Task", input: { description: "sweep the i18n catalogs", subagent_type: "general-purpose" } }, ts: ago(secondsIn - 3) },
+    { kind: "tool_result", data: { toolCallId: "task-2", output: "both catalogs carry every key" }, ts: ago(secondsIn - 4) },
+    { kind: "assistant_text", data: { text: "The catalogs agree. Reading the converter now to suppress the raw TodoWrite pair." }, ts: ago(secondsIn - 5) },
+    { kind: "tool_call", data: { toolCallId: "tool-9", name: "Read", input: { file_path: "packages/client/src/components/transcript/convert.ts" } }, ts: ago(2) },
+  ];
+}
+
+/**
  * A short human turn, a long agent one, and a tool call between them.
  *
  * The lengths are the point: a chat layout is only legible if a one-line question and a paragraph

@@ -11,8 +11,9 @@ use cadre_daemon::testing::{FakeAdapter, FixedProbe};
 use cadre_daemon::{AgentAdapter, NormalizedEvent, SpawnOptions};
 use cadre_protocol::generated::{
     ClientCommand, EventKind, PermissionDecision, PermissionDecisionDecision,
-    PermissionDecisionScope, RebindTarget, RebindTier, SessionAttach, SessionEvent, SessionInput,
-    SessionOccupant, SessionOccupantKind, SessionRebind, TurnAcquire, Vendor,
+    PermissionDecisionScope, RebindTarget, RebindTier, Role, RoleGrant, SessionAttach,
+    SessionEvent, SessionInput, SessionInterrupt, SessionOccupant, SessionOccupantKind,
+    SessionRebind, TurnAcquire, Vendor,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 use serde_json::{json, Value};
@@ -502,4 +503,211 @@ fn attach(session_id: &str) -> ClientCommand {
         session_id: session_id.to_string(),
         from_seq: 0,
     })
+}
+
+// ------------------------------------------------------- the explicit interrupt
+
+fn interrupt(session_id: &str, user_id: &str) -> ClientCommand {
+    ClientCommand::SessionInterrupt(SessionInterrupt {
+        r#type: SessionInterrupt::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        user_id: user_id.to_string(),
+    })
+}
+
+/// **The whole point of the command.** `interrupt()` has been on every adapter since the contract
+/// was written and nothing outside the rebind path could reach it, so a turn that had gone wrong
+/// could only be waited out or the session stopped. This is the in-between, and what makes it
+/// *visible* is the settle: the client's activity strip clears on the daemon's word rather than
+/// optimistically on the click.
+#[tokio::test]
+async fn an_interrupt_stops_the_turn_and_settles_it_as_cancelled() {
+    let (h, queue) = live().await;
+    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    h.settle().await;
+    h.out.clear();
+
+    let replies = Sink::new();
+    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.settle().await;
+
+    assert_eq!(replies.errors(), Vec::<String>::new());
+    assert_eq!(h.adapter.last_session().expect("one session").interrupts(), 1);
+    let seen = states(&h.out);
+    assert_eq!(seen.len(), 1, "one settle: {seen:?}");
+    assert_eq!((seen[0].1.as_str(), seen[0].2.as_deref()), ("idle", Some("cancelled")));
+    h.manager.stop_all().await;
+}
+
+/// **Idle is not a refusal.** Nothing is running, so nothing settles — but the request is still
+/// carried out, because "stop" on a session that has just this instant finished is a race a person
+/// cannot win, and answering it with an error would be the daemon reporting a lost race as a
+/// mistake. The reducer's `(idle, Interrupt)` cell is silent, which is what makes that free.
+#[tokio::test]
+async fn an_interrupt_of_an_idle_session_is_carried_out_and_announces_nothing() {
+    let (h, _queue) = live().await;
+
+    let replies = Sink::new();
+    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+    h.settle().await;
+
+    assert_eq!(replies.errors(), Vec::<String>::new());
+    assert_eq!(h.adapter.last_session().expect("one session").interrupts(), 1);
+    assert_eq!(states(&h.out), Vec::new(), "nothing was running, so nothing settled");
+    h.manager.stop_all().await;
+}
+
+/// The questions the cancelled turn was holding go with it, in that order — the same sweep, cause
+/// and ordering `stop` and the T0 rebind already apply. Without it every viewer went on offering
+/// Allow / Deny for a call the agent had abandoned, and a click on one was answered by nobody.
+#[tokio::test]
+async fn an_interrupt_withdraws_the_questions_the_turn_was_holding() {
+    let (h, queue) = live().await;
+    queue.push(NormalizedEvent::new(
+        EventKind::PermissionRequest,
+        json!({ "requestId": "r-1", "tool": "Bash" }),
+    ));
+    h.settle().await;
+    h.out.clear();
+
+    h.manager.handle(interrupt("s-1", "u-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.settle().await;
+
+    let withdrawn = h.out.session_events(EventKind::PermissionWithdrawn);
+    assert_eq!(
+        withdrawn.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<_>>(),
+        vec![json!({
+            "requestId": "r-1",
+            "cause": "cancelled",
+            "reason": "the turn holding this call was interrupted",
+        })]
+    );
+    let settle = states(&h.out).pop().expect("the cancelled turn settled");
+    assert_eq!((settle.1.as_str(), settle.2.as_deref()), ("idle", Some("cancelled")));
+    assert!(settle.0 < withdrawn[0].seq, "the settle precedes the withdrawal it causes");
+    h.manager.stop_all().await;
+}
+
+/// Stopping somebody else's turn is a write, so it is role-checked like one — and against the
+/// identity the *context* carries, which the relay stamps over anything the sender wrote. An
+/// observer who could cancel could deny the session to everyone else while never writing a word.
+#[tokio::test]
+async fn an_observer_may_not_stop_a_turn() {
+    let (h, queue) = live().await;
+    h.manager
+        .handle(
+            ClientCommand::RoleGrant(RoleGrant {
+                r#type: RoleGrant::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "u-2".to_string(),
+                role: Role::Observer,
+            }),
+            &quiet_ctx("c-1", Some(("u-1", "Ann"))),
+        )
+        .await;
+    queue.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "working" })));
+    h.settle().await;
+    h.out.clear();
+
+    let replies = Sink::new();
+    // Bob's connection, Ann's id in the payload: the stamped identity is what is checked.
+    h.manager.handle(interrupt("s-1", "u-1"), &ctx("c-2", Some(("u-2", "Bob")), &replies)).await;
+    h.settle().await;
+
+    assert!(replies.errors().contains(&"observer role is read-only".to_string()));
+    assert_eq!(h.adapter.last_session().expect("one session").interrupts(), 0);
+    assert_eq!(states(&h.out), Vec::new(), "a refused stop settles nothing");
+    h.manager.stop_all().await;
+}
+
+/// Answered, not dropped. A stop for a session this daemon has never heard of is the shape a stale
+/// client tab takes, and silence there is indistinguishable from a stop that was ignored.
+#[tokio::test]
+async fn an_interrupt_for_an_unknown_session_is_answered() {
+    let (h, _queue) = live().await;
+
+    let replies = Sink::new();
+    h.manager.handle(interrupt("s-nope", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies)).await;
+
+    assert!(replies.error_text().contains("unknown session s-nope"), "{}", replies.error_text());
+    h.manager.stop_all().await;
+}
+
+/// A conversation somebody else's process is executing has a turn, and it is not ours to stop.
+/// Same refusal `input` gives, word for word, because it is the same fact about the session.
+#[tokio::test]
+async fn an_interrupt_is_refused_for_a_session_another_process_is_running() {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(4821),
+            cwd: Some("/x".to_string()),
+            detail: None,
+            proc_start: None,
+        }))),
+        ..HarnessOptions::default()
+    });
+    let adapter: Arc<FakeAdapter> = h.adapter.clone();
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        Arc::new(move |_offset| {
+            let adapter = adapter.clone();
+            Box::pin(async move { adapter.start(SpawnOptions::default()).await })
+        }),
+        None,
+        None,
+        None,
+        None,
+    );
+
+    let replies = Sink::new();
+    h.manager
+        .handle(interrupt("mirror-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies))
+        .await;
+
+    assert!(
+        replies.error_text().contains("another process is running this session (pid 4821"),
+        "{}",
+        replies.error_text()
+    );
+}
+
+/// A conversation nothing is executing is not awakened in order to be stopped. Awakening costs a
+/// process launch, and launching one so that it can be interrupted is nonsense — so this is the one
+/// refusal that is about the request rather than about permission, and it says so. `input` on the
+/// same session does the opposite and awakens, which is why this is worth asserting rather than
+/// assuming: the two commands share every other line of their gating.
+#[tokio::test]
+async fn an_interrupt_of_a_dead_conversation_refuses_rather_than_awakening_it() {
+    let h = Harness::build(HarnessOptions::default());
+    let adapter: Arc<FakeAdapter> = h.adapter.clone();
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        Arc::new(move |_offset| {
+            let adapter = adapter.clone();
+            Box::pin(async move { adapter.start(SpawnOptions::default()).await })
+        }),
+        None,
+        None,
+        None,
+        None,
+    );
+
+    let replies = Sink::new();
+    h.manager
+        .handle(interrupt("mirror-1", "u-1"), &ctx("c-1", Some(("u-1", "Ann")), &replies))
+        .await;
+
+    assert!(
+        replies.error_text().contains("the session is not running, so there is no turn to stop"),
+        "{}",
+        replies.error_text()
+    );
+    assert!(h.manager.list_sessions().is_empty(), "nothing was awakened to be stopped");
 }

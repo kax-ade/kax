@@ -129,14 +129,26 @@ fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Norma
                     vec![NormalizedEvent::new(EventKind::AssistantText, json!({ "text": text }))]
                 })
                 .unwrap_or_default(),
-            Some("tool_use") => vec![NormalizedEvent::new(
-                EventKind::ToolCall,
-                json!({
-                    "toolCallId": block.get("id").cloned().unwrap_or(Value::Null),
-                    "name": block.get("name").cloned().unwrap_or(Value::Null),
-                    "input": block.get("input").cloned().unwrap_or(Value::Null),
-                }),
-            )],
+            Some("tool_use") => {
+                let name = block.get("name").cloned().unwrap_or(Value::Null);
+                let input = block.get("input").cloned().unwrap_or(Value::Null);
+                let mut out = vec![NormalizedEvent::new(
+                    EventKind::ToolCall,
+                    json!({
+                        "toolCallId": block.get("id").cloned().unwrap_or(Value::Null),
+                        "name": name,
+                        "input": input,
+                    }),
+                )];
+                // The mirror sees the same `TodoWrite` calls the live session does, so it promotes
+                // them the same way — one helper, two callers, because two copies of this mapping
+                // drifting is exactly the shape of #197.
+                out.extend(crate::claude::normalize::todo_write_plan(
+                    name.as_str().unwrap_or_default(),
+                    &input,
+                ));
+                out
+            }
             Some("thinking") => match block.get("thinking").and_then(Value::as_str) {
                 Some(text) if !text.trim().is_empty() => vec![NormalizedEvent::new(
                     EventKind::Status,
@@ -300,6 +312,28 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data["phase"], json!("thinking"));
         assert_eq!(events[0].data["detail"], json!("let me see"));
+    }
+
+    /// The mirror and the live session must promote `TodoWrite` **identically**, and the assertion
+    /// is that they produce the same events rather than that each produces the right ones: two
+    /// copies of this mapping drifting is the shape of #197, and each normalizer has its own suite,
+    /// so drift would be invisible to both.
+    #[test]
+    fn the_mirror_promotes_todo_write_exactly_as_the_live_session_does() {
+        let record = json!({
+            "type": "assistant",
+            "message": { "content": [{
+                "type": "tool_use", "id": "t1", "name": "TodoWrite",
+                "input": { "todos": [
+                    { "content": "one", "status": "in_progress", "activeForm": "Doing one" },
+                    { "content": "two", "status": "pending", "activeForm": "Doing two" },
+                ] },
+            }] },
+        });
+        let mirrored = normalize(&record.to_string());
+        assert_eq!(mirrored.len(), 2, "the call is emitted beside the plan: {mirrored:?}");
+        assert_eq!(mirrored[1].kind, EventKind::Plan);
+        assert_eq!(mirrored, crate::claude::normalize::normalize_claude(&record));
     }
 
     #[test]

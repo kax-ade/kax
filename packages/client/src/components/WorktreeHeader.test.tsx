@@ -23,6 +23,7 @@ function noopController(): Controller {
     attach: vi.fn(),
     detach: vi.fn(),
     sendInput: vi.fn(),
+    interrupt: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),
     sendPtyInput: vi.fn(),

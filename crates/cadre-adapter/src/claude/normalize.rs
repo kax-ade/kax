@@ -42,6 +42,70 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
     }
 }
 
+/// The tool name Claude uses for its own checklist. Not a CADRE concept and not configurable:
+/// it is what the CLI calls the tool, and the only reason this crate knows the string.
+pub const TODO_WRITE: &str = "TodoWrite";
+
+/// A `TodoWrite` call, read as the ACP `plan` it already is.
+///
+/// Claude has no ACP `plan` update — it has this tool, whose input is
+/// `{"todos": [{"content", "status", "activeForm"}]}` with `status` drawn from exactly
+/// [`cadre_protocol::generated::PlanEntryStatus`]'s three values. So the checklist a Claude session
+/// keeps is *already* a plan in CADRE's vocabulary and was being thrown away as an opaque tool
+/// input; this promotes it, and the `plan` event is emitted **beside** the `tool_call` rather than
+/// instead of it, so `tool_result` correlation is untouched and a client that has never heard of
+/// plans loses nothing.
+///
+/// Three shapes of refusal, each for its own reason:
+///
+/// - **`todos` absent or not an array** — nothing was said about a plan. `None`, never `entries:
+///   []`, which the protocol defines as *the plan is now empty* ([`PlanData`]'s docstring).
+/// - **an entry with no string `content`** — dropped on its own. One malformed row should not cost
+///   the rest of the list.
+/// - **every entry dropped from a non-empty list** — `None` again, for the first reason: we learned
+///   nothing, and reporting a clear would delete a plan the agent still holds.
+///
+/// An explicitly empty `todos: []` *is* a clear, and is reported as one.
+///
+/// `activeForm` — Claude's present-tense phrase for the running entry — has no [`PlanEntry`] field
+/// and is dropped. Extending `PlanEntry` was the alternative and is worse: CADRE took the type from
+/// ACP verbatim (§3b) and a local field would fall out of `cadre_protocol::acp`'s projection.
+///
+/// [`PlanData`]: cadre_protocol::generated::PlanData
+/// [`PlanEntry`]: cadre_protocol::generated::PlanEntry
+#[must_use]
+pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
+    if name != TODO_WRITE {
+        return None;
+    }
+    let todos = input.get("todos")?.as_array()?;
+    let entries: Vec<Value> = todos
+        .iter()
+        .filter_map(|todo| {
+            let content = todo.get("content")?.as_str()?;
+            let status = match todo.get("status").and_then(Value::as_str) {
+                // Passed through only when it is one of the three the protocol names. The field is
+                // an `openEnum`, so an unknown string would survive the wire — but it would survive
+                // as a status no reader can draw, where `pending` is both drawable and the truthful
+                // reading of "not reported as started or finished".
+                Some(known @ ("pending" | "in_progress" | "completed")) => known,
+                _ => "pending",
+            };
+            Some(json!({
+                "content": content,
+                // TodoWrite has no priority. `medium` rather than an omission, because `PlanEntry`
+                // requires all three fields — ACP does too.
+                "priority": "medium",
+                "status": status,
+            }))
+        })
+        .collect();
+    if entries.is_empty() && !todos.is_empty() {
+        return None;
+    }
+    Some(NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries })))
+}
+
 fn blocks_of(msg: &Value) -> Vec<Value> {
     msg.get("message")
         .and_then(|m| m.get("content"))
@@ -56,14 +120,21 @@ fn assistant_block(block: &Value) -> Vec<NormalizedEvent> {
             EventKind::AssistantText,
             json!({ "text": block.get("text").cloned().unwrap_or(Value::Null) }),
         )],
-        Some("tool_use") => vec![NormalizedEvent::new(
-            EventKind::ToolCall,
-            json!({
-                "toolCallId": block.get("id").cloned().unwrap_or(Value::Null),
-                "name": block.get("name").cloned().unwrap_or(Value::Null),
-                "input": block.get("input").cloned().unwrap_or(Value::Null),
-            }),
-        )],
+        Some("tool_use") => {
+            let name = block.get("name").cloned().unwrap_or(Value::Null);
+            let input = block.get("input").cloned().unwrap_or(Value::Null);
+            let mut out = vec![NormalizedEvent::new(
+                EventKind::ToolCall,
+                json!({
+                    "toolCallId": block.get("id").cloned().unwrap_or(Value::Null),
+                    "name": name,
+                    "input": input,
+                }),
+            )];
+            // Beside the call, never instead of it. See `todo_write_plan`.
+            out.extend(todo_write_plan(name.as_str().unwrap_or_default(), &input));
+            out
+        }
         _ => Vec::new(),
     }
 }
@@ -117,10 +188,14 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
                     EventKind::AssistantText,
                     json!({ "text": text }),
                 )],
-                ContentBlock::ToolUse { id, name, input } => vec![NormalizedEvent::new(
-                    EventKind::ToolCall,
-                    json!({ "toolCallId": id, "name": name, "input": input }),
-                )],
+                ContentBlock::ToolUse { id, name, input } => {
+                    let mut out = vec![NormalizedEvent::new(
+                        EventKind::ToolCall,
+                        json!({ "toolCallId": id, "name": name, "input": input }),
+                    )];
+                    out.extend(todo_write_plan(name, input));
+                    out
+                }
                 // `thinking`, `redacted_thinking` and anything the model API adds next. The SDK
                 // normalizer has always dropped these; the *transcript* normalizer promotes
                 // `thinking` to a status, and that difference is deliberate — see
@@ -193,6 +268,77 @@ mod tests {
             panic!("the SDK wire router did not read this as a message");
         };
         assert_eq!(normalize_claude(&raw), normalize_sdk_message(&typed));
+    }
+
+    /// The whole point of the promotion: a Claude session's checklist arrives as a `plan`, and the
+    /// `tool_call` it rode in on is still there for `tool_result` to correlate against.
+    #[test]
+    fn a_todo_write_call_also_yields_a_plan() {
+        let events = normalize_claude(&json!({
+            "type": "assistant",
+            "message": { "content": [{
+                "type": "tool_use", "id": "t1", "name": "TodoWrite",
+                "input": { "todos": [
+                    { "content": "Read the normalizer", "status": "completed", "activeForm": "Reading the normalizer" },
+                    { "content": "Map TodoWrite", "status": "in_progress", "activeForm": "Mapping TodoWrite" },
+                    { "content": "Wire the lane", "status": "pending", "activeForm": "Wiring the lane" },
+                ] },
+            }] },
+        }));
+        assert_eq!(events.len(), 2, "the call is emitted beside the plan, not replaced: {events:?}");
+        assert_eq!(events[0].kind, EventKind::ToolCall);
+        assert_eq!(events[0].data["toolCallId"], json!("t1"));
+        assert_eq!(events[1].kind, EventKind::Plan);
+        assert_eq!(
+            events[1].data["entries"],
+            json!([
+                { "content": "Read the normalizer", "priority": "medium", "status": "completed" },
+                { "content": "Map TodoWrite", "priority": "medium", "status": "in_progress" },
+                { "content": "Wire the lane", "priority": "medium", "status": "pending" },
+            ]),
+            "`activeForm` is dropped and `priority` defaults; see `todo_write_plan`",
+        );
+    }
+
+    /// `entries: []` is defined by `PlanData` as *the plan is now empty*, so it must be reachable
+    /// only from a `todos` that really was empty — never from one that could not be read.
+    #[test]
+    fn only_a_real_clear_reports_a_clear() {
+        let plan = |input: Value| todo_write_plan("TodoWrite", &input);
+        let cleared = plan(json!({ "todos": [] })).expect("an empty list is a clear");
+        assert_eq!(cleared.data["entries"], json!([]));
+
+        assert!(plan(json!({})).is_none(), "nothing was said about a plan");
+        assert!(plan(json!({ "todos": "all of them" })).is_none(), "not a list");
+        assert!(
+            plan(json!({ "todos": [{ "activeForm": "x" }] })).is_none(),
+            "every row was unreadable, so a clear would delete a plan the agent still holds",
+        );
+    }
+
+    /// One malformed row costs that row, and an unrecognised status is drawable rather than
+    /// passed through — `PlanEntryStatus` is an `openEnum`, so the wire would have carried it.
+    #[test]
+    fn one_bad_row_does_not_cost_the_list() {
+        let plan = todo_write_plan(
+            "TodoWrite",
+            &json!({ "todos": [
+                { "content": "kept", "status": "urgent" },
+                { "content": 7, "status": "pending" },
+                { "status": "pending" },
+            ] }),
+        )
+        .expect("one row survived");
+        assert_eq!(
+            plan.data["entries"],
+            json!([{ "content": "kept", "priority": "medium", "status": "pending" }]),
+        );
+    }
+
+    #[test]
+    fn no_other_tool_is_read_as_a_plan() {
+        assert!(todo_write_plan("Bash", &json!({ "todos": [{ "content": "x" }] })).is_none());
+        assert!(todo_write_plan("todowrite", &json!({ "todos": [] })).is_none(), "exact name");
     }
 
     #[test]
