@@ -364,3 +364,351 @@ describe("the draft itself", () => {
     expect(store.getState().drafts["m-1"]).toBeUndefined();
   });
 });
+
+/**
+ * A folder on **another** machine, which is one control doing two jobs.
+ *
+ * Folding the machine choice into the folder choice is what let the row drop a control, and it means
+ * a folder elsewhere cannot be pointed at from here - a draft's `path` is always a path on the
+ * machine whose draft it is. So choosing one *moves the whole draft*: the writing, the provider and
+ * the model travel; `run in` does not, because a worktree id from one machine names nothing on the
+ * next. The trap the tests here exist for is the mint effect - discarding a draft while its pane is
+ * still mounted is exactly the condition that mints a fresh one.
+ */
+describe("a folder on another machine", () => {
+  const LAPTOP: MachineInfo = {
+    machineId: "m-2", name: "Laptop", online: true,
+    capabilities: ["claude", "codex"], lastSeenAt: "2026-06-15T09:00:00.000Z",
+  };
+
+  /** Same shape as {@link NOTES}, on the other machine. Its path is unique, so `choose` stays exact. */
+  const LAPTOP_NOTES: ProjectInfo = { ...NOTES, projectId: "p-3", machineId: "m-2", path: "D:/laptop/notes" };
+
+  function twoMachines(over: { target?: Partial<Record<string, unknown>> } = {}) {
+    const store = createSessionStore();
+    store.getState().setMachines([STUDIO, LAPTOP]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT, LAPTOP_NOTES] });
+    store.getState().setDraft("m-1", {
+      path: PROJECT.path, vendor: "codex", model: "gpt-5", runIn: "worktree.existing:w-9", text: "carry me over",
+    });
+    if (over.target !== undefined) store.getState().setDraft("m-2", over.target);
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+    return { store, controller };
+  }
+
+  it("moves the writing and the selections, drops the worktree, and mints nothing behind it", async () => {
+    const user = userEvent.setup();
+    const { store } = twoMachines();
+
+    await choose(user, /folder/i, "D:/laptop/notes");
+
+    expect(store.getState().drafts["m-2"]).toMatchObject({
+      machineId: "m-2", path: "D:/laptop/notes", vendor: "codex", model: "gpt-5", text: "carry me over",
+    });
+    // The id belonged to a repository on the machine we left. Carried over, the daemon would refuse
+    // the spawn naming a worktree nobody typed.
+    expect(store.getState().drafts["m-2"]?.runIn).toBeUndefined();
+    // And the one the mint effect would put back if `finished` were not set first.
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * The destructive case, and the only one that gets a dialog. Drafts are durable and per machine, so
+   * a move onto a machine that already holds writing throws that writing away - the one outcome here
+   * that cannot be undone. Everything else moves silently, because a confirm that always appears is
+   * one people learn to click through.
+   */
+  it("asks before replacing an unsent chat on the target, and Cancel changes nothing", async () => {
+    const user = userEvent.setup();
+    const { store } = twoMachines({ target: { machineId: "m-2", text: "somebody else's half-written thought" } });
+
+    await choose(user, /folder/i, "D:/laptop/notes");
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(store.getState().drafts["m-1"]?.text).toBe("carry me over");
+    expect(store.getState().drafts["m-2"]?.text).toBe("somebody else's half-written thought");
+  });
+
+  it("replaces it once that is confirmed", async () => {
+    const user = userEvent.setup();
+    const { store } = twoMachines({ target: { machineId: "m-2", text: "somebody else's half-written thought" } });
+
+    await choose(user, /folder/i, "D:/laptop/notes");
+    await user.click(screen.getByRole("button", { name: "Move and replace" }));
+
+    expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /** An empty draft on the target is not writing, so there is nothing to warn about. */
+  it("does not ask when the target's draft is empty", async () => {
+    const user = userEvent.setup();
+    const { store } = twoMachines({ target: { machineId: "m-2" } });
+
+    await choose(user, /folder/i, "D:/laptop/notes");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
+  });
+});
+
+/**
+ * The quick-start chips, which are the recent folders and nothing else.
+ *
+ * Their whole value is offering the folder the reader was in *before* this one, so they are drawn
+ * from every session the store holds rather than from the chat list's hosts - those are scoped to
+ * the active project entry, which is the one folder a chip must never be.
+ */
+describe("recent folders", () => {
+  function withSessions() {
+    const store = createSessionStore();
+    store.getState().setMachines([STUDIO]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT, NOTES] });
+    for (const [sessionId, cwd, startedAt] of [
+      ["s-notes", "C:/work/notes", "2026-06-15T09:30:00.000Z"],
+      ["s-elsewhere", "C:/somewhere/nobody/registered", "2026-06-15T09:40:00.000Z"],
+    ] as const) {
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId, change: "created",
+        summary: {
+          sessionId, machineId: "m-1", vendor: "claude", cwd, name: sessionId, status: "running",
+          startedAt, lastSeq: -1, state: "alive", tracked: true,
+        },
+      });
+    }
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+    return { store };
+  }
+
+  it("sets the folder from a chip, and offers none for a directory the picker does not hold", async () => {
+    const user = userEvent.setup();
+    const { store } = withSessions();
+
+    // The newest session's cwd is not a registered folder, so it is not a chip: setting `draft.path`
+    // to it would resolve to nothing and leave the folder control showing its placeholder.
+    expect(screen.queryByLabelText(/somewhere\/nobody\/registered/)).toBeNull();
+
+    await user.click(screen.getByLabelText("use C:/work/notes on Studio"));
+
+    expect(store.getState().drafts["m-1"]?.path).toBe("C:/work/notes");
+  });
+
+  /** A chip that changes nothing reads as broken, so the folder already chosen is not offered. */
+  it("drops the chip for the folder that is already chosen", async () => {
+    const user = userEvent.setup();
+    const { store } = withSessions();
+
+    await user.click(screen.getByLabelText("use C:/work/notes on Studio"));
+
+    expect(store.getState().drafts["m-1"]?.path).toBe("C:/work/notes");
+    expect(screen.queryByLabelText("use C:/work/notes on Studio")).toBeNull();
+  });
+});
+
+/**
+ * The paperclip, whose whole behaviour is a function of *where the bytes would go*.
+ *
+ * An attachment is written into the session's own working directory and named in the message by its
+ * path, so the control is dead until that directory is knowable - and `run in: new worktree`, which
+ * is the default for any repository that can isolate, is precisely the case where it is not. The
+ * reason rides on the control rather than in the reason line below the card: that line is about why
+ * the *chat* cannot start, and this does not stop it starting.
+ */
+describe("attachments", () => {
+  const WORKTREES = [
+    {
+      worktreeId: "wt-main", projectId: "p-1", ref: "main", path: "C:/work/cadre", isPrimary: true,
+      status: { state: "clean" as const, changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z",
+    },
+    {
+      worktreeId: "wt-side", projectId: "p-1", ref: "feat/side", path: "C:/work/cadre-side", isPrimary: false,
+      status: { state: "clean" as const, changedFiles: 0 }, lastActivityAt: "2026-06-15T09:10:00.000Z",
+    },
+  ];
+
+  function withWorktrees(draft: Record<string, unknown>, controller = stubController()) {
+    const store = createSessionStore();
+    store.getState().setMachines([{ ...STUDIO, pathStyle: "windows" }]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: WORKTREES });
+    store.getState().setDraft("m-1", draft);
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+    return { store, controller };
+  }
+
+  const clip = () => screen.getByLabelText("attach files") as HTMLButtonElement;
+
+  /**
+   * Dead, and **still focusable**, which is the point of `aria-disabled` over `disabled` here. A
+   * `disabled` button leaves the tab order, taking the only explanation of why it is dead with it -
+   * reachable by hovering a pointer and by nothing else.
+   */
+  it("is dead for a worktree the spawn has not cut yet, and says which way out there is", () => {
+    withWorktrees({ path: PROJECT.path, vendor: "claude", model: "default", runIn: "worktree.new" });
+
+    expect(clip().disabled).toBe(false);
+    expect(clip().getAttribute("aria-disabled")).toBe("true");
+    expect(clip().title).toMatch(/Pick an existing one under .run in. to attach/);
+    const described = document.getElementById(clip().getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toMatch(/Pick an existing one under .run in. to attach/);
+  });
+
+  it("is live for one that exists, because that directory is on disk now", () => {
+    withWorktrees({ path: PROJECT.path, vendor: "claude", model: "default", runIn: "worktree.existing:wt-side" });
+
+    expect(clip().getAttribute("aria-disabled")).toBeNull();
+    expect(clip().title).toBe("");
+    expect(clip().getAttribute("aria-describedby")).toBeNull();
+  });
+
+  /**
+   * The one way a file can be silently lost: attach it while a directory exists, then take the
+   * directory away. The paperclip goes dead but the chip stays -- dropping it would throw away a
+   * choice nobody asked to undo -- so the *send* has to be what stops, saying the paperclip's own
+   * sentence. Sending anyway would deliver the message with the file quietly missing.
+   */
+  it("will not send while a held file has nowhere to land", async () => {
+    const user = userEvent.setup();
+    const writeFile = vi.fn(async () => {});
+    const { store, controller } = withWorktrees(
+      {
+        path: PROJECT.path, vendor: "claude", model: "default",
+        runIn: "worktree.existing:wt-side", text: "look at this",
+      },
+      stubController({ makeDir: vi.fn(async () => {}), writeFile } as unknown as Partial<Controller>),
+    );
+
+    await user.upload(
+      document.querySelector("input[type=file]") as HTMLInputElement,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    act(() => store.getState().setDraft("m-1", { runIn: "worktree.new" }));
+
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+    expect(send().disabled).toBe(true);
+    // The reason line under the card, found the way the field points at it. `getByText` would be
+    // ambiguous: the paperclip carries the same sentence in its own `sr-only` description.
+    const field = screen.getByLabelText("message");
+    const line = (field.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ");
+    expect(line).toMatch(/A new worktree does not exist until the chat starts/);
+
+    await user.click(send());
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The bytes go up inside the same `await` that spawns, and the **path** is what the message
+   * carries - `session.input` is a bare string on the wire, so there is nowhere else to put it.
+   * Written into the worktree the chat will actually run in, not into the project root.
+   */
+  it("writes the file into the run-in worktree and names it in the first message", async () => {
+    const user = userEvent.setup();
+    const writeFile = vi.fn(async () => {});
+    const { controller } = withWorktrees(
+      {
+        path: PROJECT.path, vendor: "claude", model: "default",
+        runIn: "worktree.existing:wt-side", text: "look at this",
+      },
+      stubController({ makeDir: vi.fn(async () => {}), writeFile } as unknown as Partial<Controller>),
+    );
+
+    await user.upload(
+      document.querySelector("input[type=file]") as HTMLInputElement,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+
+    await user.click(send());
+
+    const written = writeFile.mock.calls.map((call) => (call as unknown as string[])[1]);
+    expect(written.some((path) => path.endsWith("/.gitignore"))).toBe(true);
+    const staged = written.find((path) => path.includes("notes")) as string;
+    expect(staged.startsWith("C:/work/cadre-side/.cadre/attachments/")).toBe(true);
+
+    const message = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as string;
+    expect(message.split("\n")[0]).toBe("look at this");
+    // Windows spelling, because that is how the agent's own shell will read it back.
+    expect(message.split("\n")[1]).toBe(staged.replaceAll("/", "\\"));
+  });
+
+  /**
+   * A move is a teardown this pane knows about in advance, which is what makes it the one teardown
+   * attachments survive. The text and the selections travel through the store and a `File` cannot,
+   * so without the handoff the chips would vanish with the pane that held them - silently, since
+   * nothing on the other side would show that anything had been attached.
+   */
+  it("carries held files to the pane it moves to", async () => {
+    const user = userEvent.setup();
+    const laptop: MachineInfo = {
+      machineId: "m-2", name: "Laptop", online: true,
+      capabilities: ["claude", "codex"], lastSeenAt: "2026-06-15T09:00:00.000Z",
+    };
+    const laptopNotes: ProjectInfo = { ...NOTES, projectId: "p-9", machineId: "m-2", path: "D:/laptop/notes" };
+    const store = createSessionStore();
+    store.getState().setMachines([{ ...STUDIO, pathStyle: "windows" }, laptop]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [NOTES, laptopNotes] });
+    store.getState().setDraft("m-1", {
+      path: NOTES.path, vendor: "claude", model: "default", text: "look at this",
+    });
+    const controller = stubController();
+    const source = render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    await user.upload(
+      document.querySelector("input[type=file]") as HTMLInputElement,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    await choose(user, /folder/i, "D:/laptop/notes");
+    source.unmount();
+
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-2" />
+      </AppProvider>,
+    );
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+  });
+
+  /** A removed chip is a file that never goes up. */
+  it("writes nothing for an attachment that was taken back off", async () => {
+    const user = userEvent.setup();
+    const writeFile = vi.fn(async () => {});
+    withWorktrees(
+      {
+        path: PROJECT.path, vendor: "claude", model: "default",
+        runIn: "worktree.existing:wt-side", text: "never mind",
+      },
+      stubController({ makeDir: vi.fn(async () => {}), writeFile } as unknown as Partial<Controller>),
+    );
+
+    await user.upload(
+      document.querySelector("input[type=file]") as HTMLInputElement,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    await user.click(screen.getByLabelText("remove notes.txt"));
+    await user.click(send());
+
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+});

@@ -35,6 +35,24 @@ export const ATTACHMENT_DIR = ".cadre/attachments";
  */
 export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Can a path under this working directory be put in a message and still come back whole?
+ *
+ * Empty is the ordinary case - a daemon that has not reported one yet. A line break is the
+ * pathological one: the staged path travels as its own line of the message text, so a `cwd`
+ * carrying one would arrive as two lines, and the agent would be handed a path that stops
+ * halfway. POSIX allows it in a directory name, nothing else here would notice, and the failure
+ * would look like the file was never written. Spaces are fine and deliberately allowed - the
+ * reader is an agent that quotes its own shell arguments, and half the home directories on
+ * Windows contain one.
+ *
+ * Exported because both surfaces that stage attachments have to ask it: the live session's
+ * composer and the new-chat composer, whose `cwd` is a folder nobody has spawned into yet.
+ */
+export function placeable(cwd: string): boolean {
+  return cwd !== "" && !/[\r\n]/.test(cwd);
+}
+
 export type AttachmentStagingDeps = {
   machineId: string;
   /** The session's working directory, as the daemon reported it. */

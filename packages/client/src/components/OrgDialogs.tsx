@@ -14,7 +14,7 @@ import { FOCUS_RING } from "./ui/focus.js";
  * and a checkout record - which made it a second, weaker route to them. Weaker
  * because a checkout without a session is a path nobody asked for, and because it
  * never asked whose machine it was registering a directory on. Choosing the path
- * per session is what replaced it -- in the composer strip now (`components/draft/DraftStrip.tsx`),
+ * per session is what replaced it -- on the composer card now (`components/draft/DraftControls.tsx`),
  * which is where the old spawn dialog's path control went.
  */
 

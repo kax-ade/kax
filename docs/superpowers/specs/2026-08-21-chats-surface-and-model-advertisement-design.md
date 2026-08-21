@@ -41,7 +41,7 @@ under two org projects simultaneously.
 | D1 | A folder belongs to exactly one project. Adding a claimed folder prompts a confirm and **moves** it. | The user's rule. Two projects over one directory means two sets of worktrees and two histories over the same files. |
 | D2 | Enforcement is client-side over *visible* claims, and says so. | The relay has no unique index and adding one is a migration outside this work. See §3.2 for the honest limit. |
 | D3 | `inferred` entries are built only in a **local** context, never in a relay workspace. | A workspace shows its own projects. Consequence in §3.3. |
-| D4 | The composer strip is a **toolbar docked above the input** (mockup layout B). | Reads as a required header for the message; leaves `TranscriptComposer`'s markup almost untouched. |
+| D4 | ~~The composer strip is a **toolbar docked above the input** (mockup layout B).~~ **Superseded 2026-08-21 — see §3.6a.** | Reads as a required header for the message; leaves `TranscriptComposer`'s markup almost untouched. What it actually read as was a transcript that happened to be empty. |
 | D5 | One draft per machine, shown as a placeholder row in Chats plus a panel. | Matches "temp saved per machine": one draft, one remembered set of selections. |
 | D6 | Draft selections **and text** persist per machine, durably. | "Go back with the data not lost", taken literally. Also what makes a failed spawn non-destructive (§3.6). |
 | D7 | Unset controls are styled **neutrally**; a disabled Send plus a one-line reason explains what is missing. | Matches `composerReason` (`SessionPanel.tsx:63`). A brand-new chat having nothing chosen is not an error state. |
@@ -137,10 +137,10 @@ machines the user has, unlike the `cwd:` keys that forced `MAX_REMEMBERED_PROJEC
 `+` creates or focuses that machine's single draft. A placeholder row appears under the machine; its
 panel renders an empty transcript body, the strip, and `TranscriptComposer`.
 
-**The strip** (docked above the input, D4): folder — a dropup of registered folders on this machine
-plus `Add folder…` which opens machine settings; provider; model; and worktree when the folder's
-VCS reports isolation (D9). Send stays disabled with a one-line reason until folder, provider,
-model and some text all exist.
+**The controls** (D4, as superseded by §3.6a): folder — registered folders plus `Add folder…`
+which opens machine settings; provider; model; and worktree when the folder's VCS reports isolation
+(D9). Send stays disabled with a one-line reason until folder, provider, model and some text all
+exist.
 
 **On send**, the existing `SpawnFlow.spawn()` sequence runs — `addDaemonProject` and/or
 `createCheckout` where needed, then `spawnTo` — followed by one new step. The controller records
@@ -153,6 +153,36 @@ retires the draft, and replaces the placeholder row with the real session.
 `setSpawnFailure`, and the user's message must not be the thing that gets lost.
 
 `SpawnFlow.tsx` is deleted. `ProjectActions.MachineSpawnButton` becomes a draft opener.
+
+### 3.6a The new-chat surface (supersedes D4)
+
+D4 put the four controls in a toolbar docked above a one-row input pinned to the bottom of the pane,
+with an empty "New chat" blurb filling the space above it. It shipped, and it was wrong in a way the
+mockup could not show: **the pane read as a conversation that happened to be empty**, not as a place
+to start one. The controls sat at the far edge of the pane from the eye, and the surface's shape
+carried no information about what it was for.
+
+The replacement is the shape the Claude Code desktop app uses, and the decisions below were settled
+with the user before it was built.
+
+| # | Decision | Why |
+|---|---|---|
+| D4a | A dedicated **centred** new-chat surface: one line of prose, a composer card centred in the pane, the controls **inside** the card under the field. | The composer is the subject of the view, so it is in the middle of it. Nothing else on the surface competes for the centre. |
+| D4b | **The machine is part of the folder picker.** One control, grouped by machine — machine headings, folders under them — rather than a separate machine control. | Removes a control from the row, and matches how the choice is actually made: nobody picks a machine and then wonders what is on it. |
+| D4c | Drafts stay **per machine** (D5 unchanged); choosing a folder on another machine **migrates** this draft there — text, provider and model carried over, `runIn` dropped, the old tab closed and the new one opened. | A draft's `path` is only ever a path on its own machine, so the alternative to migrating is refusing. `runIn` is a worktree id, which names nothing on the next machine. |
+| D4d | "Upload folders" is **attachments**: a paperclip on the composer, staged into the session's own working directory at Send. Not a second way to pick the working directory. | The working directory already has a control (D8, `PathPicker`). What was missing was sending a file *with the first message*, which the live composer has and the draft did not. |
+| D4e | The paperclip is **disabled with a stated reason** when `run in` is a **new** worktree. | That directory is cut by the spawn and does not exist while the draft is being written, so there is nowhere to put the bytes and no path the message could name. The reason names the way out (pick an existing worktree) rather than only the obstacle. |
+| D4f | **Recent folders as quick-start chips** below the composer, drawn from every session the store holds, intersected with the folders the picker offers. | The common case is starting another chat where you just were. The intersection is load-bearing: a session `cwd` can be a spawned worktree or an unregistered directory, and a chip setting `draft.path` to one of those would resolve to nothing. |
+
+Everything D4 was load-bearing for survives: the resolution invariant (`folder`, `model` and `runIn`
+resolved once and handed both to the controls and to `sendDraft`), the `finished` gate that tells
+"not minted yet" from "retired", D5-D13, and the plain controlled `<textarea>` of D6.
+
+**The migration order is the one hazard.** `setFinished(true)` must precede `discardDraft`, or the
+mint effect — which fires on `draft === undefined && !finished` — re-mints an empty draft on the
+machine the reader just left, while its pane is still mounted. `DraftPanel`'s `retire()` is that
+pair, shared by the discard button and the migration so the sequence cannot be written twice and
+drift. There is a test for it.
 
 ### 3.7 Draft state
 

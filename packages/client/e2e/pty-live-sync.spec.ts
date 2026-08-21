@@ -324,7 +324,7 @@ async function spawnTerminalSession(page: Page): Promise<Record<string, unknown>
   void page;
   throw new Error(
     "There is no spawn-time terminal choice in the client (design 2026-08-21 D10). To restore this "
-      + "suite: put `SpawnModeChoice` back into the composer strip (`components/draft/DraftStrip.tsx`) "
+      + "suite: put `SpawnModeChoice` back onto the composer card (`components/draft/DraftControls.tsx`) "
       + "and have Send merge `spawnModeArgs(...)` into the args `sendDraft` builds.",
   );
   // eslint-disable-next-line no-unreachable
