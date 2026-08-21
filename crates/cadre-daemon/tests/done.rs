@@ -139,6 +139,39 @@ async fn an_observer_is_refused_and_the_flag_does_not_move() {
     assert_eq!(summary_of(&h, "s-1").done, None, "a refused gesture changes nothing");
 }
 
+/// D3 applies to **both** directions, and D4's "clearing is always allowed" does not overrule it.
+///
+/// The two rules are about different things and are easy to read as one: D4 says *liveness* never
+/// blocks the way out of done, because a filed conversation that gets awakened has to be
+/// recoverable. D3 says an observer cannot write. Un-filing somebody else's session is a write to
+/// shared state exactly as filing it is, so an observer is refused here too.
+///
+/// Written because an independent review read the two together as a contract violation. It is not
+/// one -- but nothing pinned the interaction, which is why it was arguable.
+#[tokio::test]
+async fn an_observer_cannot_clear_a_flag_either() {
+    let h = ended_session(HarnessOptions::default()).await;
+    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(summary_of(&h, "s-1").done, Some(true), "precondition: it is filed");
+
+    h.manager.handle(
+        ClientCommand::RoleGrant(RoleGrant {
+            r#type: RoleGrant::TYPE.to_string(),
+            session_id: "s-1".to_string(),
+            user_id: OBS.0.to_string(),
+            role: Role::Observer,
+        }),
+        &quiet_ctx("c-a", Some(ALICE)),
+    )
+    .await;
+
+    let replies = Sink::new();
+    h.manager.handle(set_done("s-1", false), &ctx("c-obs", Some(OBS), &replies)).await;
+
+    assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
+    assert_eq!(summary_of(&h, "s-1").done, Some(true), "the flag is untouched");
+}
+
 /// D4, the `alive` half: filing something an agent is executing hides work in progress.
 #[tokio::test]
 async fn an_alive_session_is_refused_with_a_reason() {

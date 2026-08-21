@@ -294,6 +294,33 @@ describe("SessionHeader", () => {
     });
 
     /*
+      D3 applies to both directions, and D4's "clearing is always allowed" does not overrule it: that
+      exemption is about *liveness*, not permission. Un-filing somebody else's session is a write to
+      shared state exactly as filing it is, so the pane must not offer an observer the way out either
+      — the daemon would refuse it (`an_observer_cannot_clear_a_flag_either`).
+    */
+    it("blocks the way out of done for an observer too", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      store.getState().setUserId("u-me");
+      store.getState().applyEvent({
+        type: "presence",
+        sessionId: "s-done",
+        viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+      });
+      render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ done: true })} />
+        </AppProvider>,
+      );
+
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: /not done/i });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(button);
+      expect(controller.setSessionDone).not.toHaveBeenCalled();
+    });
+
+    /*
       The case the gate was corrected for (spec D4), and the one the test above cannot see: that one
       sets `status: "running"` *and* `state: "alive"`, so it passes under either predicate.
 
