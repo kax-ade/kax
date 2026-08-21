@@ -90,6 +90,7 @@ export const session = {
     machineSettingsTitle: "机器设置",
     sessionNameAria: "会话名称",
     openSessionAria: "打开会话 {{title}}，{{status}}，活动于 {{when}}",
+    openDoneSessionAria: "打开已完成的会话 {{title}}，{{status}}，活动于 {{when}}",
     statusTitle: "{{status}} 会话",
     renameSessionAria: "重命名会话 {{title}}",
     renameTitle: "重命名",
@@ -105,6 +106,13 @@ export const session = {
     merge: "合并",
     discard: "丢弃",
     openReview: "打开评审",
+    done: "标记完成",
+    notDone: "取消完成",
+    doneObserver: "只有协作者可以归置会话。请向所有者申请此机器的写入权限。",
+    doneRunning: "此会话仍在运行。等待本轮结束或将其停止，然后再归置它。",
+    doneMarked: "已标记为完成。",
+    doneCleared: "已回到列表中。",
+    undo: "撤销",
   },
 
   archivedSessionView: {

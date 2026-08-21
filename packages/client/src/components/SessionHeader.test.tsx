@@ -15,6 +15,7 @@ function makeController(): Controller {
     spawnTo: vi.fn(),
     openSession: vi.fn(),
     renameSession: vi.fn(),
+    setSessionDone: vi.fn(() => true),
     attach: vi.fn(),
     detach: vi.fn(),
     sendInput: vi.fn(),
@@ -187,6 +188,148 @@ describe("SessionHeader", () => {
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} /></AppProvider>);
 
     expect(screen.queryByRole("button", { name: /^merge$/i })).toBeNull();
+  });
+
+  describe("the Done gesture", () => {
+    /** A conversation nothing is running, which is the ordinary case for filing one. */
+    function ended(over: Partial<SessionSummary> = {}): SessionSummary {
+      return {
+        sessionId: "s-done",
+        machineId: "local",
+        vendor: "claude",
+        cwd: "/repo",
+        name: "Trim the manifest",
+        status: "ended",
+        startedAt: "2026-06-09T10:00:00Z",
+        lastSeq: 4,
+        state: "dead" as const,
+        ...over,
+      };
+    }
+
+    it("sends session.setDone true from Done, and shows the inverse label once it is done", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+
+      fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
+      expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", true);
+
+      // The summary the daemon broadcasts back is what flips the label; the button states a value
+      // rather than toggling one, so the already-done session offers the way out.
+      render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ done: true })} />
+        </AppProvider>,
+      );
+      expect(screen.getByRole("button", { name: /^not done$/i })).toBeDefined();
+    });
+
+    it("sends session.setDone false from a done session", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ done: true })} />
+        </AppProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^not done$/i }));
+      expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", false);
+    });
+
+    /**
+     * D3: the daemon refuses this through `refuse_observer`, so the pane says so before the click
+     * rather than after. `aria-disabled` rather than `disabled` (the `DraftAttachments` idiom): the
+     * button keeps its focus stop, so the explanation reaches a keyboard reader too.
+     */
+    it("blocks Done for an observer, with a reason", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      store.getState().setUserId("u-me");
+      store.getState().applyEvent({
+        type: "presence",
+        sessionId: "s-done",
+        viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+      });
+      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+
+      const button = screen.getByRole("button", { name: /^done$/i });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      const describedBy = button.getAttribute("aria-describedby");
+      expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(/only a collaborator/i);
+
+      fireEvent.click(button);
+      expect(controller.setSessionDone).not.toHaveBeenCalled();
+    });
+
+    /** D4: filing something that is actively writing to the repo hides work in progress. */
+    it("blocks Done while the session is running, with a reason", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ status: "running", state: "alive" })} />
+        </AppProvider>,
+      );
+
+      const button = screen.getByRole("button", { name: /^done$/i });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      const describedBy = button.getAttribute("aria-describedby");
+      expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(/still running/i);
+
+      fireEvent.click(button);
+      expect(controller.setSessionDone).not.toHaveBeenCalled();
+    });
+
+    /**
+     * The other direction is **not** blocked while it runs: un-marking is the recovery path for a
+     * filed conversation that got awakened, and the daemon allows it.
+     */
+    it("still offers the way out of done on a running session", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ status: "running", state: "alive", done: true })} />
+        </AppProvider>,
+      );
+
+      const button = screen.getByRole("button", { name: /^not done$/i });
+      expect(button.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(button);
+      expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", false);
+    });
+
+    /** D8: undo, not a confirm dialog. The undo sends the inverse of what was asked for. */
+    it("offers an undo that sends the inverse", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+
+      fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
+      expect(screen.getByRole("status").textContent).toMatch(/filed as done/i);
+
+      fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+      expect(controller.setSessionDone).toHaveBeenNthCalledWith(2, "s-done", false);
+      // Spent, not re-armed: a second offer worded the other way round is not what "undo" means.
+      expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+    });
+
+    /**
+     * A command that never left the client changed nothing, so there is nothing to undo. Offering
+     * one would invite a click that reverses something that never happened.
+     */
+    it("offers no undo for a command that was not delivered", () => {
+      const controller = makeController();
+      (controller.setSessionDone as unknown as ReturnType<typeof vi.fn>).mockReturnValue(false);
+      const store = createSessionStore();
+      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+
+      fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
+      expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", true);
+      expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+    });
   });
 
   it("renders only the session name when there is no project (plain folder session)", () => {

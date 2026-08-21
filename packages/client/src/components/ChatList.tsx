@@ -351,14 +351,32 @@ function SessionRow({
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
            button's children, so the timestamp and the status dot inside it - the two facts that
            distinguish one row from the next - were invisible to a screen reader. */
-        aria-label={t("session.chatList.openSessionAria", { title, status: session.status, when })}
+        /* A done session says so **in the label**, not only in the pixels. Gray-plus-strikethrough
+           is a styling-only cue, so a screen reader reading the row above would have no way to tell
+           a filed conversation from a live one. Its own key rather than a fragment spliced into the
+           other sentence: where "done" goes in a sentence is the language's business. */
+        aria-label={session.done === true
+          ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
+          : t("session.chatList.openSessionAria", { title, status: session.status, when })}
         className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
         <VendorIcon vendor={session.vendor} />
         {/* The only elastic cell on the row: everything to its right is `shrink-0`, so a long title
-            is truncated rather than pushing the time and the dot off the end of a narrow sidebar. */}
-        <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+            is truncated rather than pushing the time and the dot off the end of a narrow sidebar.
+
+            **Only the title is dimmed and struck through.** The status dot and the timestamp keep
+            their own colours deliberately (design §3.3): a session that ended in error is still an
+            error after somebody files it, and its age is still its age. Striking the whole row would
+            overwrite two facts to restate one. */}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-sm",
+            session.done === true && "text-muted-foreground line-through",
+          )}
+        >
+          {title}
+        </span>
         <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
         {/* Decorative now: the row's own label states the status in words, so a second announcement
             of it would be the same fact twice. Colour alone is fine for a *duplicate* cue. */}

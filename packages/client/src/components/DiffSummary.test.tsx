@@ -14,6 +14,7 @@ function noop(): Controller {
     spawnTo: vi.fn(),
     openSession: vi.fn(),
     renameSession: vi.fn(),
+    setSessionDone: vi.fn(() => true),
     attach: vi.fn(),
     detach: vi.fn(),
     sendInput: vi.fn(),

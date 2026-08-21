@@ -6275,6 +6275,37 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * The Done gesture as the list shows it (design §3.3/D6): a **sort**, not a group.
+     *
+     * The fixture is arranged so that both keys are visible in one shot. `chat-frames` was worked on
+     * 18 minutes ago - second-newest on this host - and sits *below* a conversation last touched
+     * three hours ago, which is the first key. The two filed rows are then ordered 18m before 2d
+     * among themselves, which is the second key still being the old comparator rather than a variant
+     * of it. Nothing is folded away and no row is missing: the whole list is still one list.
+     *
+     * `chat-failed` is filed while still carrying its error, on purpose. Only the title goes gray and
+     * struck through - the red dot and the timestamp are untouched, because a session that ended in
+     * error is still an error after somebody files it.
+     */
+    id: "sidebar-done-sessions",
+    title: "Sidebar - filed conversations",
+    description:
+      "Two sessions marked done, sorted below the active ones. Only the title is gray and struck "
+      + "through; the status dot and the age are facts filing does not change.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Re-broadcast the summary with the flag set, which is exactly how it reaches a viewer: the
+      // daemon answers `session.setDone` by re-emitting the whole `SessionSummary`.
+      for (const [sessionId, status] of [["chat-frames", "ended"], ["chat-failed", "error"]] as const) {
+        const summary = store.getState().sessions.get(sessionId);
+        if (summary !== undefined) seedSession(store, { ...summary, status, done: true });
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
     id: "sidebar-project-unhealthy",
     title: "Sidebar Project Unhealthy",
     description:

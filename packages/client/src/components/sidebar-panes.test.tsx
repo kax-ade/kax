@@ -303,6 +303,40 @@ describe("chat list rows", () => {
     expect(onOpenSession).toHaveBeenCalledWith("s-1");
   });
 
+  /**
+   * The Done styling (design §3.3): gray and struck through, and **only the title**.
+   *
+   * The dot and the timestamp are asserted to be untouched because that is the design's own line: a
+   * session that ended in error is still an error after somebody files it, and its age is still its
+   * age. The accessible name is asserted because strikethrough is a visual cue and nothing else -
+   * without a word in the label, a screen reader could not tell this row from a live one.
+   */
+  it("renders a done session's title struck through, leaving the dot and the time alone", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        session("s-live", { projectId: "p-1", name: "Fix the transport race" }),
+        session("s-filed", { projectId: "p-1", name: "Bump the bundle budget", status: "error", done: true }),
+      ],
+    });
+    renderSidebar(store);
+
+    const filed = screen.getByLabelText(/open done session Bump the bundle budget/);
+    const title = within(filed).getByText("Bump the bundle budget");
+    expect(title.className).toContain("line-through");
+    expect(title.className).toContain("text-muted-foreground");
+    // The status dot keeps the colour its own status earns it, not a muted one.
+    expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
+
+    const live = screen.getByLabelText(/open session Fix the transport race/);
+    expect(within(live).getByText("Fix the transport race").className).not.toContain("line-through");
+  });
+
   it("renames a session from the row", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();

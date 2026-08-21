@@ -117,6 +117,13 @@ export const session = {
     machineSettingsTitle: "Machine settings",
     sessionNameAria: "session name",
     openSessionAria: "open session {{title}}, {{status}}, active {{when}}",
+    /**
+     * The same row, for a conversation somebody has declared finished. Its own sentence rather than
+     * a "done" fragment interpolated into the one above: gray-and-struck-through is visual only, so
+     * this is the *only* way a screen reader learns the row is filed, and where the word goes in the
+     * sentence is the language's business.
+     */
+    openDoneSessionAria: "open done session {{title}}, {{status}}, active {{when}}",
     statusTitle: "{{status}} session",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
@@ -132,6 +139,26 @@ export const session = {
     merge: "Merge",
     discard: "Discard",
     openReview: "Open Review",
+    /** File this conversation away. Not "Archive": that word means the encrypted transcript backup. */
+    done: "Done",
+    /**
+     * The inverse, on a session that is already filed. "Not done" rather than "Undone" - the second
+     * reads as "the undo you just pressed" rather than as the state the button would put the session
+     * into, and this control states a value rather than performing a reversal.
+     */
+    notDone: "Not done",
+    /** Why the button is dead for a reader whose role is read-only. Names the way out of it. */
+    doneObserver: "Only a collaborator can file a session. Ask an owner for write access on this machine.",
+    /**
+     * Why marking is refused while the agent is working. Says what to do rather than only what
+     * failed, and does not appear in the other direction: clearing `done` on a running session is
+     * allowed, because that is the recovery path when a filed conversation gets awakened.
+     */
+    doneRunning: "This session is still running. Let the turn finish, or stop it, and then file it.",
+    /** The undo strip, after a Done that reached the daemon. */
+    doneMarked: "Filed as done.",
+    doneCleared: "Back in the list.",
+    undo: "Undo",
   },
 
   archivedSessionView: {
