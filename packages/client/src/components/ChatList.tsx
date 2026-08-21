@@ -84,6 +84,23 @@ export function ChatList({
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
   const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  /*
+    The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
+    the session marker is deliberately left alone -- clearing it would delete this project's
+    selection memory, and coming back from a new chat would land nowhere -- so the two are resolved
+    here instead: a live draft marker wins, and the session rows go quiet behind it.
+  */
+  const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
+  /*
+    ...but only when that draft has a row here to take the highlight. The marker is set the moment
+    the editor says a draft tab became active, which is *before* the panel mounts and mints the
+    draft, and it names a machine this list may not even be drawing under the current project. Both
+    cases would otherwise read as "nothing is selected" while something plainly is.
+  */
+  const draftIsListed =
+    activeDraftMachineId !== undefined &&
+    drafts[activeDraftMachineId] !== undefined &&
+    hosts.some((host) => host.machineId === activeDraftMachineId);
   /**
    * Whether the emptiness below is a fact or an absence of facts.
    *
@@ -172,7 +189,11 @@ export function ChatList({
               deliberately drawn at the same indent and the same height.
             */}
             {drafts[host.machineId] !== undefined ? (
-              <DraftRow machineId={host.machineId} machineName={host.name} />
+              <DraftRow
+                machineId={host.machineId}
+                machineName={host.name}
+                active={activeDraftMachineId === host.machineId}
+              />
             ) : null}
             {host.sessions.map((session) => (
               <SessionRow
@@ -180,7 +201,7 @@ export function ChatList({
                 session={session}
                 title={sessionTitle(session, transcripts)}
                 when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
-                active={session.sessionId === activeSessionId}
+                active={!draftIsListed && session.sessionId === activeSessionId}
                 onOpenSession={onOpenSession}
               />
             ))}
@@ -215,14 +236,30 @@ export function ChatList({
  * has not happened yet, and inventing "just now" for a draft would put it in the same visual class as
  * a conversation that is actually moving.
  */
-function DraftRow({ machineId, machineName }: { machineId: string; machineName: string }) {
+function DraftRow({
+  machineId,
+  machineName,
+  active,
+}: {
+  machineId: string;
+  machineName: string;
+  /** Whether the editor area is showing this draft. Same wash, same numbers, as `SessionRow`. */
+  active: boolean;
+}) {
   const t = useT();
   const draft = useSessionState((s) => s.drafts[machineId]);
   const summary = draft?.text?.trim().split(/\r?\n/, 1)[0] ?? "";
   const title = summary === "" ? t("spawn.draft.rowUntitled") : summary;
 
   return (
-    <li className="group relative rounded-md hover:bg-foreground/[0.08]">
+    /* The active/hover pair `SessionRow` documents at length: hover only when not active, so the
+       row does not go *fainter* under the pointer than it is at rest. */
+    <li
+      className={cn(
+        "group relative rounded-md",
+        active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]",
+      )}
+    >
       <button
         type="button"
         aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}

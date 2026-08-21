@@ -965,6 +965,40 @@ test.describe("restart persistence", () => {
 
     await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
   });
+
+  /**
+   * A **draft** tab is the one editor deliberately not remembered.
+   *
+   * The greeting is a surface someone asks for, and a restored draft tab put it in the editor area
+   * at boot with nothing selected -- for a draft that had since been sent, too, because the pane
+   * re-mints an empty one when the tab comes back holding nothing. Nothing is lost: a draft with a
+   * folder chosen is persisted in the settings document and keeps its row under its machine, so it
+   * is one click away rather than unbidden.
+   *
+   * `canSerialize` is unit-tested in `panes.test.ts`; what only a real workbench can show is that
+   * the serializer refusing is what the editor part actually obeys.
+   */
+  test("a draft tab does not come back after a reload", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("draft:machine-studio"));
+    await expect(page.locator("[data-cadre-session-pane][data-session-id='draft:machine-studio']")).toHaveCount(1);
+
+    /*
+      Tabs rather than panes, because a group renders only the pane it is showing: the draft is the
+      active editor, so the session's pane is already gone from the DOM and asserting on it would
+      measure the wrong thing both before and after.
+    */
+    const before = await page.locator(".tabs-container .tab").allInnerTexts();
+    expect(before.some((text) => text.includes("New chat")), `draft tab missing from ${before}`).toBe(true);
+
+    await reloadWorkbenchForRestore(page);
+
+    const after = await page.locator(".tabs-container .tab").allInnerTexts();
+    expect(after.some((text) => text.includes("New chat")), `draft tab came back in ${after}`).toBe(false);
+    // The control: a reload that dropped *everything* would satisfy the line above without the
+    // serializer having decided anything.
+    expect(after.some((text) => text.includes("session-editor")), `session tab missing from ${after}`).toBe(true);
+  });
 });
 
 test.describe("pane lifecycle", () => {

@@ -12,7 +12,8 @@
 import { describe, expect, it } from "vitest";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
-import { SESSION_SCHEME, sessionRefFromResource, sessionResource } from "./panes.js";
+import { SESSION_SCHEME, sessionEditorIsPersistable, sessionRefFromResource, sessionResource } from "./panes.js";
+import { draftPaneId } from "./draftPane.js";
 import { sessionEditorMatches } from "./sessionEditorInput.js";
 
 describe("session identity URI", () => {
@@ -127,5 +128,35 @@ describe("session identity URI", () => {
     ]) {
       expect(sessionRefFromResource(URI.parse(raw)), raw).toBeUndefined();
     }
+  });
+});
+
+/**
+ * Which tabs the editor layout is allowed to remember.
+ *
+ * The predicate is the whole of "with nothing selected, the right panel is empty": a restored draft
+ * tab put the new-chat greeting on screen at boot before the reader had asked for anything.
+ */
+describe("editor layout persistence", () => {
+  it("remembers a session tab", () => {
+    expect(sessionEditorIsPersistable("s-1")).toBe(true);
+  });
+
+  it("refuses a draft tab", () => {
+    expect(sessionEditorIsPersistable(draftPaneId("m-1"))).toBe(false);
+  });
+
+  /**
+   * A durable draft is refused too, and deliberately. It survives in the settings document and keeps
+   * its row under its machine, so it comes back one click away rather than filling the editor area
+   * unbidden -- which a restored *tab* is exactly what would do.
+   */
+  it("refuses a draft tab whatever the draft behind it holds", () => {
+    expect(sessionEditorIsPersistable(draftPaneId("some-uuid-shaped-machine-id"))).toBe(false);
+  });
+
+  /** A session whose id merely looks like the prefix is still a session. */
+  it("does not mistake a session for a draft", () => {
+    expect(sessionEditorIsPersistable("draftish:m-1")).toBe(true);
   });
 });

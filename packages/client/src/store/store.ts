@@ -41,6 +41,8 @@ import {
 } from "./selectionMemory.js";
 import {
   clearDraft,
+  draftIsDurable,
+  durableDrafts,
   emptyDrafts,
   loadDrafts,
   putDraft,
@@ -254,6 +256,16 @@ export interface SessionState {
    */
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null; takenFrom?: Viewer }>;
   activeSessionId?: string;
+  /**
+   * The machine whose *draft* the editor area is showing, when that is what it is showing.
+   *
+   * A second field rather than a widened `activeSessionId`, because a draft id must never reach the
+   * wire or the selection memory (`workbench/draftPane.ts`, `Controller.openSession`). It exists so
+   * the sidebar can highlight what is on screen: without it a new chat highlights nothing, and the
+   * session that happened to be open before it stays lit under a pane it no longer has anything to
+   * do with.
+   */
+  activeDraftMachineId?: string;
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
   /** The last spawn that produced no session, until dismissed. See {@link SpawnFailure}. */
@@ -468,6 +480,10 @@ export interface SessionState {
   /** Merge a patch into one machine's draft, creating it if absent. */
   setDraft(machineId: string, patch: Partial<DraftChat>): void;
   discardDraft(machineId: string): void;
+  /** The draft's tab was closed. Keeps it only if it is durable; see `draftIsDurable`. */
+  closeDraft(machineId: string): void;
+  /** Which draft the editor area is showing, or `undefined` when it is showing a session. */
+  setActiveDraft(machineId: string | undefined): void;
   setActiveProjectKey(key: string | undefined): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
@@ -777,7 +793,12 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
-      drafts: loadDrafts(parsed.drafts),
+      // `durableDrafts` on the way in as well as on the way out: a build that shipped before the
+      // durability rule wrote folderless drafts to this document, and closing one deliberately does
+      // not rewrite settings -- nothing durable changed by construction. So without a filter here a
+      // legacy entry comes back on every boot and no amount of closing it makes it stay gone.
+      // `loadDrafts` stays a parser and says nothing about durability; this is the boundary.
+      drafts: durableDrafts(loadDrafts(parsed.drafts)),
     };
     /*
      * Written back only when something was actually upgraded, so a boot that changed nothing does
@@ -1134,7 +1155,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     keybindings: s.keybindings,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
-    drafts: s.drafts,
+    drafts: durableDrafts(s.drafts),
   };
 }
 
@@ -1703,6 +1724,7 @@ export function createSessionStore(options: {
         lastServerId,
         activeProjectKey,
         activeSessionId: undefined,
+        activeDraftMachineId: undefined,
         /*
           Rewritten on the way *in*, which is what makes the cap's eviction least-recently-**used**
           rather than least-recently-changed. Without this, a scope you visit every day but whose
@@ -1827,7 +1849,34 @@ export function createSessionStore(options: {
       const next = clearDraft(get().drafts, machineId);
       if (next === get().drafts) return;
       set({ drafts: next });
+      // The highlight follows the draft: a discarded one has no row left to light up, and leaving
+      // the marker set would keep the sidebar claiming a selection that is not on screen any more.
+      if (get().activeDraftMachineId === machineId) set({ activeDraftMachineId: undefined });
       saveSettings(currentSettings(get));
+    },
+    /**
+     * The tab closed. Whether that is a discard depends on whether anything was decided.
+     *
+     * A draft with a folder is a pending chat that happens to have no tab open, and it keeps its row
+     * so it can be reopened. A draft without one is the pane and nothing else -- see
+     * `draftIsDurable` -- so closing the tab is how you throw it away, and no confirmation is owed
+     * for discarding something that holds no choice.
+     */
+    closeDraft: (machineId) => {
+      if (get().activeDraftMachineId === machineId) set({ activeDraftMachineId: undefined });
+      if (draftIsDurable(get().drafts[machineId])) return;
+      const next = clearDraft(get().drafts, machineId);
+      if (next === get().drafts) return;
+      set({ drafts: next });
+      /*
+        No `saveSettings`. Nothing durable changed by construction: the draft being dropped is one
+        `durableDrafts` was already filtering out of every write, so a save here would rewrite the
+        whole settings document to say exactly what it already says.
+      */
+    },
+    setActiveDraft: (machineId) => {
+      if (get().activeDraftMachineId === machineId) return;
+      set({ activeDraftMachineId: machineId });
     },
     /**
      * Choose a project, and follow it to the session that project was last left on.
@@ -1846,6 +1895,9 @@ export function createSessionStore(options: {
         activeProjectKey: key,
         selectionMemory,
         activeSessionId: remembered !== undefined && s.sessions.has(remembered) ? remembered : undefined,
+        // Cleared alongside the session it competes with: this line restores a *session* selection,
+        // and a stale draft marker would win the highlight over the row just restored.
+        activeDraftMachineId: undefined,
       });
       saveSettings(currentSettings(get));
     },

@@ -295,6 +295,61 @@ test("the real entry shows the daemon's conversations, and opens one", async ({ 
 });
 
 /**
+ * The new chat, on the entry that ships: highlighted while it is open, gone when it is closed.
+ *
+ * Both halves live in `AppShell`'s mirror of the active editor, and `AppShell` is mounted by nothing
+ * but the real entry - the scenarios page starts the workbench itself and never installs it. So the
+ * store rules (`store.test.ts`) and the row's wash (`sidebar-panes.test.tsx`) are unit-tested, and
+ * the wire between them is only observable here.
+ *
+ * The wash is asserted as a class because that is what the mirror produces; `styles.test.ts` is what
+ * proves the class compiles to a real declaration.
+ */
+test("a new chat highlights its own row, and closing it unfilled throws it away", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+  await bootAgainstStubDaemon(page);
+
+  const chats = page.getByRole("region", { name: "chats" });
+  const session = chats.getByRole("button", { name: /^open session Fix the boot ordering/ });
+  await expect(session).toBeVisible({ timeout: 30_000 });
+
+  // A session first, so the draft has a highlight to take away from something.
+  await session.click();
+  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground/);
+
+  await chats.getByRole("button", { name: /^new chat on / }).click();
+  const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
+  await expect(draftRow).toBeVisible({ timeout: 15_000 });
+
+  // The editor area shows the draft, so the draft's row is the lit one and the session's is not.
+  await expect(draftRow.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground\/\[0\.16\]/);
+  await expect(session.locator("xpath=ancestor::li[1]")).not.toHaveClass(/bg-foreground\/\[0\.16\]/);
+
+  /*
+    Nothing was chosen, so the tab is the whole of the draft: closing it is how you throw one away.
+    The row going with it is the visible half of that rule - `store.test.ts` pins the other half,
+    which is that nothing was written to the settings document either.
+  */
+  await page.getByRole("tab", { name: /New chat/ }).getByRole("button", { name: /^Close/ }).click();
+  await expect(draftRow).toHaveCount(0, { timeout: 15_000 });
+
+  /*
+    And the chat you were on is what you land back on. Buddy mode's left group holds exactly one
+    session editor, so opening the new chat *replaced* the session's tab rather than sitting beside
+    it; without something putting it back, closing the draft would leave an empty editor area under
+    a sidebar still pointing at the session.
+  */
+  await expect(page.locator("[data-cadre-session-pane][data-session-id='boot-session']")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground\/\[0\.16\]/);
+
+  expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
+});
+
+/**
  * The terminal, on the entry that ships.
  *
  * Every other terminal gate loads `scenarios.html`, whose entry starts the workbench *before* it
