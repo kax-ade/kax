@@ -169,6 +169,16 @@ export interface Controller {
    * that genuinely knows one in advance.
    */
   enterPtyMode(sessionId: string, size?: { cols: number; rows: number }): void;
+  /**
+   * Stop the turn in progress without ending the session — the `Stop` button and Esc in the
+   * activity strip.
+   *
+   * Nothing here is optimistic. The strip clears when the daemon publishes the settle
+   * (`state_update { state: "idle", stopReason: "cancelled" }`), never on the click, because an
+   * adapter whose interrupt does not take would otherwise leave a pane claiming a turn had stopped
+   * while its output went on arriving.
+   */
+  interrupt(sessionId: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   /**
    * @param force proceed even though it takes an **unexpired** lease from somebody who has not
@@ -2069,6 +2079,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // a pane sitting on "Waiting for the terminal..." for a session that was never asked to
         // restart. `TerminalView` renders this notice, which is what turns that wait into a reason.
         { sessionId, failure: () => ({ sessionId, what: "Your switch to the terminal was not sent" }) },
+      );
+    },
+    interrupt(sessionId) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.interrupt", sessionId, userId },
+        // A stop that never left has to say so. Silence reads as a stop the daemon ignored, and the
+        // next thing the user does about that is press it again — or give up and kill the session.
+        { sessionId, failure: () => ({ sessionId, what: "Your stop request was not sent" }) },
       );
     },
     decide(sessionId, requestId, decision) {

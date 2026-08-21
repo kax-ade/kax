@@ -4,6 +4,9 @@ import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
+import { ActivityLine } from "./transcript/ActivityLine.js";
+import { AgentBoard } from "./transcript/AgentBoard.js";
+import { sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { permissionBarState } from "./permissionBar.js";
@@ -314,6 +317,12 @@ export function SessionPanel({
   const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
   const amOwner = myRole === "owner";
   const isObserver = myRole === "observer";
+  /**
+   * Whether to offer the stop at all — the same three refusals `ops.rs::interrupt` makes, asked
+   * before the command is sent rather than after. An observer is read-only, an occupied session
+   * belongs to a process CADRE does not manage, and a session that is not running has no turn.
+   */
+  const canStop = !isObserver && !occupied && status === "running";
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
@@ -867,7 +876,29 @@ export function SessionPanel({
       `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
       pending request in *this* pane must not pull focus out of the composer of another one.
     */
-    <div {...{ [PROMPT_SCOPE_ATTR]: sessionId }} className="flex h-full min-w-0 flex-col bg-background">
+    <div
+      {...{ [PROMPT_SCOPE_ATTR]: sessionId }}
+      className="flex h-full min-w-0 flex-col bg-background"
+      /*
+        Esc stops the turn — the accelerator for the `Stop` button in the activity strip, and the
+        binding Claude Code and Codex both use, so it is the key a reader will already reach for.
+
+        Three guards, and each one is load-bearing. `defaultPrevented` yields to anything nearer the
+        key: a Radix `Select`, a dialog, `TakeKeyboardConfirm` (which `stopPropagation`s its own
+        Escape above), Monaco. `canStop` keeps an observer from firing a command the daemon will
+        only refuse. And the activity read means Esc does nothing at all in an idle pane, so the key
+        stays free for whatever else may want it when there is no turn to stop.
+
+        Computed here rather than memoized at the top of the component on purpose: this runs on an
+        Escape keypress, not on every render, so the scan is cheaper than the memo would be.
+      */
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (!canStop || sessionActivity(events).kind !== "running") return;
+        controller.interrupt(sessionId);
+        event.preventDefault();
+      }}
+    >
       {session ? <SessionHeader session={session} /> : null}
       {viewBar}
       {/*
@@ -1180,6 +1211,14 @@ export function SessionPanel({
           Above the composer, not in the transcript: what the user typed is *still theirs*, and the
           only copy of it left is this notice - assistant-ui clears the composer on submit.
         */}
+        {/*
+          The board first, then the one-line status, then the composer's own notice: reading down
+          the strip goes from the slowest-moving thing to the fastest. Both render `null` when they
+          have nothing to say, so a session with no plan and no turn in flight looks exactly as it
+          did before either existed.
+        */}
+        <AgentBoard events={events} />
+        <ActivityLine sessionId={sessionId} events={events} canStop={canStop} />
         <SendFailureNotice sessionId={sessionId} />
         {occupied && status === "running" ? (
           isObserver ? (

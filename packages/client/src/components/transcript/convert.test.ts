@@ -699,6 +699,76 @@ describe("eventsToMessages - tool call/result pairing", () => {
     expect(thread.content[0]).toMatchObject({ type: "tool-call", toolCallId: "t-1", toolName: "Read", result: "file body" });
   });
 
+  /**
+   * `TodoWrite` is drawn by the `plan` event the adapter emits beside it, so drawing the call too
+   * puts the same checklist on screen twice - once as a checklist and once as a wall of JSON.
+   */
+  it("draws neither half of a TodoWrite pair, and still consumes the result", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "assistant_text", { text: "planning" }),
+        evt(1, "tool_call", {
+          toolCallId: "t-1",
+          name: "TodoWrite",
+          input: { todos: [{ content: "one", status: "pending", activeForm: "doing one" }] },
+        }),
+        evt(2, "plan", { entries: [{ content: "one", status: "pending", priority: "medium" }] }),
+        evt(3, "tool_result", { toolCallId: "t-1", output: "Todos have been modified successfully" }),
+      ],
+      SESSION,
+    );
+    // The text and the plan, and nothing else - in particular no `{role: "tool"}` message, which
+    // would reference a call part that is not in the array.
+    expect(messages).toHaveLength(2);
+    expect(firstPart(messages[0])).toMatchObject({ type: "text", text: "planning" });
+    expect(firstPart(messages[1])).toMatchObject({ type: DATA_PART.plan });
+    expect(JSON.stringify(messages)).not.toContain("TodoWrite");
+  });
+
+  it("keeps an unpromoted TodoWrite visible even after a later one was promoted", () => {
+    // The mixed case, and the reason the test is per call rather than "is there a plan anywhere":
+    // one late success must not retroactively hide an earlier call whose own promotion failed.
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "TodoWrite", input: { todos: "malformed" } }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "ok" }),
+        evt(2, "tool_call", {
+          toolCallId: "t-2",
+          name: "TodoWrite",
+          input: { todos: [{ content: "one", status: "pending" }] },
+        }),
+        evt(3, "plan", { entries: [{ content: "one", status: "pending", priority: "medium" }] }),
+        evt(4, "tool_result", { toolCallId: "t-2", output: "ok" }),
+      ],
+      SESSION,
+    );
+    const kinds = messages.flatMap((m) => parts(m).map((part) => part.type as string));
+    expect(kinds.filter((k) => k === "tool-call")).toHaveLength(1);
+    expect(kinds).toContain("data-cadre-plan");
+  });
+
+  it("draws a TodoWrite that no plan replaced, rather than deleting the list", () => {
+    // The skew case: a daemon older than the `plan` emitter still sends the raw call, and hiding it
+    // unconditionally would take the todos off the screen with nothing put in their place.
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", {
+          toolCallId: "t-1",
+          name: "TodoWrite",
+          input: { todos: [{ content: "one", status: "pending" }] },
+        }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "Todos have been modified successfully" }),
+      ],
+      SESSION,
+    );
+    expect(firstPart(messages[0])).toMatchObject({ type: "tool-call", toolName: "TodoWrite" });
+  });
+
+  it("still draws an ordinary tool call whose name merely resembles a hidden one", () => {
+    const messages = eventsToMessages([evt(0, "tool_call", { toolCallId: "t-1", name: "TodoWriteX" })], SESSION);
+    expect(firstPart(messages[0])).toMatchObject({ type: "tool-call", toolName: "TodoWriteX" });
+  });
+
   it("never sets toolName on a tool message, which the library would throw on if it mismatched", () => {
     const messages = eventsToMessages(
       [evt(0, "tool_call", { toolCallId: "t-1", name: "Read" }), evt(1, "tool_result", { toolCallId: "t-1", output: "x" })],

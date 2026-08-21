@@ -975,6 +975,9 @@
           "$ref": "#/$defs/SessionRebind"
         },
         {
+          "$ref": "#/$defs/SessionInterrupt"
+        },
+        {
           "$ref": "#/$defs/SessionInput"
         },
         {
@@ -4875,6 +4878,27 @@
         "userId",
         "text",
         "clientMsgId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionInterrupt": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.interrupt"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId"
       ],
       "additionalProperties": true
     },
