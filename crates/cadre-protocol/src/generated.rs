@@ -4574,6 +4574,8 @@ impl SessionRebind {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionRename {
     pub name: String,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub r#type: String,

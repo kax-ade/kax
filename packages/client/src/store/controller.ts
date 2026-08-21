@@ -1929,7 +1929,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     openSession,
     renameSession(sessionId, name) {
       send(
-        { type: "session.rename", sessionId, name },
+        // Minted the same way every other correlated command's is (`nextRequestId`), and sent even
+        // though nothing awaits it here: the id is what lets the daemon's refusal name *this*
+        // rename. Renaming is permission-gated, so an observer's is refused - and the name they
+        // typed exists nowhere but this client, which cannot hand back the right one if two renames
+        // are in flight and the error says only that "a" rename was turned down.
+        { type: "session.rename", sessionId, name, requestId: nextRequestId() },
         // The typed name goes back with the notice. The row reverts to the old name the moment the
         // rename is submitted - the store only changes when the daemon answers - so on a dead
         // connection this is the only place the name the user typed still exists.

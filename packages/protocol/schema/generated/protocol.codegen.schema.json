@@ -5108,6 +5108,9 @@
         "name": {
           "type": "string",
           "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
         }
       },
       "required": [

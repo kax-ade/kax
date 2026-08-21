@@ -54,10 +54,16 @@ fn set_done(session_id: &str, done: bool) -> ClientCommand {
 }
 
 fn rename(session_id: &str, name: &str) -> ClientCommand {
+    rename_as(session_id, name, None)
+}
+
+/// A rename that carries a correlation key, which is the only way its refusal can be attributed.
+fn rename_as(session_id: &str, name: &str, request_id: Option<&str>) -> ClientCommand {
     ClientCommand::SessionRename(SessionRename {
         r#type: SessionRename::TYPE.to_string(),
         session_id: session_id.to_string(),
         name: name.to_string(),
+        request_id: request_id.map(str::to_string),
     })
 }
 
@@ -843,10 +849,6 @@ async fn a_stored_name_beats_the_one_a_spawn_supplies() {
 /// on restart, an observer typing a name cost nothing anybody else would ever see. Now it would stick
 /// for everybody, so `refuse_observer` applies here exactly as it does to `session.setDone` (design
 /// D3).
-///
-/// Note the refusal cannot be attributed to a specific request: `SessionRename` carries no
-/// `requestId`, so the error arrives with `requestId: None`. Adding one is a protocol change and
-/// deliberately not made.
 #[tokio::test]
 async fn an_observer_cannot_rename_and_the_name_does_not_move() {
     let (_, store) = temp_store("rename-observer");
@@ -863,6 +865,59 @@ async fn an_observer_cannot_rename_and_the_name_does_not_move() {
     assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
     assert_eq!(summary_of(&h, "s-1").name, "x", "the name is untouched");
     assert_eq!(stored_ids(&store).await, Vec::<String>::new(), "and nothing was written");
+    store.close().await.expect("close");
+}
+
+/// **Every rename refusal names the rename that caused it**, through the optional `requestId`
+/// `SessionRename` carries alongside `SessionSetDone`'s.
+///
+/// This is the observer gate's problem specifically, and it is not cosmetic. The name a person typed
+/// exists in exactly one place — their own client, because the row reverts the instant the rename is
+/// submitted — and handing the right one back requires knowing *which* rename was turned down. With
+/// an unattributed error a client with two renames in flight can only guess, and the spec's answer to
+/// guessing is the draft it loses.
+///
+/// Both refusal paths are checked, because they are separate `reply_error` calls: the observer gate
+/// lives in shared code (`State::refuse_observer`) and the unknown-session refusal in the arm itself,
+/// so one carrying the key proves nothing about the other. The success path is included for the same
+/// reason — `emit_lifecycle` is a third call.
+#[tokio::test]
+async fn a_refused_rename_is_attributed_to_the_request_that_caused_it() {
+    let (_, store) = temp_store("rename-attributed");
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    })
+    .await;
+    grant_observer(&h).await;
+
+    let replies = Sink::new();
+    let observer = ctx("c-obs", Some(OBS), &replies);
+    h.manager.handle(rename_as("s-1", "mine now", Some("req-obs")), &observer).await;
+    h.manager.handle(rename_as("s-nope", "whatever", Some("req-unknown")), &observer).await;
+
+    let errors = replies.session_events(cadre_protocol::generated::EventKind::Error);
+    assert_eq!(
+        errors.iter().map(|e| e.request_id.clone()).collect::<Vec<_>>(),
+        vec![Some("req-obs".to_string()), Some("req-unknown".to_string())],
+        "a refused rename arrived with no id to attribute it to",
+    );
+
+    // And the accepted one, whose answer is the lifecycle broadcast rather than an error.
+    h.out.clear();
+    h.manager
+        .handle(rename_as("s-1", "the deploy one", Some("req-ok")), &quiet_ctx("c-a", Some(ALICE)))
+        .await;
+    let lifecycles: Vec<Option<String>> = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionLifecycle(l) => Some(l.request_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifecycles, vec![Some("req-ok".to_string())], "the accepted rename lost its id");
     store.close().await.expect("close");
 }
 
