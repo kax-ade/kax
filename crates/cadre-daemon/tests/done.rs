@@ -179,8 +179,13 @@ async fn an_unknown_session_is_answered_rather_than_dropped() {
 // ------------------------------------------------------- reaching the viewers
 
 /// No new event type: the flag rides the `SessionSummary` that `emit_lifecycle` already broadcasts.
+///
+/// Named for the *summary*, not for "every viewer": the sink here is the manager's broadcast, so what
+/// this can honestly assert is that the flag is on the row that goes out — the fan-out from there to
+/// each connection is `on_event`'s, which this change does not touch. (An earlier name overclaimed;
+/// pointed out by an independent review.)
 #[tokio::test]
-async fn the_flag_reaches_every_viewer_on_the_lifecycle_broadcast() {
+async fn the_flag_rides_the_broadcast_lifecycle_summary() {
     let h = ended_session(HarnessOptions::default()).await;
     h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
 
@@ -431,6 +436,77 @@ async fn a_store_that_refuses_to_write_reports_without_undoing_the_flag() {
         h.out.error_text().contains("could not be saved"),
         "and the failure is reported: {}",
         h.out.error_text()
+    );
+}
+
+/// **The last command is the last write.**
+///
+/// The state mutex orders the two mutations and can order nothing after them: each `save` runs on
+/// whatever task delivered its command. So this store *stalls its first write until a second one has
+/// finished* — the exact inversion the gate exists to make impossible. Ungated, `done: false` reaches
+/// the disk first and the stalled `done: true` then overwrites it, leaving a file that says a session
+/// is filed when the roster says it is not.
+///
+/// The stall has to time out rather than wait for ever, because when the gate *is* there the second
+/// write cannot start until the first finishes — that is the property under test.
+#[tokio::test]
+async fn a_stalled_write_cannot_overwrite_a_newer_one() {
+    struct StallFirst {
+        inner: Arc<dyn DoneStore>,
+        second_landed: Arc<tokio::sync::Notify>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl DoneStore for StallFirst {
+        async fn load(&self) -> Result<Vec<String>, cadre_daemon_support::done::DoneStoreError> {
+            self.inner.load().await
+        }
+
+        async fn save(
+            &self,
+            ids: &[String],
+        ) -> Result<(), cadre_daemon_support::done::DoneStoreError> {
+            let nth = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if nth == 0 {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    self.second_landed.notified(),
+                )
+                .await;
+                return self.inner.save(ids).await;
+            }
+            let out = self.inner.save(ids).await;
+            self.second_landed.notify_waiters();
+            out
+        }
+    }
+
+    let (_, inner) = temp_store("race");
+    let store: Arc<dyn DoneStore> = Arc::new(StallFirst {
+        inner: Arc::clone(&inner),
+        second_landed: Arc::new(tokio::sync::Notify::new()),
+        calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+    let h = ended_session(HarnessOptions {
+        done_store: Some(store),
+        ..HarnessOptions::default()
+    })
+    .await;
+
+    let first = quiet_ctx("c-a", Some(ALICE));
+    let second = quiet_ctx("c-b", Some(ALICE));
+    futures::join!(
+        h.manager.handle(set_done("s-1", true), &first),
+        h.manager.handle(set_done("s-1", false), &second),
+    );
+
+    let on_disk = inner.load().await.expect("load");
+    let live = summary_of(&h, "s-1").done;
+    assert_eq!(live, None, "the last command wins in memory");
+    assert!(
+        !on_disk.contains(&"s-1".to_string()),
+        "the file ({on_disk:?}) disagrees with the roster ({live:?})"
     );
 }
 

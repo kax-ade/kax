@@ -415,10 +415,26 @@ pub(crate) struct State {
     /// is built under this lock (`register_deferred_mirror`), and nothing under this lock may await.
     ///
     /// It is a *cache of the file plus the live edits*, so the two can disagree in exactly one way,
-    /// deliberately: when the cap evicts an id, the session keeps its in-memory flag and loses only
-    /// its durability. Clearing the summary too would silently un-file a session in front of the user
-    /// as a side effect of somebody else filing theirs.
+    /// deliberately: when the cap evicts an id, the row that is already on the roster keeps its flag
+    /// and loses only its durability. Clearing the summary too would silently un-file a session in
+    /// front of the user as a side effect of somebody else filing theirs.
+    ///
+    /// The honest limit of that: an evicted id is gone from *this* set, so a row **rebuilt** later —
+    /// re-discovered, awakened, forked — comes back un-filed, exactly as it would after a restart.
+    /// The flag outlives eviction only for as long as the summary it is already on does. (Raised by
+    /// an independent review, which was right that the shorter claim overstated it.)
     pub done: cadre_daemon_support::done::DoneSet,
+
+    /// Serialises writes of the done file, so the **last command is the last write**.
+    ///
+    /// The state mutex orders the mutations; it cannot order the `store.save` each of them starts
+    /// after the guard drops, because those are on separate tasks. Two viewers filing and un-filing
+    /// the same session within one write could otherwise land out of order and leave the *earlier*
+    /// snapshot on disk. A `tokio::sync::Mutex` for the reason `rebind_gates` is one: it is fair, so
+    /// waiters are served in the order they queued — and the writer re-reads [`Self::done`] under it,
+    /// so even a caller that queued out of order publishes the current truth rather than a stale
+    /// capture. (Raised by an independent review.)
+    pub done_save_gate: Arc<tokio::sync::Mutex<()>>,
 
     pub stopping_all: bool,
     pub next_epoch: u64,
@@ -473,6 +489,7 @@ impl State {
             pty_sessions: HashMap::new(),
             foreign_live_ptys: HashMap::new(),
             done: cadre_daemon_support::done::DoneSet::with_cap(deps_done_cap),
+            done_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             stopping_all: false,
             next_epoch: 0,
             next_generation: 0,

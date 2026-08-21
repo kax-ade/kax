@@ -110,10 +110,22 @@ impl DoneSet {
     ///
     /// Duplicates collapse to their first occurrence: a hand-edited file may hold one, and two
     /// entries for one session would waste a cap slot and make the eviction order ambiguous.
+    ///
+    /// **De-duplicated before the cap is applied, not while it is.** Feeding the list straight into
+    /// [`Self::mark`] deduplicates only against the ids still inside the window, so a repeat that
+    /// arrives after its first occurrence has already been evicted reads as new and takes a second
+    /// slot: `[a, b, c, a]` at a cap of 2 gives `[c, a]` rather than `[b, c]`. Two passes cost
+    /// nothing at boot and make the answer independent of the cap. (Raised by an independent review.)
     #[must_use]
     pub fn from_ids(ids: impl IntoIterator<Item = String>, cap: usize) -> Self {
-        let mut set = Self::with_cap(cap);
+        let mut unique: Vec<String> = Vec::new();
         for id in ids {
+            if !unique.iter().any(|seen| *seen == id) {
+                unique.push(id);
+            }
+        }
+        let mut set = Self::with_cap(cap);
+        for id in unique {
             set.mark(id);
         }
         set
@@ -268,8 +280,16 @@ impl DoneStore for JsonDoneStore {
         // file is rewritten on a *user gesture* — a click — rather than once at shutdown, so there
         // are far more moments at which a crash or a full disk can land inside the write. `rename`
         // within one directory replaces atomically on both platforms this ships on.
+        //
+        // **Both failure paths clean up.** A `write` that dies part-way (a full disk) has already
+        // created the scratch, so returning through `?` would leave a truncated `done.json.<pid>.N.tmp`
+        // in the state directory for ever — litter that accumulates one file per failed click. (Raised
+        // by an independent review, which was right that only the `rename` path was covered.)
         let scratch = scratch_path(&self.path);
-        tokio::fs::write(&scratch, format!("{body}\n")).await?;
+        if let Err(err) = tokio::fs::write(&scratch, format!("{body}\n")).await {
+            let _ = tokio::fs::remove_file(&scratch).await;
+            return Err(err.into());
+        }
         if let Err(err) = tokio::fs::rename(&scratch, &self.path).await {
             let _ = tokio::fs::remove_file(&scratch).await;
             return Err(err.into());
@@ -380,5 +400,39 @@ mod tests {
         let ids = ["a", "b", "b", "c"].map(str::to_string);
         let set = DoneSet::from_ids(ids, 2);
         assert_eq!(set.ids(), ["b".to_string(), "c".to_string()]);
+    }
+
+    /// The duplicate that a one-pass `mark` loop misses: its first occurrence has already been
+    /// evicted by the time the repeat arrives, so it reads as new and takes a second slot.
+    #[test]
+    fn from_ids_collapses_a_duplicate_whose_first_occurrence_was_already_evicted() {
+        let ids = ["a", "b", "c", "a"].map(str::to_string);
+        let set = DoneSet::from_ids(ids, 2);
+        assert_eq!(set.ids(), ["b".to_string(), "c".to_string()]);
+    }
+
+    /// A `save` that cannot publish its scratch reports **and** removes it: one `.tmp` per failed
+    /// click would otherwise accumulate in the state directory for ever.
+    ///
+    /// Provoked at the `rename`, by putting a directory where `done.json` should be. The `write`
+    /// half's cleanup cannot be provoked from here — the scratch name carries a private counter, so a
+    /// test cannot pre-block the exact path — and is defensive rather than fenced. Said out loud
+    /// rather than covered by a case that would pass either way.
+    #[tokio::test]
+    async fn a_save_that_cannot_publish_leaves_no_scratch_behind() {
+        let dir = temp_dir("failed-publish");
+        let path = dir.join("done.json");
+        std::fs::create_dir(&path).expect("a directory in the way");
+        let store = JsonDoneStore::new(&path);
+
+        assert!(store.save(&["s-1".to_string()]).await.is_err());
+
+        let litter: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert_eq!(litter, Vec::<String>::new());
     }
 }

@@ -1442,11 +1442,11 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) {
         let session_id = cmd.session_id.clone();
-        // `Some(ids)` means the set changed and is worth persisting; `None` means refused *or*
-        // idempotent. A retried `setDone` that changes nothing still gets its lifecycle answer
-        // (design D5 makes the command retry-safe, and a caller waiting on a reply must get one) but
-        // must not rewrite the file.
-        let to_persist = self.inner.with_state(|state| {
+        // `true` means the set changed and is worth persisting; `false` means refused *or* idempotent.
+        // A retried `setDone` that changes nothing still gets its lifecycle answer (design D5 makes
+        // the command retry-safe, and a caller waiting on a reply must get one) but must not rewrite
+        // the file.
+        let changed = self.inner.with_state(|state| {
             let Some(summary) = state.summaries.get(&session_id) else {
                 state.reply_error(
                     ctx,
@@ -1454,7 +1454,7 @@ impl SessionManager {
                     &format!("unknown session {session_id}"),
                     cmd.request_id.as_deref(),
                 );
-                return None;
+                return false;
             };
             let running = summary.status == SessionStatus::Running;
             if cmd.done && running {
@@ -1465,17 +1465,16 @@ impl SessionManager {
                      it done",
                     cmd.request_id.as_deref(),
                 );
-                return None;
+                return false;
             }
             let who = identity_of(ctx, None);
             if state.refuse_observer(ctx, &session_id, &who.user_id) {
-                return None;
+                return false;
             }
             let changed = state.done.set(&session_id, cmd.done);
             // The summary is the wire's copy and `publishable` clones it, so the flag has to land
-            // here as well as in the set. Written from the set rather than from `cmd.done` so that
-            // the two can never disagree — including at the cap, where a `true` that was immediately
-            // evicted would still be in the set (eviction takes the *oldest*, never the newest).
+            // here as well as in the set. `None` for `false`, because the protocol omits the field
+            // rather than sending it as `false` (spec 3.1).
             if let Some(summary) = state.summaries.get_mut(&session_id) {
                 summary.done = if cmd.done { Some(true) } else { None };
             }
@@ -1484,10 +1483,21 @@ impl SessionManager {
                 SessionLifecycleChange::Created,
                 cmd.request_id.clone(),
             );
-            changed.then(|| state.done.ids().to_vec())
+            changed
         });
-        let Some(ids) = to_persist else { return };
+        if !changed {
+            return;
+        }
         let Some(store) = self.inner.deps.done_store.clone() else { return };
+        // **Ordered, and re-read.** The state mutex ordered the mutation above; it cannot order the
+        // writes, which run on whatever task delivered each command. So writers queue on a fair gate
+        // and each publishes the set *as it stands now* rather than the snapshot its own mutation
+        // produced -- without which two viewers filing and un-filing one session inside a single
+        // write could leave the earlier of the two answers on disk. (Raised by an independent
+        // review.)
+        let gate = self.inner.with_state(|state| Arc::clone(&state.done_save_gate));
+        let _held = gate.lock().await;
+        let ids = self.inner.with_state(|state| state.done.ids().to_vec());
         if let Err(err) = store.save(&ids).await {
             self.inner.with_state(|state| {
                 state.emit_error(
