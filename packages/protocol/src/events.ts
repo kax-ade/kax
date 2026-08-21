@@ -363,6 +363,26 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   mode: SessionMode.optional(),
   model: z.string().min(1).optional(),
   endpoint: z.string().min(1).optional(),
+  /**
+   * Whether somebody has declared this conversation finished — the `Done` gesture.
+   *
+   * A statement about the work, not about the process: it is orthogonal to `status` and to `state`,
+   * and a done session is still listed, still attachable, and still awakenable. Nothing is hidden by
+   * it; the client sorts on it and strikes the title through.
+   *
+   * **Absent means not done**, and that is a different rule from `tracked`, `mode` and `adapters`
+   * above, where absence means "this peer does not speak the field". The difference is that there is
+   * no harmful default here: a client that has never heard of `done` lists and orders everything
+   * exactly as it does today. So `!done` is the correct reading, unlike `!tracked`.
+   *
+   * Omitted rather than sent as `false`, so a roster of sessions nobody has filed carries no extra
+   * field per row.
+   *
+   * Not to be confused with the *archive* (`/archives/*`, `SessionArchive`), which is an encrypted
+   * transcript backup and unrelated. See
+   * `docs/superpowers/specs/2026-08-22-session-done-design.md` §1 for why the word differs.
+   */
+  done: z.boolean().optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 

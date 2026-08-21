@@ -9,6 +9,7 @@ use std::time::Duration;
 use cadre_archive::{KeyRotationSink, SessionKeyStore};
 use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::done::{DoneStore, DEFAULT_DONE_CAP};
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionLifecycleChange,
@@ -212,6 +213,23 @@ pub struct Deps {
     /// `ClaudeLiveness` already asks, with the same pid-reuse bound, and two spellings of that
     /// contract would be two answers to "is this process still that process".
     pub process_probe: Arc<dyn ProcessProbe>,
+
+    // ------------------------------------------------------------- done flags
+
+    /// Where `session.setDone` is remembered across restarts. See
+    /// [`cadre_daemon_support::done`].
+    ///
+    /// **Optional, and absent is a supported configuration**, exactly as `archive` is: without it the
+    /// flag lives only in memory, which is precisely how `session.rename` already behaves. Every
+    /// write treats a store failure the way `open_binding` does — the flag is already applied, so a
+    /// disk that will not take it reports into the session's own stream rather than refusing the
+    /// gesture.
+    ///
+    /// It is **read once**, by [`SessionManager::hydrate_done_flags`], and never again: consulting it
+    /// while a summary is built would mean awaiting under the state lock.
+    pub done_store: Option<Arc<dyn DoneStore>>,
+    /// How many ids the flag set keeps. See [`cadre_daemon_support::done::DEFAULT_DONE_CAP`].
+    pub done_cap: usize,
 }
 
 /// Where a `session.spawn` `target` points.
@@ -266,6 +284,8 @@ impl Deps {
             capture_interval_ms: 10_000,
             vendor_transcript_path: None,
             process_probe: Arc::new(DefaultProcessProbe::new()),
+            done_store: None,
+            done_cap: DEFAULT_DONE_CAP,
         }
     }
 }
@@ -666,6 +686,12 @@ impl SessionManager {
                 summary.name = cmd.name.clone();
                 state.emit_lifecycle(&cmd.session_id, SessionLifecycleChange::Created, None);
             }),
+            // `session.setDone`'s neighbour above is also its cautionary tale: a rename is
+            // **in-memory only** and not permission-gated, so a user-chosen name is silently replaced
+            // by the directory basename on the next restart (`state.rs`'s `discovered_summary`
+            // rebuilds it). `done` is persisted and gated because it is *shared* — see
+            // [`SessionManager::set_done`]. Fixing rename is deliberately out of scope.
+            ClientCommand::SessionSetDone(cmd) => self.set_done(&cmd, ctx).await,
             ClientCommand::SessionTakeover(cmd) => self.takeover(&cmd, ctx).await,
             ClientCommand::RoleGrant(cmd) => self.inner.with_state(|state| {
                 if !state.sessions.contains_key(&cmd.session_id) {

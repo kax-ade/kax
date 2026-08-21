@@ -9,6 +9,11 @@
 //! | [`mirror`] | `mirror-discovery.ts` | which human-started transcripts exist, and are they growing? |
 //! | [`projects`] | `projects/` | which repositories and worktrees does this daemon know? |
 //! | [`conversation`] | `conversation/` | the durable conversation/binding rows, and the transcript vault |
+//! | [`done`] | — | which conversations somebody has declared finished? |
+//!
+//! [`done`] has no TypeScript original: the Done gesture was designed against this port. It lives
+//! here rather than in `cadre-daemon` for the reason every module above does — it needs none of the
+//! session state machine, and the manager consumes it through a trait.
 //!
 //! # The seams where the manager used to be
 //!
@@ -36,6 +41,7 @@
 //! concurrency contract wearing the same method names.
 
 pub mod conversation;
+pub mod done;
 pub mod home;
 pub mod liveness;
 pub mod mirror;
