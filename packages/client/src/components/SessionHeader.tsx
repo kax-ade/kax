@@ -76,33 +76,52 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   const doneReason = setDoneReason(session.status, isObserver, done);
   const doneReasonId = useId();
   /**
-   * The value a delivered `session.setDone` asked for, while the undo for it is still on offer.
+   * The `session.setDone` **this reader asked for**, while its undo is still live: the value, and the
+   * session it was asked of.
    *
-   * Local rather than in the store, and deliberately **not** read back off `session.done`: the
-   * summary does not change until the daemon answers, so a strip gated on the flag would appear
-   * whenever *anyone* filed the session - including the other viewer whose click this reader had
-   * nothing to do with - and would appear a round trip late for the person who actually pressed it.
+   * The `sessionId` is carried rather than assumed. This component is handed a `session` prop, so a
+   * pane switching to another conversation re-renders it with a new one *before* any effect could
+   * clear this - and an undo pressed in that window would have addressed whatever was now on screen.
+   * Comparing beats resetting: there is no render in which the two can disagree.
+   *
+   * Recorded only when the command actually left the client. One that never reached the daemon
+   * changed nothing, so an undo beside it would invite a click that reverses something that never
+   * happened; non-delivery has its own surface (`SendFailureNotice`, written by the controller).
    */
-  const [undoable, setUndoable] = useState<boolean | undefined>(undefined);
-  // A different session is a different offer. Dropped rather than carried, or clicking Undo after
-  // switching tabs would un-file whatever is on screen now.
-  useEffect(() => setUndoable(undefined), [session.sessionId]);
+  const [asked, setAsked] = useState<{ sessionId: string; value: boolean } | undefined>(undefined);
   useEffect(() => {
-    if (undoable === undefined) return undefined;
-    const timer = setTimeout(() => setUndoable(undefined), UNDO_WINDOW_MS);
+    if (asked === undefined) return undefined;
+    const timer = setTimeout(() => setAsked(undefined), UNDO_WINDOW_MS);
     return () => clearTimeout(timer);
-  }, [undoable]);
+  }, [asked]);
 
   /**
-   * Send the value, and offer its inverse if it left.
+   * Whether to offer the undo, and for which value - which is three questions rather than one.
    *
-   * The offer is gated on delivery for the one reason a toast can be actively misleading: a command
-   * that never reached the daemon changed nothing, so "Marked done - Undo" beside it would invite a
-   * click that un-does something that never happened. Non-delivery has its own surface already
-   * (`SendFailureNotice`, written by the controller).
+   * 1. **Is this the session that was asked?** See above.
+   * 2. **Did the daemon agree?** The strip says "Filed as done", which is a statement about the
+   *    shared state and not about a frame leaving a socket. `session.setDone` can still be refused
+   *    after the client has predicted it would not be - the role or the status can move in between -
+   *    and the refusal arrives in the transcript, so a strip posted on delivery would be claiming an
+   *    outcome while the transcript reports the opposite. Waiting for the summary makes the sentence
+   *    true. It costs a round trip, which is the correct price for not lying.
+   * 3. **Would the inverse be refused?** An undo the daemon would reject is worse than no undo: the
+   *    session may have been awakened inside the window, and the *same* prediction the button makes
+   *    applies to reversing it. Read with `asked.value` as the current state, because that is what it
+   *    now is - so this asks exactly "may this reader press the opposite of what they pressed".
    */
+  const undoable =
+    asked !== undefined
+    && asked.sessionId === session.sessionId
+    && session.done === asked.value
+    && setDoneReason(session.status, isObserver, asked.value) === undefined
+      ? asked.value
+      : undefined;
+
   function setDone(next: boolean) {
-    if (controller.setSessionDone(session.sessionId, next)) setUndoable(next);
+    if (controller.setSessionDone(session.sessionId, next)) {
+      setAsked({ sessionId: session.sessionId, value: next });
+    }
   }
 
   function commitRename() {
@@ -210,13 +229,14 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
             type="button"
             className={cn(HEADER_ACTION, FOCUS_RING)}
             onClick={() => {
-              // The inverse of what was asked for - which is why the value is remembered rather than
-              // read off `session.done`, whose round trip may not have landed yet.
+              // The inverse of what was asked for. `session.sessionId` is safe to use here *because*
+              // `undoable` is only ever defined when it equals `asked.sessionId` - the render guard
+              // is what makes the prop and the remembered id the same id.
               controller.setSessionDone(session.sessionId, !undoable);
               // And the strip is spent. Re-arming it would put a second, oppositely worded offer
               // where the reader expects the row to go quiet, and the button itself already reverses
               // the gesture for as long as anybody wants.
-              setUndoable(undefined);
+              setAsked(undefined);
             }}
           >
             {t("session.sessionHeader.undo")}

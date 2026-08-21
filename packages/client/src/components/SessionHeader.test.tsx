@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
@@ -210,19 +210,26 @@ describe("SessionHeader", () => {
     it("sends session.setDone true from Done, and shows the inverse label once it is done", () => {
       const controller = makeController();
       const store = createSessionStore();
-      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+      const { rerender } = render(
+        <AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>,
+      );
 
       fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
       expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", true);
 
+      // `rerender`, not a second `render`: mounting another header would leave the first one on
+      // screen unchanged, and the assertion below would pass on the new copy while proving nothing
+      // about whether this header reacts to a summary at all.
+      //
       // The summary the daemon broadcasts back is what flips the label; the button states a value
       // rather than toggling one, so the already-done session offers the way out.
-      render(
+      rerender(
         <AppProvider value={{ store, controller }}>
           <SessionHeader session={ended({ done: true })} />
         </AppProvider>,
       );
-      expect(screen.getByRole("button", { name: /^not done$/i })).toBeDefined();
+      expect(screen.getAllByRole("button", { name: /^not done$/i })).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: /^done$/i })).toBeNull();
     });
 
     it("sends session.setDone false from a done session", () => {
@@ -254,8 +261,11 @@ describe("SessionHeader", () => {
       });
       render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
 
-      const button = screen.getByRole("button", { name: /^done$/i });
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: /^done$/i });
       expect(button.getAttribute("aria-disabled")).toBe("true");
+      // And **not** natively disabled, which is the whole reason for the idiom: a `disabled` button
+      // leaves the tab order, so the sentence below would be reachable by pointer and nothing else.
+      expect(button.disabled).toBe(false);
       const describedBy = button.getAttribute("aria-describedby");
       expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(/only a collaborator/i);
 
@@ -273,8 +283,9 @@ describe("SessionHeader", () => {
         </AppProvider>,
       );
 
-      const button = screen.getByRole("button", { name: /^done$/i });
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: /^done$/i });
       expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.disabled).toBe(false);
       const describedBy = button.getAttribute("aria-describedby");
       expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(/still running/i);
 
@@ -301,13 +312,30 @@ describe("SessionHeader", () => {
       expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", false);
     });
 
-    /** D8: undo, not a confirm dialog. The undo sends the inverse of what was asked for. */
-    it("offers an undo that sends the inverse", () => {
+    /**
+     * D8: undo, not a confirm dialog. The undo sends the inverse of what was asked for.
+     *
+     * And it arrives only once the daemon's summary says the change happened. The strip claims an
+     * outcome ("Filed as done"), and a click is only a request: `session.setDone` can still be
+     * refused after the client predicted it would not be, and the refusal lands in the transcript -
+     * so posting the strip on delivery would be announcing the opposite of what the reader is about
+     * to read.
+     */
+    it("offers an undo once the summary confirms, and it sends the inverse", () => {
       const controller = makeController();
       const store = createSessionStore();
-      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+      const { rerender } = render(
+        <AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>,
+      );
 
       fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
+      expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+
+      rerender(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ done: true })} />
+        </AppProvider>,
+      );
       expect(screen.getByRole("status").textContent).toMatch(/filed as done/i);
 
       fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
@@ -317,18 +345,104 @@ describe("SessionHeader", () => {
     });
 
     /**
-     * A command that never left the client changed nothing, so there is nothing to undo. Offering
-     * one would invite a click that reverses something that never happened.
+     * A command that never left the client changed nothing, so there is nothing to undo - even when
+     * the flag then goes true, which is precisely the case that matters: it went true because
+     * *somebody else* filed the session, and offering this reader an undo for another viewer's act
+     * would be handing them a button that reverses work they never touched.
      */
     it("offers no undo for a command that was not delivered", () => {
       const controller = makeController();
       (controller.setSessionDone as unknown as ReturnType<typeof vi.fn>).mockReturnValue(false);
       const store = createSessionStore();
-      render(<AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>);
+      const { rerender } = render(
+        <AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>,
+      );
 
       fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
       expect(controller.setSessionDone).toHaveBeenCalledWith("s-done", true);
+      rerender(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ done: true })} />
+        </AppProvider>,
+      );
       expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+    });
+
+    /**
+     * The pane switching conversations must not carry the offer across. The header is handed a
+     * `session` prop, so the new one renders *before* any effect could clear local state - and an
+     * undo pressed in that window would have addressed whatever was now on screen.
+     */
+    it("does not offer another session's undo", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      const { rerender } = render(
+        <AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
+      // A different conversation, which happens to already be done - so the confirmation test alone
+      // would be satisfied and only the id comparison can catch this.
+      rerender(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ sessionId: "s-other", done: true })} />
+        </AppProvider>,
+      );
+
+      expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+    });
+
+    /**
+     * An undo the daemon would refuse is worse than no undo: the session can be awakened inside the
+     * window, and the same prediction the button makes applies to reversing it. Here the reader
+     * un-filed a running session (allowed), and putting it back would be refused (D4) - so the offer
+     * is withdrawn rather than shown as a control that cannot work.
+     */
+    it("withdraws the undo when the inverse would be refused", () => {
+      const controller = makeController();
+      const store = createSessionStore();
+      const running = { status: "running" as const, state: "alive" as const };
+      const { rerender } = render(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ ...running, done: true })} />
+        </AppProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^not done$/i }));
+      rerender(
+        <AppProvider value={{ store, controller }}>
+          <SessionHeader session={ended({ ...running, done: false })} />
+        </AppProvider>,
+      );
+
+      expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+    });
+
+    /** The offer expires. A permanent Undo beside a permanent toggle is two controls for one verb. */
+    it("expires the undo", () => {
+      vi.useFakeTimers();
+      try {
+        const controller = makeController();
+        const store = createSessionStore();
+        const { rerender } = render(
+          <AppProvider value={{ store, controller }}><SessionHeader session={ended()} /></AppProvider>,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
+        rerender(
+          <AppProvider value={{ store, controller }}>
+            <SessionHeader session={ended({ done: true })} />
+          </AppProvider>,
+        );
+        expect(screen.getByRole("button", { name: /^undo$/i })).toBeDefined();
+
+        act(() => { vi.advanceTimersByTime(13_000); });
+        expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+        // The control itself still reverses the gesture, for as long as anybody wants.
+        expect(screen.getByRole("button", { name: /^not done$/i })).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

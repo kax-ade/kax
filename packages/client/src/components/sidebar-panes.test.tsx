@@ -332,6 +332,13 @@ describe("chat list rows", () => {
     expect(title.className).toContain("text-muted-foreground");
     // The status dot keeps the colour its own status earns it, not a muted one.
     expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
+    // And the age is not struck through either. Asserted rather than implied: "only the title" is a
+    // claim about the other two cells, so a test that reads one of them proves half of it. Taken
+    // positionally, as the row-shape test above does - icon, title, time, dot - with the text checked
+    // so a reordering cannot make this assert about the wrong cell.
+    const when = [...filed.children][2]!;
+    expect(when.textContent).toBe("Jun 15");
+    expect(when.className).not.toContain("line-through");
 
     const live = screen.getByLabelText(/open session Fix the transport race/);
     expect(within(live).getByText("Fix the transport race").className).not.toContain("line-through");
