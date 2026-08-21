@@ -397,6 +397,9 @@ impl SessionManager {
             );
             summary.project_id = p.project_id.clone();
             summary.worktree_id = p.worktree_id.clone();
+            // Rehydration. A spawn *can* land on an id that is already filed — `session.fork` and an
+            // awakening both reuse one — so the flag is read here rather than assumed absent.
+            state.apply_done(&mut summary);
             let conversation_id = p
                 .conversation_id
                 .clone()
@@ -473,7 +476,9 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let summary = discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
+            let mut summary =
+                discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
+            state.apply_done(&mut summary);
             state.register(session_id, summary, started, binding_id, None);
         });
     }
@@ -503,8 +508,13 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let summary =
+            let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
+            // **The rehydration that matters.** A mirrored session's id is derived from its
+            // transcript and is therefore stable across restarts, so this is the path on which a flag
+            // set before a restart comes back — and it is synchronous under the state lock, which is
+            // why the flags were loaded at boot rather than read from disk here.
+            state.apply_done(&mut summary);
             state.summaries.insert(session_id.to_string(), summary);
             if let Some(binding_id) = binding_id {
                 state.session_bindings.insert(session_id.to_string(), binding_id);
@@ -1395,6 +1405,121 @@ impl SessionManager {
             state.arm_turn(session_id, who, &ctx.connection_id);
             state.emit_turn(session_id, None);
         });
+    }
+
+    // ------------------------------------------------------------ done flags
+
+    /// `session.setDone` — file a finished conversation away, or bring it back.
+    ///
+    /// Spec `docs/superpowers/specs/2026-08-22-session-done-design.md` §3.2. The ordering is
+    /// [`Self::acquire_turn`]'s, and it is the ordering rather than the checks that matters: every
+    /// refusal is decided, and the whole mutation performed, inside **one** `with_state`, so nothing
+    /// can change between "may this caller write" and the write. The four steps are
+    ///
+    /// 1. **existence** — an unknown session is answered by name, as `session.rename` answers it,
+    ///    never dropped silently. (It comes before the status precondition here, where `acquire_turn`
+    ///    puts its state test first, for the plain reason that the precondition is *read off the
+    ///    summary*: there is no status to compare until the row is found.)
+    /// 2. **the precondition** — `done: true` is refused while the session is running (design D4).
+    ///    Filing something that is actively writing to your repository hides work in progress, and
+    ///    refusing keeps the gesture from having to decide whether to interrupt an agent mid-turn.
+    ///    **`done: false` is always allowed**, because that is the recovery path: a filed session that
+    ///    somebody has since awakened must be un-filable.
+    /// 3. **`refuse_observer`** — the write gate every other write in this daemon shares (design D3).
+    ///    An observer must not re-file somebody else's work. This is the whole reason the flag is
+    ///    daemon-side state rather than a client-side filter: a filter would need no permission.
+    /// 4. **mutate, then emit.** [`crate::state::State::emit_lifecycle`] broadcasts the whole
+    ///    `SessionSummary`, so no new event type is needed and every viewer — plus every later
+    ///    `session.list.result` — sees the flag.
+    ///
+    /// The store write happens **after** the guard drops, and its failure is reported into the
+    /// session's own stream rather than refusing the gesture: the flag is already applied in memory,
+    /// so a disk that will not take it costs durability, exactly as a failed `open_binding` costs the
+    /// binding row and not the running agent.
+    pub(crate) async fn set_done(
+        &self,
+        cmd: &cadre_protocol::generated::SessionSetDone,
+        ctx: &ReplyContext,
+    ) {
+        let session_id = cmd.session_id.clone();
+        // `Some(ids)` means the set changed and is worth persisting; `None` means refused *or*
+        // idempotent. A retried `setDone` that changes nothing still gets its lifecycle answer
+        // (design D5 makes the command retry-safe, and a caller waiting on a reply must get one) but
+        // must not rewrite the file.
+        let to_persist = self.inner.with_state(|state| {
+            let Some(summary) = state.summaries.get(&session_id) else {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("unknown session {session_id}"),
+                    cmd.request_id.as_deref(),
+                );
+                return None;
+            };
+            let running = summary.status == SessionStatus::Running;
+            if cmd.done && running {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "this conversation is still running -- stop it or let it finish before marking \
+                     it done",
+                    cmd.request_id.as_deref(),
+                );
+                return None;
+            }
+            let who = identity_of(ctx, None);
+            if state.refuse_observer(ctx, &session_id, &who.user_id) {
+                return None;
+            }
+            let changed = state.done.set(&session_id, cmd.done);
+            // The summary is the wire's copy and `publishable` clones it, so the flag has to land
+            // here as well as in the set. Written from the set rather than from `cmd.done` so that
+            // the two can never disagree — including at the cap, where a `true` that was immediately
+            // evicted would still be in the set (eviction takes the *oldest*, never the newest).
+            if let Some(summary) = state.summaries.get_mut(&session_id) {
+                summary.done = if cmd.done { Some(true) } else { None };
+            }
+            state.emit_lifecycle(
+                &session_id,
+                SessionLifecycleChange::Created,
+                cmd.request_id.clone(),
+            );
+            changed.then(|| state.done.ids().to_vec())
+        });
+        let Some(ids) = to_persist else { return };
+        let Some(store) = self.inner.deps.done_store.clone() else { return };
+        if let Err(err) = store.save(&ids).await {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    &session_id,
+                    &format!("the done flag was applied but could not be saved: {err}"),
+                    None,
+                );
+            });
+        }
+    }
+
+    /// Read the persisted done flags into memory. **Called once, at boot.**
+    ///
+    /// The whole reason [`crate::state::State::done`] is a set rather than a store handle: a summary
+    /// is built under the state lock, where nothing may await, so the file has to have been read
+    /// before the first one is built. Call this before mirror discovery starts, or the sessions it
+    /// registers in the first sweep come back un-filed.
+    ///
+    /// A store that cannot be read leaves the set empty and says so — the flags are a list-tidying
+    /// convenience, and refusing to boot over them would be a daemon nobody can log in to in order to
+    /// fix the file.
+    pub async fn hydrate_done_flags(&self) {
+        let Some(store) = self.inner.deps.done_store.clone() else { return };
+        let cap = self.inner.deps.done_cap;
+        match store.load().await {
+            Ok(ids) => self.inner.with_state(|state| {
+                state.done = cadre_daemon_support::done::DoneSet::from_ids(ids, cap);
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the done flags could not be read ({err}) -- starting with none marked done"
+            ),
+        }
     }
 
     // ------------------------------------------------------------- take-over

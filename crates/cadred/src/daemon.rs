@@ -296,12 +296,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(ms) = turn_timeout_override() {
         deps.turn_timeout_ms = ms;
     }
+    // Where `session.setDone` is remembered. Beside `state.json` and `cadre.db` under the same state
+    // dir, so a `CADRE_CONFIG_DIR` override moves all three together.
+    deps.done_store = Some(Arc::new(cadre_daemon_support::done::JsonDoneStore::new(
+        state_dir.join("done.json"),
+    )));
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
     // answers to "how long may a burst accumulate", discoverable only by watching two terminals
     // behave differently.
     let timers = Arc::clone(&deps.timers);
     let manager = SessionManager::new(deps);
+    // **Before anything can register a session**, and in particular before mirror discovery's first
+    // sweep: the flags are consulted synchronously while a summary is built, so a summary built ahead
+    // of this read would come back un-filed and stay that way until the daemon restarted. This is the
+    // one and only read of the file.
+    manager.hydrate_done_flags().await;
 
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
