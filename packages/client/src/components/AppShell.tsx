@@ -16,6 +16,7 @@ import { useController, useSessionState, useStoreApi } from "../react/context.js
 import { createRelayRegistry } from "../relay/registry.js";
 import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
+import { activeSessionEditor, draftPaneMachineId } from "../workbench/draftPane.js";
 import {
   activeSessionEditorId,
   initSessionPanes,
@@ -190,12 +191,50 @@ export function AppShell() {
     // was never installed.
     if (!workbenchStarted) return;
     let disposable: { dispose(): void } | undefined;
+    let closed: { dispose(): void } | undefined;
     let cancelled = false;
     void initSessionPanes()
       .then((api) => {
         if (cancelled) return;
         disposable = api.onDidChangeActiveSession((sessionId) => {
-          if (sessionId) controller.openSession(sessionId);
+          if (!sessionId) return;
+          /*
+            A draft tab is not a session and `Controller.openSession` refuses it, so before this
+            branch existed activating one moved nothing: the sidebar went on highlighting whichever
+            session had been open before, under a pane that had nothing to do with it, and the new
+            chat's own row highlighted never. The marker is a second field rather than a widened
+            `activeSessionId` for the reason `draftPane.ts` gives - a draft id must not reach the
+            wire or the selection memory.
+          */
+          const draftMachineId = draftPaneMachineId(sessionId);
+          if (draftMachineId !== undefined) {
+            store.getState().setActiveDraft(draftMachineId);
+            return;
+          }
+          store.getState().setActiveDraft(undefined);
+          controller.openSession(sessionId);
+        });
+        closed = api.onDidCloseSession((sessionId) => {
+          // Only drafts. A closed session tab leaves the session alone by design - that is what
+          // makes a tab a view of it rather than the thing itself.
+          const draftMachineId = draftPaneMachineId(sessionId);
+          if (draftMachineId === undefined) return;
+          store.getState().closeDraft(draftMachineId);
+          /*
+            Closing the new chat puts you back on the chat you were on. Not politeness: buddy mode's
+            left group holds exactly *one* session editor, and a draft tab is one - so opening the
+            draft closed the session's tab rather than sitting beside it. `activeSessionId` never
+            moved, so nothing else would reopen it (the effect above is keyed on that value
+            changing), and the window would be left blank under a sidebar still naming the session.
+            In `workbench` mode the tab is still open and this is a focus, which is what should
+            happen there too.
+          */
+          const active = store.getState().activeSessionId;
+          if (active !== undefined) {
+            void openSessionEditor(active).catch((error: unknown) => {
+              reportWorkbenchProblem("Could not reopen the chat", error);
+            });
+          }
         });
       })
       // Without this the failure is silent *and* costly: the mirror from the active editor back to
@@ -207,11 +246,12 @@ export function AppShell() {
     return () => {
       cancelled = true;
       disposable?.dispose();
+      closed?.dispose();
     };
     // `workbenchStarted`: before the start finishes `initSessionPanes` resolves to its inert API,
     // which subscribes to nothing - so without re-running here the tabs would never move the
     // composer for the whole life of the page.
-  }, [controller, workbenchStarted]);
+  }, [controller, store, workbenchStarted]);
 
   /**
    * Buddy mode: the session is the window, everything else is beside it.
@@ -231,11 +271,13 @@ export function AppShell() {
     let cancelled = false;
     let handle: BuddyLayoutHandle | undefined;
     void attachBuddyLayout({
-      activeSessionId: () => store.getState().activeSessionId,
+      // `activeSessionEditor`, not `activeSessionId`: a draft tab is a session editor and I1 closes
+      // every session editor that is not the active one. See there.
+      activeSessionId: () => activeSessionEditor(store.getState()),
       watchActiveSession: (listener) => {
-        let last = store.getState().activeSessionId;
+        let last = activeSessionEditor(store.getState());
         return store.subscribe(() => {
-          const next = store.getState().activeSessionId;
+          const next = activeSessionEditor(store.getState());
           if (next === last) return;
           last = next;
           listener(next);

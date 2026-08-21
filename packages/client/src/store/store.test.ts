@@ -1413,3 +1413,135 @@ describe("patch economy", () => {
     expect(before.size).toBe(0);
   });
 });
+
+/**
+ * Closing a new chat's tab, and what the sidebar highlights while it is open.
+ *
+ * One rule, two enforcement points: **the folder is what makes a draft a thing rather than a pane**
+ * (`draftIsDurable`). Without one it is not written down and it does not survive its tab; with one it
+ * is both. `activeDraftMachineId` is the other half -- the marker that lets the sidebar light up the
+ * row for whatever the editor area is actually showing, without a draft id ever reaching
+ * `activeSessionId` and from there the wire.
+ */
+describe("drafts: durability and the active marker", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("throws away a folderless draft when its tab closes", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { text: "typed, but nowhere to run" });
+
+    store.getState().closeDraft("m-1");
+
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /** A folder is a decision, and a decision is worth reopening. The tab goes; the row stays. */
+  it("keeps a draft with a folder when its tab closes", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
+
+    store.getState().closeDraft("m-1");
+
+    expect(store.getState().drafts["m-1"]).toMatchObject({ path: "C:/work/cadre", text: "keep me" });
+  });
+
+  it("puts the highlight out when the draft it was on closes", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
+    store.getState().setActiveDraft("m-1");
+
+    store.getState().closeDraft("m-1");
+
+    // The draft survived, but nothing is showing it any more.
+    expect(store.getState().drafts["m-1"]).toBeDefined();
+    expect(store.getState().activeDraftMachineId).toBeUndefined();
+  });
+
+  it("leaves another machine's marker alone", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", {});
+    store.getState().setDraft("m-2", {});
+    store.getState().setActiveDraft("m-2");
+
+    store.getState().closeDraft("m-1");
+
+    expect(store.getState().activeDraftMachineId).toBe("m-2");
+  });
+
+  it("clears the marker when the draft is discarded outright", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
+    store.getState().setActiveDraft("m-1");
+
+    store.getState().discardDraft("m-1");
+
+    expect(store.getState().activeDraftMachineId).toBeUndefined();
+  });
+
+  /**
+   * The two selections compete for one highlight, and a session restore has to win: coming back to a
+   * project must light the session it remembers, not a draft left over from wherever the reader was.
+   */
+  it("drops the draft marker when a project's session selection is restored", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", {});
+    store.getState().setActiveDraft("m-1");
+
+    store.getState().setActiveProjectKey("p-1");
+
+    expect(store.getState().activeDraftMachineId).toBeUndefined();
+  });
+
+  it("persists a draft with a folder", () => {
+    createSessionStore().getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
+
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect((persisted.drafts as Record<string, unknown>)["m-1"]).toMatchObject({ path: "C:/work/cadre" });
+    expect(createSessionStore().getState().drafts["m-1"]).toMatchObject({ text: "keep me" });
+  });
+
+  /**
+   * The other side of the same rule, and the one that makes "quit it and it disappears" true across a
+   * restart rather than only within a run: a folderless draft is filtered out at the persistence
+   * boundary, so there is nothing to come back to even if the tab were never closed.
+   */
+  it("does not persist a draft with no folder", () => {
+    createSessionStore().getState().setDraft("m-1", { text: "typed, but nowhere to run" });
+
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(persisted.drafts).toEqual({});
+    expect(createSessionStore().getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * The way in, not only the way out. A build shipped before the durability rule wrote folderless
+   * drafts into this document, and `closeDraft` deliberately does not rewrite settings -- nothing
+   * durable changed by construction -- so an unfiltered load would bring a legacy entry back on
+   * every launch and no amount of closing it would make it stay gone.
+   */
+  it("drops a folderless draft a previous build had already written", () => {
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({
+        drafts: {
+          "m-1": { machineId: "m-1", path: "C:/work/cadre", text: "keep me" },
+          "m-2": { machineId: "m-2", text: "written before the rule existed" },
+        },
+      }),
+    );
+
+    const drafts = createSessionStore().getState().drafts;
+
+    expect(Object.keys(drafts)).toEqual(["m-1"]);
+  });
+
+  /** The marker is window state: which pane is open says nothing worth carrying to the next launch. */
+  it("does not persist the active draft marker", () => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
+    store.getState().setActiveDraft("m-1");
+
+    expect(createSessionStore().getState().activeDraftMachineId).toBeUndefined();
+  });
+});

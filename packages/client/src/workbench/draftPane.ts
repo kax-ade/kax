@@ -45,3 +45,24 @@ export function draftPaneMachineId(paneId: string): string | undefined {
   const machineId = paneId.slice(DRAFT_PANE_PREFIX.length);
   return machineId === "" ? undefined : machineId;
 }
+
+/**
+ * Which session editor is on screen, counting a draft tab as one of them.
+ *
+ * Buddy mode's I1 keeps exactly one session editor and **closes the rest**
+ * (`buddyLayout.ts`'s `planBuddyLayout`), and a draft tab is a session editor by construction. So handing it the
+ * store's `activeSessionId` while a draft is showing names an editor the draft is not, and the draft
+ * is closed the instant `+` opens it -- which, for a draft with no folder yet, then discards the
+ * draft and takes its sidebar row with it. Reported as "the new chat flashes and disappears".
+ *
+ * The marker wins when it is set, because it is only ever set by the editor telling us a draft tab
+ * became active -- so it is the more recent statement of what the user is looking at.
+ */
+export function activeSessionEditor(state: {
+  activeSessionId?: string;
+  activeDraftMachineId?: string;
+}): string | undefined {
+  return state.activeDraftMachineId === undefined
+    ? state.activeSessionId
+    : draftPaneId(state.activeDraftMachineId);
+}
