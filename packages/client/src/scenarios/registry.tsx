@@ -99,6 +99,8 @@ import {
   seedTranscript,
   seedTurn,
   transcriptSample,
+  agentActivityTranscript,
+  type SeedTranscriptEvent,
 } from "./seed.js";
 
 declare global {
@@ -737,14 +739,21 @@ export function renderComponent(
   );
 }
 
-function seedActiveTranscript(store: StoreApi<SessionState>, sessionId = "session-claude"): string {
+function seedActiveTranscript(
+  store: StoreApi<SessionState>,
+  sessionId = "session-claude",
+  // Seeded here rather than by a second `seedTranscript` at the call site: `seedTranscript`
+  // numbers from zero every time, so two calls against one session collide on every seq and the
+  // store keeps whichever arrived first.
+  transcript: SeedTranscriptEvent[] = transcriptSample(),
+): string {
   seedMachines(store, [MACHINES[0]]);
   seedSession(
     store,
-    claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 5 }),
+    claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: transcript.length - 1 }),
     { active: true },
   );
-  seedTranscript(store, sessionId, transcriptSample());
+  seedTranscript(store, sessionId, transcript);
   return sessionId;
 }
 
@@ -797,6 +806,46 @@ function ScenarioComposerAttachment({ sessionId }: { sessionId: string }) {
   return (
     <>
       {staged ? null : <span data-scenario-loading hidden />}
+      <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
+/**
+ * The board, opened.
+ *
+ * Clicked rather than seeded, because the collapse state is component state with no prop behind it
+ * - the same reason `ScenarioComposerAttachment` pastes at the real field. A hand-built open board
+ * would be a picture of markup nobody ships.
+ *
+ * The `data-scenario-loading` sentinel keeps the shot honest: without it the screenshot is taken
+ * before the click lands, of a board that is still one line.
+ */
+function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      // Scoped to the board: the pane holds other disclosures (a Radix select is one), and an
+      // unscoped query would click whichever happened to render first and then wait forever.
+      const board = document.querySelector("[data-testid='agent-board']");
+      const toggle = board?.querySelector<HTMLButtonElement>("button[aria-expanded='false']");
+      if (toggle) toggle.click();
+      if (board?.querySelector("button[aria-expanded='true']")) {
+        setOpened(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the agent board to open" hidden />}
       <SessionPanel sessionId={sessionId} />
     </>
   );
@@ -3633,6 +3682,49 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The gap this whole strip exists to fill: between "send" and the answer, a pane used to look
+     * exactly like an idle one.
+     */
+    id: "session-agent-working",
+    title: "Session - the agent is working",
+    description:
+      "A turn in flight. The strip names the call actually outstanding, counts the seconds, and "
+      + "offers the stop; the board above it is one line until it is asked for more.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", agentActivityTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-agent-board-open",
+    title: "Session - the plan and its sub-agents",
+    description:
+      "The same turn with the board opened: the checklist, then one row per delegation - the one "
+      + "still running and the one that came back.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", agentActivityTranscript());
+      return renderComponent(store, controller, <ScenarioOpenBoard sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * #251's rule applied to the newest control: an observer is never offered a stop, because
+     * `ops.rs::interrupt` refuses one. The strip still *reads*, which is the half they may have.
+     */
+    id: "session-agent-observer",
+    title: "Session - an observer watching a turn",
+    description: "The reading, without the stop. The daemon would refuse it, so it is not offered.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", agentActivityTranscript());
+      seedPresence(store, sessionId, [{ userId: "gui-scenario", name: "You", role: "observer" }]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

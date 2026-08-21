@@ -112,6 +112,31 @@ export const SessionRebind = z.object({
 });
 export type SessionRebindMsg = z.infer<typeof SessionRebind>;
 
+/**
+ * Stop the turn in progress without ending the session.
+ *
+ * Every adapter has implemented `interrupt()` since the contract was written and
+ * `AgentOperation::Interrupt` has always dispatched to it, but until now nothing outside
+ * `cadre-adapter`'s own tests could reach it: the only caller was the rebind path, which interrupts
+ * as a *precondition* for moving the binding rather than as a thing a person asked for. So a turn
+ * that had gone wrong could be waited out or the session could be stopped, and there was nothing in
+ * between. This is that.
+ *
+ * Deliberately **not** a flag on {@link SessionInput} or a second meaning for
+ * {@link SessionRebind}`.interrupt`. Those two interrupt in order to do something else; this one
+ * interrupts because that is the whole request, and the daemon reports it as
+ * `stopReason: "cancelled"` rather than as the side effect of a rebind nobody asked for.
+ *
+ * `userId` for the same reason {@link SessionInput} carries one: stopping someone else's turn is a
+ * write, so it is role-checked, and over the relay the stamped identity wins.
+ */
+export const SessionInterrupt = z.object({
+  type: z.literal("session.interrupt"),
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type SessionInterruptMsg = z.infer<typeof SessionInterrupt>;
+
 export const SessionInput = z.object({
   type: z.literal("session.input"),
   sessionId: SessionId,
@@ -332,6 +357,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionSetModel,
   SessionRebind,
+  // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
+  // `state_update` back learns the turn was not stopped here.
+  SessionInterrupt,
   SessionInput,
   PermissionDecision,
   SessionList,

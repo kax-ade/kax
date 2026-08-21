@@ -631,6 +631,7 @@ impl SessionManager {
                     .await;
             }
             ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
+            ClientCommand::SessionInterrupt(cmd) => self.interrupt(cmd, ctx).await,
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
             ClientCommand::SessionList(_) => {
                 let sessions = self.inner.with_state(State::publishable_all);

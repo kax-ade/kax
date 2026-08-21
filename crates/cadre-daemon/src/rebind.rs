@@ -468,9 +468,10 @@ impl SessionManager {
         // stopped.
         if plan.interrupted_turn {
             plan.agent.interrupt().await;
-            // §4.2's explicit interrupt, and the only client-requested one CADRE has — there is no
-            // `session.interrupt` command, so a T0 rebind carrying `interrupt: true` is the whole
-            // path.
+            // §4.2's explicit interrupt. No longer the *only* path — `session.interrupt`
+            // (`ops.rs`) is now a command in its own right — but still a distinct one: this
+            // interrupts as a precondition for moving the binding, where that one interrupts
+            // because a person asked and does nothing else.
             //
             // **This is what a client sees, and `_rebound` is not.** The interrupt settles the
             // session with `_cancelled`; the `binding_changed` below is then a settle from `idle`,

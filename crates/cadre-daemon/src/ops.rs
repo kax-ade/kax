@@ -12,8 +12,9 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingSpec, EventKind, McpServerConfig, PermissionDecision, PermissionDecisionScope,
-    RebindTarget, Role, SessionActivityState, SessionInput, SessionLifecycleChange, SessionMode,
-    SessionSpawn, SessionState, SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
+    PermissionWithdrawalCause, RebindTarget, Role, SessionActivityState, SessionInput,
+    SessionInterrupt, SessionLifecycleChange, SessionMode, SessionSpawn, SessionState,
+    SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -1004,6 +1005,111 @@ impl SessionManager {
                 }
             }
         })
+    }
+
+    /// `session.interrupt` — stop the turn in flight, leaving the session usable.
+    ///
+    /// **The gap this closes.** Every adapter has implemented `interrupt()` since the contract was
+    /// written, but the only caller was `rebind_t0` — which interrupts as a *precondition* for
+    /// moving the binding, not because anyone asked. So a turn that had gone wrong could be waited
+    /// out or the whole session stopped, and there was nothing in between; `rebind.rs`'s comment
+    /// saying "there is no `session.interrupt` command" was the note this removes.
+    ///
+    /// # Refusals, and why every one of them is addressed rather than logged
+    ///
+    /// [`Self::input`] splits these — some `emit_error` into the session's stream, one
+    /// `reply_error`s to the sender — because by the time it refuses it may already have put a
+    /// `user_message` in the numbered log, and a claim made in the stream has to be corrected
+    /// there. **Nothing here ever claims anything.** An interrupt writes nothing until it succeeds,
+    /// so every refusal is news for the person who pressed the button and for nobody else, and
+    /// broadcasting one would put an error in the transcript of a session that is working fine.
+    ///
+    /// The order matches [`Self::input`]'s, deliberately: unknown, then state, then role. It is
+    /// **not** an anti-enumeration order and does not claim to be — a caller can still tell an
+    /// unknown id from a known one by which refusal comes back. That is already true of every
+    /// write command on this socket, and it is not a leak here: a client that has reached the
+    /// daemon at all is served every session summary the machine holds, so existence is not the
+    /// secret. What the shared order buys is that the *same* wrong state produces the *same*
+    /// sentence whichever command asked, and diverging would make one op's refusals a puzzle.
+    ///
+    /// # Two things this does *not* do
+    ///
+    /// **No awakening.** `input` resurrects a `dead` conversation because the message is worth
+    /// delivering once it is back; resurrecting a process in order to stop a turn it is not running
+    /// is nonsense, so a dead session refuses.
+    ///
+    /// **No turn lease claim**, even on a `pty` binding where every keystroke takes one (§7.2 R3).
+    /// The lease arbitrates a byte channel that has no message boundaries to attribute; stopping
+    /// the turn writes no bytes. Someone who can write to the session can stop it — that is the
+    /// same permission, and requiring the keyboard first would mean seizing it from the person
+    /// whose runaway turn you are trying to stop.
+    ///
+    /// # Idle is not a refusal
+    ///
+    /// A session with no turn in flight interrupts successfully and moves nothing: the adapter's
+    /// `interrupt` is a no-op where there is nothing to stop, and [`Lifecycle`] answers `None` for
+    /// an operation that changes no state, so no `state_update` is published. Refusing instead
+    /// would race — a turn that settled a millisecond before the click would turn a legitimate
+    /// Stop into an error — and the client already hides the control when it knows the session is
+    /// idle.
+    ///
+    /// [`Lifecycle`]: cadre_protocol::lifecycle::Lifecycle
+    pub(crate) async fn interrupt(&self, command: SessionInterrupt, ctx: &ReplyContext) {
+        let session_id = command.session_id.clone();
+        let agent = self.inner.with_state(|state| {
+            if !state.summaries.contains_key(&session_id) {
+                state.reply_error(ctx, &session_id, &format!("unknown session {session_id}"), None);
+                return None;
+            }
+            match state.state_of(&session_id) {
+                SessionState::Occupied => {
+                    let message = state.occupied_refusal(&session_id);
+                    state.reply_error(ctx, &session_id, &message, None);
+                    return None;
+                }
+                SessionState::Dead => {
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "the session is not running, so there is no turn to stop",
+                        None,
+                    );
+                    return None;
+                }
+                SessionState::Alive => {}
+            }
+            let session = state.sessions.get(&session_id)?;
+            let agent = Arc::clone(&session.agent);
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.effective_role(&session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &session_id, "observer role is read-only", None);
+                return None;
+            }
+            Some(agent)
+        });
+        let Some(agent) = agent else { return };
+        // Infallible by the trait (`crate::adapter::AgentSession::interrupt` returns `()` and
+        // defaults to a no-op), so unlike `send` there is no refusal to report. An adapter that
+        // cannot interrupt therefore answers "stopped" for a turn that keeps running — accepted,
+        // because the alternative is a `Result` on every adapter for a case none of the four
+        // shipped ones has, and the next event from the agent corrects the display either way.
+        agent.interrupt().await;
+        self.inner.with_state(|state| {
+            // Publishes `state_update { state: "idle", stopReason: "cancelled" }` when a turn was
+            // actually running — which is what clears the client's activity strip. On the daemon's
+            // word, never optimistically: a strip that hid itself on the click would hide a turn
+            // that an adapter without a real interrupt is still executing.
+            state.note_operation(&session_id, LifecycleOperation::Interrupt);
+            // Same sweep, same order and same reason as `rebind_t0`'s interrupt: settle first, then
+            // withdraw, so a client learns the work stopped and then that the questions holding it
+            // went with it. Without this a cancelled turn's pending permissions stayed actionable
+            // and every viewer went on offering Allow / Deny for a call the agent had abandoned.
+            state.withdraw_pending(
+                &session_id,
+                &PermissionWithdrawalCause::Cancelled,
+                "the turn holding this call was interrupted",
+            );
+        });
     }
 
     /// Bring a conversation nothing is executing under a binding of this daemon's — **in place**.

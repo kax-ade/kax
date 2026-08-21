@@ -170,7 +170,61 @@ type CallRecord = {
   consumed: boolean;
   /** A result that arrived *before* its call, applied when the call is emitted. */
   pendingResult?: { result: unknown; isError: boolean };
+  /** Paired and correlated as usual, but never rendered. See {@link HIDDEN_TOOLS}. */
+  hidden?: boolean;
 };
+
+/**
+ * Tool calls that are correlated but not drawn, because something else already draws them better.
+ *
+ * `TodoWrite` is the whole list: the adapter emits a `plan` event beside the call
+ * (`crates/cadre-adapter/src/claude/normalize.rs`), `PlanPart` renders that as a checklist, and the
+ * raw call would put the same todos on screen a second time as a wall of JSON.
+ *
+ * Suppression is **rendering-only** — the call keeps its record, its id and its result, so the
+ * pairing in `takeCall` is unchanged and a future tool that reads the transcript sees what really
+ * happened. Dropping the events in pass 1 instead would let an unrelated id-less result pair with
+ * the wrong call.
+ *
+ * **Conditional on the replacement actually existing.** Hiding a `TodoWrite` unconditionally would
+ * delete the list rather than redraw it in the two cases where no `plan` was emitted beside it: a
+ * daemon older than that emitter (skew is the documented contract for every additive change), and
+ * a malformed `todos` the normalizer declines to promote rather than publish as an empty plan. So
+ * a call is hidden only when its *own* promotion arrived — see {@link promotedTodoWrites}.
+ */
+const HIDDEN_TOOLS = new Set(["TodoWrite"]);
+
+/**
+ * The indices of the `TodoWrite` calls a `plan` event was emitted for.
+ *
+ * The normalizer emits the promotion immediately after the call it came from, so the pairing is
+ * "the next `plan` after this call, before the next `TodoWrite`". Position rather than adjacency
+ * because the daemon numbers the two events independently and nothing on the wire promises they
+ * stay adjacent, but *per call* rather than one cutoff over the array: with a single "is there a
+ * later plan anywhere" test, one successful promotion late in a session retroactively hides every
+ * earlier call whose own promotion failed, taking those lists off the screen with nothing put in
+ * their place — which is the exact case this suppression exists to avoid.
+ *
+ * A `plan` with no pending call before it — the ACP path, where the vendor emits plans of its own —
+ * promotes nothing and is simply drawn.
+ */
+function promotedTodoWrites(events: readonly SessionEventMsg[]): Set<number> {
+  const promoted = new Set<number>();
+  let pending: number | undefined;
+  events.forEach((event, index) => {
+    const kind = event.event.kind;
+    if (kind === "plan") {
+      if (pending !== undefined) promoted.add(pending);
+      pending = undefined;
+      return;
+    }
+    if (kind !== "tool_call") return;
+    const name = dataOf(event).name;
+    // A newer call supersedes an older one still waiting: the older one never got its plan.
+    if (typeof name === "string" && HIDDEN_TOOLS.has(name)) pending = index;
+  });
+  return promoted;
+}
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {
   const { data } = event.event;
@@ -334,13 +388,16 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
   // its call (out-of-order seq) still pairs instead of being reported as an orphan.
   const recordByIndex = new Map<number, CallRecord>();
   const callsByWireId = new Map<string, CallRecord[]>();
+  const promoted = promotedTodoWrites(events);
   events.forEach((event, index) => {
     if (event.event.kind !== "tool_call") return;
-    const wireId = rawToolCallId(dataOf(event));
+    const data = dataOf(event);
+    const wireId = rawToolCallId(data);
     const record: CallRecord = {
       toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
       runId: -1,
       consumed: false,
+      hidden: typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index),
     };
     recordByIndex.set(index, record);
     // A call with no id at all is unpairable - registering it under "" would let it swallow an
@@ -468,7 +525,9 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         }
         record.part = part;
         record.runId = runId;
-        out.push(assistantMessage(id(), [part]));
+        // Recorded but not drawn: the `plan` event beside this call renders the same todos as a
+        // checklist. `record.part` is still set so a result that arrives later has somewhere to go.
+        if (!record.hidden) out.push(assistantMessage(id(), [part]));
         break;
       }
 
@@ -498,6 +557,10 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
           out.push(assistantMessage(id(), [part]));
           break;
         }
+
+        // Its call was never drawn, so a `{role: "tool"}` message here would reference a part that
+        // is not in `out` and be dropped anyway. Consumed, and that is all.
+        if (record.hidden) break;
 
         if (!record.part) {
           // The call is later in the array; attach the result when it is emitted.

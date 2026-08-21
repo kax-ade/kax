@@ -24,6 +24,7 @@ function noop(): Controller {
     attach: vi.fn(),
     detach: vi.fn(),
     sendInput: vi.fn(),
+    interrupt: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),
     sendPtyInput: vi.fn(),
@@ -1510,5 +1511,126 @@ describe("attaching a file to a session", () => {
     livePanel(controller, { cwd: "/x/two\nlines" });
 
     expect(screen.queryByRole("button", { name: "Attach a file" })).toBeNull();
+  });
+});
+
+/**
+ * The strip above the composer: what the agent is doing, and the way out of it.
+ *
+ * Between "send" and the answer, a pane used to look exactly like an idle one, and there was no
+ * way at all to stop a turn that had gone wrong. Every case here is one half of that: the reading
+ * is honest about what is happening, or the stop is offered only where it would be honoured.
+ */
+describe("SessionPanel - agent activity", () => {
+  /** A turn in flight: the state edge the daemon publishes once, then the call it is making. */
+  function working(store: ReturnType<typeof createSessionStore>) {
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "state_update", data: { state: "running" } },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 2, ts: "2026-06-09T10:00:02Z",
+      event: { kind: "tool_call", data: { toolCallId: "t-1", name: "Read", input: { file_path: "/x/convert.ts" } } },
+    });
+  }
+
+  function observer(store: ReturnType<typeof createSessionStore>) {
+    store.getState().applyEvent({
+      type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+    });
+  }
+
+  it("says what the agent is doing, and stops the turn when Stop is pressed", () => {
+    const store = createSessionStore(); seed(store, "alive"); working(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByText("Reading convert.ts…")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Stop the agent" }));
+    expect(controller.interrupt).toHaveBeenCalledWith("s-1");
+  });
+
+  it("shows nothing at all while the session is idle", () => {
+    const store = createSessionStore(); seed(store, "alive");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.queryByRole("button", { name: "Stop the agent" })).toBeNull();
+  });
+
+  /** The accelerator, and the reason the button exists beside it rather than instead of it. */
+  it("stops the turn on Escape while the agent is working", () => {
+    const store = createSessionStore(); seed(store, "alive"); working(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    fireEvent.keyDown(screen.getByText("hello world"), { key: "Escape" });
+    expect(controller.interrupt).toHaveBeenCalledWith("s-1");
+  });
+
+  /**
+   * The tripwire for the risk this binding carries: an Escape swallowed here is a Select that will
+   * not close. With no turn to stop, the key must pass straight through.
+   */
+  it("leaves Escape alone when there is no turn to stop", () => {
+    const store = createSessionStore(); seed(store, "alive");
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    fireEvent(screen.getByText("hello world"), event);
+    expect(controller.interrupt).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  /**
+   * The other half of that tripwire, and the one the guard is actually written for: Radix's
+   * `useEscapeKeydown` listens on `document` with `{capture: true}` and `DismissableLayer` calls
+   * `preventDefault()` before it dismisses, so an Escape that closed a select reaches this handler
+   * already spent. Honouring it would stop a turn the user was not trying to stop.
+   */
+  it("leaves Escape alone when something above it has already handled the key", () => {
+    const store = createSessionStore(); seed(store, "alive"); working(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    const radix = (event: Event): void => { event.preventDefault(); };
+    document.addEventListener("keydown", radix, { capture: true });
+    try {
+      fireEvent(
+        screen.getByText("hello world"),
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    } finally {
+      document.removeEventListener("keydown", radix, { capture: true });
+    }
+    expect(controller.interrupt).not.toHaveBeenCalled();
+  });
+
+  /** #251's rule, again: never offer a control the daemon exists to refuse. */
+  it("offers an observer no stop, by button or by key", () => {
+    const store = createSessionStore(); seed(store, "alive"); working(store); observer(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.queryByRole("button", { name: "Stop the agent" })).toBeNull();
+    fireEvent.keyDown(screen.getByText("hello world"), { key: "Escape" });
+    expect(controller.interrupt).not.toHaveBeenCalled();
+  });
+
+  it("summarises the plan in one line, and opens to the checklist", () => {
+    const store = createSessionStore(); seed(store, "alive");
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "plan", data: { entries: [
+        { content: "port the selector", status: "completed", priority: "high" },
+        { content: "mount the strip", status: "in_progress", priority: "high" },
+      ] } },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    // Collapsed: the count, and not the entries.
+    expect(screen.getByText("Plan 1/2")).toBeDefined();
+    expect(screen.queryByText("mount the strip")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show the plan and sub-agents" }));
+    expect(screen.getByText("mount the strip")).toBeDefined();
+  });
+
+  it("draws no board for a session that has no plan and delegated nothing", () => {
+    const store = createSessionStore(); seed(store, "alive"); working(store);
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.queryByLabelText("plan and sub-agents")).toBeNull();
   });
 });

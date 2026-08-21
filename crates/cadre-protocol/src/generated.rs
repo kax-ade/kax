@@ -664,6 +664,8 @@ pub enum ClientCommand {
     SessionSetModel(SessionSetModel),
     /// `type`: `session.rebind`
     SessionRebind(SessionRebind),
+    /// `type`: `session.interrupt`
+    SessionInterrupt(SessionInterrupt),
     /// `type`: `session.input`
     SessionInput(SessionInput),
     /// `type`: `permission.decision`
@@ -786,6 +788,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.rebind") => serde_json::from_value(value)
                 .map(Self::SessionRebind)
+                .map_err(D::Error::custom),
+            Some("session.interrupt") => serde_json::from_value(value)
+                .map(Self::SessionInterrupt)
                 .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
@@ -4393,6 +4398,23 @@ pub struct SessionInput {
 impl SessionInput {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.input";
+}
+
+/// `#/$defs/SessionInterrupt`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionInterrupt {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionInterrupt {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.interrupt";
 }
 
 /// `#/$defs/SessionJoin`

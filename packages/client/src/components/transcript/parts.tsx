@@ -23,6 +23,7 @@ import {
   type CadreTranscriptLineData,
   type CadreUnknownData,
 } from "./convert.js";
+import { PLAN_MARK, planProgress } from "./board.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -663,14 +664,6 @@ const PermissionWithdrawnPart: DataMessagePartComponent<CadrePermissionWithdrawn
 );
 
 /**
- * The mark in front of a plan entry, by `PlanEntryStatus`.
- *
- * A pending entry gets a space rather than a dot, so the three states differ by what is *inside*
- * the brackets and the brackets themselves line up - the list is scanned, not read.
- */
-const PLAN_MARK: Record<string, string> = { completed: "x", in_progress: "~", pending: " " };
-
-/**
  * The agent's plan: one checklist, replaced in place by the converter rather than re-appended.
  *
  * A monospace list rather than the `Disclosure`-over-JSON that `binding_changed` and a long status
@@ -695,10 +688,13 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
   // matter what `T` says. Every other part in this file gets the same `any` and only notices it
   // when, like this one, it reads through an array callback.
   const { entries }: CadrePlanData = props.data;
-  const done = entries.filter((entry) => entry.status === "completed").length;
+  // `planProgress` and `PLAN_MARK` come from `agentBoard.ts` because the pinned board draws the same
+  // checklist from the same events; two copies of "how far along is it" is two answers waiting to
+  // disagree.
+  const { done, total } = planProgress(entries);
   // An empty `entries` means the plan *is* now empty (protocol `PlanData`), not that nothing
   // changed, so it says so rather than drawing a headless `0/0` over nothing.
-  const summary = entries.length === 0 ? "[plan] cleared" : `[plan] ${done}/${entries.length}`;
+  const summary = total === 0 ? "[plan] cleared" : `[plan] ${done}/${total}`;
   return (
     <Meta mono justify="left">
       <div className="font-medium">{summary}</div>
