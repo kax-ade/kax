@@ -397,9 +397,11 @@ impl SessionManager {
             );
             summary.project_id = p.project_id.clone();
             summary.worktree_id = p.worktree_id.clone();
-            // Rehydration. A spawn *can* land on an id that is already filed — `session.fork` and an
-            // awakening both reuse one — so the flag is read here rather than assumed absent.
-            state.apply_done(&mut summary);
+            // Rehydration, and it runs **after** `spawned_summary` deliberately: a spawn *can* land
+            // on an id somebody has already named or filed — `session.fork` and an awakening both
+            // reuse one — and a stored name has to beat the one this spawn supplied, because it is
+            // the more recent statement of intent.
+            state.apply_session_meta(&mut summary);
             let conversation_id = p
                 .conversation_id
                 .clone()
@@ -478,7 +480,7 @@ impl SessionManager {
             state.origins.insert(session_id.to_string(), Origin::Discovered);
             let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
-            state.apply_done(&mut summary);
+            state.apply_session_meta(&mut summary);
             state.register(session_id, summary, started, binding_id, None);
         });
     }
@@ -511,10 +513,10 @@ impl SessionManager {
             let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
             // **The rehydration that matters.** A mirrored session's id is derived from its
-            // transcript and is therefore stable across restarts, so this is the path on which a flag
-            // set before a restart comes back — and it is synchronous under the state lock, which is
-            // why the flags were loaded at boot rather than read from disk here.
-            state.apply_done(&mut summary);
+            // transcript and is therefore stable across restarts, so this is the path on which a name
+            // or a flag set before a restart comes back — and it is synchronous under the state lock,
+            // which is why the metadata was loaded at boot rather than read from the database here.
+            state.apply_session_meta(&mut summary);
             state.summaries.insert(session_id.to_string(), summary);
             if let Some(binding_id) = binding_id {
                 state.session_bindings.insert(session_id.to_string(), binding_id);
@@ -1488,7 +1490,8 @@ impl SessionManager {
             if state.refuse_observer(ctx, &session_id, &who.user_id) {
                 return false;
             }
-            let changed = state.done.set(&session_id, cmd.done);
+            let now = state.now();
+            let changed = state.session_meta.set_done(&session_id, cmd.done, &now);
             // The summary is the wire's copy and `publishable` clones it, so the flag has to land
             // here as well as in the set. `None` for `false`, because the protocol omits the field
             // rather than sending it as `false` (spec 3.1).
@@ -1502,50 +1505,132 @@ impl SessionManager {
             );
             changed
         });
-        if !changed {
-            return;
+        if changed {
+            self.persist_session_meta(&session_id).await;
         }
-        let Some(store) = self.inner.deps.done_store.clone() else { return };
-        // **Ordered, and re-read.** The state mutex ordered the mutation above; it cannot order the
-        // writes, which run on whatever task delivered each command. So writers queue on a fair gate
-        // and each publishes the set *as it stands now* rather than the snapshot its own mutation
-        // produced -- without which two viewers filing and un-filing one session inside a single
-        // write could leave the earlier of the two answers on disk. (Raised by an independent
-        // review.)
-        let gate = self.inner.with_state(|state| Arc::clone(&state.done_save_gate));
+    }
+
+    // -------------------------------------------------------- session metadata
+
+    /// `session.rename` — the name a person typed, remembered.
+    ///
+    /// **This used to be three lines under `with_state` with no gate and no store**, and both
+    /// omissions were survivable only because the write was forgotten on the next restart:
+    /// `discovered_summary` rebuilt the name from `basename(cwd)` and `spawned_summary` from the
+    /// spawn's own, so nothing a viewer typed outlived the process. Persisting it makes an observer's
+    /// rename stick for everybody, so the gate follows from the change rather than being tidied in
+    /// beside it.
+    ///
+    /// The ordering is [`Self::acquire_turn`]'s, minus the liveness step: **existence, identity,
+    /// `refuse_observer`, then mutate**, all inside one `with_state` so nothing can change between
+    /// "may this caller write" and the write. There is no liveness precondition on purpose —
+    /// `session.setDone` refuses a running conversation because filing one hides work in progress
+    /// (design D4), while naming one describes it, which is if anything most useful while it runs.
+    ///
+    /// **The refusal cannot be attributed to a specific request**: `SessionRename` carries no
+    /// `requestId` (unlike `SessionSetDone`), so `reply_error` is passed `None` and a client that
+    /// sent two renames at once learns only that one of them was refused. Adding the field is a
+    /// protocol change and deliberately not made here.
+    pub(crate) async fn rename(
+        &self,
+        cmd: &cadre_protocol::generated::SessionRename,
+        ctx: &ReplyContext,
+    ) {
+        let session_id = cmd.session_id.clone();
+        let changed = self.inner.with_state(|state| {
+            if !state.summaries.contains_key(&session_id) {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("unknown session {session_id}"),
+                    None,
+                );
+                return false;
+            }
+            let who = identity_of(ctx, None);
+            if state.refuse_observer(ctx, &session_id, &who.user_id) {
+                return false;
+            }
+            let now = state.now();
+            let changed = state.session_meta.set_name(&session_id, &cmd.name, &now);
+            // The summary is the wire's copy, so the name lands there as well as in the set — and
+            // unconditionally, because a re-send that the set calls a no-op must still leave the
+            // roster saying what the caller asked for.
+            if let Some(summary) = state.summaries.get_mut(&session_id) {
+                summary.name = cmd.name.clone();
+            }
+            state.emit_lifecycle(&session_id, SessionLifecycleChange::Created, None);
+            changed
+        });
+        if changed {
+            self.persist_session_meta(&session_id).await;
+        }
+    }
+
+    /// Publish the whole metadata set, **after the state guard has dropped**.
+    ///
+    /// Shared by `session.rename` and `session.setDone` because they persist one thing. The failure
+    /// is reported into the session's own stream rather than refusing the gesture: the change is
+    /// already applied in memory, so a disk that will not take it costs durability, exactly as a
+    /// failed `open_binding` costs the binding row and not the running agent.
+    ///
+    /// **Ordered, and re-read.** The state mutex ordered the mutation; it cannot order the writes,
+    /// which run on whatever task delivered each command. So writers queue on a fair gate and each
+    /// publishes the set *as it stands now* rather than the snapshot its own mutation produced —
+    /// without which two viewers filing and un-filing one session inside a single write could leave
+    /// the earlier of the two answers in the table. (Raised by an independent review.)
+    ///
+    /// **Suppressed entirely if the boot read failed.** `save` replaces the whole table, so publishing
+    /// a set that a failed `load` left empty would delete every row the daemon could not read — a
+    /// transient lock becoming permanent loss on the next rename. See
+    /// [`crate::state::State::session_meta_writable`].
+    async fn persist_session_meta(&self, session_id: &str) {
+        let Some(store) = self.inner.deps.session_meta_store.clone() else { return };
+        let gate = self.inner.with_state(|state| Arc::clone(&state.meta_save_gate));
         let _held = gate.lock().await;
-        let ids = self.inner.with_state(|state| state.done.ids().to_vec());
-        if let Err(err) = store.save(&ids).await {
+        let records = self.inner.with_state(|state| {
+            state.session_meta_writable.then(|| state.session_meta.records().to_vec())
+        });
+        let Some(records) = records else { return };
+        if let Err(err) = store.save(&records).await {
             self.inner.with_state(|state| {
                 state.emit_error(
-                    &session_id,
-                    &format!("the done flag was applied but could not be saved: {err}"),
+                    session_id,
+                    &format!("the change was applied but could not be saved: {err}"),
                     None,
                 );
             });
         }
     }
 
-    /// Read the persisted done flags into memory. **Called once, at boot.**
+    /// Read the persisted session metadata into memory. **Called once, at boot.**
     ///
-    /// The whole reason [`crate::state::State::done`] is a set rather than a store handle: a summary
-    /// is built under the state lock, where nothing may await, so the file has to have been read
-    /// before the first one is built. Call this before mirror discovery starts, or the sessions it
-    /// registers in the first sweep come back un-filed.
+    /// The whole reason [`crate::state::State::session_meta`] is a set rather than a store handle: a
+    /// summary is built under the state lock, where nothing may await, so the table has to have been
+    /// read before the first one is built. Call this before mirror discovery starts, or the sessions
+    /// it registers in the first sweep come back un-named and un-filed.
     ///
-    /// A store that cannot be read leaves the set empty and says so — the flags are a list-tidying
-    /// convenience, and refusing to boot over them would be a daemon nobody can log in to in order to
-    /// fix the file.
-    pub async fn hydrate_done_flags(&self) {
-        let Some(store) = self.inner.deps.done_store.clone() else { return };
-        let cap = self.inner.deps.done_cap;
+    /// A store that cannot be read leaves the set empty, says so, **and turns writing off** for the
+    /// rest of this daemon's life — see [`crate::state::State::session_meta_writable`], because every
+    /// write replaces the whole table and an empty set would otherwise delete the rows the read could
+    /// not see. Names and flags are list-tidying conveniences either way, and refusing to boot over
+    /// them would be a daemon nobody can log in to in order to fix the database.
+    pub async fn hydrate_session_meta(&self) {
+        let Some(store) = self.inner.deps.session_meta_store.clone() else { return };
+        let cap = self.inner.deps.session_meta_cap;
         match store.load().await {
-            Ok(ids) => self.inner.with_state(|state| {
-                state.done = cadre_daemon_support::done::DoneSet::from_ids(ids, cap);
+            Ok(records) => self.inner.with_state(|state| {
+                state.session_meta =
+                    cadre_daemon_support::session_meta::SessionMetaSet::from_records(records, cap);
+                state.session_meta_writable = true;
             }),
-            Err(err) => eprintln!(
-                "[cadre] the done flags could not be read ({err}) -- starting with none marked done"
-            ),
+            Err(err) => {
+                eprintln!(
+                    "[cadre] the session metadata could not be read ({err}) -- starting with none, \
+                     and no change will be saved until a restart reads it"
+                );
+                self.inner.with_state(|state| state.session_meta_writable = false);
+            }
         }
     }
 
