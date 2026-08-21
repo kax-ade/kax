@@ -9,11 +9,13 @@
 //! | [`mirror`] | `mirror-discovery.ts` | which human-started transcripts exist, and are they growing? |
 //! | [`projects`] | `projects/` | which repositories and worktrees does this daemon know? |
 //! | [`conversation`] | `conversation/` | the durable conversation/binding rows, and the transcript vault |
-//! | [`done`] | — | which conversations somebody has declared finished? |
+//! | [`session_meta`] | — | what has a person named or filed away? |
 //!
-//! [`done`] has no TypeScript original: the Done gesture was designed against this port. It lives
-//! here rather than in `cadre-daemon` for the reason every module above does — it needs none of the
-//! session state machine, and the manager consumes it through a trait.
+//! [`session_meta`] has no TypeScript original: the Done gesture was designed against this port, and
+//! `session.rename` grew durable alongside it. It lives here rather than in `cadre-daemon` for the
+//! reason every module above does — it needs none of the session state machine, and the manager
+//! consumes it through a trait. Its rows live in [`conversation`]'s database rather than a file of
+//! their own, because one class of per-session user data should have one home.
 //!
 //! # The seams where the manager used to be
 //!
@@ -41,11 +43,11 @@
 //! concurrency contract wearing the same method names.
 
 pub mod conversation;
-pub mod done;
 pub mod home;
 pub mod liveness;
 pub mod mirror;
 pub mod projects;
+pub mod session_meta;
 
 #[cfg(test)]
 mod testing;

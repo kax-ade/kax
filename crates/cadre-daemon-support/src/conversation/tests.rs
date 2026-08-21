@@ -251,6 +251,94 @@ async fn adds_the_size_columns_to_a_database_written_by_the_previous_schema() {
     store.close().await.unwrap();
 }
 
+/// **The eviction queue round-trips.** `SessionMetaSet` is capped and evicts from the front, so the
+/// order `load` hands back is not decoration: a restart that re-read the rows in some other order
+/// would evict a different session than the daemon that wrote them would have.
+///
+/// Written so that **no other plausible ordering passes**: the ids are not in `session_id` order, and
+/// the newest `updated_at` sits in the middle, so a timestamp sort would move it to the end.
+#[tokio::test]
+async fn reads_session_meta_back_in_the_order_it_was_written() {
+    use crate::session_meta::{SessionMetaRecord, SessionMetaStore};
+
+    let (_dir, _path, store) = temp_store();
+    let row = |id: &str, at: &str| SessionMetaRecord {
+        session_id: id.into(),
+        name: None,
+        done: true,
+        updated_at: at.into(),
+    };
+    store.save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")]).await.unwrap();
+
+    assert_eq!(
+        store.load().await.unwrap().iter().map(|r| r.session_id.clone()).collect::<Vec<_>>(),
+        ["z".to_string(), "a".to_string(), "m".to_string()]
+    );
+    store.close().await.unwrap();
+}
+
+/// **A new *table* is idempotent on an existing database where a new *column* is not** — proved,
+/// not assumed.
+///
+/// `session_meta` and `daemon_meta` are declared in `SCHEMA` and appear in no `MIGRATIONS` entry,
+/// because `CREATE TABLE IF NOT EXISTS` does create a missing table on a database that already
+/// exists — the thing `ALTER TABLE` cannot do for a column. That asymmetry is exactly what was got
+/// wrong once (see the two cases above and the comment beside `live_session`), so the claim is
+/// fenced here: a `cadre.db` written before `session_meta` existed must gain it and be usable, not
+/// fail with `no such table`.
+#[tokio::test]
+async fn upgrades_a_database_written_before_session_meta_existed() {
+    use crate::session_meta::{SessionMetaRecord, SessionMetaStore};
+
+    let dir = TempDir::new("cadre-conv-meta");
+    let path = dir.join("cadre.db");
+    {
+        // The shape shipped alongside `~/.cadre/done.json`: everything but the two new tables.
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE conversation (id TEXT PRIMARY KEY, project_id TEXT, title TEXT, cwd TEXT,
+                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE binding (conversation_id TEXT NOT NULL, vendor TEXT NOT NULL, mode TEXT NOT NULL,
+                   model TEXT, endpoint TEXT, mcp TEXT, term_cols INTEGER, term_rows INTEGER,
+                   started_at TEXT NOT NULL, ended_at TEXT);
+                 CREATE TABLE live_session (native_session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL,
+                   cwd TEXT NOT NULL, started_at TEXT NOT NULL);
+                 INSERT INTO conversation VALUES ('c-old', NULL, NULL, NULL, 'T0', 'T0');",
+            )
+            .unwrap();
+    }
+
+    let store = SqliteConversationStore::new(&path);
+    // Empty rather than `no such table`, which is the failure this fences.
+    assert_eq!(store.load().await.unwrap(), Vec::new());
+    store
+        .save(&[SessionMetaRecord {
+            session_id: "s-1".into(),
+            name: Some("the deploy one".into()),
+            done: true,
+            updated_at: "T1".into(),
+        }])
+        .await
+        .unwrap();
+    let rows = store.load().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name.as_deref(), Some("the deploy one"));
+    assert!(rows[0].done);
+    // The migration marker table came with it, and the row that predates both survives.
+    assert!(!store.migration_flag("done.json").await.unwrap());
+    store.set_migration_flag("done.json", "T1").await.unwrap();
+    assert!(store.migration_flag("done.json").await.unwrap());
+    assert!(store.get_conversation("c-old").await.unwrap().is_some());
+    store.close().await.unwrap();
+
+    // And again on the next boot, which is the run that would notice a non-idempotent `CREATE`.
+    let reopened = SqliteConversationStore::new(&path);
+    assert_eq!(reopened.load().await.unwrap().len(), 1, "the rows survive a reopen");
+    assert!(reopened.migration_flag("done.json").await.unwrap());
+    reopened.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn re_running_the_migration_on_an_already_migrated_database_is_not_an_error() {
     let (_dir, path, store) = temp_store();

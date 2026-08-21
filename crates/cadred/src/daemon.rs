@@ -275,9 +275,15 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let session_keys = wire_session_keys(&mut deps);
     // §2.2's durable half. Both open lazily — the SQLite file is not created until something is
     // written, so a daemon started and stopped leaves no database behind.
-    deps.conversations = Some(Arc::new(
+    //
+    // **Held concretely and shared twice**: the same handle backs `conversations` and
+    // `session_meta_store` below, because `session_meta` is a table in this very database and a
+    // second `SqliteConversationStore` would be a second connection — and therefore a second lock —
+    // on one file.
+    let conversations = Arc::new(
         cadre_daemon_support::conversation::SqliteConversationStore::new(state_dir.join("cadre.db")),
-    ));
+    );
+    deps.conversations = Some(Arc::clone(&conversations) as Arc<_>);
     deps.vault = Some(Arc::new(cadre_daemon_support::conversation::TranscriptVault::new(
         state_dir.join("transcripts"),
     )));
@@ -296,22 +302,37 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(ms) = turn_timeout_override() {
         deps.turn_timeout_ms = ms;
     }
-    // Where `session.setDone` is remembered. Beside `state.json` and `cadre.db` under the same state
-    // dir, so a `CADRE_CONFIG_DIR` override moves all three together.
-    deps.done_store = Some(Arc::new(cadre_daemon_support::done::JsonDoneStore::new(
-        state_dir.join("done.json"),
-    )));
+    // Where `session.rename` and `session.setDone` are remembered: the `session_meta` table in the
+    // database above, not a file of its own. `done` shipped with a `~/.cadre/done.json` and rename
+    // with nothing at all; one class of per-session user data now has one home.
+    deps.session_meta_store = Some(Arc::clone(&conversations) as Arc<_>);
+    let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
     // answers to "how long may a burst accumulate", discoverable only by watching two terminals
     // behave differently.
     let timers = Arc::clone(&deps.timers);
     let manager = SessionManager::new(deps);
+    // Carry an existing `~/.cadre/done.json` into the table, once, **before** the hydrate below reads
+    // it. The file merged only hours before the table did, so nobody can have much in it, but a
+    // silent loss is still a silent loss and the read is cheap. The file itself is left on disk; a
+    // marker row in `daemon_meta` is what stops this running twice. A failure here costs the carried
+    // flags and not the boot, for the same reason a malformed store does.
+    if let Err(err) = cadre_daemon_support::session_meta::fold_legacy_done_file(
+        &state_dir.join("done.json"),
+        &conversations,
+        session_meta_cap,
+        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    )
+    .await
+    {
+        eprintln!("[cadre] the old done.json could not be carried over ({err})");
+    }
     // **Before anything can register a session**, and in particular before mirror discovery's first
-    // sweep: the flags are consulted synchronously while a summary is built, so a summary built ahead
-    // of this read would come back un-filed and stay that way until the daemon restarted. This is the
-    // one and only read of the file.
-    manager.hydrate_done_flags().await;
+    // sweep: the metadata is consulted synchronously while a summary is built, so a summary built
+    // ahead of this read would come back un-named and un-filed and stay that way until the daemon
+    // restarted. This is the one and only read of the table.
+    manager.hydrate_session_meta().await;
 
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
