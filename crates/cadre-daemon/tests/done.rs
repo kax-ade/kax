@@ -2,10 +2,17 @@
 //!
 //! Spec `docs/superpowers/specs/2026-08-22-session-done-design.md` §3.2 and §3.4. Four properties
 //! carry the feature and each has a case below: the write is **gated** (D3), it is **refused while
-//! the conversation runs** but never refused in the un-doing direction (D4), the flag **reaches every
-//! viewer** through the summary `emit_lifecycle` already broadcasts, and it **survives a restart**
-//! (D9) — which is the whole reason there is a file at all, since the closest precedent
-//! (`session.rename`) persists nothing.
+//! something is executing the conversation** — `state != dead`, not `status` — but never refused in
+//! the un-doing direction (D4), the flag **rides the summary** `emit_lifecycle` already broadcasts,
+//! and it **survives a restart** (D9) — which is the whole reason there is a file at all, since the
+//! closest precedent (`session.rename`) persists nothing.
+//!
+//! The axis of D4 is worth stating here because it is the one thing a reader is likely to get wrong.
+//! `status` says whether the *conversation* is ongoing and stays `running` while nothing at all is
+//! executing it; `state` is the "what is running this now" question, and its `dead` value is the
+//! resting condition of a healthy session — precisely the one somebody wants to file. Two cases below
+//! (`the_gate_reads_the_derived_state_and_not_the_stored_placeholder` and
+//! `a_session_whose_status_is_running_but_state_is_dead_can_be_filed`) exist only to pin that.
 //!
 //! There is no new event type here on purpose, so most of these assertions read the `SessionSummary`
 //! out of a `session.lifecycle` or out of `list_session_summaries`.
@@ -15,12 +22,12 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cadre_daemon::testing::FakeAdapter;
+use cadre_daemon::testing::{FakeAdapter, FixedProbe};
 use cadre_daemon::{AgentAdapter, SpawnOptions};
 use cadre_daemon_support::done::{DoneStore, JsonDoneStore};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Role, RoleGrant, SessionSetDone, SessionStatus, SessionSummary,
-    Vendor,
+    ClientCommand, DaemonEvent, Role, RoleGrant, SessionOccupant, SessionOccupantKind,
+    SessionSetDone, SessionState, SessionStatus, SessionSummary, Vendor,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
 
@@ -85,11 +92,13 @@ fn mirror_factory(adapter: Arc<FakeAdapter>) -> cadre_daemon::MirrorFactory {
     })
 }
 
-/// One spawned session (`s-1`) whose agent has since ended, so the D4 precondition is satisfied.
+/// One spawned session (`s-1`) whose agent has since exited, so its derived state is `dead` and D4's
+/// precondition is satisfied.
 async fn ended_session(options: HarnessOptions) -> Harness {
     let h = Harness::build(options);
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
     h.manager.mark_status("s-1", SessionStatus::Ended);
+    assert_eq!(summary_of(&h, "s-1").state, SessionState::Dead);
     h.out.clear();
     h
 }
@@ -130,36 +139,132 @@ async fn an_observer_is_refused_and_the_flag_does_not_move() {
     assert_eq!(summary_of(&h, "s-1").done, None, "a refused gesture changes nothing");
 }
 
-/// D4: filing something that is actively writing to your repository hides work in progress.
+/// D4, the `alive` half: filing something an agent is executing hides work in progress.
 #[tokio::test]
-async fn a_running_session_is_refused_with_a_reason() {
+async fn an_alive_session_is_refused_with_a_reason() {
     let h = Harness::build(HarnessOptions::default());
     h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
-    assert_eq!(summary_of(&h, "s-1").status, SessionStatus::Running);
+    assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
 
     let replies = Sink::new();
     h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
 
     assert_eq!(
         replies.errors(),
-        vec![
-            "this conversation is still running -- stop it or let it finish before marking it done"
-                .to_string()
-        ]
+        vec!["an agent is running this conversation right now -- stop it or let it finish before \
+              marking it done"
+            .to_string()]
     );
     assert_eq!(summary_of(&h, "s-1").done, None);
+}
+
+/// D4, the `occupied` half: a process CADRE does not manage is executing this transcript, so filing
+/// it would hide somebody else's work in progress. The refusal names the occupant, because that is
+/// what the reader has to act on.
+#[tokio::test]
+async fn an_occupied_session_is_refused_and_the_occupant_is_named() {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(4821),
+            cwd: Some("/x".to_string()),
+            detail: None,
+            proc_start: None,
+        }))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        mirror_factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(summary_of(&h, "mirror-1").state, SessionState::Occupied);
+
+    let replies = Sink::new();
+    h.manager.handle(set_done("mirror-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+
+    assert!(
+        h.out.error_text().is_empty() && replies.error_text().contains("pid 4821"),
+        "refused to the asker, naming the process: {}",
+        replies.error_text()
+    );
+    assert_eq!(summary_of(&h, "mirror-1").done, None);
+}
+
+/// **The axis is the derived one.** `discovered_summary` stores `state: occupied` as a placeholder
+/// that `publishable` overwrites on every emit, so a gate reading `summary.state` would refuse every
+/// discovered mirror — the whole target population — while the reader's own row said `dead`.
+///
+/// This mirror has no occupant, so its derived state is `dead` and it files cleanly. It is also the
+/// case that reads most like the real one: an idle transcript nobody is executing.
+#[tokio::test]
+async fn the_gate_reads_the_derived_state_and_not_the_stored_placeholder() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        mirror_factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+    );
+    // What a reader sees, which is the derived value. The *stored* field underneath it is `occupied`
+    // (`discovered_summary`'s placeholder) — not observable from out here, which is exactly why the
+    // fence has to be the command succeeding rather than an assertion on the row.
+    assert_eq!(summary_of(&h, "mirror-1").state, SessionState::Dead);
+
+    let replies = Sink::new();
+    h.manager.handle(set_done("mirror-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
+
+    assert_eq!(replies.errors(), Vec::<String>::new());
+    assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
+}
+
+/// `status` is **not** the axis. A discovered mirror keeps `status: running` for as long as its
+/// transcript is warm, so a gate on that would refuse the very sessions this feature exists for.
+#[tokio::test]
+async fn a_session_whose_status_is_running_but_state_is_dead_can_be_filed() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        mirror_factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+    );
+    let before = summary_of(&h, "mirror-1");
+    assert_eq!(before.status, SessionStatus::Running, "the conversation is ongoing");
+    assert_eq!(before.state, SessionState::Dead, "but nothing is executing it");
+
+    h.manager.handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
 }
 
 /// **The recovery path**, and the asymmetry D4 turns on: un-marking is always allowed, because a
 /// session that was filed and has since been awakened must not be stuck as done.
 #[tokio::test]
-async fn un_marking_a_running_session_is_allowed() {
+async fn un_marking_a_live_session_is_allowed() {
     let h = ended_session(HarnessOptions::default()).await;
     h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
     assert_eq!(summary_of(&h, "s-1").done, Some(true));
 
-    // Awakened: the very case the exception exists for.
+    // Awakened: the very case the exception exists for. A spawned session whose status goes back to
+    // `running` derives as `alive`, which is what `done: true` would now be refused for.
     h.manager.mark_status("s-1", SessionStatus::Running);
+    assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
     let replies = Sink::new();
     h.manager.handle(set_done("s-1", false), &ctx("c-a", Some(ALICE), &replies)).await;
 
@@ -277,9 +382,8 @@ async fn a_filed_mirror_is_still_filed_after_a_restart() {
             None,
             None,
         );
-        // A discovered mirror is `running` until discovery notices its transcript has gone quiet, so
-        // this is the state in which a user would actually reach for Done.
-        h.manager.mark_status("mirror-1", SessionStatus::Ended);
+        // No `mark_status` needed: nothing is executing this transcript, so its derived state is
+        // already `dead`. That is the ordinary condition of the sessions this feature is for.
         h.manager.handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
         assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
     }

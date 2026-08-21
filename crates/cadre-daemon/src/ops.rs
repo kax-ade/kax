@@ -1416,15 +1416,20 @@ impl SessionManager {
     /// refusal is decided, and the whole mutation performed, inside **one** `with_state`, so nothing
     /// can change between "may this caller write" and the write. The four steps are
     ///
-    /// 1. **existence** — an unknown session is answered by name, as `session.rename` answers it,
-    ///    never dropped silently. (It comes before the status precondition here, where `acquire_turn`
-    ///    puts its state test first, for the plain reason that the precondition is *read off the
-    ///    summary*: there is no status to compare until the row is found.)
-    /// 2. **the precondition** — `done: true` is refused while the session is running (design D4).
-    ///    Filing something that is actively writing to your repository hides work in progress, and
-    ///    refusing keeps the gesture from having to decide whether to interrupt an agent mid-turn.
-    ///    **`done: false` is always allowed**, because that is the recovery path: a filed session that
-    ///    somebody has since awakened must be un-filable.
+    /// 1. **the liveness precondition** — `done: true` is refused unless the conversation's *derived*
+    ///    state is `dead` (design D4). Filing something a process is executing hides work in
+    ///    progress, and refusing keeps the gesture from having to decide whether to interrupt an
+    ///    agent mid-turn. **`done: false` is always allowed**, because that is the recovery path: a
+    ///    filed session somebody has since awakened must be un-filable.
+    ///
+    ///    **The axis is `state`, not `status`**, and the difference is the whole feature. `status`
+    ///    says whether the *conversation* is ongoing and stays `running` for a long time whether or
+    ///    not anything is executing it, so gating on it refuses Done for almost every session a
+    ///    person would want to file. `state` is exactly the "what is executing this right now"
+    ///    question, and `dead` is the resting state of a perfectly healthy conversation.
+    /// 2. **existence** — an unknown session is answered by name, as `session.rename` answers it,
+    ///    never dropped silently. It comes second, exactly as in `acquire_turn`: `state_of` answers
+    ///    `dead` for a session it has never heard of, so the precondition cannot swallow the refusal.
     /// 3. **`refuse_observer`** — the write gate every other write in this daemon shares (design D3).
     ///    An observer must not re-file somebody else's work. This is the whole reason the flag is
     ///    daemon-side state rather than a client-side filter: a filter would need no permission.
@@ -1447,22 +1452,34 @@ impl SessionManager {
         // the command retry-safe, and a caller waiting on a reply must get one) but must not rewrite
         // the file.
         let changed = self.inner.with_state(|state| {
-            let Some(summary) = state.summaries.get(&session_id) else {
+            // **State first, matching `acquire_turn`, and before the session lookup** -- read from
+            // `state_of`, the *derived* axis, never from `summary.state`. The stored field is a
+            // placeholder that `publishable` overwrites on every emit (`discovered_summary` puts
+            // `occupied` in it deliberately, as the cautious value should one ever escape underived),
+            // so gating on it would refuse every discovered mirror while showing the reader a `dead`
+            // row -- the gate and the UI disagreeing about one session.
+            //
+            // An unknown session answers `dead` here, which is what leaves the existence check below
+            // free to produce the refusal a caller can act on.
+            let derived = state.state_of(&session_id);
+            if cmd.done && derived != SessionState::Dead {
+                let message = if derived == SessionState::Occupied {
+                    // The occupant, named. `occupied_refusal`'s sentence ends in what take-over would
+                    // do about it, which is the actual remedy here too.
+                    state.occupied_refusal(&session_id)
+                } else {
+                    "an agent is running this conversation right now -- stop it or let it finish \
+                     before marking it done"
+                        .to_string()
+                };
+                state.reply_error(ctx, &session_id, &message, cmd.request_id.as_deref());
+                return false;
+            }
+            if !state.summaries.contains_key(&session_id) {
                 state.reply_error(
                     ctx,
                     &session_id,
                     &format!("unknown session {session_id}"),
-                    cmd.request_id.as_deref(),
-                );
-                return false;
-            };
-            let running = summary.status == SessionStatus::Running;
-            if cmd.done && running {
-                state.reply_error(
-                    ctx,
-                    &session_id,
-                    "this conversation is still running -- stop it or let it finish before marking \
-                     it done",
                     cmd.request_id.as_deref(),
                 );
                 return false;

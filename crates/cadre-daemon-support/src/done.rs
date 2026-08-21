@@ -120,7 +120,7 @@ impl DoneSet {
     pub fn from_ids(ids: impl IntoIterator<Item = String>, cap: usize) -> Self {
         let mut unique: Vec<String> = Vec::new();
         for id in ids {
-            if !unique.iter().any(|seen| *seen == id) {
+            if !unique.contains(&id) {
                 unique.push(id);
             }
         }
