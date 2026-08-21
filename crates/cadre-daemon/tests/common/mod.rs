@@ -209,11 +209,11 @@ pub struct HarnessOptions {
     pub max_live_mirrors: usize,
     /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
     pub can_set_model: bool,
-    /// Where `session.setDone` is persisted. `None` keeps the flag in memory only, which is the
-    /// default because most suites here never touch it.
-    pub done_store: Option<Arc<dyn cadre_daemon_support::done::DoneStore>>,
-    /// How many done flags the set keeps. `None` is the shipped cap.
-    pub done_cap: Option<usize>,
+    /// Where `session.rename` and `session.setDone` are persisted. `None` keeps both in memory only,
+    /// which is the default because most suites here never touch them.
+    pub session_meta_store: Option<Arc<dyn cadre_daemon_support::session_meta::SessionMetaStore>>,
+    /// How many sessions the metadata set keeps. `None` is the shipped cap.
+    pub session_meta_cap: Option<usize>,
 }
 
 impl Default for HarnessOptions {
@@ -233,8 +233,8 @@ impl Default for HarnessOptions {
             stall: None,
             max_live_mirrors: 8,
             can_set_model: false,
-            done_store: None,
-            done_cap: None,
+            session_meta_store: None,
+            session_meta_cap: None,
         }
     }
 }
@@ -270,9 +270,9 @@ impl Harness {
         deps.contact_channel = options.contact_channel.clone();
         deps.liveness = options.liveness.clone();
         deps.max_live_mirrors = options.max_live_mirrors;
-        deps.done_store = options.done_store.clone();
-        if let Some(cap) = options.done_cap {
-            deps.done_cap = cap;
+        deps.session_meta_store = options.session_meta_store.clone();
+        if let Some(cap) = options.session_meta_cap {
+            deps.session_meta_cap = cap;
         }
         let manager = SessionManager::new(deps);
         let out = Sink::new();

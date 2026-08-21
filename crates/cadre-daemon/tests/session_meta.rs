@@ -1,11 +1,21 @@
-//! `session.setDone` — the Done gesture's daemon half.
+//! `session.rename` and `session.setDone` — the two things a *person* chooses about a session.
 //!
-//! Spec `docs/superpowers/specs/2026-08-22-session-done-design.md` §3.2 and §3.4. Four properties
-//! carry the feature and each has a case below: the write is **gated** (D3), it is **refused while
-//! something is executing the conversation** — `state != dead`, not `status` — but never refused in
-//! the un-doing direction (D4), the flag **rides the summary** `emit_lifecycle` already broadcasts,
-//! and it **survives a restart** (D9) — which is the whole reason there is a file at all, since the
-//! closest precedent (`session.rename`) persists nothing.
+//! One mechanism, one table, one file of tests. `done` came first
+//! (`docs/superpowers/specs/2026-08-22-session-done-design.md` §3.2 and §3.4) with a JSON store of its
+//! own, and its spec named `session.rename` as the neighbouring bug it was deliberately not fixing:
+//! in-memory only, ungated, and silently replaced by the directory basename on the next restart.
+//! Fixing rename with a *second* store would have been two mechanisms for one class of data, so both
+//! now live in `session_meta` inside `cadre.db`.
+//!
+//! What the cases below carry:
+//!
+//! * both writes are **gated** by `refuse_observer` (design D3, and now rename too — persisting a
+//!   rename is what makes an observer's rename stick for everybody);
+//! * `done: true` is **refused while something is executing the conversation** — `state != dead`, not
+//!   `status` — but never refused in the un-doing direction (D4). Rename has no such gate: filing a
+//!   running session hides work in progress, naming one describes it;
+//! * both ride the `SessionSummary` `emit_lifecycle` already broadcasts, so there is no new event;
+//! * and both **survive a restart**, which is the whole reason there is a table.
 //!
 //! The axis of D4 is worth stating here because it is the one thing a reader is likely to get wrong.
 //! `status` says whether the *conversation* is ongoing and stays `running` while nothing at all is
@@ -13,9 +23,6 @@
 //! resting condition of a healthy session — precisely the one somebody wants to file. Two cases below
 //! (`the_gate_reads_the_derived_state_and_not_the_stored_placeholder` and
 //! `a_session_whose_status_is_running_but_state_is_dead_can_be_filed`) exist only to pin that.
-//!
-//! There is no new event type here on purpose, so most of these assertions read the `SessionSummary`
-//! out of a `session.lifecycle` or out of `list_session_summaries`.
 
 mod common;
 
@@ -24,9 +31,12 @@ use std::sync::Arc;
 
 use cadre_daemon::testing::{FakeAdapter, FixedProbe};
 use cadre_daemon::{AgentAdapter, SpawnOptions};
-use cadre_daemon_support::done::{DoneStore, JsonDoneStore};
+use cadre_daemon_support::conversation::{ConversationStore, SqliteConversationStore};
+use cadre_daemon_support::session_meta::{
+    SessionMetaRecord, SessionMetaStore, SessionMetaStoreError,
+};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Role, RoleGrant, SessionOccupant, SessionOccupantKind,
+    ClientCommand, DaemonEvent, Role, RoleGrant, SessionOccupant, SessionOccupantKind, SessionRename,
     SessionSetDone, SessionState, SessionStatus, SessionSummary, Vendor,
 };
 use common::{ctx, quiet_ctx, Harness, HarnessOptions, Sink};
@@ -43,6 +53,14 @@ fn set_done(session_id: &str, done: bool) -> ClientCommand {
     })
 }
 
+fn rename(session_id: &str, name: &str) -> ClientCommand {
+    ClientCommand::SessionRename(SessionRename {
+        r#type: SessionRename::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        name: name.to_string(),
+    })
+}
+
 /// Every `SessionSummary` this sink saw on a `session.lifecycle`, in order.
 fn broadcast_summaries(sink: &Sink) -> Vec<SessionSummary> {
     sink.events()
@@ -54,34 +72,47 @@ fn broadcast_summaries(sink: &Sink) -> Vec<SessionSummary> {
         .collect()
 }
 
-fn temp_store(name: &str) -> (PathBuf, Arc<dyn DoneStore>) {
-    let dir = std::env::temp_dir().join(format!("cadre-done-daemon-{name}-{}", std::process::id()));
+/// The real store, in a temp `cadre.db`. Held concretely so a test can hand the same handle to two
+/// managers in turn, which is how a restart is simulated.
+fn temp_store(name: &str) -> (PathBuf, Arc<SqliteConversationStore>) {
+    let dir = std::env::temp_dir().join(format!("cadre-meta-daemon-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let path = dir.join("done.json");
-    (path.clone(), Arc::new(JsonDoneStore::new(path)))
+    let path = dir.join("cadre.db");
+    (path.clone(), Arc::new(SqliteConversationStore::new(path)))
 }
 
-/// A store that counts its writes, for the one property a file cannot show: that an idempotent
-/// command does **not** write. Filesystem timestamps have coarse resolution, so two writes
-/// microseconds apart are indistinguishable on disk — the count is the only honest witness.
+fn meta(store: &Arc<SqliteConversationStore>) -> Arc<dyn SessionMetaStore> {
+    Arc::clone(store) as Arc<dyn SessionMetaStore>
+}
+
+async fn stored_ids(store: &Arc<SqliteConversationStore>) -> Vec<String> {
+    store
+        .load()
+        .await
+        .expect("load")
+        .into_iter()
+        .map(|record| record.session_id)
+        .collect()
+}
+
+/// A store that counts its writes, for the one property a table cannot show: that an idempotent
+/// command does **not** write. Two writes microseconds apart are indistinguishable in the rows — the
+/// count is the only honest witness.
 struct CountingStore {
-    inner: Arc<dyn DoneStore>,
+    inner: Arc<dyn SessionMetaStore>,
     saves: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[async_trait::async_trait]
-impl DoneStore for CountingStore {
-    async fn load(&self) -> Result<Vec<String>, cadre_daemon_support::done::DoneStoreError> {
+impl SessionMetaStore for CountingStore {
+    async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
         self.inner.load().await
     }
 
-    async fn save(
-        &self,
-        session_ids: &[String],
-    ) -> Result<(), cadre_daemon_support::done::DoneStoreError> {
+    async fn save(&self, records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
         self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.save(session_ids).await
+        self.inner.save(records).await
     }
 }
 
@@ -111,6 +142,20 @@ fn summary_of(h: &Harness, session_id: &str) -> SessionSummary {
         .expect("summary")
 }
 
+fn register_mirror(h: &Harness, session_id: &str, cwd: &str) {
+    h.manager.register_deferred_mirror(
+        session_id,
+        "local",
+        Vendor::Claude,
+        cwd,
+        mirror_factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+    );
+}
+
 // ------------------------------------------------------------------- the gate
 
 /// D3: `refuse_observer`, the refusal every write in this daemon shares.
@@ -121,22 +166,27 @@ fn summary_of(h: &Harness, session_id: &str) -> SessionSummary {
 #[tokio::test]
 async fn an_observer_is_refused_and_the_flag_does_not_move() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.handle(
-        ClientCommand::RoleGrant(RoleGrant {
-            r#type: RoleGrant::TYPE.to_string(),
-            session_id: "s-1".to_string(),
-            user_id: OBS.0.to_string(),
-            role: Role::Observer,
-        }),
-        &quiet_ctx("c-a", Some(ALICE)),
-    )
-    .await;
+    grant_observer(&h).await;
 
     let replies = Sink::new();
     h.manager.handle(set_done("s-1", true), &ctx("c-obs", Some(OBS), &replies)).await;
 
     assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
     assert_eq!(summary_of(&h, "s-1").done, None, "a refused gesture changes nothing");
+}
+
+async fn grant_observer(h: &Harness) {
+    h.manager
+        .handle(
+            ClientCommand::RoleGrant(RoleGrant {
+                r#type: RoleGrant::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: OBS.0.to_string(),
+                role: Role::Observer,
+            }),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
 }
 
 /// D3 applies to **both** directions, and D4's "clearing is always allowed" does not overrule it.
@@ -154,16 +204,7 @@ async fn an_observer_cannot_clear_a_flag_either() {
     h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
     assert_eq!(summary_of(&h, "s-1").done, Some(true), "precondition: it is filed");
 
-    h.manager.handle(
-        ClientCommand::RoleGrant(RoleGrant {
-            r#type: RoleGrant::TYPE.to_string(),
-            session_id: "s-1".to_string(),
-            user_id: OBS.0.to_string(),
-            role: Role::Observer,
-        }),
-        &quiet_ctx("c-a", Some(ALICE)),
-    )
-    .await;
+    grant_observer(&h).await;
 
     let replies = Sink::new();
     h.manager.handle(set_done("s-1", false), &ctx("c-obs", Some(OBS), &replies)).await;
@@ -206,17 +247,7 @@ async fn an_occupied_session_is_refused_and_the_occupant_is_named() {
         }))),
         ..HarnessOptions::default()
     });
-    h.manager.register_deferred_mirror(
-        "mirror-1",
-        "local",
-        Vendor::Claude,
-        "/x",
-        mirror_factory(h.adapter.clone()),
-        None,
-        None,
-        None,
-        None,
-    );
+    register_mirror(&h, "mirror-1", "/x");
     assert_eq!(summary_of(&h, "mirror-1").state, SessionState::Occupied);
 
     let replies = Sink::new();
@@ -239,17 +270,7 @@ async fn an_occupied_session_is_refused_and_the_occupant_is_named() {
 #[tokio::test]
 async fn the_gate_reads_the_derived_state_and_not_the_stored_placeholder() {
     let h = Harness::build(HarnessOptions::default());
-    h.manager.register_deferred_mirror(
-        "mirror-1",
-        "local",
-        Vendor::Claude,
-        "/x",
-        mirror_factory(h.adapter.clone()),
-        None,
-        None,
-        None,
-        None,
-    );
+    register_mirror(&h, "mirror-1", "/x");
     // What a reader sees, which is the derived value. The *stored* field underneath it is `occupied`
     // (`discovered_summary`'s placeholder) — not observable from out here, which is exactly why the
     // fence has to be the command succeeding rather than an assertion on the row.
@@ -267,17 +288,7 @@ async fn the_gate_reads_the_derived_state_and_not_the_stored_placeholder() {
 #[tokio::test]
 async fn a_session_whose_status_is_running_but_state_is_dead_can_be_filed() {
     let h = Harness::build(HarnessOptions::default());
-    h.manager.register_deferred_mirror(
-        "mirror-1",
-        "local",
-        Vendor::Claude,
-        "/x",
-        mirror_factory(h.adapter.clone()),
-        None,
-        None,
-        None,
-        None,
-    );
+    register_mirror(&h, "mirror-1", "/x");
     let before = summary_of(&h, "mirror-1");
     assert_eq!(before.status, SessionStatus::Running, "the conversation is ongoing");
     assert_eq!(before.state, SessionState::Dead, "but nothing is executing it");
@@ -352,8 +363,7 @@ async fn the_flag_survives_publishables_re_derivation() {
         vec![Some(true)],
         "a later broadcast still carries the flag"
     );
-    assert_eq!(summary_of(&h, "s-1").done, Some(true), "and so does session.list"
-    );
+    assert_eq!(summary_of(&h, "s-1").done, Some(true), "and so does session.list");
 }
 
 /// Absent, not `false` — spec §3.1, so a roster nobody has filed carries no extra key per row.
@@ -375,16 +385,21 @@ async fn clearing_the_flag_omits_the_field_rather_than_writing_false() {
 #[tokio::test]
 async fn filing_a_session_writes_it_to_the_store() {
     let (path, store) = temp_store("write-through");
-    let h = ended_session(HarnessOptions { done_store: Some(store.clone()), ..HarnessOptions::default() })
-        .await;
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    })
+    .await;
     h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
 
-    assert!(path.exists(), "the gesture wrote the file");
-    assert_eq!(store.load().await.expect("load"), vec!["s-1".to_string()]);
+    assert!(path.exists(), "the gesture wrote the database");
+    assert_eq!(stored_ids(&store).await, vec!["s-1".to_string()]);
 
-    // And un-doing removes it, rather than leaving a stale id to be rehydrated next boot.
+    // And un-doing removes the row, rather than leaving a `done = 0` tombstone to be rehydrated next
+    // boot.
     h.manager.handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE))).await;
-    assert_eq!(store.load().await.expect("load"), Vec::<String>::new());
+    assert_eq!(stored_ids(&store).await, Vec::<String>::new());
+    store.close().await.expect("close");
 }
 
 /// **The point of the whole store**: a *mirrored* session's id is derived from its transcript, so it
@@ -392,7 +407,8 @@ async fn filing_a_session_writes_it_to_the_store() {
 ///
 /// `register_deferred_mirror` is the restart shape rather than an artificial one: on a real boot
 /// discovery re-registers every transcript it finds, and it does so synchronously under the state
-/// lock — which is exactly why the flags are read from disk *before* this and never during it.
+/// lock — which is exactly why the metadata is read from the database *before* this and never during
+/// it.
 #[tokio::test]
 async fn a_filed_mirror_is_still_filed_after_a_restart() {
     let (_, store) = temp_store("restart");
@@ -400,112 +416,94 @@ async fn a_filed_mirror_is_still_filed_after_a_restart() {
     // Daemon one: file the mirror away.
     {
         let h = Harness::build(HarnessOptions {
-            done_store: Some(store.clone()),
+            session_meta_store: Some(meta(&store)),
             ..HarnessOptions::default()
         });
-        h.manager.hydrate_done_flags().await;
-        h.manager.register_deferred_mirror(
-            "mirror-1",
-            "local",
-            Vendor::Claude,
-            "/x",
-            mirror_factory(h.adapter.clone()),
-            None,
-            None,
-            None,
-            None,
-        );
+        h.manager.hydrate_session_meta().await;
+        register_mirror(&h, "mirror-1", "/x");
         // No `mark_status` needed: nothing is executing this transcript, so its derived state is
         // already `dead`. That is the ordinary condition of the sessions this feature is for.
         h.manager.handle(set_done("mirror-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
         assert_eq!(summary_of(&h, "mirror-1").done, Some(true));
     }
 
-    // Daemon two: a fresh manager, the same file, the same transcript re-discovered.
+    // Daemon two: a fresh manager, the same database, the same transcript re-discovered.
     let next = Harness::build(HarnessOptions {
-        done_store: Some(store.clone()),
+        session_meta_store: Some(meta(&store)),
         session_ids: vec!["s-2"],
         ..HarnessOptions::default()
     });
-    next.manager.hydrate_done_flags().await;
-    next.manager.register_deferred_mirror(
-        "mirror-1",
-        "local",
-        Vendor::Claude,
-        "/x",
-        mirror_factory(next.adapter.clone()),
-        None,
-        None,
-        None,
-        None,
-    );
+    next.manager.hydrate_session_meta().await;
+    register_mirror(&next, "mirror-1", "/x");
     assert_eq!(
         summary_of(&next, "mirror-1").done,
         Some(true),
-        "the flag came back from the file"
+        "the flag came back from the table"
     );
+    store.close().await.expect("close");
 }
 
 /// Rehydration is a *read at boot*, so a session registered before it would come back un-filed.
 /// Pinned so the ordering in `cadred::daemon::start` cannot be quietly rearranged.
 #[tokio::test]
-async fn a_summary_built_before_the_flags_are_read_is_not_filed() {
+async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
     let (_, store) = temp_store("ordering");
-    store.save(&["mirror-1".to_string()]).await.expect("save");
+    meta(&store)
+        .save(&[SessionMetaRecord {
+            session_id: "mirror-1".to_string(),
+            name: None,
+            done: true,
+            updated_at: common::T.to_string(),
+        }])
+        .await
+        .expect("save");
 
     let h = Harness::build(HarnessOptions {
-        done_store: Some(store.clone()),
+        session_meta_store: Some(meta(&store)),
         ..HarnessOptions::default()
     });
-    h.manager.register_deferred_mirror(
-        "mirror-1",
-        "local",
-        Vendor::Claude,
-        "/x",
-        mirror_factory(h.adapter.clone()),
-        None,
-        None,
-        None,
-        None,
-    );
+    register_mirror(&h, "mirror-1", "/x");
     assert_eq!(summary_of(&h, "mirror-1").done, None, "nothing was read yet");
 
-    // Reading them afterwards does *not* retro-fit the row: rehydration happens where a summary is
+    // Reading it afterwards does *not* retro-fit the row: rehydration happens where a summary is
     // built, and this one already was. That is why the boot order in `cadred::daemon::start` matters.
-    h.manager.hydrate_done_flags().await;
+    h.manager.hydrate_session_meta().await;
     assert_eq!(summary_of(&h, "mirror-1").done, None, "an existing row is not revisited");
+    store.close().await.expect("close");
 }
 
-/// **A malformed file costs the flags, not the boot.** The opposite of `JsonProjectStore`, which
-/// refuses — see `cadre_daemon_support::done::DoneStoreError` for why the two differ.
+/// **An unreadable store costs the metadata, not the boot.** The opposite of `JsonProjectStore`,
+/// which refuses — see `cadre_daemon_support::session_meta::SessionMetaStoreError` for why the two
+/// differ.
+///
+/// Provoked with a `cadre.db` that is not a database, which is the SQLite equivalent of the malformed
+/// JSON file the previous store was fenced against.
 #[tokio::test]
-async fn a_malformed_store_file_costs_the_flags_and_not_the_boot() {
+async fn an_unreadable_store_costs_the_metadata_and_not_the_boot() {
     let (path, store) = temp_store("malformed");
-    std::fs::write(&path, "{ not json at all").expect("write");
+    std::fs::write(&path, "this is not a sqlite file").expect("write");
 
     let h = ended_session(HarnessOptions {
-        done_store: Some(store.clone()),
+        session_meta_store: Some(meta(&store)),
         ..HarnessOptions::default()
     })
     .await;
-    h.manager.hydrate_done_flags().await;
+    h.manager.hydrate_session_meta().await;
 
     // Booted, and serving.
     assert_eq!(summary_of(&h, "s-1").done, None);
     let replies = Sink::new();
     h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
-    assert_eq!(replies.errors(), Vec::<String>::new());
+    assert_eq!(replies.errors(), Vec::<String>::new(), "the gesture is not refused");
     assert_eq!(summary_of(&h, "s-1").done, Some(true));
-    // The next write replaces the rubbish rather than appending to it.
-    assert_eq!(store.load().await.expect("load"), vec!["s-1".to_string()]);
 }
 
-/// A manager wired with no store keeps the flag in memory, exactly as `session.rename` keeps a name.
-/// Absent is a supported configuration, not a degraded one.
+/// A manager wired with no store keeps both fields in memory, exactly as `session.rename` used to
+/// keep a name everywhere. Absent is a supported configuration, not a degraded one.
 #[tokio::test]
 async fn without_a_store_the_flag_still_works_in_memory() {
     let h = ended_session(HarnessOptions::default()).await;
-    h.manager.hydrate_done_flags().await;
+    h.manager.hydrate_session_meta().await;
     let replies = Sink::new();
     h.manager.handle(set_done("s-1", true), &ctx("c-a", Some(ALICE), &replies)).await;
     assert_eq!(replies.errors(), Vec::<String>::new());
@@ -513,15 +511,18 @@ async fn without_a_store_the_flag_still_works_in_memory() {
 }
 
 /// D5: the command states a value rather than toggling one, so a retry is safe. It is also answered
-/// — a caller waiting on the lifecycle must not wait forever — but it does not rewrite the file.
+/// — a caller waiting on the lifecycle must not wait forever — but it does not rewrite the table.
 #[tokio::test]
-async fn a_retried_command_is_answered_without_rewriting_the_file() {
+async fn a_retried_command_is_answered_without_rewriting_the_table() {
     let (_, inner) = temp_store("idempotent");
     let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let store: Arc<dyn DoneStore> =
-        Arc::new(CountingStore { inner, saves: Arc::clone(&saves) });
-    let h =
-        ended_session(HarnessOptions { done_store: Some(store), ..HarnessOptions::default() }).await;
+    let store: Arc<dyn SessionMetaStore> =
+        Arc::new(CountingStore { inner: meta(&inner), saves: Arc::clone(&saves) });
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(store),
+        ..HarnessOptions::default()
+    })
+    .await;
 
     h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
     assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -537,32 +538,17 @@ async fn a_retried_command_is_answered_without_rewriting_the_file() {
     assert_eq!(
         saves.load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "and the file was not written a second time"
+        "and the table was not written a second time"
     );
+    inner.close().await.expect("close");
 }
 
-/// A store that will not write costs durability and nothing else: the flag is already applied, and
+/// A store that will not write costs durability and nothing else: the change is already applied, and
 /// the failure is reported into the session's own stream — `open_binding`'s rule, one field over.
 #[tokio::test]
 async fn a_store_that_refuses_to_write_reports_without_undoing_the_flag() {
-    struct Broken;
-
-    #[async_trait::async_trait]
-    impl DoneStore for Broken {
-        async fn load(&self) -> Result<Vec<String>, cadre_daemon_support::done::DoneStoreError> {
-            Ok(Vec::new())
-        }
-
-        async fn save(
-            &self,
-            _ids: &[String],
-        ) -> Result<(), cadre_daemon_support::done::DoneStoreError> {
-            Err(std::io::Error::other("disk is full").into())
-        }
-    }
-
     let h = ended_session(HarnessOptions {
-        done_store: Some(Arc::new(Broken)),
+        session_meta_store: Some(Arc::new(Broken)),
         ..HarnessOptions::default()
     })
     .await;
@@ -576,12 +562,25 @@ async fn a_store_that_refuses_to_write_reports_without_undoing_the_flag() {
     );
 }
 
+struct Broken;
+
+#[async_trait::async_trait]
+impl SessionMetaStore for Broken {
+    async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn save(&self, _records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
+        Err(std::io::Error::other("disk is full").into())
+    }
+}
+
 /// **The last command is the last write.**
 ///
 /// The state mutex orders the two mutations and can order nothing after them: each `save` runs on
 /// whatever task delivered its command. So this store *stalls its first write until a second one has
 /// finished* — the exact inversion the gate exists to make impossible. Ungated, `done: false` reaches
-/// the disk first and the stalled `done: true` then overwrites it, leaving a file that says a session
+/// the table first and the stalled `done: true` then overwrites it, leaving rows that say a session
 /// is filed when the roster says it is not.
 ///
 /// The stall has to time out rather than wait for ever, because when the gate *is* there the second
@@ -589,21 +588,18 @@ async fn a_store_that_refuses_to_write_reports_without_undoing_the_flag() {
 #[tokio::test]
 async fn a_stalled_write_cannot_overwrite_a_newer_one() {
     struct StallFirst {
-        inner: Arc<dyn DoneStore>,
+        inner: Arc<dyn SessionMetaStore>,
         second_landed: Arc<tokio::sync::Notify>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     #[async_trait::async_trait]
-    impl DoneStore for StallFirst {
-        async fn load(&self) -> Result<Vec<String>, cadre_daemon_support::done::DoneStoreError> {
+    impl SessionMetaStore for StallFirst {
+        async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
             self.inner.load().await
         }
 
-        async fn save(
-            &self,
-            ids: &[String],
-        ) -> Result<(), cadre_daemon_support::done::DoneStoreError> {
+        async fn save(&self, records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
             let nth = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if nth == 0 {
                 let _ = tokio::time::timeout(
@@ -611,22 +607,22 @@ async fn a_stalled_write_cannot_overwrite_a_newer_one() {
                     self.second_landed.notified(),
                 )
                 .await;
-                return self.inner.save(ids).await;
+                return self.inner.save(records).await;
             }
-            let out = self.inner.save(ids).await;
+            let out = self.inner.save(records).await;
             self.second_landed.notify_waiters();
             out
         }
     }
 
     let (_, inner) = temp_store("race");
-    let store: Arc<dyn DoneStore> = Arc::new(StallFirst {
-        inner: Arc::clone(&inner),
+    let store: Arc<dyn SessionMetaStore> = Arc::new(StallFirst {
+        inner: meta(&inner),
         second_landed: Arc::new(tokio::sync::Notify::new()),
         calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let h = ended_session(HarnessOptions {
-        done_store: Some(store),
+        session_meta_store: Some(store),
         ..HarnessOptions::default()
     })
     .await;
@@ -638,26 +634,27 @@ async fn a_stalled_write_cannot_overwrite_a_newer_one() {
         h.manager.handle(set_done("s-1", false), &second),
     );
 
-    let on_disk = inner.load().await.expect("load");
+    let on_disk = stored_ids(&inner).await;
     let live = summary_of(&h, "s-1").done;
     assert_eq!(live, None, "the last command wins in memory");
     assert!(
         !on_disk.contains(&"s-1".to_string()),
-        "the file ({on_disk:?}) disagrees with the roster ({live:?})"
+        "the table ({on_disk:?}) disagrees with the roster ({live:?})"
     );
+    inner.close().await.expect("close");
 }
 
-/// The cap: ids are minted without bound over a daemon's life, so the file has one.
+/// The cap: ids are minted without bound over a daemon's life, so the table has one.
 ///
-/// Eviction is oldest-written first and costs **durability only** — the evicted session keeps its
-/// in-memory flag, because clearing it would un-file a session in front of the user as a side effect
-/// of somebody else filing theirs.
+/// Eviction is least-recently-changed first and costs **durability only** — the evicted session keeps
+/// its in-memory metadata, because clearing it would un-file a session in front of the user as a side
+/// effect of somebody else filing theirs.
 #[tokio::test]
-async fn the_cap_evicts_the_oldest_flag_from_the_file_but_not_from_the_roster() {
+async fn the_cap_evicts_the_oldest_flag_from_the_table_but_not_from_the_roster() {
     let (_, store) = temp_store("cap");
     let h = Harness::build(HarnessOptions {
-        done_store: Some(store.clone()),
-        done_cap: Some(1),
+        session_meta_store: Some(meta(&store)),
+        session_meta_cap: Some(1),
         session_ids: vec!["s-1", "s-2"],
         ..HarnessOptions::default()
     });
@@ -670,7 +667,195 @@ async fn the_cap_evicts_the_oldest_flag_from_the_file_but_not_from_the_roster() 
     h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
     h.manager.handle(set_done("s-2", true), &quiet_ctx("c-a", Some(ALICE))).await;
 
-    assert_eq!(store.load().await.expect("load"), vec!["s-2".to_string()], "the file holds one");
+    assert_eq!(stored_ids(&store).await, vec!["s-2".to_string()], "the table holds one");
     assert_eq!(summary_of(&h, "s-1").done, Some(true), "the evicted row is not un-filed live");
     assert_eq!(summary_of(&h, "s-2").done, Some(true));
+    store.close().await.expect("close");
+}
+
+// ------------------------------------------------------------ session.rename
+
+/// **The bug this change exists for.** A rename used to live in memory and nowhere else, so
+/// `discovered_summary`'s hardcoded `basename(cwd)` silently replaced it on the next boot.
+///
+/// The mirror path is the one that matters: a mirrored session's id is derived from its transcript, so
+/// it is the same id after a restart, and discovery re-registers it synchronously under the state
+/// lock.
+#[tokio::test]
+async fn a_renamed_mirror_keeps_its_name_after_a_restart() {
+    let (_, store) = temp_store("rename-restart");
+
+    {
+        let h = Harness::build(HarnessOptions {
+            session_meta_store: Some(meta(&store)),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_session_meta().await;
+        register_mirror(&h, "mirror-1", "/repos/x");
+        assert_eq!(summary_of(&h, "mirror-1").name, "x", "precondition: the directory basename");
+        h.manager.handle(rename("mirror-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+        assert_eq!(summary_of(&h, "mirror-1").name, "the deploy one");
+    }
+
+    let next = Harness::build(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_session_meta().await;
+    register_mirror(&next, "mirror-1", "/repos/x");
+    assert_eq!(
+        summary_of(&next, "mirror-1").name,
+        "the deploy one",
+        "the stored name beats basename(cwd)"
+    );
+    store.close().await.expect("close");
+}
+
+/// …and it beats a **spawn-provided** name too, which is the other half of the same bug:
+/// `spawned_summary` takes `name.unwrap_or_else(|| basename(cwd))` and `resolve_and_start` always
+/// supplies one (the worktree ref, or the basename), so this exercises the `Some(..)` branch rather
+/// than the fallback.
+///
+/// A rename is the more recent statement of intent than a name chosen when the spawn was written, so
+/// the stored value has to win.
+#[tokio::test]
+async fn a_stored_name_beats_the_one_a_spawn_supplies() {
+    let (_, store) = temp_store("rename-spawn");
+
+    {
+        let h = Harness::build(HarnessOptions {
+            session_meta_store: Some(meta(&store)),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_session_meta().await;
+        h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+        assert_eq!(summary_of(&h, "s-1").name, "x", "precondition: the spawn's own name");
+        h.manager.handle(rename("s-1", "Refactor scheduler"), &quiet_ctx("c-a", Some(ALICE))).await;
+        h.manager.stop_all().await;
+    }
+
+    // A fresh manager whose id generator mints the same `s-1`, then the same spawn again.
+    let next = Harness::build(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_session_meta().await;
+    next.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(summary_of(&next, "s-1").name, "Refactor scheduler");
+    next.manager.stop_all().await;
+    store.close().await.expect("close");
+}
+
+/// The gate that **follows from** persisting the rename: while the write was per-process and forgotten
+/// on restart, an observer typing a name cost nothing anybody else would ever see. Now it would stick
+/// for everybody, so `refuse_observer` applies here exactly as it does to `session.setDone` (design
+/// D3).
+///
+/// Note the refusal cannot be attributed to a specific request: `SessionRename` carries no
+/// `requestId`, so the error arrives with `requestId: None`. Adding one is a protocol change and
+/// deliberately not made.
+#[tokio::test]
+async fn an_observer_cannot_rename_and_the_name_does_not_move() {
+    let (_, store) = temp_store("rename-observer");
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    })
+    .await;
+    grant_observer(&h).await;
+
+    let replies = Sink::new();
+    h.manager.handle(rename("s-1", "mine now"), &ctx("c-obs", Some(OBS), &replies)).await;
+
+    assert_eq!(replies.errors(), vec!["observer role is read-only".to_string()]);
+    assert_eq!(summary_of(&h, "s-1").name, "x", "the name is untouched");
+    assert_eq!(stored_ids(&store).await, Vec::<String>::new(), "and nothing was written");
+    store.close().await.expect("close");
+}
+
+/// A rename is written through on the gesture, and re-sending the same name does not write again —
+/// the same idempotence `session.setDone` has, for the same reason: the command crosses a relay.
+#[tokio::test]
+async fn renaming_writes_through_once_per_distinct_name() {
+    let (_, inner) = temp_store("rename-write-through");
+    let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let store: Arc<dyn SessionMetaStore> =
+        Arc::new(CountingStore { inner: meta(&inner), saves: Arc::clone(&saves) });
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(store),
+        ..HarnessOptions::default()
+    })
+    .await;
+
+    h.manager.handle(rename("s-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        meta(&inner).load().await.expect("load")[0].name.as_deref(),
+        Some("the deploy one")
+    );
+
+    h.out.clear();
+    h.manager.handle(rename("s-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(
+        broadcast_summaries(&h.out).iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        vec!["the deploy one".to_string()],
+        "the re-send is still answered"
+    );
+    assert_eq!(
+        saves.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "and the table was not written a second time"
+    );
+    inner.close().await.expect("close");
+}
+
+/// One row, two fields: filing a renamed session and un-filing it again must not cost the name. Two
+/// stores would have made this an interaction nobody had to think about.
+#[tokio::test]
+async fn filing_and_un_filing_a_renamed_session_keeps_the_name() {
+    let (_, store) = temp_store("rename-and-done");
+    let h = ended_session(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    })
+    .await;
+
+    h.manager.handle(rename("s-1", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager.handle(set_done("s-1", true), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager.handle(set_done("s-1", false), &quiet_ctx("c-a", Some(ALICE))).await;
+
+    let summary = summary_of(&h, "s-1");
+    assert_eq!(summary.name, "the deploy one");
+    assert_eq!(summary.done, None);
+    let rows = meta(&store).load().await.expect("load");
+    assert_eq!(rows.len(), 1, "the row survives because it still says something");
+    assert_eq!(rows[0].name.as_deref(), Some("the deploy one"));
+    assert!(!rows[0].done);
+    store.close().await.expect("close");
+}
+
+/// Renaming an unknown session is answered rather than dropped — unchanged by the rewrite, and worth
+/// keeping pinned because the existence check moved.
+#[tokio::test]
+async fn renaming_an_unknown_session_is_answered_rather_than_dropped() {
+    let h = Harness::build(HarnessOptions::default());
+    let asker = Sink::new();
+    h.manager.handle(rename("s-nope", "whatever"), &ctx("c-a", Some(ALICE), &asker)).await;
+    assert_eq!(asker.errors(), vec!["unknown session s-nope".to_string()]);
+}
+
+/// A rename is allowed while an agent is running, unlike `done: true`. Filing a live conversation
+/// hides work in progress (design D4); naming one describes it, which is if anything most useful
+/// while it runs.
+#[tokio::test]
+async fn renaming_a_live_session_is_allowed() {
+    let h = Harness::build(HarnessOptions::default());
+    h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    assert_eq!(summary_of(&h, "s-1").state, SessionState::Alive);
+
+    let replies = Sink::new();
+    h.manager.handle(rename("s-1", "watching this one"), &ctx("c-a", Some(ALICE), &replies)).await;
+
+    assert_eq!(replies.errors(), Vec::<String>::new());
+    assert_eq!(summary_of(&h, "s-1").name, "watching this one");
 }

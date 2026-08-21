@@ -218,6 +218,34 @@ CREATE TABLE IF NOT EXISTS live_session (
   cwd TEXT NOT NULL,
   started_at TEXT NOT NULL
 );
+-- What a *person* chose about a session: the name they typed, and whether they filed it away. See
+-- `crate::session_meta` for the whole rationale; the two that matter here are the key and the
+-- placement.
+--
+-- Keyed by **session_id, not conversation_id**. Columns on `conversation` would have been the
+-- obvious home and are wrong: `conversation_id` is NULL for every mirrored session until somebody
+-- awakens it, which is exactly the population that accumulates and therefore exactly the one a user
+-- names or files. A mirrored session's id is derived from its transcript and is stable across
+-- restarts, which is what makes this key readable at boot.
+--
+-- A whole new table needs no MIGRATIONS entry, unlike a new *column*: CREATE TABLE IF NOT EXISTS
+-- does create it on a database that already exists. `upgrades_a_database_written_before_session_meta`
+-- proves that rather than assuming it, because the comment beside `live_session` above records what
+-- it cost to assume the opposite once.
+CREATE TABLE IF NOT EXISTS session_meta (
+  session_id TEXT PRIMARY KEY,
+  name TEXT,
+  done INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+-- One-time migrations that have already run, so they do not run again. The only key so far is
+-- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
+-- after the user has cleared every flag it carried over, so an empty table cannot be the question,
+-- and the file is deliberately left on disk rather than deleted.
+CREATE TABLE IF NOT EXISTS daemon_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 ";
 
 /// Additive column migrations, applied after [`SCHEMA`] and each ignored when it has already run.
@@ -315,6 +343,45 @@ impl SqliteConversationStore {
         let shared = Arc::new(Mutex::new(connection));
         *guard = Some(Arc::clone(&shared));
         Ok(shared)
+    }
+
+    /// Has this one-time migration already run?
+    ///
+    /// # Errors
+    ///
+    /// Whatever the read failed with.
+    pub async fn migration_flag(&self, key: &str) -> Result<bool, ConversationError> {
+        let key = key.to_string();
+        self.with_db(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT value FROM daemon_meta WHERE key = ?",
+                    params![key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .is_some())
+        })
+        .await
+    }
+
+    /// Record that it has, stamped with `at` so a later reader can see *when*.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the write failed with.
+    pub async fn set_migration_flag(&self, key: &str, at: &str) -> Result<(), ConversationError> {
+        let key = key.to_string();
+        let at = at.to_string();
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT INTO daemon_meta (key, value) VALUES (?, ?) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, at],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     async fn with_db<T, F>(&self, work: F) -> Result<T, ConversationError>
@@ -692,6 +759,85 @@ impl ConversationStore for SqliteConversationStore {
     fn as_live_sessions(&self) -> Option<&dyn LiveSessionStore> {
         Some(self)
     }
+}
+
+/// `session_meta`: what a person named or filed away. See [`crate::session_meta`].
+#[async_trait::async_trait]
+impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
+    async fn load(
+        &self,
+    ) -> Result<Vec<crate::session_meta::SessionMetaRecord>, crate::session_meta::SessionMetaStoreError>
+    {
+        Ok(self
+            .with_db(move |db| {
+                // **`ORDER BY updated_at, rowid`, and both halves are load-bearing.** `updated_at`
+                // is the eviction order the in-memory set keeps, so reading it back this way is what
+                // makes a restart resume the same queue rather than an arbitrary one. `rowid` breaks
+                // the tie between two rows changed inside one clock tick — which is every row when
+                // the daemon's clock is a test's frozen one — and falls back to write order, because
+                // `save` replaces the whole table in one transaction and so hands out rowids in the
+                // order it was given.
+                let mut stmt = db.prepare(
+                    "SELECT session_id, name, done, updated_at FROM session_meta \
+                     ORDER BY updated_at, rowid",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok(crate::session_meta::SessionMetaRecord {
+                        session_id: row.get(0)?,
+                        name: row.get(1)?,
+                        done: row.get::<_, i64>(2)? != 0,
+                        updated_at: row.get(3)?,
+                    })
+                })?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await?)
+    }
+
+    async fn save(
+        &self,
+        records: &[crate::session_meta::SessionMetaRecord],
+    ) -> Result<(), crate::session_meta::SessionMetaStoreError> {
+        let records = records.to_vec();
+        Ok(self
+            .with_db(move |db| {
+                // `BEGIN IMMEDIATE` for `open_binding`'s reason: the write lock is taken before the
+                // `DELETE`, so a second writer serialises cleanly rather than both emptying the table
+                // and interleaving their inserts. The whole-set replace is the contract
+                // (`SessionMetaStore::save`) — it is what makes eviction free and what keeps the
+                // in-memory order authoritative.
+                db.execute_batch("BEGIN IMMEDIATE")?;
+                let outcome = replace_session_meta(db, &records);
+                if outcome.is_err() {
+                    let _ = db.execute_batch("ROLLBACK");
+                    return outcome;
+                }
+                db.execute_batch("COMMIT")?;
+                Ok(())
+            })
+            .await?)
+    }
+}
+
+/// The body of `SessionMetaStore::save`, split out so the caller's rollback path is one `if` rather
+/// than a `?` in the middle of an open transaction. Same shape as [`open_binding_body`].
+fn replace_session_meta(
+    db: &Connection,
+    records: &[crate::session_meta::SessionMetaRecord],
+) -> Result<(), ConversationError> {
+    db.execute("DELETE FROM session_meta", [])?;
+    for record in records {
+        db.execute(
+            "INSERT INTO session_meta (session_id, name, done, updated_at) VALUES (?, ?, ?, ?)",
+            params![
+                record.session_id,
+                record.name,
+                i64::from(record.done),
+                record.updated_at
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// §2.2's `live_session`: the PTY-backed processes this daemon owns.

@@ -408,33 +408,35 @@ pub(crate) struct State {
     /// the spawn gate; see [`crate::durability`].
     pub foreign_live_ptys: HashMap<String, cadre_daemon_support::conversation::store::LiveSessionRecord>,
 
-    /// Which conversations somebody has declared finished — `session.setDone`, design D2/D9.
+    /// What a *person* chose about each session: the name they typed (`session.rename`) and whether
+    /// they filed it away (`session.setDone`, design D2/D9). One mechanism for one class of data —
+    /// see [`cadre_daemon_support::session_meta`].
     ///
-    /// **Loaded once at boot** by [`crate::SessionManager::hydrate_done_flags`] and consulted
+    /// **Loaded once at boot** by [`crate::SessionManager::hydrate_session_meta`] and consulted
     /// synchronously whenever a summary is built, which is the only shape that works here: a summary
     /// is built under this lock (`register_deferred_mirror`), and nothing under this lock may await.
     ///
-    /// It is a *cache of the file plus the live edits*, so the two can disagree in exactly one way,
-    /// deliberately: when the cap evicts an id, the row that is already on the roster keeps its flag
-    /// and loses only its durability. Clearing the summary too would silently un-file a session in
-    /// front of the user as a side effect of somebody else filing theirs.
+    /// It is a *cache of the table plus the live edits*, so the two can disagree in exactly one way,
+    /// deliberately: when the cap evicts a record, the row that is already on the roster keeps its
+    /// name and flag and loses only its durability. Clearing the summary too would silently un-file
+    /// or un-name a session in front of the user as a side effect of somebody else changing theirs.
     ///
-    /// The honest limit of that: an evicted id is gone from *this* set, so a row **rebuilt** later —
-    /// re-discovered, awakened, forked — comes back un-filed, exactly as it would after a restart.
-    /// The flag outlives eviction only for as long as the summary it is already on does. (Raised by
-    /// an independent review, which was right that the shorter claim overstated it.)
-    pub done: cadre_daemon_support::done::DoneSet,
+    /// The honest limit of that: an evicted record is gone from *this* set, so a row **rebuilt**
+    /// later — re-discovered, awakened, forked — comes back un-named and un-filed, exactly as it
+    /// would after a restart. The metadata outlives eviction only for as long as the summary it is
+    /// already on does.
+    pub session_meta: cadre_daemon_support::session_meta::SessionMetaSet,
 
-    /// Serialises writes of the done file, so the **last command is the last write**.
+    /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
     /// The state mutex orders the mutations; it cannot order the `store.save` each of them starts
     /// after the guard drops, because those are on separate tasks. Two viewers filing and un-filing
     /// the same session within one write could otherwise land out of order and leave the *earlier*
     /// snapshot on disk. A `tokio::sync::Mutex` for the reason `rebind_gates` is one: it is fair, so
-    /// waiters are served in the order they queued — and the writer re-reads [`Self::done`] under it,
-    /// so even a caller that queued out of order publishes the current truth rather than a stale
-    /// capture. (Raised by an independent review.)
-    pub done_save_gate: Arc<tokio::sync::Mutex<()>>,
+    /// waiters are served in the order they queued — and the writer re-reads [`Self::session_meta`]
+    /// under it, so even a caller that queued out of order publishes the current truth rather than a
+    /// stale capture. (Raised by an independent review.)
+    pub meta_save_gate: Arc<tokio::sync::Mutex<()>>,
 
     pub stopping_all: bool,
     pub next_epoch: u64,
@@ -449,7 +451,7 @@ impl State {
     pub fn new(deps: Arc<Deps>, me: Weak<Inner>) -> Self {
         // Read before the literal moves `deps`: the `deps` field is initialised first, so reaching
         // through it below would be a use-after-move.
-        let deps_done_cap = deps.done_cap;
+        let deps_meta_cap = deps.session_meta_cap;
         Self {
             deps,
             me,
@@ -488,8 +490,10 @@ impl State {
             captures: HashMap::new(),
             pty_sessions: HashMap::new(),
             foreign_live_ptys: HashMap::new(),
-            done: cadre_daemon_support::done::DoneSet::with_cap(deps_done_cap),
-            done_save_gate: Arc::new(tokio::sync::Mutex::new(())),
+            session_meta: cadre_daemon_support::session_meta::SessionMetaSet::with_cap(
+                deps_meta_cap,
+            ),
+            meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             stopping_all: false,
             next_epoch: 0,
             next_generation: 0,
@@ -786,19 +790,27 @@ impl State {
         Some(row)
     }
 
-    /// Stamp a freshly built summary with its remembered `done` flag — the rehydration seam.
+    /// Stamp a freshly built summary with the name and flag a person chose — the rehydration seam.
     ///
-    /// Called at every point a summary enters [`Self::summaries`], because `done` is **stored on the
-    /// row** rather than derived at the boundary. It deliberately does *not* live in
+    /// Called at every point a summary enters [`Self::summaries`], because both fields are **stored
+    /// on the row** rather than derived at the boundary. It deliberately does *not* live in
     /// [`Self::publishable`] beside `state`, `occupant` and `tracked`: those three are questions about
-    /// a process, re-answered on every emit, and re-deriving `done` there would be harmless only
-    /// until the flag was set — after which the derivation would overwrite what the user just chose,
-    /// on the very next broadcast.
+    /// a process, re-answered on every emit, and re-deriving these there would be harmless only until
+    /// somebody set one — after which the derivation would overwrite what the user just chose, on the
+    /// very next broadcast.
     ///
-    /// [`discovered_summary`] and [`spawned_summary`] are free functions with no view of the state, so
-    /// they write `done: None` and this is what corrects it.
-    pub fn apply_done(&self, summary: &mut SessionSummary) {
-        summary.done = self.done.flag(&summary.session_id);
+    /// **A stored name beats whatever the caller supplied**, and that ordering is the fix rather than
+    /// an implementation detail. [`discovered_summary`] hardcodes `basename(cwd)` and
+    /// [`spawned_summary`] takes a spawn-supplied name; both are guesses made before anybody said
+    /// otherwise, and a rename is the more recent statement of intent. An *absent* stored name leaves
+    /// the guess standing, which is why the record's `name` is an `Option` rather than an empty
+    /// string.
+    pub fn apply_session_meta(&self, summary: &mut SessionSummary) {
+        let record = self.session_meta.get(&summary.session_id);
+        summary.done = record.filter(|record| record.done).map(|_| true);
+        if let Some(name) = record.and_then(|record| record.name.clone()) {
+            summary.name = name;
+        }
     }
 
     pub fn publishable_all(&mut self) -> Vec<SessionSummary> {
@@ -1789,6 +1801,9 @@ pub(crate) fn discovered_summary(
         // must escape; `tracked: false` claims nothing.
         state: SessionState::Occupied,
         tracked: Some(false),
+        // A guess, and beaten by a stored one: [`State::apply_session_meta`] overwrites this with
+        // whatever a person last renamed the session to, which is the whole of what makes a rename
+        // survive a restart.
         name: basename(cwd),
         // **No `mode`.** A conversation nothing of CADRE's is executing has no binding, so there is
         // no mode to report — which is what `mirror` was pretending to be.
@@ -1800,9 +1815,9 @@ pub(crate) fn discovered_summary(
         worktree_id: None,
         occupant: None,
         // **Not derived, and not knowable here.** The remembered flag lives on the state
-        // ([`State::done`]), which this free function has no view of, so every caller passes the row
-        // through [`State::apply_done`] before inserting it. `None` rather than `Some(false)` because
-        // the protocol omits the field when a session is not done.
+        // ([`State::session_meta`]), which this free function has no view of, so every caller passes
+        // the row through [`State::apply_session_meta`] before inserting it. `None` rather than
+        // `Some(false)` because the protocol omits the field when a session is not done.
         done: None,
     }
 }
@@ -1832,6 +1847,9 @@ pub(crate) fn spawned_summary(
         // `state` is derived on every emit, so the stored row carries the schema default and never a
         // claim of its own.
         state: SessionState::Alive,
+        // The spawn's own name, or the directory's — and both are beaten by a stored rename, because
+        // a rename is the more recent statement of intent than a name chosen when the spawn was
+        // written. [`State::apply_session_meta`] runs on this row before it is inserted.
         name: name.unwrap_or_else(|| basename(cwd)),
         mode: Some(mode),
         model,
@@ -1840,7 +1858,7 @@ pub(crate) fn spawned_summary(
         project_id: None,
         worktree_id: None,
         occupant: None,
-        // See [`discovered_summary`]: stamped by [`State::apply_done`], not knowable here.
+        // See [`discovered_summary`]: stamped by [`State::apply_session_meta`], not knowable here.
         done: None,
     }
 }

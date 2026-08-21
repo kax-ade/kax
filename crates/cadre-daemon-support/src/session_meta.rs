@@ -1,0 +1,629 @@
+//! Per-session metadata a *person* chose: the name they typed, and whether they filed it away.
+//!
+//! Two fields, one mechanism, one table. `done` arrived first
+//! (`docs/superpowers/specs/2026-08-22-session-done-design.md`, D9 and §3.4) in a `~/.cadre/done.json`
+//! of its own, and the spec recorded `session.rename` as the neighbouring bug it was deliberately not
+//! fixing: a user-chosen name was in-memory only and was silently replaced by the directory basename
+//! on the next restart. Fixing rename with a *second* store would have been two mechanisms for one
+//! class of data, so both now live in `session_meta` inside `cadre.db`, loaded once at daemon boot
+//! into a [`SessionMetaSet`] and written through whenever either field changes.
+//!
+//! # Why `session_id` and not `conversation_id`
+//!
+//! The obvious home — columns on the `conversation` table — is keyed by `conversation_id`, and that
+//! is `None` for every *mirrored* session until somebody awakens it. Those are exactly the sessions
+//! that accumulate and therefore exactly the ones a user wants to name or file away, so the metadata
+//! would be unreadable for its whole target population. A mirrored session's id is derived from its
+//! transcript instead, and is therefore the same id after a restart — which is what makes this key
+//! work at all.
+//!
+//! # Why it is read once, at boot
+//!
+//! The set has to be readable **synchronously** while a summary is built
+//! (`register_deferred_mirror` runs under the daemon's state lock, where nothing may await), which a
+//! database read cannot be. Loading the whole thing at boot is what keeps every `await` out of that
+//! lock. The store is consulted again only to *write*, always after the guard has dropped.
+
+use std::path::{Path, PathBuf};
+
+/// How many sessions the table remembers.
+///
+/// A cap is not optional: session ids are minted without bound over a daemon's life (every
+/// discovered transcript is one), the whole table is read at boot and rewritten in full on every
+/// gesture, and nothing ever *removes* the row of a session whose transcript has been deleted.
+/// Unbounded, it is a slow leak in the one place a leak is durable — and moving from a JSON file to
+/// SQLite changes none of those three facts, so the bound survives the move.
+///
+/// 512 is chosen the way the client caps `selectionMemory`: far more than a human will name or file
+/// by hand, and small enough to be a real bound. Eviction is **least-recently-changed first**,
+/// because the row somebody touched longest ago is the one they are least likely to still be looking
+/// at.
+pub const DEFAULT_SESSION_META_CAP: usize = 512;
+
+/// The key [`fold_legacy_done_file`] records against, so the one-time read happens exactly once.
+pub const LEGACY_DONE_MIGRATION: &str = "done.json";
+
+/// The whole of what can go wrong reading or writing the metadata.
+///
+/// **There is no `Malformed` variant, unlike [`crate::projects::store::StoreError`]**, and that is a
+/// deliberate divergence rather than an omission. A corrupt `state.json` is refused there because
+/// answering "you have no projects" would silently un-register every project the user added and then
+/// overwrite the file. Here the equivalent cost is that some sessions lose a name or stop being
+/// marked done — list-tidying conveniences — and the alternative is a daemon that will not boot
+/// until somebody hand-edits a file they have never heard of. So a malformed store costs the
+/// metadata, loudly, and the daemon starts.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionMetaStoreError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// Only ever produced reading the *legacy* `done.json`, never the table.
+    #[error("{0}")]
+    Serialize(#[from] serde_json::Error),
+    /// Whatever the database said, flattened. The daemon reports it into a session's own event
+    /// stream and carries on, so the only thing it does with the value is print it.
+    #[error("{0}")]
+    Store(String),
+}
+
+impl From<crate::conversation::store::ConversationError> for SessionMetaStoreError {
+    fn from(err: crate::conversation::store::ConversationError) -> Self {
+        Self::Store(err.to_string())
+    }
+}
+
+/// One session's remembered metadata.
+///
+/// `updated_at` is the moment either field last changed, and it is the **eviction order**: the store
+/// reads rows back in that order, so the set the daemon rebuilds at boot is the set it had at
+/// shutdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionMetaRecord {
+    pub session_id: String,
+    /// The name a person typed. `None` means nobody has renamed this session, which is **not** the
+    /// same as the empty string: absent leaves `basename(cwd)` (or the spawn's own name) standing.
+    pub name: Option<String>,
+    pub done: bool,
+    pub updated_at: String,
+}
+
+impl SessionMetaRecord {
+    /// A row that says nothing. It is deleted rather than stored, so un-doing a session that was
+    /// never renamed costs a row instead of leaving a `done = 0` tombstone to be read back for ever.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && !self.done
+    }
+}
+
+/// The persistence seam. One implementation ships (`SqliteConversationStore`, in
+/// [`crate::conversation::store`]); the daemon treats the whole dependency as optional, so a manager
+/// built without one keeps both fields in memory exactly as `session.rename` used to keep a name.
+///
+/// `save` replaces the whole set rather than upserting one row, and that is load-bearing rather than
+/// lazy. The in-memory [`SessionMetaSet`] is the single authority on both the contents *and* the
+/// eviction order, so publishing it whole means eviction needs no second code path and two racing
+/// writers cannot leave the table holding a mixture of two answers. At a cap of 512 rows the whole
+/// rewrite is one small transaction.
+#[async_trait::async_trait]
+pub trait SessionMetaStore: Send + Sync {
+    /// Every row, **least-recently-changed first**. A store with no rows yet is an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the read failed with. A caller that cannot act on it should still boot; see the
+    /// type-level note on [`SessionMetaStoreError`].
+    async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError>;
+
+    /// Replace the whole set with `records`, in the order given.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the write failed with. The caller reports it into the session's own event stream —
+    /// the change is already applied in memory, so a store that will not write must not take the
+    /// gesture down with it.
+    async fn save(&self, records: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError>;
+}
+
+/// The metadata, in memory: an insertion-ordered set of records, capped.
+///
+/// A `Vec` rather than a `HashMap` beside an order list, because the order **is** the eviction policy
+/// and two containers would be two answers to "which is the oldest". Linear scan is right at this
+/// size for the same reason the daemon's own `OrderedMap` scans linearly: the cap is a few hundred,
+/// and a lookup happens once per summary built rather than once per event.
+#[derive(Clone, Debug)]
+pub struct SessionMetaSet {
+    /// Least-recently-changed first, so the front is what eviction takes.
+    order: Vec<SessionMetaRecord>,
+    cap: usize,
+}
+
+impl Default for SessionMetaSet {
+    fn default() -> Self {
+        Self::with_cap(DEFAULT_SESSION_META_CAP)
+    }
+}
+
+impl SessionMetaSet {
+    /// A cap of 0 is raised to 1: "remember nothing" is not a configuration this has, and silently
+    /// dropping the change the user just made would look like the gesture failing.
+    #[must_use]
+    pub fn with_cap(cap: usize) -> Self {
+        Self { order: Vec::new(), cap: cap.max(1) }
+    }
+
+    /// Rehydrate from a store's `load`, keeping the **newest** `cap` records.
+    ///
+    /// Duplicates collapse to their first occurrence. The table's `session_id` primary key cannot
+    /// produce one, but [`fold_legacy_done_file`] merges two lists and a hand-edited `done.json` may
+    /// hold a repeat, so the guard earns its keep on the migration path.
+    ///
+    /// **De-duplicated before the cap is applied, not while it is.** Feeding the list straight into
+    /// the insert loop deduplicates only against the records still inside the window, so a repeat
+    /// that arrives after its first occurrence has already been evicted reads as new and takes a
+    /// second slot: `[a, b, c, a]` at a cap of 2 gives `[c, a]` rather than `[b, c]`. Two passes cost
+    /// nothing at boot and make the answer independent of the cap.
+    #[must_use]
+    pub fn from_records(records: impl IntoIterator<Item = SessionMetaRecord>, cap: usize) -> Self {
+        let mut unique: Vec<SessionMetaRecord> = Vec::new();
+        for record in records {
+            // An empty row cannot be produced by this crate's own writers, but a hand-edited
+            // database can hold one and carrying it would waste a cap slot to say nothing.
+            if record.is_empty() {
+                continue;
+            }
+            if !unique.iter().any(|held| held.session_id == record.session_id) {
+                unique.push(record);
+            }
+        }
+        let mut set = Self::with_cap(cap);
+        for record in unique {
+            set.order.push(record);
+            set.evict();
+        }
+        set
+    }
+
+    #[must_use]
+    pub fn contains(&self, session_id: &str) -> bool {
+        self.get(session_id).is_some()
+    }
+
+    #[must_use]
+    pub fn get(&self, session_id: &str) -> Option<&SessionMetaRecord> {
+        self.order.iter().find(|record| record.session_id == session_id)
+    }
+
+    /// The value `SessionSummary::done` takes for this session.
+    ///
+    /// `None` rather than `Some(false)` when it is not done: the protocol omits the field for the
+    /// common case (spec §3.1), so the roster does not grow a key per session to say "no".
+    #[must_use]
+    pub fn flag(&self, session_id: &str) -> Option<bool> {
+        self.get(session_id).filter(|record| record.done).map(|_| true)
+    }
+
+    /// The name a person chose for this session, if any.
+    #[must_use]
+    pub fn name(&self, session_id: &str) -> Option<&str> {
+        self.get(session_id).and_then(|record| record.name.as_deref())
+    }
+
+    /// Apply `done`, and say whether anything actually changed.
+    ///
+    /// The answer is what makes the command idempotent *cheaply*: `session.setDone` crosses a relay
+    /// and may be retried (design D5), and a retry that changes nothing must not rewrite the table.
+    pub fn set_done(&mut self, session_id: &str, done: bool, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.done == done {
+                return false;
+            }
+            record.done = done;
+            true
+        })
+    }
+
+    /// Apply a user-chosen `name`, and say whether anything actually changed.
+    ///
+    /// Same contract as [`Self::set_done`], and for the same reason: `session.rename` crosses a relay
+    /// too, and re-sending the name a session already has must not cost a write.
+    pub fn set_name(&mut self, session_id: &str, name: &str, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.name.as_deref() == Some(name) {
+                return false;
+            }
+            record.name = Some(name.to_string());
+            true
+        })
+    }
+
+    /// The records as they should be written: least-recently-changed first.
+    #[must_use]
+    pub fn records(&self) -> &[SessionMetaRecord] {
+        &self.order
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    /// Take the record out, let `edit` decide, and put it back at the **end** if it changed.
+    ///
+    /// Moving a changed record to the back is what keeps the in-memory order and the reloaded order
+    /// (which the store produces by `updated_at`) from disagreeing: a record whose timestamp was just
+    /// refreshed has to be last here too, or a restart would silently re-order the eviction queue. A
+    /// *no-op* moves nothing, which is why re-sending a command a session already satisfies cannot
+    /// buy it another lifetime at the expense of a change somebody made later.
+    fn update(
+        &mut self,
+        session_id: &str,
+        now: &str,
+        edit: impl FnOnce(&mut SessionMetaRecord) -> bool,
+    ) -> bool {
+        let at = self.order.iter().position(|record| record.session_id == session_id);
+        let mut record = match at {
+            Some(index) => self.order.remove(index),
+            None => SessionMetaRecord {
+                session_id: session_id.to_string(),
+                name: None,
+                done: false,
+                updated_at: now.to_string(),
+            },
+        };
+        if !edit(&mut record) {
+            if let Some(index) = at {
+                self.order.insert(index, record);
+            }
+            return false;
+        }
+        record.updated_at = now.to_string();
+        // A row that now says nothing is deleted rather than kept as a tombstone.
+        if record.is_empty() {
+            return true;
+        }
+        self.order.push(record);
+        self.evict();
+        true
+    }
+
+    fn evict(&mut self) {
+        while self.order.len() > self.cap {
+            self.order.remove(0);
+        }
+    }
+}
+
+// ------------------------------------------------------------ the legacy file
+
+/// The shape `~/.cadre/done.json` was written in: one key, a list of session ids.
+#[derive(serde::Deserialize)]
+struct LegacyDoneFile {
+    #[serde(default)]
+    sessions: Vec<String>,
+}
+
+/// The ids in a legacy `done.json`, or an empty list if there is no readable one.
+///
+/// Tolerant in exactly the two ways the file's own reader was: a missing file is a first run, and a
+/// malformed one costs the flags rather than the boot. Anything else — a permission problem, a
+/// directory in the way — is reported, because silently reading "nothing is done" out of a file the
+/// daemon *could not* read would fold nothing and then mark the migration finished.
+///
+/// # Errors
+///
+/// I/O failures other than "no such file".
+pub async fn read_legacy_done_ids(path: &Path) -> Result<Vec<String>, SessionMetaStoreError> {
+    let raw = match tokio::fs::read_to_string(path).await {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    match serde_json::from_str::<LegacyDoneFile>(&raw) {
+        Ok(file) => Ok(file.sessions),
+        Err(err) => {
+            eprintln!(
+                "[cadre] {} is invalid ({err}) -- no done flags were carried over from it",
+                path.display()
+            );
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// What one call to [`fold_legacy_done_file`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyFold {
+    /// The marker says a previous boot already did this. Nothing was read.
+    AlreadyDone,
+    /// The file was read and this many ids were new to the table.
+    Folded(usize),
+}
+
+/// Carry an existing `~/.cadre/done.json` into the table, once.
+///
+/// `done.json` shipped only hours before the table did, so no real user can have much in it — but a
+/// silent loss is still a silent loss and the read is cheap. **The file is not deleted.** It is left
+/// exactly where it is, unread from here on, so anybody who wants to see what a daemon used to think
+/// still can; a marker row in `daemon_meta` is what stops the fold from running twice rather than
+/// the file's absence.
+///
+/// That marker is the whole reason this is not "fold whenever the table is empty": a user who files
+/// two sessions, folds, then un-files both would otherwise have them resurrected by the next
+/// restart.
+///
+/// # Errors
+///
+/// A database that cannot be read or written, or a `done.json` that exists and cannot be read. The
+/// caller reports and carries on: this is a convenience, not a precondition for booting.
+pub async fn fold_legacy_done_file(
+    path: &Path,
+    store: &crate::conversation::store::SqliteConversationStore,
+    cap: usize,
+    now: &str,
+) -> Result<LegacyFold, SessionMetaStoreError> {
+    if store.migration_flag(LEGACY_DONE_MIGRATION).await? {
+        return Ok(LegacyFold::AlreadyDone);
+    }
+    let ids = read_legacy_done_ids(path).await?;
+    let mut folded = 0usize;
+    if !ids.is_empty() {
+        // The table's own rows first: they are authoritative (a row may carry a name the file never
+        // knew about) and they are newer, so the ids the file contributes join at the back of the
+        // eviction queue.
+        let mut merged = store.load().await?;
+        for session_id in ids {
+            if merged.iter().any(|record| record.session_id == session_id) {
+                continue;
+            }
+            merged.push(SessionMetaRecord {
+                session_id,
+                name: None,
+                done: true,
+                updated_at: now.to_string(),
+            });
+            folded += 1;
+        }
+        let set = SessionMetaSet::from_records(merged, cap);
+        store.save(set.records()).await?;
+    }
+    store.set_migration_flag(LEGACY_DONE_MIGRATION, now).await?;
+    Ok(LegacyFold::Folded(folded))
+}
+
+/// Where the legacy file lived: `~/.cadre/done.json`.
+#[must_use]
+pub fn legacy_done_path() -> PathBuf {
+    crate::home::home_dir().join(".cadre").join("done.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::store::{ConversationStore, SqliteConversationStore};
+    use crate::testing::TempDir;
+
+    const T: &str = "2026-08-22T00:00:00.000Z";
+
+    fn done(session_id: &str, at: &str) -> SessionMetaRecord {
+        SessionMetaRecord {
+            session_id: session_id.to_string(),
+            name: None,
+            done: true,
+            updated_at: at.to_string(),
+        }
+    }
+
+    fn ids(set: &SessionMetaSet) -> Vec<&str> {
+        set.records().iter().map(|record| record.session_id.as_str()).collect()
+    }
+
+    #[test]
+    fn set_done_reports_whether_anything_changed() {
+        let mut set = SessionMetaSet::default();
+        assert!(set.set_done("s-1", true, T));
+        assert!(!set.set_done("s-1", true, T), "marking it again changes nothing");
+        assert!(set.set_done("s-1", false, T));
+        assert!(!set.set_done("s-1", false, T), "un-marking an unmarked session changes nothing");
+    }
+
+    #[test]
+    fn set_name_reports_whether_anything_changed() {
+        let mut set = SessionMetaSet::default();
+        assert!(set.set_name("s-1", "the deploy one", T));
+        assert!(!set.set_name("s-1", "the deploy one", T), "the same name again changes nothing");
+        assert!(set.set_name("s-1", "the other one", T));
+        assert_eq!(set.name("s-1"), Some("the other one"));
+    }
+
+    #[test]
+    fn flag_omits_the_field_rather_than_writing_false() {
+        let mut set = SessionMetaSet::default();
+        assert_eq!(set.flag("s-1"), None);
+        set.set_done("s-1", true, T);
+        assert_eq!(set.flag("s-1"), Some(true));
+    }
+
+    /// A name and a flag are one row: un-doing a session somebody renamed keeps the name.
+    ///
+    /// This is the property that makes one mechanism worth having. Two stores would have made it an
+    /// interaction nobody had to think about, and therefore one nobody would have.
+    #[test]
+    fn un_doing_a_renamed_session_keeps_its_name() {
+        let mut set = SessionMetaSet::default();
+        set.set_name("s-1", "the deploy one", T);
+        set.set_done("s-1", true, T);
+        set.set_done("s-1", false, T);
+        assert_eq!(set.name("s-1"), Some("the deploy one"));
+        assert_eq!(set.flag("s-1"), None);
+        assert_eq!(set.len(), 1, "the row survives because it still says something");
+    }
+
+    /// …and a row that says nothing is deleted rather than kept as a `done = 0` tombstone.
+    #[test]
+    fn un_doing_a_session_with_no_name_drops_the_row() {
+        let mut set = SessionMetaSet::default();
+        set.set_done("s-1", true, T);
+        set.set_done("s-1", false, T);
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn evicts_the_oldest_record_at_the_cap() {
+        let mut set = SessionMetaSet::with_cap(2);
+        set.set_done("s-1", true, T);
+        set.set_done("s-2", true, T);
+        set.set_done("s-3", true, T);
+        assert_eq!(ids(&set), ["s-2", "s-3"]);
+        assert!(!set.contains("s-1"));
+    }
+
+    /// Re-marking does not refresh a session's position, because it is not a change.
+    #[test]
+    fn re_marking_does_not_move_an_id_to_the_back() {
+        let mut set = SessionMetaSet::with_cap(2);
+        set.set_done("s-1", true, T);
+        set.set_done("s-2", true, T);
+        set.set_done("s-1", true, T);
+        set.set_done("s-3", true, T);
+        assert_eq!(ids(&set), ["s-2", "s-3"]);
+    }
+
+    /// A real change *does* move it, which is what keeps the in-memory order and the reloaded order
+    /// (produced by `updated_at`) from disagreeing.
+    #[test]
+    fn a_real_change_moves_a_record_to_the_back() {
+        let mut set = SessionMetaSet::with_cap(2);
+        set.set_done("s-1", true, T);
+        set.set_done("s-2", true, T);
+        set.set_name("s-1", "still wanted", T);
+        set.set_done("s-3", true, T);
+        assert_eq!(ids(&set), ["s-1", "s-3"], "s-2 is now the least recently changed");
+    }
+
+    #[test]
+    fn from_records_keeps_the_newest_at_the_cap_and_collapses_duplicates() {
+        let set =
+            SessionMetaSet::from_records([done("a", T), done("b", T), done("b", T), done("c", T)], 2);
+        assert_eq!(ids(&set), ["b", "c"]);
+    }
+
+    /// The duplicate a one-pass loop misses: its first occurrence has already been evicted by the
+    /// time the repeat arrives, so it reads as new and takes a second slot.
+    #[test]
+    fn from_records_collapses_a_duplicate_whose_first_occurrence_was_already_evicted() {
+        let set =
+            SessionMetaSet::from_records([done("a", T), done("b", T), done("c", T), done("a", T)], 2);
+        assert_eq!(ids(&set), ["b", "c"]);
+    }
+
+    // --------------------------------------------------------- the legacy file
+
+    #[tokio::test]
+    async fn a_missing_legacy_file_is_no_ids_rather_than_an_error() {
+        let dir = TempDir::new("cadre-meta-missing");
+        assert_eq!(
+            read_legacy_done_ids(&dir.join("done.json")).await.unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_legacy_file_is_no_ids_rather_than_an_error() {
+        let dir = TempDir::new("cadre-meta-malformed");
+        let path = dir.join("done.json");
+        std::fs::write(&path, "{ this is not json").unwrap();
+        assert_eq!(read_legacy_done_ids(&path).await.unwrap(), Vec::<String>::new());
+    }
+
+    /// A file whose `sessions` key is the wrong *type* is malformed too — it must not coerce.
+    #[tokio::test]
+    async fn a_wrongly_typed_sessions_key_is_no_ids() {
+        let dir = TempDir::new("cadre-meta-wrong-type");
+        let path = dir.join("done.json");
+        std::fs::write(&path, r#"{"sessions": "s-1"}"#).unwrap();
+        assert_eq!(read_legacy_done_ids(&path).await.unwrap(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn folds_a_legacy_file_into_the_table_once_and_leaves_it_on_disk() {
+        let dir = TempDir::new("cadre-meta-fold");
+        let path = dir.join("done.json");
+        std::fs::write(&path, r#"{"sessions":["s-1","s-2"]}"#).unwrap();
+        let store = SqliteConversationStore::new(dir.join("cadre.db"));
+
+        assert_eq!(
+            fold_legacy_done_file(&path, &store, 512, T).await.unwrap(),
+            LegacyFold::Folded(2)
+        );
+        assert_eq!(
+            store
+                .load()
+                .await
+                .unwrap()
+                .iter()
+                .map(|record| record.session_id.clone())
+                .collect::<Vec<_>>(),
+            ["s-1".to_string(), "s-2".to_string()]
+        );
+        assert!(path.exists(), "the file is left where it is, not deleted");
+
+        // **The marker, not the file's absence, is what stops a second fold.** Un-file everything and
+        // restart: without the marker the next boot would resurrect both.
+        store.save(&[]).await.unwrap();
+        assert_eq!(
+            fold_legacy_done_file(&path, &store, 512, T).await.unwrap(),
+            LegacyFold::AlreadyDone
+        );
+        assert_eq!(store.load().await.unwrap(), Vec::new());
+        store.close().await.unwrap();
+    }
+
+    /// A row already in the table wins: the file knows only ids, and the row may carry a name.
+    #[tokio::test]
+    async fn folding_does_not_overwrite_a_row_the_table_already_has() {
+        let dir = TempDir::new("cadre-meta-fold-existing");
+        let path = dir.join("done.json");
+        std::fs::write(&path, r#"{"sessions":["s-1"]}"#).unwrap();
+        let store = SqliteConversationStore::new(dir.join("cadre.db"));
+        store
+            .save(&[SessionMetaRecord {
+                session_id: "s-1".to_string(),
+                name: Some("the deploy one".to_string()),
+                done: false,
+                updated_at: T.to_string(),
+            }])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fold_legacy_done_file(&path, &store, 512, T).await.unwrap(),
+            LegacyFold::Folded(0)
+        );
+        let rows = store.load().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name.as_deref(), Some("the deploy one"));
+        assert!(!rows[0].done, "the table's answer stands");
+        store.close().await.unwrap();
+    }
+
+    /// No file is still a fold: the marker goes down so the read never happens again.
+    #[tokio::test]
+    async fn a_daemon_with_no_legacy_file_records_the_migration_anyway() {
+        let dir = TempDir::new("cadre-meta-fold-none");
+        let store = SqliteConversationStore::new(dir.join("cadre.db"));
+        assert_eq!(
+            fold_legacy_done_file(&dir.join("done.json"), &store, 512, T).await.unwrap(),
+            LegacyFold::Folded(0)
+        );
+        assert_eq!(
+            fold_legacy_done_file(&dir.join("done.json"), &store, 512, T).await.unwrap(),
+            LegacyFold::AlreadyDone
+        );
+        store.close().await.unwrap();
+    }
+}
