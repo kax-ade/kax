@@ -42,7 +42,7 @@ tidied.
 | D1 | The wire name is `done`. The existing archive subsystem is untouched. | §1. |
 | D2 | **Shared**, not per-viewer: daemon-side state on `SessionSummary`, broadcast to every viewer. | It is a statement about shared work. It is also the only reading under which "needs write permission" means anything — a client-side filter would need none. |
 | D3 | Gated by `refuse_observer`. | The one refusal every write in this daemon shares (`crates/cadre-daemon/src/state.rs:819`). An observer must not re-file someone else's work. |
-| D4 | **Refused while `status === "running"`.** | Filing something actively writing to your repo hides work in progress, and it keeps the gesture from having to decide whether to interrupt an agent mid-turn. |
+| D4 | **Refused while `state !== "dead"`** — that is, while `alive` or `occupied`. | Filing something actively writing to your repo hides work in progress, and it keeps the gesture from having to decide whether to interrupt an agent mid-turn. **Not `status`**: the first draft of this decision said `status === "running"` and that was wrong. `status` means the *conversation* is ongoing and stays `running` for a long time, orthogonal to whether a process is live — so it would have blocked Done on most sessions. `state` is exactly the "something is executing it" axis (`events.ts:172`), and `dead` is documented as the normal resting state of a healthy conversation you will resume tomorrow. |
 | D5 | Idempotent `session.setDone { sessionId, done }`, not a toggle command. | It crosses a relay, and a retried toggle flips twice. A caller that says what it wants is safe to retry. |
 | D6 | **No group. Sort done last, then by activity as before.** Title gray with a line-through. | The user's design. Cheaper than a group — no new fold, no empty-state, and one list to read. |
 | D7 | **No automatic recommendation.** | The research: no signal separates abandoned from paused, the target population is an artefact of daemon uptime, and a suggestion adds back the decision the gesture exists to remove. |
@@ -92,8 +92,10 @@ A new arm beside `SessionRename` in `crates/cadre-daemon/src/manager.rs` (~line 
 `refuse_observer`, then mutate.
 
 1. Unknown session → `reply_error` naming it, as rename does.
-2. `summary.status == Running` and `cmd.done` → refuse with a sentence saying why. Un-marking a
-   running session is allowed: it is the recovery path if one was marked and then awakened.
+2. `summary.state != Dead` (i.e. `Alive` or `Occupied`) and `cmd.done` → refuse with a sentence
+   saying why. Read the state from the *derived* value a viewer would see, not from a possibly stale
+   field on the stored summary, or the gate and the UI can disagree about one session. Un-marking is
+   allowed in any state: it is the recovery path when a filed session gets awakened.
 3. `refuse_observer` → return.
 4. Set `summary.done`, write through to the store (§4), `emit_lifecycle`.
 
@@ -161,13 +163,16 @@ Each item needs a test that fails without the change — break it, watch it go r
 
 - **Protocol** — a `done: true` summary round-trips; an absent `done` stays absent rather than
   becoming `false`.
-- **Daemon** — an observer is refused; a running session is refused for `done: true` but allowed for
-  `done: false`; an unknown session is answered rather than dropped; the flag reaches every viewer via
+- **Daemon** — an observer is refused; an `alive`/`occupied` session is refused for `done: true` but
+  allowed for `done: false`; a `dead` session is allowed even when its `status` is still `running`,
+  which is the case D4 was corrected for; an unknown session is answered rather than dropped; the
+  flag reaches every viewer via
   `emit_lifecycle`; the store round-trips and survives a simulated restart; a malformed store file
   costs the flag, not the boot.
 - **Client** — done sessions sort below active ones and the existing activity order is preserved
   *within* each partition; the title renders struck-through; the button is disabled with a reason for
-  an observer and for a running session; undo sends the inverse.
+  an observer and for a live session, and offered for a `dead` one whose `status` is still `running`;
+  undo sends the inverse.
 
 Note `CADRE_LIVE_RELAY=skip` for the Rust suite, or sixteen `live_relay.rs` tests fail by design and
 read as this change breaking something.
