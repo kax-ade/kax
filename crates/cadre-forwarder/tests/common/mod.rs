@@ -826,6 +826,8 @@ pub fn summary(session_id: &str) -> SessionSummary {
     SessionSummary {
         conversation_id: None,
         cwd: "C:/work".to_owned(),
+        // Absent means not done: nothing in this crate reads the flag, it only forwards the row.
+        done: None,
         endpoint: None,
         last_seq: 4,
         machine_id: "m-local".to_owned(),

@@ -990,6 +990,7 @@ mod tests {
         cadre_protocol::generated::SessionSummary {
             conversation_id: None,
             cwd: ".".to_string(),
+            done: None,
             endpoint: None,
             last_seq: 0,
             machine_id: "m-1".to_string(),

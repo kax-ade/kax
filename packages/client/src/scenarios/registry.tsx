@@ -47,6 +47,7 @@ import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/Re
 import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
+import { SessionHeader } from "../components/SessionHeader.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
 import type { DraftChat } from "../store/drafts.js";
 import { ShellPanelStrip } from "../components/shell/ShellPanelStrip.js";
@@ -6272,6 +6273,80 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    /**
+     * The Done gesture as the list shows it (design §3.3/D6): a **sort**, not a group.
+     *
+     * The fixture is arranged so that both keys are visible in one shot. `chat-frames` was worked on
+     * 18 minutes ago - second-newest on this host - and sits *below* a conversation last touched
+     * three hours ago, which is the first key. The two filed rows are then ordered 18m before 2d
+     * among themselves, which is the second key still being the old comparator rather than a variant
+     * of it. Nothing is folded away and no row is missing: the whole list is still one list.
+     *
+     * `chat-failed` is filed while still carrying its error, on purpose. Only the title goes gray and
+     * struck through - the red dot and the timestamp are untouched, because a session that ended in
+     * error is still an error after somebody files it.
+     */
+    id: "sidebar-done-sessions",
+    title: "Sidebar - filed conversations",
+    description:
+      "Two sessions marked done, sorted below the active ones. Only the title is gray and struck "
+      + "through; the status dot and the age are facts filing does not change.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Re-broadcast the summary with the flag set, which is exactly how it reaches a viewer: the
+      // daemon answers `session.setDone` by re-emitting the whole `SessionSummary`.
+      for (const [sessionId, status] of [["chat-frames", "ended"], ["chat-failed", "error"]] as const) {
+        const summary = store.getState().sessions.get(sessionId);
+        if (summary !== undefined) seedSession(store, { ...summary, status, done: true });
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    /**
+     * The other half of the gesture: the control, in each of the three states it has.
+     *
+     * Three headers stacked rather than three scenarios, because what is worth looking at is the
+     * *difference* - that the middle one offers the way back out and the bottom one is dimmed - and
+     * that only reads side by side. `SessionHeader` on its own rather than a whole `SessionPanel`:
+     * the transcript below it says nothing about this row, and a pane per state would be three
+     * screens of chrome to compare four controls in.
+     */
+    id: "session-header-done",
+    title: "Session header - the Done control",
+    description:
+      "Done on a finished conversation, the way back out on one already filed, and the blocked "
+      + "state a running session gets - dimmed, still focusable, and carrying the reason.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedMachines(store, [MACHINES[0]]);
+      const base = claudeSession("done-header", "C:/work/cadre", {
+        machineId: "machine-studio",
+        name: "Trim the archive manifest",
+        status: "ended",
+        state: "dead",
+      });
+      return renderComponent(
+        store,
+        controller,
+        <div className="flex flex-col gap-3 p-4">
+          <div className="rounded border border-border bg-card">
+            <SessionHeader session={base} />
+          </div>
+          <div className="rounded border border-border bg-card">
+            <SessionHeader session={{ ...base, sessionId: "done-header-filed", done: true }} />
+          </div>
+          <div className="rounded border border-border bg-card">
+            <SessionHeader
+              session={{ ...base, sessionId: "done-header-running", name: "Fix the transport race", status: "running", state: "alive" }}
+            />
+          </div>
+        </div>,
+      );
     },
   },
   {

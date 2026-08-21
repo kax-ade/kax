@@ -323,6 +323,8 @@ mod tests {
         SessionSummary {
             conversation_id: None,
             cwd: "/repo".into(),
+            // Absent means not done; `ps` neither reads nor prints the flag.
+            done: None,
             endpoint: None,
             last_seq: -1,
             machine_id: machine_id.into(),
