@@ -255,9 +255,8 @@ async fn adds_the_size_columns_to_a_database_written_by_the_previous_schema() {
 /// order `load` hands back is not decoration: a restart that re-read the rows in some other order
 /// would evict a different session than the daemon that wrote them would have.
 ///
-/// Both halves of `ORDER BY updated_at, rowid` are exercised — the first two rows share a timestamp
-/// and are separated only by write order, the third is newer and must come last however the ids
-/// sort.
+/// Written so that **no other plausible ordering passes**: the ids are not in `session_id` order, and
+/// the newest `updated_at` sits in the middle, so a timestamp sort would move it to the end.
 #[tokio::test]
 async fn reads_session_meta_back_in_the_order_it_was_written() {
     use crate::session_meta::{SessionMetaRecord, SessionMetaStore};
@@ -269,7 +268,7 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         done: true,
         updated_at: at.into(),
     };
-    store.save(&[row("z", "T1"), row("a", "T1"), row("m", "T2")]).await.unwrap();
+    store.save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")]).await.unwrap();
 
     assert_eq!(
         store.load().await.unwrap().iter().map(|r| r.session_id.clone()).collect::<Vec<_>>(),

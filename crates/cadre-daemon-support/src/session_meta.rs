@@ -73,9 +73,9 @@ impl From<crate::conversation::store::ConversationError> for SessionMetaStoreErr
 
 /// One session's remembered metadata.
 ///
-/// `updated_at` is the moment either field last changed, and it is the **eviction order**: the store
-/// reads rows back in that order, so the set the daemon rebuilds at boot is the set it had at
-/// shutdown.
+/// `updated_at` records when either field last changed and is **not** what orders the set: the store
+/// reads rows back in the order `save` wrote them (see `SessionMetaStore::load`), because a wall clock
+/// that goes backwards would otherwise re-order the eviction queue across a restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionMetaRecord {
     pub session_id: String,
@@ -262,10 +262,10 @@ impl SessionMetaSet {
     /// Take the record out, let `edit` decide, and put it back at the **end** if it changed.
     ///
     /// Moving a changed record to the back is what keeps the in-memory order and the reloaded order
-    /// (which the store produces by `updated_at`) from disagreeing: a record whose timestamp was just
-    /// refreshed has to be last here too, or a restart would silently re-order the eviction queue. A
-    /// *no-op* moves nothing, which is why re-sending a command a session already satisfies cannot
-    /// buy it another lifetime at the expense of a change somebody made later.
+    /// the same: the store hands rows back in the order `save` wrote them, so a record that has just
+    /// changed has to be last here or a restart would silently re-order the eviction queue. A *no-op*
+    /// moves nothing, which is why re-sending a command a session already satisfies cannot buy it
+    /// another lifetime at the expense of a change somebody made later.
     fn update(
         &mut self,
         session_id: &str,
@@ -519,8 +519,8 @@ mod tests {
         assert_eq!(ids(&set), ["s-2", "s-3"]);
     }
 
-    /// A real change *does* move it, which is what keeps the in-memory order and the reloaded order
-    /// (produced by `updated_at`) from disagreeing.
+    /// A real change *does* move it, which is what keeps the in-memory order and the order the store
+    /// reads back from disagreeing.
     #[test]
     fn a_real_change_moves_a_record_to_the_back() {
         let mut set = SessionMetaSet::with_cap(2);
