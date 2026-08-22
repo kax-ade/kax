@@ -896,7 +896,9 @@ jobs:
   e2e:
     name: client e2e (playwright)
     runs-on: [self-hosted, Linux, X64, build]
-    timeout-minutes: 45
+    # 30 rather than 45, because the suite this bounds is no longer the one the 45 was written
+    # for. See the `Test` step for the measurements and for why all three bounds moved together.
+    timeout-minutes: 30
     # Three of these specs drive the real daemon; the binary comes from one job rather than from here.
     needs: daemon-binary
     env:
@@ -1086,15 +1088,29 @@ jobs:
       # spec are lost precisely when they are needed.
       #
       # Three bounds, and the order they fire in is the point: `globalTimeout`
-      # (35m, playwright.config.ts) writes a report, then this step (40m) fails
-      # with the log, then the job (45m) cancels with neither. Measured healthy
-      # duration on a runner is 18m45s — this suite is genuinely ~8x slower here
-      # than on a developer machine, `workbench.spec.ts` alone taking 8.3m — so
-      # none of the three is a performance bound. #227 added three specs to the
-      # run that cost 40s locally between them, i.e. a few minutes here against
-      # the 16m of headroom that 18m45s leaves under `globalTimeout`.
+      # (15m, playwright.config.ts) writes a report, then this step (20m) fails
+      # with the log, then the job (30m) cancels with neither.
+      #
+      # **All three came down by more than half, because the suite they bound
+      # did.** They were sized against a measured 18m45s, from the era when this
+      # job ran 222 tests on one worker and `workbench.spec.ts` alone took 8.3m
+      # of it (issue #230). `fullyParallel` (#305), the memory-aware worker count
+      # (#310) and the one file that opts out of it (#325) have since made that
+      # number obsolete without anything updating the bounds that quoted it.
+      #
+      # Re-measured over the fourteen most recent `main` runs, this step takes
+      # **171-206s** in the nine most recent and 302-324s in the five before
+      # them; the worst of all fourteen is 5.4m. So `globalTimeout` at 15m is
+      # 2.8x the worst ever observed and 4.4x the recent worst — a *wider*
+      # margin, in ratio terms, than the 35m it replaces was over 18m45s. None
+      # of the three is a performance bound; they exist so a hang is reported in
+      # minutes, with its report and its log, rather than cancelled at 45.
+      #
+      # The job's 30m leaves 10m over this step for everything before it, which
+      # is measured at ~1m40s warm and is dominated by a cold Chromium cache
+      # when it is not.
       - name: Test
-        timeout-minutes: 40
+        timeout-minutes: 20
         env:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
         run: pnpm --filter @cadre/client test:e2e

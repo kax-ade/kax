@@ -71,10 +71,11 @@ export default defineConfig({
    * measured at **159.6s alone against 37.4s parallel (4.3x)**, and the whole suite at
    * **178s against 74s**.
    *
-   * That also explains the CI figure in `globalTimeout` below. 18m45s on a runner with
-   * `workbench.spec.ts` at 8.3 of those minutes is not a slow machine, it is a machine that was
+   * That also explained the CI figure this file used to quote. 18m45s on a runner with
+   * `workbench.spec.ts` at 8.3 of those minutes was not a slow machine, it was a machine that was
    * never allowed to use itself; and because CI shards by file, no amount of sharding could reach
-   * inside the one file that dominates.
+   * inside the one file that dominates. **Measured after: the same step is 171-206s on the same
+   * fleet** — a 6x cut, and the answer to issue #230, which is why no sharding matrix was added.
    *
    * No spec needed `test.describe.serial` to survive this: the cases in this suite carry their own
    * state, and the four that failed on the first parallel run failed on CPU starvation rather than
@@ -149,14 +150,23 @@ export default defineConfig({
    * so the one artifact that would name the offending spec is exactly what gets discarded. This makes
    * that outcome a *failure* instead, with the reporter's output and the `if: failure()` upload intact.
    *
-   * **35 minutes, and the number is measured rather than guessed.** This suite takes 2.4 minutes on
-   * a developer machine and **18m45s** on a CI runner — `workbench.spec.ts` alone is 8.3 of those
-   * minutes. A first attempt at 20 minutes therefore killed a perfectly healthy run at 19m40s while
-   * it was still making progress, which is the failure mode a diagnosis bound must not have: too
-   * tight and it becomes the thing that breaks CI. It sits under the workflow's own step and job
-   * limits (40 and 45), so the order in which the three can fire is the order that keeps evidence.
+   * **15 minutes, and the number is measured rather than guessed — twice, because the suite it
+   * bounds changed underneath it.**
+   *
+   * It was 35, from a suite that took **18m45s** on a CI runner with `workbench.spec.ts` alone at
+   * 8.3 of those minutes. A first attempt at 20 minutes killed a perfectly healthy run at 19m40s
+   * while it was still making progress, which is the failure mode a diagnosis bound must not have:
+   * too tight and it becomes the thing that breaks CI. That is why the margin below is stated as a
+   * ratio rather than as a round number of spare minutes.
+   *
+   * `fullyParallel` above then took the CI run to **171-206s over the nine most recent `main` runs**
+   * (worst of the last fourteen: 5.4m), and 74s on a developer machine. 15 minutes is 2.8x the worst
+   * of those fourteen and 4.4x the recent worst — in ratio terms a *wider* margin than 35m was over
+   * 18m45s, so this is not the 20-minute mistake repeated at a smaller scale. It sits under the
+   * workflow's own step and job limits (20 and 30), so the order in which the three can fire is the
+   * order that keeps evidence.
    */
-  globalTimeout: 35 * 60_000,
+  globalTimeout: 15 * 60_000,
   projects: [
     {
       name: "chromium",
