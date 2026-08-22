@@ -33,7 +33,12 @@ const MIN_TARGET = 24;
  */
 const MAX_HEADER_HEIGHT = 28.5;
 
-/** Sub-pixel slack, so two targets that meet exactly at a boundary are not read as overlapping. */
+/**
+ * The tolerance on every geometric comparison here, and it is a *tolerance* rather than a rounding
+ * of exact equality: half a pixel of overlap would satisfy `overlaps` below. That is deliberate -
+ * no pointer can land inside half a CSS pixel, and device-pixel rounding on a fractional layout is
+ * real - but it is slack, not zero.
+ */
 const EPSILON = 0.5;
 
 interface Box {
@@ -149,8 +154,27 @@ test("the machine header's three controls are each a 24px target, and they do no
   }
 
   // The density constraint. The targets grew; the row did not.
-  const rowHeight = (await header.boundingBox())!.height;
-  expect(rowHeight, `machine header row is ${rowHeight}px tall`).toBeLessThanOrEqual(MAX_HEADER_HEIGHT);
+  const headerBox = (await header.boundingBox())!;
+  expect(headerBox.height, `machine header row is ${headerBox.height}px tall`).toBeLessThanOrEqual(
+    MAX_HEADER_HEIGHT,
+  );
+
+  /**
+   * And the targets stayed **inside** it, vertically.
+   *
+   * The pairwise check above only compares the three controls with each other, so an expansion that
+   * spilled over the header's edge would pass it while quietly taking clicks from the session row
+   * above or below - the same mis-hit defect, one row over. Nothing else in this file would notice,
+   * because the rows the square would reach into are not part of the loop.
+   */
+  for (const [name, box] of Object.entries(boxes)) {
+    expect(box.y, `${name} target starts ${box.y} above the header's ${headerBox.y}`).toBeGreaterThanOrEqual(
+      headerBox.y - EPSILON,
+    );
+    expect(box.y + box.height, `${name} target ends below the header`).toBeLessThanOrEqual(
+      headerBox.y + headerBox.height + EPSILON,
+    );
+  }
 });
 
 test("the rename pencil is a 24px target and stays in its corner", async ({ page }) => {
@@ -158,11 +182,15 @@ test("the rename pencil is a 24px target and stays in its corner", async ({ page
 
   const row = page.locator("li:has(button[aria-label^='open session'])").first();
   await expect(row).toBeVisible();
-  // Hover-revealed. `opacity: 0` is still hit-testable, so this is about seeing the pencil rather
-  // than about whether its target exists.
   await row.hover();
   const pencil = row.locator("button[aria-label^='rename session']");
-  await expect(pencil).toBeVisible();
+  // **Not `toBeVisible`**, which is a layout question: Playwright ignores `opacity`, so a pencil
+  // still at `opacity: 0` satisfies it and the hover above would be proving nothing. `opacity: 0`
+  // is also still hit-testable, so this assertion is about *seeing* the control - everything below
+  // is about its target, which exists either way.
+  await expect
+    .poll(async () => pencil.evaluate((element) => getComputedStyle(element).opacity), { timeout: 5_000 })
+    .toBe("1");
 
   const box = await hitBox(pencil);
   expect(box.width, `pencil target is ${box.width}x${box.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
@@ -185,4 +213,29 @@ test("the rename pencil is a 24px target and stays in its corner", async ({ page
   // rather than over the title, whose clicks it would otherwise take.
   expect(box.x).toBeGreaterThanOrEqual(rowBox.x + rowBox.width - 28 - EPSILON);
   expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + EPSILON);
+  // Vertically too: the pencil is centred on a 32px row, so its 24px square cannot reach the row
+  // above or below however the row's own height changes.
+  expect(box.y).toBeGreaterThanOrEqual(rowBox.y - EPSILON);
+  expect(box.y + box.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + EPSILON);
+
+  /**
+   * The other half of that claim, which containment alone does not make: opening the session still
+   * works where it used to.
+   *
+   * The row's own button is `w-full` and its `pr-7` is *padding*, so that gutter is part of its hit
+   * area too - the pencil merely sits on top of it. Growing the pencil therefore converts a strip of
+   * "open" into "rename", and the assertion that matters is that the strip stays inside the gutter:
+   * the title, the timestamp and the status dot must all still open the session. Sampled at the
+   * row's midpoint and one pixel left of where the pencil's target begins.
+   */
+  const open = row.locator("button[aria-label^='open session']");
+  for (const point of [
+    { x: rowBox.x + rowBox.width / 2, y: rowBox.y + rowBox.height / 2 },
+    { x: box.x - 1, y: rowBox.y + rowBox.height / 2 },
+  ]) {
+    expect(
+      await hits(open, point),
+      `a click at (${point.x}, ${point.y}) should still open the session`,
+    ).toBe(true);
+  }
 });

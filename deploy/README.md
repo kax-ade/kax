@@ -578,17 +578,21 @@ Three ways one is produced, all ordinary rather than exceptional:
 - **A re-claimed chunk slot.** `claimChunkSlot` overwrites `keyId` and `objectKey` on a row
   that is still unconfirmed, so anything the previous claim had already uploaded loses its
   only reference. A key rotation orphans an object the same way.
-- **A restore.** Any object uploaded after `postgres.dump` was taken comes back with no row
-  pointing at it.
+- **A restore.** Backups dump Postgres first and tar MinIO second, so an object whose chunk
+  row was *claimed* after the dump and whose upload landed before the tar comes back with no
+  row pointing at it. A slot claimed before the dump is fine either way: its row is in the
+  dump, unconfirmed, pointing at the key - which is a row the GC can act on, not an orphan.
 
-The volume is bounded and small - one object per superseded write, per re-claim and per
-rotation, none of them on a hot path - but it only ever grows, so a long-lived deployment
-accumulates. In the absence of a reaper, an operator has three moves and none of them is a
-fix:
+The rate is bounded and small - one object per superseded write, per re-claim and per
+rotation, none of them on a hot path - but nothing subtracts, so the total only ever grows
+and a long-lived deployment accumulates. In the absence of a reaper, an operator has three
+moves and none of them is a fix:
 
 1. **Measure it before deciding it matters.** Compare what the bucket holds against the sum
-   of `size` over confirmed `ArchiveChunk` rows; the difference is the leak. On a
-   deployment where it is a rounding error, the honest answer is to accept it.
+   of `size` over confirmed `ArchiveChunk` rows. That difference is an **upper bound** rather
+   than the leak itself: it also counts the objects behind unconfirmed rows, which are live
+   uploads or the unconfirmed sweep's business rather than orphans. On a deployment where
+   even the upper bound is a rounding error, the honest answer is to accept it and stop.
 2. **Reclaim by hand when it stops being a rounding error.** List the bucket, diff the keys
    against `SELECT "objectKey" FROM public."ArchiveChunk"`, and delete what appears in the
    first and not the second - with a generous age floor, because a key absent from the table
@@ -599,10 +603,11 @@ fix:
    age and tags; an orphan carries no marker that separates it from live ciphertext at the
    same prefix and any age, so an age-based expiry deletes archives people still expect to
    open, and deletes them outside the retention promise `archiveRetentionDays` makes. If you
-   add one anyway, the backup-ordering argument above no longer holds: `deploy/backup.sh`
-   can then produce a backup whose confirmed rows point at objects the rule removed, and you
-   should quiesce MinIO (`docker compose stop minio`) around the backup rather than take it
-   live.
+   add one anyway, the backup-ordering argument above stops holding and **no change to the
+   backup procedure brings it back**: the rule deletes on its own schedule, so an object it
+   removed a week before the run is already missing from the tar while its confirmed row is
+   still in the dump. Quiescing MinIO does not help - that closes the snapshot window, and
+   this deletion happened outside it.
 
 The real answer is a `ListObjects` sweep that diffs the bucket against
 `ArchiveChunk.objectKey`. It is **not built**, and the hard part is not the diff: it is a
@@ -749,12 +754,15 @@ scripts could.
   rate-limit counters start empty. Users show offline until their clients reconnect.
 - **Live state.** Sessions, WebRTC data channels and device-flow codes in progress are
   gone; clients re-establish.
-- **Chunks uploaded but not confirmed** when the dump was taken, and any object uploaded
-  after it. Both are restored with no row referring to them, and **nothing collects them**:
-  every sweep deletes by the key on a row, so an object without one is invisible to the
-  relay forever. See [Orphaned archive objects](#orphaned-archive-objects) - this bullet
-  used to say a lifecycle rule would clean them up, two hundred lines after the backup
-  section told the operator not to add one.
+- **Chunks uploaded but not confirmed** when the dump was taken. Their rows come back
+  unconfirmed, which is the one case here that *is* collected: the unconfirmed sweep deletes
+  by the key on the row, and the row is in the dump.
+- **Objects whose chunk row was claimed after the dump** but whose upload landed before the
+  MinIO tar. Those are restored with no row referring to them, and **nothing collects them** -
+  every sweep deletes by the key on a row, so an object without one is invisible to the relay
+  forever. See [Orphaned archive objects](#orphaned-archive-objects); this bullet used to say
+  a lifecycle rule would clean them up, two hundred lines after the backup section told the
+  operator not to add one.
 - **`.env`.** See above. Without it the stack cannot be started at all.
 - **Machine-side state.** `~/.cadre/` on each paired machine holds that machine's identity
   keypair. Restoring the relay brings the `Machine` row back, but a machine that lost its

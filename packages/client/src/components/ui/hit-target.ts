@@ -36,10 +36,11 @@
  *
  * ## Vertically it stays inside the row
  *
- * The header's `py-1` is 4px and its content box is 20px tall (the `+` is the tallest item), so a
- * 24px square centred on a 16px control reaches exactly the header's border box and no further. It
- * therefore cannot steal clicks from the session row above it. The same spec asserts that the row
- * did not grow, which is the density constraint stated as a number.
+ * The header's `py-1` is 4px and its content box is 20px tall (the `+` is the tallest item), and
+ * `items-center` centres every control in that box - so whatever a control's own height, its square
+ * is centred 14px below the header's top edge and spans 2..26 of the header's 28. Two pixels of
+ * margin at each end, inside the row rather than over the session row above it. `hit-targets.spec.ts`
+ * asserts the containment and the 28 rather than leaving either as arithmetic here.
  *
  * ## Two exports, because `position` is the one part that cannot be shared
  *
