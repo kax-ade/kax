@@ -96,9 +96,10 @@ Playwright client suite and **two** separate Rust jobs: `cargo test --workspace 
 the Tauri shell (`packages/client/src-tauri`), on the events that change it. The shell is a
 GitHub-hosted Windows job, billed at twice the Linux rate on a private repository, so
 [`.github/workflows/tauri-shell.yml`](./.github/workflows/tauri-shell.yml) triggers on
-`paths: packages/client/src-tauri/**` rather than on everything — which is complete for this
-crate, because it has no `path =` dependencies and nothing else depends on it, so nothing
-outside that directory is in its build graph. Until issue #356 that job was dispatch-only and
+`paths: packages/client/src-tauri/**` rather than on everything — which covers this crate,
+because it has no `path =` dependencies and nothing else depends on it, so nothing else in this
+repository's tree is in its build graph. The workflow's own header lists what that filter still
+cannot see. Until issue #356 that job was dispatch-only and
 the paragraph you are reading was wrong: a Rust file that did not parse reached `main` with
 every job green (#349).
 

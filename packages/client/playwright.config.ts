@@ -161,8 +161,10 @@ export default defineConfig({
    *
    * `fullyParallel` above then took the CI run to **171-206s over the nine most recent `main` runs**
    * (worst of the last fourteen: 5.4m), and 74s on a developer machine. 15 minutes is 2.8x the worst
-   * of those fourteen and 4.4x the recent worst — in ratio terms a *wider* margin than 35m was over
-   * 18m45s, so this is not the 20-minute mistake repeated at a smaller scale. It sits under the
+   * of that sample and 4.4x the recent worst — in ratio terms a *wider* margin than 35m was over
+   * 18m45s, so this is not the 20-minute mistake repeated at a smaller scale. The sample is the
+   * parallel era only, deliberately: 18m45s was a real healthy run, of a suite this one is not any
+   * more, and averaging the two eras would only bound neither. It sits under the
    * workflow's own step and job limits (20 and 30), so the order in which the three can fire is the
    * order that keeps evidence.
    */

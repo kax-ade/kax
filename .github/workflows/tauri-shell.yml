@@ -28,12 +28,24 @@ name: Tauri shell
 # `ci.yml`.
 #
 # **The filter is very nearly complete, and that is a property of the crate rather than luck.**
-# `cadre-desktop` has no `path =` dependencies and no other crate depends on it: nothing outside
-# this directory is in its build graph, so nothing outside this directory can break its
-# compilation. Its `Cargo.lock` is here too, so a dependency bump is a change under
-# `packages/client/src-tauri/**` like any other. What the filter cannot see is drift *underneath*
-# the crate — a toolchain bump, a yanked crate, a GitHub runner-image change — and
-# `workflow_dispatch` below is the answer to that, as it was before.
+# `cadre-desktop` has no `path =` dependencies and no other crate depends on it, so nothing in
+# this repository's own tree is in its build graph but this directory. Its `Cargo.lock` is here
+# too, so a dependency bump is a change under `packages/client/src-tauri/**` like any other.
+# The two repository-root files below are in the filter because Cargo and rustup read them from
+# *ancestor* directories: neither exists today, and adding one would change how this crate builds
+# from outside the directory that holds it.
+#
+# Three residual holes, none of which a longer filter would close:
+#
+# - **Drift underneath the crate** — a toolchain bump, a yanked crate, a runner-image change.
+#   `workflow_dispatch` below is the answer to that, as it was before.
+# - **A diff of more than 3,000 files.** GitHub evaluates `paths` against the first 3,000 files
+#   of the diff and, if the match is not among them, does *not* run the workflow. (Over 1,000
+#   commits it fails the other way and always runs.) Nothing in this repository's history comes
+#   close, but the guarantee below is "runs whenever the crate changes" rather than "cannot fail
+#   to", and the difference is worth writing down.
+# - **Tag pushes**, for which `paths` is not evaluated at all. This workflow does not trigger on
+#   tags, so that is a statement about what it is not rather than a hole in what it is.
 #
 # **This workflow's own file is in the filter**, so a change to the toolchain pin, the runner or
 # the command below tests itself on the pull request that makes it. Without that line, an edit
@@ -55,10 +67,18 @@ on:
     paths:
       - 'packages/client/src-tauri/**'
       - '.github/workflows/tauri-shell.yml'
+      # Neither exists today. Both are read from ancestor directories, so either one appearing at
+      # the repository root would change this crate's build from outside the filter above.
+      - '.cargo/config.toml'
+      - 'rust-toolchain.toml'
   pull_request:
     paths:
       - 'packages/client/src-tauri/**'
       - '.github/workflows/tauri-shell.yml'
+      # Neither exists today. Both are read from ancestor directories, so either one appearing at
+      # the repository root would change this crate's build from outside the filter above.
+      - '.cargo/config.toml'
+      - 'rust-toolchain.toml'
   # Kept from the job's previous home: run this by hand before a release, or after anything that
   # can break the crate without touching it — a toolchain bump, a registry yank, a runner-image
   # change. The `paths` filter above cannot see any of those.

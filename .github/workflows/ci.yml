@@ -1100,15 +1100,21 @@ jobs:
       #
       # Re-measured over the fourteen most recent `main` runs, this step takes
       # **171-206s** in the nine most recent and 302-324s in the five before
-      # them; the worst of all fourteen is 5.4m. So `globalTimeout` at 15m is
-      # 2.8x the worst ever observed and 4.4x the recent worst — a *wider*
-      # margin, in ratio terms, than the 35m it replaces was over 18m45s. None
-      # of the three is a performance bound; they exist so a hang is reported in
-      # minutes, with its report and its log, rather than cancelled at 45.
+      # them; the worst of those fourteen is 5.4m. So `globalTimeout` at 15m is
+      # 2.8x the worst of the sample and 4.4x the recent worst — a *wider*
+      # margin, in ratio terms, than the 35m it replaces was over 18m45s. The
+      # sample is deliberately the parallel era only: 18m45s was a real healthy
+      # run, of a suite this one no longer is. None of the three is a
+      # performance bound; they exist so a hang is reported in minutes, with its
+      # report and its log, rather than cancelled at 45.
       #
-      # The job's 30m leaves 10m over this step for everything before it, which
-      # is measured at ~1m40s warm and is dominated by a cold Chromium cache
-      # when it is not.
+      # The job's 30m leaves 10m over this step for everything that is not it —
+      # setup before, and the report upload and server teardown after. Setup is
+      # measured at ~1m40s warm and is dominated by a cold Chromium cache when
+      # it is not; a cold run that spent more than ten minutes there would let
+      # the job's limit preempt the step's, which is the one ordering this trio
+      # is meant to prevent, and no measured run is within a factor of five of
+      # that.
       - name: Test
         timeout-minutes: 20
         env:
