@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineSettingsButton } from "./MachineSettingsButton.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
@@ -45,7 +46,7 @@ export function MachineSection({
           aria-label={t(collapsed ? "session.chatList.expandAria" : "session.chatList.collapseAria", {
             machine: host.name,
           })}
-          className={`-ml-0.5 shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+          className={`-ml-0.5 shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
           onClick={toggle}
         >
           {collapsed ? (

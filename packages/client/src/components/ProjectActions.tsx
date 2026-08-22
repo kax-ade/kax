@@ -5,6 +5,7 @@ import { selectActiveServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import type { HostGroup, ProjectCheckout, ProjectEntry } from "./session-list.js";
 
 /**
@@ -62,7 +63,7 @@ export function MachineSpawnButton({ host, entry }: { host: HostGroup; entry?: P
         aria-label={t("project.projectActions.newChatAria", { machine: host.name })}
         title={t("project.projectActions.newChatUnknown", { machine: host.name })}
         disabled
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-50"
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-50 ${HIT_TARGET_24}`}
       >
         <Plus className="h-3.5 w-3.5" aria-hidden />
       </button>
@@ -74,7 +75,7 @@ export function MachineSpawnButton({ host, entry }: { host: HostGroup; entry?: P
       type="button"
       aria-label={t("project.projectActions.newChatAria", { machine: host.name })}
       title={t("project.projectActions.newChatTitle", { machine: host.name })}
-      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24}`}
       onClick={() => {
         // Only when there is none. `setDraft` with an empty patch would merge nothing but still
         // rewrite the settings document, and - more to the point - "create or focus" has to be
