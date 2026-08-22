@@ -17,7 +17,9 @@ on:
 #
 # So every push to `main` now runs to completion. "Watch the run you merged" is the guardrail the
 # whole merge-early policy rests on, and it cannot hold if the run is cancelled before it reports.
-  # Present so the Windows jobs below, which are gated on it, can be run on demand.
+  # Present so `rust (daemon crates, windows)` below, which is gated on it, can be run on demand.
+  # The Tauri shell used to be gated the same way and is not any more; it has its own workflow,
+  # triggered by the paths it depends on. See the note where that job used to be.
   workflow_dispatch:
 
 concurrency:
@@ -734,67 +736,14 @@ jobs:
             --require "recovers from the relay's 1009" \
             --require "is closed, not answered, when its token is refused"
 
-  rust:
-    name: rust (tauri shell)
-    runs-on: windows-latest
-    # Windows runs on GitHub's runners at twice the Linux rate, and this is a private
-    # repository; the rest of the suite is on the organisation's self-hosted Linux pool.
-    # Gated rather than deleted: CADRE ships a Windows desktop app and the daemon runs
-    # there, so this is the only coverage of the platform most users are on. Run this
-    # workflow by hand before a release, and after touching anything platform-specific
-    # -- `path_search`, `SpawnVia`, the PTY adapter or the Tauri shell.
-    if: github.event_name == 'workflow_dispatch'
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: packages/client/src-tauri
-    env:
-      # Debug info is the bulk of a Rust target dir and nothing here reads a
-      # backtrace symbol; dropping it shrinks the cache and the compile. Both
-      # profiles are needed: `cargo test` builds the test targets with the
-      # `test` profile but its dependencies - which are nearly all of the
-      # bytes - with `dev`. Verified by diffing `cargo test --no-run -v`: with
-      # only `TEST` set, serde_json still compiles with full debug info.
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      # Incremental artifacts are worthless across runs and only bloat the cache.
-      CARGO_INCREMENTAL: '0'
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
-        with:
-          toolchain: '1.96.0'
-
-      # rust-cache rather than a hand-rolled actions/cache over `~/.cargo` and
-      # `target`. Two reasons, both about the cache staying useful:
-      #   - it prunes `target` down to dependency artifacts, so the entry stays
-      #     in the hundreds of MB instead of shipping a multi-GB Tauri build
-      #     tree into a 10 GB repo-wide quota on every lockfile bump;
-      #   - its key includes the rustc version and the profile-shaping env
-      #     above, not just Cargo.lock. A plain lockfile key would report an
-      #     exact hit after a toolchain bump, and actions/cache never *saves*
-      #     on an exact hit - so the rebuild would silently repeat every run.
-      # `workspaces` is relative to the workspace root; `defaults.run` does not
-      # apply to `uses:` steps.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: packages/client/src-tauri
-
-      # Windows rather than Linux, deliberately. Three of the 26 tests are
-      # `#[cfg(windows)]` and they are the security-relevant ones -
-      # `reveal.rs` rejecting 8.3 short names, UNC/device paths and verbatim
-      # prefixes that escape the state dir. On ubuntu they would silently not
-      # run, and a green tick would mean less than it appears to. Windows also
-      # needs no webkit2gtk apt incantation, so the job stays honest.
-      #
-      # No `pnpm build` first: `frontendDist` points at `../dist`, but
-      # tauri-build only requires it for a real bundle, so `cargo test` is
-      # independent of the JS side (verified by running it with dist removed
-      # and the build script forced to re-run).
-      - name: Test
-        run: cargo test --locked
+  # The Tauri shell — `packages/client/src-tauri` — used to be a job here, gated on
+  # `workflow_dispatch` for the same Windows-billing reason as `crates` below. That gate, plus
+  # the crate's deliberate absence from the `crates/` workspace, meant no push or pull request
+  # ever compiled it and a file that did not parse reached `main` (#349, issue #356).
+  #
+  # It now lives in `.github/workflows/tauri-shell.yml`, which runs it whenever anything under
+  # `packages/client/src-tauri/**` changes. That had to be a separate file: `paths` is a
+  # workflow-level trigger key and cannot be written as a job-level `if:`.
 
   # The `crates/` workspace — cadred and its supporting crates — is a separate
   # cargo workspace from the Tauri shell above, and until this job it ran in no
