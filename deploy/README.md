@@ -530,8 +530,12 @@ Two limits of that argument, both stated in the script and worth knowing here:
   snapshots leaves a row in the dump with no ciphertext behind it. Only the two GC sweeps
   in `services/api/internal/relay/archive_gc.go` delete objects - unconfirmed chunks, and archives
   past their retention window - and there is no archive-delete route, so in this stack
-  that window can only lose things already destined for deletion. **Do not add a bucket
-  lifecycle rule to this bucket**; that would put deletions outside the argument.
+  that window can only lose things already destined for deletion. **An age-based bucket
+  lifecycle rule would take that guarantee away**: chunk objects are immutable and live as
+  long as their archive does, so an expiry measured in days deletes live ciphertext whose
+  row is still in the dump. That is the reason for the rule, and it is narrower than the
+  flat prohibition that used to stand here - see [Orphaned archive
+  objects](#orphaned-archive-objects) for what the deployment pays instead.
 - The MinIO tar is taken live. Chunk objects are immutable once written so their bytes
   cannot be caught half-updated, but MinIO's own `.minio.sys` metadata tree can be. For a
   strictly quiesced copy, `docker compose stop minio` around the backup; the only cost is
@@ -554,6 +558,56 @@ hourly retained for a day, daily retained for a fortnight.
 the S3 credentials, and copying it into every backup would replicate all of them into whatever
 off-host store you sync to. Its sha256 goes into the manifest instead and `restore.sh`
 warns on a mismatch. Keep `.env` in a password manager or a secrets store.
+
+### Orphaned archive objects
+
+**Nothing in this stack collects an archive object once no row names it, and there is no
+reaper to switch on.** Both sweeps in `archive_gc.go` delete by the `objectKey` stored on
+the `ArchiveChunk` row, and no `ListObjects` call exists anywhere in `services/api` - so an
+object whose key was overwritten on its row, or whose row was never written, is unreachable
+by every code path in the repository. Nothing will ever find it again; you keep paying for
+it.
+
+Three ways one is produced, all ordinary rather than exceptional:
+
+- **A superseded writer's late upload.** A presigned PUT stays valid for its whole TTL
+  whatever the writer lease does afterwards, which is exactly why the key carries a fence
+  epoch (`chunkObjectKey`, `services/api/internal/relay/archive_s3.go`): the loser writes
+  `…-e1-0.bin` while the holder's row names `…-e2-0.bin`. Avoiding that collision is the
+  point of the segment; the loser's object is what it costs.
+- **A re-claimed chunk slot.** `claimChunkSlot` overwrites `keyId` and `objectKey` on a row
+  that is still unconfirmed, so anything the previous claim had already uploaded loses its
+  only reference. A key rotation orphans an object the same way.
+- **A restore.** Any object uploaded after `postgres.dump` was taken comes back with no row
+  pointing at it.
+
+The volume is bounded and small - one object per superseded write, per re-claim and per
+rotation, none of them on a hot path - but it only ever grows, so a long-lived deployment
+accumulates. In the absence of a reaper, an operator has three moves and none of them is a
+fix:
+
+1. **Measure it before deciding it matters.** Compare what the bucket holds against the sum
+   of `size` over confirmed `ArchiveChunk` rows; the difference is the leak. On a
+   deployment where it is a rounding error, the honest answer is to accept it.
+2. **Reclaim by hand when it stops being a rounding error.** List the bucket, diff the keys
+   against `SELECT "objectKey" FROM public."ArchiveChunk"`, and delete what appears in the
+   first and not the second - with a generous age floor, because a key absent from the table
+   right now may belong to an upload still in flight. There is no supported tool for this in
+   the repo, and the age floor is your own judgement rather than something the relay can
+   tell you.
+3. **A lifecycle rule is a last resort, and it is not a reaper.** Rules select on prefix,
+   age and tags; an orphan carries no marker that separates it from live ciphertext at the
+   same prefix and any age, so an age-based expiry deletes archives people still expect to
+   open, and deletes them outside the retention promise `archiveRetentionDays` makes. If you
+   add one anyway, the backup-ordering argument above no longer holds: `deploy/backup.sh`
+   can then produce a backup whose confirmed rows point at objects the rule removed, and you
+   should quiesce MinIO (`docker compose stop minio`) around the backup rather than take it
+   live.
+
+The real answer is a `ListObjects` sweep that diffs the bucket against
+`ArchiveChunk.objectKey`. It is **not built**, and the hard part is not the diff: it is a
+safety margin wide enough that an in-flight PUT is never reaped before its row is written,
+because getting that wrong deletes live ciphertext. Tracked in issue #157.
 
 ### Restoring
 
@@ -696,8 +750,11 @@ scripts could.
 - **Live state.** Sessions, WebRTC data channels and device-flow codes in progress are
   gone; clients re-establish.
 - **Chunks uploaded but not confirmed** when the dump was taken, and any object uploaded
-  after it (restored, but with no row referring to it - GC or a storage lifecycle rule
-  cleans those up).
+  after it. Both are restored with no row referring to them, and **nothing collects them**:
+  every sweep deletes by the key on a row, so an object without one is invisible to the
+  relay forever. See [Orphaned archive objects](#orphaned-archive-objects) - this bullet
+  used to say a lifecycle rule would clean them up, two hundred lines after the backup
+  section told the operator not to add one.
 - **`.env`.** See above. Without it the stack cannot be started at all.
 - **Machine-side state.** `~/.cadre/` on each paired machine holds that machine's identity
   keypair. Restoring the relay brings the `Machine` row back, but a machine that lost its
