@@ -32,10 +32,25 @@ describe("schema emission", () => {
    * only the numbers a pattern happens to find means a document that stopped quoting the
    * census at all — reworded, or with the paragraphs deleted — produces no mismatches and
    * passes. Each rule therefore has to hit something.
+   *
+   * One hole this had, and why the fix is a *digit* rather than a better regex: gap 7's
+   * `x-open-enum` census was written "Seven `$defs` carry the marker today" at `5577f54`, when
+   * seven was right. `43ed236` added `SessionActivityState` and `StopReason`, `60aea40` added
+   * `PermissionWithdrawalCause`, and the sentence still said seven — invisible to every rule
+   * here, because a number spelled as an English word cannot match `(\d+)`. Teaching the fence
+   * to read number words would be the wrong repair: it makes the regex the hard part and still
+   * misses the next spelling. Censuses in this document are written as digits so that the
+   * cheapest possible fence can see them, and this one is fenced by *name* as well as by count,
+   * since renaming a marked `$def` leaves the count untouched.
    */
   it("README quotes the censuses it actually measures", async () => {
     const exported = Object.keys(await collectSchemas()).length;
-    const defs = Object.keys((await buildArtifact("permissive")).$defs).length;
+    const artifact = await buildArtifact("permissive");
+    const defs = Object.keys(artifact.$defs).length;
+    const marked = Object.entries(artifact.$defs)
+      .filter(([, def]) => (def as Record<string, unknown>)["x-open-enum"] !== undefined)
+      .map(([name]) => name)
+      .sort();
 
     // Line wraps put a newline between the number and its noun in three places.
     const prose = (
@@ -52,14 +67,34 @@ describe("schema emission", () => {
       }
       if (matched === 0) wrong.push(`nothing in README.md matches ${pattern}; it quoted ${want}`);
     };
-    // The pre-hoist census is the export count, not the artifact's, so it is excluded from
-    // the `$defs` rule and fenced separately rather than left out.
-    check(/(\d+) (?:`\$defs`(?! emitted pre-hoist)|definitions)/g, defs);
+    // Two sub-censuses count a *subset* of the `$defs` rather than all of them, so each is
+    // excluded from the general rule by a lookahead and fenced separately rather than left out.
+    check(/(\d+) (?:`\$defs`(?! emitted pre-hoist| carry the marker)|definitions)/g, defs);
     check(/artifact has (\d+)/g, defs);
     check(/(\d+) `\$defs` emitted pre-hoist/g, exported);
     check(/(\d+) (?:exported zod schemas|zod parsers)/g, exported);
     check(/(\d+) are the barrel's exported zod schemas/g, exported);
     check(/across all (\d+) schemas/g, exported);
+    check(/(\d+) `\$defs` carry the marker/g, marked.length);
+
+    // The count alone would pass a rename, which is the drift most likely to go unnoticed:
+    // gap 7's paragraph names each marked `$def`, and a reader trusts that list to be the
+    // artifact's. Assert membership both ways so neither a new marker nor a stale name slips.
+    const listed = new Set(
+      [...prose.matchAll(/`([A-Z][A-Za-z]+)`/g)].map((match) => match[1] as string),
+    );
+    for (const name of marked) {
+      if (!listed.has(name)) wrong.push(`README.md never names \`${name}\`, which carries the marker`);
+    }
+    const namesNearCensus = prose.match(/(\d+) `\$defs` carry the marker today \(([^)]*)\)/);
+    if (namesNearCensus === null) {
+      wrong.push("README.md no longer lists the marked `$defs` by name beside their count");
+    } else {
+      const quoted = [...namesNearCensus[2]!.matchAll(/`([A-Za-z]+)`/g)]
+        .map((match) => match[1] as string)
+        .sort();
+      expect(quoted, "the marked `$defs` README.md names beside the count").toEqual(marked);
+    }
 
     expect(wrong).toEqual([]);
   });
