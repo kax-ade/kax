@@ -653,6 +653,18 @@ So once `cadre-api` owns `User`/`Device`/`Machine`, it can hard-delete a row the
 
 **4. `api` DDL must not reference `public`.** Verified: a Prisma reset drops a cross-schema foreign key from `api` into `public` **silently**, reporting nothing — worse than dropping a table, which at least announces itself. The `api` schema insulates Prisma from drift (confirmed: `migrate status`, `migrate dev` and `migrate diff` all report clean with an `api` schema present), but that insulation is one-directional.
 
+### 10.1.3 The migration tool is goose — ratified 2026-08-18 (#155)
+
+**Decision: goose. No atlas comparison will be scheduled.** This section is the record; before it, the choice existed only as the word "Goose" in §10.1 point 4 and a `require` line, which is a decision made by nobody.
+
+`github.com/pressly/goose/v3` is the migration runner for `services/api`, embedded in the binary and applied before it listens (`services/api/migrations/embed.go`, `internal/db.Migrate`).
+
+**What was on the table, and why it was not taken.** The alternative named when this was filed was [atlas](https://atlasgo.io/); the wider field (golang-migrate, dbmate, tern) was never surveyed either. Comparing them was **declined deliberately, not overlooked**. The original framing was "low cost to revisit now, high cost after the first migration lands", and that window shut long ago: there are six migrations, goose's `-- +goose` pragmas are in every one of them, its version table is the deployed record of what has run, and it sets the module's language floor. The cost of comparing has been rising monotonically ever since, and against it sits no defect — nothing has gone wrong with goose. A comparison no observed problem is asking for, priced at converting six migrations plus the embed and version-table wiring, is a comparison worth not doing. That reasoning is the decision; a future reader who disagrees with it should reopen it on new evidence, not on the absence of a survey.
+
+**The Go 1.25.7 floor is an accepted cost of the dependency, not an accident.** `services/api/go.mod` would otherwise floor around 1.21 — the code there is stdlib plus a driver — and it floors at 1.25.7 because `pressly/goose/v3` declares that in its own `go.mod`. `.github/workflows/ci.yml` pins 1.26 to satisfy it and `packages/protocol/go`'s 1.21 at once. Both places explain the floor; after this ratification they are recording a **price that was paid on purpose**, not defending a surprise. The bill is: self-hosters building from source need a Go newer than the code needs, and the floor moves whenever goose's does.
+
+**What ratification does not settle.** The two rules the migration set enforces on itself (append-only, and qualify `public."Name"` when you mean `public`) are properties of *these* migrations, tested in `internal/db/migrate_test.go` and `internal/dbtest/baseline_test.go`. They would survive a change of tool, and neither is an argument for goose.
+
 ### 10.2 Monorepo integration
 
 Verified 2026-08-14: Go 1.26.4 windows/amd64 is installed. The root scripts are `pnpm -r build`, `pnpm -r --workspace-concurrency=1 test`, and `pnpm -r typecheck`, and `pnpm-workspace.yaml` globs `packages/*`.
@@ -759,6 +771,7 @@ Documented intentional differences (error-envelope shape, and the 400-vs-silent-
 | Service-to-service HTTP for authorization | Puts a network hop on room join and makes the connection plane depend on `cadre-api` liveness. §5's projection bus instead. |
 | `cadre-api` owning new bounded contexts only | Leaves the org model in the relay, which is the opposite of the stated goal and of §4.6's own shrink trajectory. |
 | Go relay before the wire/fan-out fix | Ports the O(users) broadcast into a new language with no reference implementation to diff against (§8.2). |
+| atlas (or another runner) instead of goose | §10.1.3, ratified 2026-08-18 (#155). Rejected on cost and absence of a defect rather than on a feature comparison — the comparison was declined, and the decision says so. Its known price is the Go 1.25.7 floor. |
 
 ## 14. Open risks
 
