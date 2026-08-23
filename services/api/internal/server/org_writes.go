@@ -99,6 +99,29 @@ func writeKeyAlreadyEnrolled(w http.ResponseWriter) {
 	writeJSON(w, http.StatusConflict, map[string]string{"error": "key already enrolled"})
 }
 
+// writeFolderAlreadyCheckedOut is the one body on this surface that carries more than `error`.
+//
+// **409, and it names the holder when it may.** The client's answer to this collision is an offer to
+// move the folder -- confirm, delete the old checkout, create the new one
+// (`packages/client/src/components/addFolder.ts`) -- and it needs a project to put in the prompt and
+// a checkout id to delete. A bare 409 would cost a second round trip to find out what it already
+// asked about. `projectId`/`projectName`/`checkoutId` are therefore *optional* members: they are
+// present exactly when the holding checkout is in the same workspace as the project the caller asked
+// for, which is when the caller could already see it through `GET /checkouts`. See
+// org.CheckoutHeldError for why the other case is not disclosed.
+//
+// No relay precedent to copy: the TypeScript relay had no unique index here, so this collision was a
+// 500 in Go and a silently duplicated row before that. The string is new.
+func writeFolderAlreadyCheckedOut(w http.ResponseWriter, held *org.CheckoutHeldError) {
+	body := map[string]string{"error": "folder already checked out"}
+	if held != nil && held.Named() {
+		body["projectId"] = held.ProjectID
+		body["projectName"] = held.ProjectName
+		body["checkoutId"] = held.CheckoutID
+	}
+	writeJSON(w, http.StatusConflict, body)
+}
+
 func writeStorageUnconfigured(w http.ResponseWriter) {
 	writeJSON(w, http.StatusConflict, map[string]string{"error": "archive storage not configured"})
 }
@@ -251,6 +274,13 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeOrgKeyRequiresPublicKey(w)
 	case errors.Is(err, errOrgNotFound):
 		writeNotFound(w)
+	case errors.Is(err, org.ErrCheckoutFolderHeld):
+		// The one outcome that travels as a store error rather than as a route sentinel, because
+		// the body carries fields only the store can fill. `errors.As` may leave `held` nil -- the
+		// sentinel can arrive bare from SetCheckoutDaemonProjectID -- and the writer handles that.
+		var held *org.CheckoutHeldError
+		_ = errors.As(err, &held)
+		writeFolderAlreadyCheckedOut(w, held)
 	default:
 		// A driver error, a failed commit, a missing generation row, an entropy failure. Fixed
 		// string with no detail: a driver error quotes the statement and sometimes the connection
@@ -1255,6 +1285,12 @@ func refuseOwnerProjectMember(ctx context.Context, session *org.Session, project
 // Question 2's containment lives in org.CreateCheckout's own INSERT, so ErrScopeMismatch *is* the
 // answer rather than a Go-side comparison of two nullable workspace ids -- which is the comparison
 // that reads two absent values as equal and attaches a loose machine to anything.
+//
+// **A fourth answer since #368**: 409 `folder already checked out` when another project already
+// holds the folder, naming the holder when the caller may be told. It is not a fourth *question* --
+// nothing here checks it -- because the check that matters is a unique index (migration 00006), and
+// a Go-side pre-read could not close the concurrent case that made the rule a convention in the
+// first place. See writeFolderAlreadyCheckedOut.
 func (h *orgWriteHandlers) createCheckout(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	projectID := r.PathValue("id")

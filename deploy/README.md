@@ -814,6 +814,11 @@ Goose, embedded in `cadre-api`. Add a file to `services/api/migrations/`, named
 `NNNNN_description.sql` with `-- +goose Up` and `-- +goose Down` sections, and commit it;
 `cadre-api` applies everything outstanding before it listens.
 
+Goose is the settled choice, ratified 2026-08-18 (#155). The reasoning - including why no
+comparison against `atlas` was run, and why the Go 1.25.7 floor it imposes is an accepted
+cost - is in `docs/superpowers/specs/2026-08-14-go-services-migration-architecture.md`
+§10.1.3. Nothing below needs re-deciding when adding a migration.
+
 ```sh
 # Never author or test against `cadre` -- that is the live dev database, and it holds
 # your account, workspace and machine auth keys. Make a throwaway one:
