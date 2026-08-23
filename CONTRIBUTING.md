@@ -91,10 +91,17 @@ makes the result mean something. Full detail is in
 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
 
 CI runs the same three commands on every pull request and on pushes to `main`, plus the
-Playwright client suite and **two** separate Rust jobs: `cargo test --locked` for the Tauri
-shell (`packages/client/src-tauri`) and `cargo test --workspace --locked --no-fail-fast` for
-the daemon port (`crates/`). The `crates/` job is young — those suites ran in no CI at all
-until it landed — so treat a failure there as real rather than as flakiness.
+Playwright client suite and **two** separate Rust jobs: `cargo test --workspace --locked
+--no-fail-fast` for the daemon port (`crates/`), on every event; and `cargo test --locked` for
+the Tauri shell (`packages/client/src-tauri`), on the events that change it. The shell is a
+GitHub-hosted Windows job, billed at twice the Linux rate on a private repository, so
+[`.github/workflows/tauri-shell.yml`](./.github/workflows/tauri-shell.yml) triggers on
+`paths: packages/client/src-tauri/**` rather than on everything — which covers this crate,
+because it has no `path =` dependencies and nothing else depends on it, so nothing else in this
+repository's tree is in its build graph. The workflow's own header lists what that filter still
+cannot see. Until issue #356 that job was dispatch-only and
+the paragraph you are reading was wrong: a Rust file that did not parse reached `main` with
+every job green (#349).
 
 To reproduce those two jobs locally, run them exactly as CI does. Keep `--locked`: without it
 Cargo may quietly update the lockfile, and CI will then reject what passed for you.
