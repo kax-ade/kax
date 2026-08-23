@@ -1,7 +1,7 @@
 //! The public surface: command dispatch, the async paths, and the lock discipline that makes one
 //! `std::sync::Mutex` safe. See `lib.rs` for why the ownership model is a mutex and not an actor.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
@@ -302,6 +302,13 @@ pub(crate) struct Inner {
     /// this is a second holder rather than a second identity.
     me: Weak<Inner>,
     pub(crate) state: Mutex<State>,
+    /// Everything computed and not yet delivered, across *all* threads, in the order it was
+    /// computed. Filled under the state lock and emptied by [`Inner::drain`]; see that function for
+    /// why one shared queue rather than a `Vec` per call.
+    outbox: Mutex<VecDeque<Outgoing>>,
+    /// The turn to deliver. Held by at most one thread, and taken with `try_lock` only — a thread
+    /// that cannot have it has already queued its work for whoever does.
+    delivery: Mutex<()>,
     handlers: RwLock<Vec<(u64, Handler)>>,
     next_handler_id: Mutex<u64>,
     /// One entry per *running* pump task, so a caller can wait for the teardown it triggered without
@@ -343,31 +350,113 @@ impl Inner {
     /// calls `list_session_summaries` from inside one), and a re-entrant `std::sync::Mutex` lock is
     /// a deadlock rather than a bug you can see.
     pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        let (result, out) = {
+        let result = {
             let mut state = self.state.lock().unwrap();
             let result = f(&mut state);
-            (result, std::mem::take(&mut state.out))
+            let out = std::mem::take(&mut state.out);
+            // **Queued while the state lock is still held**, which is the whole of what makes the
+            // order of the queue the order the events were *computed* in. See [`Self::drain`].
+            if !out.is_empty() {
+                self.outbox.lock().unwrap().extend(out);
+            }
+            result
         };
-        self.deliver(out);
+        self.drain();
         result
     }
 
-    fn deliver(&self, out: Vec<Outgoing>) {
-        if out.is_empty() {
-            return;
-        }
-        let handlers: Vec<Handler> =
-            self.handlers.read().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
-        for item in out {
-            match item {
-                Outgoing::Broadcast(event) => {
-                    for handler in &handlers {
-                        handler(event.clone());
-                    }
+    /// Deliver everything queued, in the order it was queued, with no lock held over a handler.
+    ///
+    /// # The bug this shape exists to stop (#371)
+    ///
+    /// Delivery used to be a local `Vec` per [`Self::with_state`] call, sent as soon as that call
+    /// released the state lock. The mutation and the snapshot were atomic; **the send was not**, so
+    /// two threads could compute in one order and deliver in the other:
+    ///
+    /// ```text
+    /// T1: lock, attach Alice, snapshot [Alice],       unlock
+    /// T2: lock, attach Bob,   snapshot [Alice, Bob],  unlock
+    /// T2: deliver [Alice, Bob] to socket A, socket B
+    /// T1: deliver [Alice]      to socket A, socket B   <- an older roster, delivered last
+    /// ```
+    ///
+    /// `presence` carries no sequence number and the client stores it last-write-wins, so a viewer
+    /// who arrives at that moment is **permanently missing from everyone's roster** — until some
+    /// unrelated event emits presence again. Measured on this repo's own suite before the fix: four
+    /// occurrences in 1,719 runs of the two-viewer case, each one leaving both clients holding
+    /// `[Alice]` while a third connection had seen `[Alice, Bob]` — the same two snapshots, in two
+    /// different orders, because the two `deliver` loops interleaved *per handler*. `turn` and
+    /// `session.list.result` have the same shape and the same exposure; `session.*` events do not,
+    /// because they carry `seq` and the client re-orders them.
+    ///
+    /// # Why a `try_lock` hand-off rather than a lock around delivery
+    ///
+    /// Holding *anything* across a handler is the one thing this crate may not do (see the module
+    /// header, rule 2: the relay forwarder re-enters the manager from inside an `on_event`). So the
+    /// turn to deliver is taken with `try_lock`: a thread that does not get it has already put its
+    /// items in the shared outbox and the thread that *does* hold it will take them too, because it
+    /// does not stop until the outbox is empty. A re-entrant emit therefore returns immediately
+    /// instead of waiting for a guard its own stack frame holds, and its events are delivered by the
+    /// drainer beneath it — after the ones being delivered now, which is the order it asked for.
+    ///
+    /// The consequence, stated because the module header promises the opposite: under *concurrency*
+    /// a `handle` can now return before its own events are on the wire. Single-threaded callers —
+    /// which is every test that asserts "`mgr.handle(...)` then the sink holds X" — are unaffected,
+    /// because nothing else holds the turn.
+    ///
+    /// # What this does **not** fix, so it is not mistaken for more than it is
+    ///
+    /// - **The order two commands are *executed* in.** This orders delivery against computation; it
+    ///   does not order the computations. Two commands are two detached tasks (see
+    ///   `cadred::host`'s header), so they still reach the state lock in whichever order the
+    ///   scheduler produces — which is the documented, ported hole that lets a `session.input`
+    ///   overtake the `turn.acquire` authorising it. A `client.hello` cannot lose that race, and
+    ///   that is worth knowing before reading one into a presence bug: the transport applies the
+    ///   identity inline in its read loop, before the next frame is decoded.
+    /// - **A handler that panics.** It takes its own item's remaining subscribers with it, exactly
+    ///   as it did when delivery was a local `Vec`, and what is still queued waits for the next
+    ///   drain rather than being retried. The turn is recovered from poisoning so that "next drain"
+    ///   exists at all; nothing here makes a panicking subscriber safe.
+    fn drain(&self) {
+        loop {
+            {
+                let _turn = match self.delivery.try_lock() {
+                    Ok(turn) => turn,
+                    // Someone else is delivering. They will take ours as well.
+                    Err(std::sync::TryLockError::WouldBlock) => return,
+                    // A handler panicked mid-drain. Recovering the turn is what keeps that from
+                    // silencing the daemon for the rest of its life; the items the panic skipped
+                    // are gone either way. See the caveat above.
+                    Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+                };
+                loop {
+                    let next = self.outbox.lock().unwrap().pop_front();
+                    let Some(item) = next else { break };
+                    self.deliver_one(item);
                 }
-                Outgoing::Reply(reply, event) => reply(event),
-                Outgoing::Pty(op) => self.apply_pty_op(op),
             }
+            // Re-checked **after** the turn is released, because the window between the pop that
+            // saw an empty outbox and the release of the guard belongs to nobody: a thread that
+            // enqueued in it got `WouldBlock` and left, so without this its events would sit there
+            // until the next command. If someone else has taken the turn by now, the `try_lock`
+            // above fails and they own the work — which is the same hand-off, one step along.
+            if self.outbox.lock().unwrap().is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn deliver_one(&self, item: Outgoing) {
+        match item {
+            Outgoing::Broadcast(event) => {
+                let handlers: Vec<Handler> =
+                    self.handlers.read().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
+                for handler in &handlers {
+                    handler(event.clone());
+                }
+            }
+            Outgoing::Reply(reply, event) => reply(event),
+            Outgoing::Pty(op) => self.apply_pty_op(op),
         }
     }
 
@@ -600,6 +689,8 @@ impl SessionManager {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
             state: Mutex::new(State::new(Arc::clone(&deps), me.clone())),
+            outbox: Mutex::new(VecDeque::new()),
+            delivery: Mutex::new(()),
             handlers: RwLock::new(Vec::new()),
             next_handler_id: Mutex::new(0),
             pump_done: Mutex::new(HashMap::new()),
