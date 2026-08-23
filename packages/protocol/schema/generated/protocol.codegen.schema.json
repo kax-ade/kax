@@ -6831,8 +6831,7 @@
         "ref",
         "path",
         "isPrimary",
-        "status",
-        "lastActivityAt"
+        "status"
       ],
       "additionalProperties": false
     },

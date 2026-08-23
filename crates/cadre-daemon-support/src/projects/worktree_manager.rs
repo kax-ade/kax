@@ -10,13 +10,14 @@ use cadre_vcs::{
     VcsProvider,
 };
 
-use super::{Clock, IdFactory, ProjectError};
+use super::{IdFactory, ProjectError, SessionActivity, SessionActivitySource};
 
 pub struct WorktreeManager {
     provider: Arc<dyn VcsProvider>,
     worktree_root: PathBuf,
     new_id: IdFactory,
-    now: Clock,
+    /// The session roster, for `lastActivityAt`. See [`last_activity_of`].
+    sessions: SessionActivitySource,
     /// Worktree ids are minted here and remembered by path, so a `list` after a `create` reports
     /// the same id the create did. Keyed by the *normalised* path, because git reports
     /// `C:/repo/wt` where the create asked for `C:\repo\wt`.
@@ -29,14 +30,14 @@ impl WorktreeManager {
         provider: Arc<dyn VcsProvider>,
         worktree_root: Option<PathBuf>,
         new_id: IdFactory,
-        now: Clock,
+        sessions: SessionActivitySource,
     ) -> Self {
         Self {
             provider,
             worktree_root: worktree_root
                 .unwrap_or_else(|| crate::home::home_dir().join(".cadre").join("worktrees")),
             new_id,
-            now,
+            sessions,
             ids_by_path: Mutex::new(HashMap::new()),
         }
     }
@@ -48,13 +49,17 @@ impl WorktreeManager {
             .provider
             .list_worktrees(Path::new(&project.path), project.vcs.config.as_ref())
             .await?;
+        // **One roster read for the whole listing**, not one per worktree: the answer has to be the
+        // same for every row of a single `list` or the longest-prefix attribution below could
+        // assign one session to two worktrees across a spawn that lands mid-loop.
+        let sessions = self.sessions.query();
         // `Promise.all` over the per-worktree `status()` calls. Each one is a subprocess, so
         // running them concurrently is the difference between one `git status` and N of them
         // serialised — the same argument `cadre-fs` records for its pipelined `stat`s.
         let statuses = futures::future::join_all(
             worktrees
                 .iter()
-                .map(|worktree| self.to_worktree_info(project, worktree)),
+                .map(|worktree| self.to_worktree_info(project, worktree, &worktrees, &sessions)),
         )
         .await;
         statuses.into_iter().collect()
@@ -79,7 +84,13 @@ impl WorktreeManager {
                 config: project.vcs.config.clone(),
             })
             .await?;
-        self.to_worktree_info(project, &worktree).await
+        // The new checkout is its own only sibling. A freshly created worktree has no session in it
+        // yet, so this reports nothing — which is the point: it used to report the create instant,
+        // and that is a stamp for the `worktree.lifecycle{created}` event to carry, not a claim
+        // about work done in a directory that has existed for a millisecond.
+        let sessions = self.sessions.query();
+        self.to_worktree_info(project, &worktree, std::slice::from_ref(&worktree), &sessions)
+            .await
     }
 
     /// # Errors
@@ -157,10 +168,14 @@ impl WorktreeManager {
         &self,
         project: &ProjectInfo,
         worktree: &ProviderWorktree,
+        siblings: &[ProviderWorktree],
+        sessions: &[SessionActivity],
     ) -> Result<WorktreeInfo, ProjectError> {
         let path = worktree.path.display().to_string();
+        let worktree_id = self.id_for_path(&path);
+        let last_activity_at = last_activity_of(worktree, &worktree_id, siblings, sessions);
         Ok(WorktreeInfo {
-            worktree_id: self.id_for_path(&path),
+            worktree_id,
             project_id: project.project_id.clone(),
             r#ref: worktree.git_ref.clone(),
             path,
@@ -173,7 +188,7 @@ impl WorktreeManager {
                     project.vcs.config.as_ref(),
                 )
                 .await?,
-            last_activity_at: (self.now)(),
+            last_activity_at,
         })
     }
 
@@ -182,6 +197,97 @@ impl WorktreeManager {
         let mut ids = self.ids_by_path.lock().expect("worktree ids");
         ids.entry(key).or_insert_with(|| (self.new_id)()).clone()
     }
+}
+
+/// When a session last did anything in this checkout — `None` when none ever has.
+///
+/// # Why not the clock, the directory mtime, or the last commit
+///
+/// The clock is what this replaces: it made every worktree read "now" on every list, which is the
+/// one value a staleness rule must never be handed (#367). The directory's mtime counts a build
+/// artefact as activity, and the tip commit costs a VCS subprocess per worktree per list and dates
+/// the *ref*, not the person. Sessions are the only candidate that answers "when did somebody last
+/// work here", which is the question the name asks.
+///
+/// # Which sessions belong to a worktree
+///
+/// Two rules, and the first is a veto rather than a preference:
+///
+/// * **A session that declares a worktree belongs to that one and to no other.** `worktreeId` is set
+///   only when a spawn carried a resolved `SpawnTarget`, so it is the minority case — but where it
+///   exists it is the daemon's own resolution, and letting a path guess override it (or add to it)
+///   would double-count one session against two checkouts.
+/// * **Everything else is placed by `cwd`, and the *longest* matching checkout wins.** Nesting is
+///   normal, not exotic: `worktree_root` is injectable and `git worktree add` takes any path, and
+///   this repository's own agent worktrees sit in `.claude/worktrees/` *inside* the checkout they
+///   branch from. A plain "is `cwd` under this path" test would therefore credit every nested
+///   worktree's sessions to the primary as well. `siblings` is the whole listing so the owner can be
+///   chosen; matching is component-wise (`Path::starts_with`), so a sibling directory whose name
+///   merely begins with a worktree's does not count — the same reasoning `mirror::source_for`
+///   records.
+///
+/// **What this misses**, stated rather than hidden: a session started in a subdirectory of a
+/// worktree is attributed correctly, but a session whose `cwd` is somewhere else entirely while the
+/// human works in this checkout is invisible, and so is any activity that is not a CADRE-visible
+/// session at all (a bare terminal, an editor). The field says "when a session was last active
+/// here", not "when this directory was last touched", and the doc on the schema says so.
+///
+/// # What "last activity" means
+///
+/// [`SessionActivity::at`] is the caller's projection of `SessionSummary.modifiedAt`, falling back
+/// to `startedAt`. That is deliberately the daemon's own field and not a re-derivation from a
+/// transcript: `modified_at` only advances from an event's `ts` while the session is alive
+/// (`State::on_emitted`), which is what stops a mirror's replayed week-old transcript from reading
+/// as "now" (#206). Re-deriving it here would reintroduce exactly that.
+///
+/// An `at` that will not parse as RFC 3339 is skipped rather than ordered by string, because an
+/// unparseable stamp has no position on the timeline; if every candidate is unparseable the answer
+/// is `None`, which is the same "nothing known" the empty case reports.
+fn last_activity_of(
+    worktree: &ProviderWorktree,
+    worktree_id: &str,
+    siblings: &[ProviderWorktree],
+    sessions: &[SessionActivity],
+) -> Option<String> {
+    let here = cadre_vcs::path::normalize(&worktree.path);
+    let candidates: Vec<PathBuf> = siblings
+        .iter()
+        .map(|sibling| cadre_vcs::path::normalize(&sibling.path))
+        .collect();
+    sessions
+        .iter()
+        .filter(|session| belongs_here(session, worktree_id, &here, &candidates))
+        .filter_map(|session| Some((parse_rfc3339_ms(&session.at)?, session.at.as_str())))
+        .max_by_key(|(millis, _)| *millis)
+        .map(|(_, at)| at.to_string())
+}
+
+fn belongs_here(
+    session: &SessionActivity,
+    worktree_id: &str,
+    here: &Path,
+    candidates: &[PathBuf],
+) -> bool {
+    if let Some(declared) = &session.worktree_id {
+        return declared == worktree_id;
+    }
+    innermost_owner(&session.cwd, candidates).is_some_and(|owner| owner == here)
+}
+
+/// The deepest checkout in `candidates` that contains `cwd`.
+fn innermost_owner<'a>(cwd: &str, candidates: &'a [PathBuf]) -> Option<&'a Path> {
+    let cwd = cadre_vcs::path::normalize(cwd);
+    candidates
+        .iter()
+        .filter(|candidate| cwd.starts_with(candidate))
+        .max_by_key(|candidate| candidate.components().count())
+        .map(PathBuf::as_path)
+}
+
+fn parse_rfc3339_ms(at: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|parsed| parsed.timestamp_millis())
 }
 
 /// A ref, reduced to something safe to use as a directory name.
