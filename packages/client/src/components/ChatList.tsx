@@ -5,6 +5,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
@@ -390,7 +391,12 @@ function SessionRow({
         type="button"
         aria-label={t("session.chatList.renameSessionAria", { title })}
         title={t("session.chatList.renameTitle")}
-        className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
+        /* The *positioned* variant: this button is already `absolute`, and `HIT_TARGET_24`'s
+           `relative` would silently win over it (Tailwind emits `.relative` after `.absolute`, and a
+           template-literal `className` gets no `tailwind-merge` to arbitrate) - dropping the pencil
+           out of its corner and back into the row's flow. Its 20x20 box becomes a 24x24 target
+           inside the `pr-7` the row already reserves, so nothing under it moves. */
+        className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 ${HIT_TARGET_24_POSITIONED}`}
         onClick={() => setDraft(session.name)}
       >
         <Pencil className="h-3 w-3" aria-hidden />

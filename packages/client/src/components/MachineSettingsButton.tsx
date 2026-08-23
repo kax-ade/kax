@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useT } from "../i18n/index.js";
 import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 
 /**
  * The gear on a machine row, and the modal it opens.
@@ -25,7 +26,7 @@ export function MachineSettingsButton({ machineId, name }: { machineId: string; 
         type="button"
         aria-label={t("session.chatList.machineSettingsAria", { machine: name })}
         title={t("session.chatList.machineSettingsTitle")}
-        className={`shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS_RING}`}
+        className={`shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${HIT_TARGET_24} ${FOCUS_RING}`}
         onClick={() => setOpen(true)}
       >
         <Settings className="h-3 w-3" aria-hidden />
