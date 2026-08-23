@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { useT } from "../i18n/index.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 
 /**
  * The one control that turns "I joined this server" into "I can work on my own box" (#51).
@@ -43,7 +44,7 @@ export function AddThisMachineButton({
       title={inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineTitle")}
       disabled={inFlight}
       aria-busy={inFlight}
-      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 disabled:hover:bg-transparent"
+      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 disabled:hover:bg-transparent ${HIT_TARGET_24}`}
       onClick={() => {
         setClicked(true);
         // Cleared either way: a refusal leaves the row on screen with its error beneath it, and a
