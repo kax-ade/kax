@@ -39,7 +39,9 @@
 use std::sync::{Arc, Mutex};
 
 use cadre_daemon::SessionManager;
-use cadre_daemon_support::projects::{Clock, ProjectEvent, ProjectManager, Reply};
+use cadre_daemon_support::projects::{
+    Clock, ProjectEvent, ProjectManager, Reply, SessionActivity, SessionActivityProbe,
+};
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
 use cadre_fs::is_relay_connection;
@@ -69,6 +71,39 @@ pub fn machine_role_resolver(manager: &SessionManager) -> ProjectRoleResolver {
         }
         let user_id = caller.identity()?.user_id.as_str();
         manager.machine_role_for(user_id)
+    })
+}
+
+/// The session roster, as `ProjectManager` needs to see it for `WorktreeInfo.lastActivityAt`.
+///
+/// The other half of the join #367 asked for, and it can only be built here: `cadre-daemon-support`
+/// deliberately depends on nothing of `cadre-daemon` (its `Cargo.toml` says so), so the crate that
+/// lists worktrees cannot reach the crate that holds sessions. This is the same inversion
+/// [`crate::fs::create_fs_manager`] already performs for the filesystem grant sources, and for the
+/// same reason: only a composition root holds both halves.
+///
+/// **`modifiedAt`, falling back to `startedAt`.** Not a re-derivation from the transcript: the
+/// daemon only advances `modified_at` from an event's `ts` while the session is alive
+/// (`State::on_emitted`), which is what keeps a mirror's replayed week-old transcript from reading
+/// as "now" (#206). Every summary `cadred` publishes carries the field — both constructors set it
+/// unconditionally — so the fallback is for a summary from some older peer, not for this daemon's
+/// own rows.
+///
+/// Re-read per call, like every source in `create_fs_manager`, so a worktree listed a second time
+/// sees the sessions that started in between.
+#[must_use]
+pub fn session_activity_probe(manager: &SessionManager) -> SessionActivityProbe {
+    let manager = manager.clone();
+    Arc::new(move || {
+        manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|summary| SessionActivity {
+                worktree_id: summary.worktree_id,
+                cwd: summary.cwd,
+                at: summary.modified_at.unwrap_or(summary.started_at),
+            })
+            .collect()
     })
 }
 
@@ -386,7 +421,6 @@ mod tests {
             )),
             worktree_root: Some(state_dir.join("worktrees")),
             new_id: cadre_daemon_support::projects::uuid_ids(),
-            now: cadre_daemon_support::projects::iso_clock(),
             create_watcher: cadre_daemon_support::projects::default_create_watcher(),
         }))
     }
@@ -731,5 +765,47 @@ mod tests {
                 .any(|e| matches!(e, DaemonEvent::SessionListResult(_))),
             "a session.list was swallowed by the project layer"
         );
+    }
+
+    /// #367: the projection `ProjectManager` joins its worktree listing against.
+    ///
+    /// `register_deferred_mirror` is the registration path with no agent process — the question is
+    /// what the roster *says*, not what runs it — and it is also the one that lets a summary carry a
+    /// `modifiedAt` older than the daemon, which is the whole point of preferring that field.
+    #[test]
+    fn the_session_activity_probe_reports_each_sessions_cwd_and_modified_time() {
+        use cadre_protocol::generated::Vendor;
+
+        let manager = manager();
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async { Err(cadre_daemon::adapter::AgentError::new("not materialised here")) })
+        });
+        let probe = session_activity_probe(&manager);
+        assert!(probe().is_empty(), "a daemon with no sessions offered some");
+
+        manager.register_deferred_mirror(
+            "s-1",
+            "m-1",
+            Vendor::Claude,
+            "C:/work/repo",
+            Arc::clone(&factory),
+            None,
+            None,
+            Some("2026-06-11T08:00:00.000Z".to_owned()),
+            Some("2026-06-10T08:00:00.000Z".to_owned()),
+        );
+
+        // Asked *after* the registration through a probe built *before* it: the source is re-read
+        // per call, so a worktree listed a second time sees the sessions started in between.
+        let rows = probe();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cwd, "C:/work/repo");
+        assert_eq!(
+            rows[0].at, "2026-06-11T08:00:00.000Z",
+            "the transcript's own modified time lost to something newer"
+        );
+        // Nothing resolved a spawn target for a discovered session, so the association can only be
+        // by path. See `WorktreeManager`'s `last_activity_of`.
+        assert_eq!(rows[0].worktree_id, None);
     }
 }

@@ -244,7 +244,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         )),
         worktree_root: Some(state_dir.join("worktrees")),
         new_id: cadre_daemon_support::projects::uuid_ids(),
-        now: cadre_daemon_support::projects::iso_clock(),
         create_watcher: cadre_daemon_support::projects::default_create_watcher(),
     }));
 
@@ -313,6 +312,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // behave differently.
     let timers = Arc::clone(&deps.timers);
     let manager = SessionManager::new(deps);
+    // The second half of the worktree/session join. Registered *after* the manager exists because
+    // the wiring is circular -- `deps.resolve_target` above is built from `projects`, so `projects`
+    // is necessarily older than `manager` -- and unwired this reports no activity at all rather than
+    // the daemon's clock, which is the whole of #367.
+    projects.on_session_activity(crate::projects::session_activity_probe(&manager));
     // Carry an existing `~/.cadre/done.json` into the table, once, **before** the hydrate below reads
     // it. The file merged only hours before the table did, so nobody can have much in it, but a
     // silent loss is still a silent loss and the read is cheap. The file itself is left on disk; a
@@ -906,7 +910,6 @@ mod tests {
             )),
             worktree_root: Some(dir.join("worktrees")),
             new_id: cadre_daemon_support::projects::uuid_ids(),
-            now: cadre_daemon_support::projects::iso_clock(),
             create_watcher: cadre_daemon_support::projects::default_create_watcher(),
         }))
     }

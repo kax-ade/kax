@@ -16,14 +16,16 @@ use super::worktree_manager::WorktreeManager;
 use super::worktree_watcher::{
     CreateWorktreeWatcher, ProjectWorktreeWatcher, WorktreeWatcherOptions,
 };
-use super::{Clock, IdFactory, ProjectCommand, ProjectError, ProjectEvent, ProjectEventSink, Reply};
+use super::{
+    IdFactory, ProjectCommand, ProjectError, ProjectEvent, ProjectEventSink, Reply,
+    SessionActivityProbe, SessionActivitySource,
+};
 
 pub struct ProjectManagerDeps {
     pub vcs: Arc<VcsRegistry>,
     pub store: Arc<dyn ProjectStore>,
     pub worktree_root: Option<PathBuf>,
     pub new_id: IdFactory,
-    pub now: Clock,
     pub create_watcher: CreateWorktreeWatcher,
 }
 
@@ -32,7 +34,11 @@ pub struct ProjectManager {
     registry: ProjectRegistry,
     worktree_root: Option<PathBuf>,
     new_id: IdFactory,
-    now: Clock,
+    /// Shared with every [`WorktreeManager`] this builds, for the same reason `handlers` is shared:
+    /// the composition root fills it in *after* construction, and a per-manager copy taken at
+    /// `manager_for` time would leave whichever worktree manager was built first reporting nothing
+    /// forever. See [`ProjectManager::on_session_activity`].
+    sessions: SessionActivitySource,
     create_watcher: CreateWorktreeWatcher,
     /// Shared as an `Arc` because every watcher callback publishes through it, and a watcher
     /// outlives the `start_watcher` call that built it. Cloning the *contents* into the callback
@@ -61,7 +67,7 @@ impl ProjectManager {
             vcs: deps.vcs,
             worktree_root: deps.worktree_root,
             new_id: deps.new_id,
-            now: deps.now,
+            sessions: SessionActivitySource::default(),
             create_watcher: deps.create_watcher,
             handlers: Arc::new(Mutex::new(Vec::new())),
             worktree_managers: Mutex::new(HashMap::new()),
@@ -74,6 +80,15 @@ impl ProjectManager {
 
     pub fn on_event(&self, handler: ProjectEventSink) {
         self.handlers.lock().expect("handlers").push(handler);
+    }
+
+    /// Tell this manager how to read the session roster, so `WorktreeInfo.lastActivityAt` can be
+    /// answered from it.
+    ///
+    /// Unwired, every worktree reports no activity. That is the honest default and the safe one:
+    /// the field's whole defect was that it always had a value (#367).
+    pub fn on_session_activity(&self, probe: SessionActivityProbe) {
+        self.sessions.set(probe);
     }
 
     /// Handle one project/worktree command.
@@ -395,7 +410,7 @@ impl ProjectManager {
             self.require_provider(project)?,
             self.worktree_root.clone(),
             Arc::clone(&self.new_id),
-            Arc::clone(&self.now),
+            self.sessions.clone(),
         ));
         self.worktree_managers
             .lock()

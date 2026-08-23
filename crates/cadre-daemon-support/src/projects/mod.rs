@@ -25,7 +25,7 @@ pub mod worktree_watcher;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use cadre_protocol::generated::{
     ProjectInfo, ProjectLifecycle, WorktreeInfo, WorktreeLifecycle, WorktreeStatusEvent,
@@ -43,7 +43,72 @@ pub use worktree_watcher::{
 /// Mints project and worktree ids. `randomUUID` in production, a counter in tests.
 pub type IdFactory = Arc<dyn Fn() -> String + Send + Sync>;
 /// ISO-8601 "now". Injected for the same reason `IdFactory` is.
+///
+/// **Nothing in this module stamps a `WorktreeInfo` with it, and that is deliberate.** It used to:
+/// `lastActivityAt` was `(self.now)()`, so every worktree reported "now" every time it was listed
+/// (#367). A clock is the right dependency for an *event* — see `pty/bridge.rs`, which stamps the
+/// instant a frame is produced — and the wrong one for a question about the past.
 pub type Clock = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// One session's contribution to the `lastActivityAt` of the worktree it runs in.
+///
+/// A projection of `SessionSummary` rather than the summary itself, because this crate deliberately
+/// depends on nothing of `cadre-daemon` (see its `Cargo.toml`) and because a summary carries thirty
+/// fields of which the join needs three.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionActivity {
+    /// The worktree the spawn resolved to, when it resolved one. Populated only for a session
+    /// spawned with a `SpawnTarget` (`cadre-daemon/src/ops.rs`); both summary constructors leave it
+    /// `None`, so it is the *exception* rather than the rule and [`SessionActivity::cwd`] is what
+    /// carries the association for everything else.
+    pub worktree_id: Option<String>,
+    /// Where the conversation is running. Every session has one.
+    pub cwd: String,
+    /// When it was last worked on — the daemon's `modifiedAt`, or `startedAt` when it has none.
+    pub at: String,
+}
+
+/// The session roster, asked at the moment a `WorktreeInfo` is built.
+pub type SessionActivityProbe = Arc<dyn Fn() -> Vec<SessionActivity> + Send + Sync>;
+
+/// The slot a composition root drops the session roster into.
+///
+/// A late-set cell rather than a constructor argument, because the wiring is circular: the session
+/// manager's spawn-target resolver is built *from* the [`ProjectManager`], so the project manager
+/// necessarily exists first (`cadred/src/daemon.rs`). This is the same shape — and the same reason —
+/// as `ProjectManager`'s event handlers, which the composition root also registers afterwards.
+///
+/// Empty by default, and an empty source is a *quiet* one: every worktree then reports no activity
+/// at all rather than a value invented here. A daemon that forgets to wire this loses a field; it
+/// does not gain a wrong one.
+#[derive(Clone, Default)]
+pub struct SessionActivitySource(Arc<Mutex<Option<SessionActivityProbe>>>);
+
+impl SessionActivitySource {
+    /// Install (or replace) the probe.
+    pub fn set(&self, probe: SessionActivityProbe) {
+        *self.0.lock().expect("session activity") = Some(probe);
+    }
+
+    /// Ask the roster. The lock is released before the probe runs, because the probe reaches into
+    /// the session manager's own lock and holding two in a fixed order is how deadlocks are built.
+    #[must_use]
+    pub fn query(&self) -> Vec<SessionActivity> {
+        let probe = self.0.lock().expect("session activity").clone();
+        probe.map(|probe| probe()).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for SessionActivitySource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionActivitySource")
+            .field(
+                "wired",
+                &self.0.lock().map(|slot| slot.is_some()).unwrap_or(false),
+            )
+            .finish()
+    }
+}
 
 /// The default id factory.
 #[must_use]
