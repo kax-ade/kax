@@ -380,9 +380,10 @@ a second implementation that passes the artifact and is still wrong.
    unreadable one", and it writes itself into both artifacts as **`x-open-enum`**, carrying the
    member list — so `crates/cadre-protocol/src/codegen.rs` derives an enum plus an
    `Unknown(String)` arm from the artifact instead of transcribing a side table, and there is
-   nothing for a cross-language fence to compare because there is only one list. Seven `$defs`
-   carry the marker today (`ToolKind`, `ToolCallStatus`, `PlanEntryStatus`, `PlanEntryPriority`,
-   `InjectedSpanKind`, `ModeRefusalReason`, `FsDenialReason`). `.catch()` is **not** retrofitted
+   nothing for a cross-language fence to compare because there is only one list. 10 `$defs` carry
+   the marker today (`FsDenialReason`, `InjectedSpanKind`, `ModeRefusalReason`,
+   `PermissionWithdrawalCause`, `PlanEntryPriority`, `PlanEntryStatus`, `SessionActivityState`,
+   `StopReason`, `ToolCallStatus`, `ToolKind`). `.catch()` is **not** retrofitted
    onto it: the two mechanisms differ in what survives, and `PathStyleField` genuinely wants the
    degrade. So gap 7 stands as written for `.catch()`, and does not apply to `x-open-enum`.
 
