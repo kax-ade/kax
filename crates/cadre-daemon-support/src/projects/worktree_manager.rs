@@ -242,7 +242,8 @@ impl WorktreeManager {
 ///
 /// An `at` that will not parse as RFC 3339 is skipped rather than ordered by string, because an
 /// unparseable stamp has no position on the timeline; if every candidate is unparseable the answer
-/// is `None`, which is the same "nothing known" the empty case reports.
+/// is `None`, which is the same "nothing known" the empty case reports. See [`parse_rfc3339`] for
+/// why the ordering keeps sub-millisecond precision.
 fn last_activity_of(
     worktree: &ProviderWorktree,
     worktree_id: &str,
@@ -257,8 +258,8 @@ fn last_activity_of(
     sessions
         .iter()
         .filter(|session| belongs_here(session, worktree_id, &here, &candidates))
-        .filter_map(|session| Some((parse_rfc3339_ms(&session.at)?, session.at.as_str())))
-        .max_by_key(|(millis, _)| *millis)
+        .filter_map(|session| Some((parse_rfc3339(&session.at)?, session.at.as_str())))
+        .max_by_key(|(instant, _)| *instant)
         .map(|(_, at)| at.to_string())
 }
 
@@ -284,10 +285,18 @@ fn innermost_owner<'a>(cwd: &str, candidates: &'a [PathBuf]) -> Option<&'a Path>
         .map(PathBuf::as_path)
 }
 
-fn parse_rfc3339_ms(at: &str) -> Option<i64> {
+/// One stamp as an instant, so two of them can be ordered.
+///
+/// The comparison is on the parsed `DateTime` rather than on `timestamp_millis()`, and the
+/// difference is observable: truncating to milliseconds makes `…:00.000100Z` and `…:00.000900Z` one
+/// key, and `max_by_key` then breaks the tie by iteration order — so "the newest session wins" would
+/// quietly become "whichever the provider listed last". This daemon's own clock emits milliseconds
+/// (`iso_clock`), but a summary can arrive from a peer whose clock does not. Offsets are handled by
+/// the parse either way: `+08:00` and `Z` for one instant compare equal.
+fn parse_rfc3339(at: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::parse_from_rfc3339(at)
         .ok()
-        .map(|parsed| parsed.timestamp_millis())
+        .map(|parsed| parsed.with_timezone(&chrono::Utc))
 }
 
 /// A ref, reduced to something safe to use as a directory name.

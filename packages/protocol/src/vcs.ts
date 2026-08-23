@@ -69,6 +69,14 @@ export const WorktreeInfo = z.object({
    * built — so every worktree always read "now", which is exactly the value a staleness or cleanup
    * heuristic must never be handed (#367). Omission says "nothing known"; a caller that wants a
    * fallback picks one deliberately rather than being lied to.
+   *
+   * **The relaxation is one-directional on the wire.** A new client reads an old daemon's value
+   * fine, but an old *client* — one whose copy of this schema still requires the field — drops the
+   * whole enclosing `worktree.list.result`, because `decodeDaemonEvent` is a `safeParse` and a
+   * failure is a silent drop. That is the same skew every schema change here carries and the
+   * handshake in `version.ts` is what governs it; `PROTOCOL_VERSION` is deliberately not bumped,
+   * matching the twenty schema changes before this one while the protocol is 0.x and the daemon
+   * ships bundled with the app.
    */
   lastActivityAt: Timestamp.optional(),
 });

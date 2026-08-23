@@ -1116,9 +1116,12 @@ async fn a_worktree_with_no_sessions_reports_no_activity_rather_than_now() {
 
 /// The defect itself: the value must not move because the struct was built again.
 ///
-/// Two listings from one manager *and* a listing from a second manager built afterwards. Under the
-/// old code each of the three stamped its own `(self.now)()`, so all three disagreed and all three
-/// said "now"; here all three are the same session's timestamp.
+/// Two listings from one manager *and* a listing from a second manager built afterwards. What
+/// rejects the old behaviour is the **equality against the session's own stamp**, not the three-way
+/// agreement — three `(self.now)()` calls inside one millisecond would have agreed with each other
+/// while all three said "now", which is why the assertion names the timestamp rather than only
+/// comparing the readings. The comparisons are still here because they are what a *future*
+/// clock-shaped regression would break first.
 #[tokio::test]
 async fn rebuilding_the_manager_does_not_move_a_worktrees_last_activity() {
     let sessions = SessionActivitySource::default();
@@ -1273,6 +1276,41 @@ async fn a_roster_installed_after_the_first_listing_still_reaches_the_worktree_m
         seen.lock().unwrap()[1][0].last_activity_at.as_deref(),
         Some("2026-06-12T09:00:00.000Z"),
         "a worktree manager cached before the roster was wired never saw it"
+    );
+}
+
+/// Ordering is on the parsed instant, at full precision and across offsets.
+///
+/// Two traps in one case. **Sub-millisecond**: the newest stamp is listed *first*, so truncating to
+/// milliseconds would make both keys equal and `max_by_key` — which returns the *last* maximum —
+/// would answer the older one. **Offsets**: `+08:00` and `Z` for one wall clock are eight hours
+/// apart as text and one instant as time, and the later instant here is the one written with an
+/// offset, so string comparison picks the wrong row too.
+#[tokio::test]
+async fn activity_is_ordered_by_instant_not_by_truncated_millis_or_text() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[
+        (None, "/repo/a", "2026-06-02T10:00:00.000900Z"),
+        (None, "/repo/b", "2026-06-02T10:00:00.000100Z"),
+    ]));
+    let manager = activity_manager(&[("main", "/repo", true)], &sessions);
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-02T10:00:00.000900Z"),
+        "sub-millisecond precision was truncated away and the tie broke the wrong way"
+    );
+
+    // `18:00+08:00` is `10:00Z` — the same instant as the first row, one minute *before* the second.
+    sessions.set(roster(&[
+        (None, "/repo/a", "2026-06-02T18:00:00.000+08:00"),
+        (None, "/repo/b", "2026-06-02T10:01:00.000Z"),
+    ]));
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-02T10:01:00.000Z"),
+        "an offset-bearing stamp was compared as text rather than as an instant"
     );
 }
 
