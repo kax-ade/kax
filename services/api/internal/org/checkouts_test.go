@@ -106,6 +106,154 @@ func TestCreateCheckoutRefusesAMachineFromAnotherWorkspace(t *testing.T) {
 	}
 }
 
+// **The one-folder-one-project test** (#368). Migration 00006's partial unique index is the only
+// place the rule can be kept: the daemon keeps it per machine, and the client's check is a snapshot
+// comparison two racing clients both pass.
+//
+// The refusal has to name the holder, because the client's answer is an offer to *move* the folder
+// and it needs a project to name and a checkout to delete. Both are asserted, not just the sentinel.
+func TestCreateCheckoutRefusesASecondCheckoutOfOneDaemonProject(t *testing.T) {
+	f := newFixture(t, "co_one_folder")
+	seedCheckoutScope(t, f)
+	dbtest.SeedWorkspaceProject(t, f.dsn, "p1b", "w1", "Website (fork)")
+
+	f.write(t, func(ctx context.Context, s *Session) error {
+		_, err := s.CreateCheckout(ctx, NewCheckout{
+			ProjectID: "p1", MachineID: "m1", Path: "/src/website", DaemonProjectID: "dp-1",
+		})
+		return err
+	})
+
+	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		_, err := s.CreateCheckout(ctx, NewCheckout{
+			ProjectID: "p1b", MachineID: "m1", Path: "/src/website", DaemonProjectID: "dp-1",
+		})
+		return err
+	})
+	if !errors.Is(err, ErrCheckoutFolderHeld) {
+		t.Fatalf("filing one folder under a second project: error is %v, want ErrCheckoutFolderHeld", err)
+	}
+	var held *CheckoutHeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("error %v does not carry a *CheckoutHeldError, so the client cannot offer the move", err)
+	}
+	if !held.Named() {
+		t.Fatalf("the holder is in the caller's own workspace and was not named: %+v", held)
+	}
+	if held.ProjectID != "p1" || held.ProjectName != "Website" || held.DaemonProjectID != "dp-1" {
+		t.Errorf("held = %+v, want the p1/Website holder of dp-1", held)
+	}
+	// The checkout id is what the move deletes, so it has to be the holder's own -- not the id the
+	// refused insert minted for itself.
+	var holderID string
+	if err := fixtureConn(t, f.dsn).QueryRowContext(f.ctx,
+		`SELECT "id" FROM public."ProjectCheckout" WHERE "daemonProjectId" = 'dp-1'`).Scan(&holderID); err != nil {
+		t.Fatalf("reading the surviving checkout: %v", err)
+	}
+	if held.CheckoutID != holderID {
+		t.Errorf("held.CheckoutID = %q, want the holding checkout %q", held.CheckoutID, holderID)
+	}
+
+	if n := countRows(t, f.dsn, `SELECT count(*) FROM public."ProjectCheckout"`); n != 1 {
+		t.Errorf("%d checkout rows, want 1 -- the refused insert must write nothing", n)
+	}
+}
+
+// The partial predicate, which is the whole reason the index is on `daemonProjectId` rather than a
+// total unique index: a checkout the relay knows and the machine has not registered yet carries
+// NULL, and two of those are an ordinary state rather than a collision.
+//
+// `addFolder.ts` depends on it directly -- it treats a checkout with `daemonProjectId === null` as
+// "add the daemon side", not as a conflict -- so an index that refused the second NULL would break
+// the ordinary case in the name of the rare one.
+func TestCreateCheckoutAllowsManyCheckoutsWithNoDaemonProject(t *testing.T) {
+	f := newFixture(t, "co_null_daemon")
+	seedCheckoutScope(t, f)
+	dbtest.SeedWorkspaceProject(t, f.dsn, "p1b", "w1", "Website (fork)")
+
+	for _, target := range []struct{ project, path string }{
+		{"p1", "/src/one"},
+		{"p1b", "/src/two"},
+		{"p1b", "/src/one"}, // the same folder, unregistered on both sides: still not a collision
+	} {
+		f.write(t, func(ctx context.Context, s *Session) error {
+			_, err := s.CreateCheckout(ctx, NewCheckout{
+				ProjectID: target.project, MachineID: "m1", Path: target.path,
+			})
+			return err
+		})
+	}
+	if n := countRows(t, f.dsn, `SELECT count(*) FROM public."ProjectCheckout"`); n != 3 {
+		t.Errorf("%d checkout rows, want 3 -- a NULL daemonProjectId must not collide with another", n)
+	}
+}
+
+// The holder is named only when the caller could already see it.
+//
+// A machine can change workspace, and nothing rewrites the checkouts written before the move -- so
+// the project holding a folder may be one the caller has no relationship with at all. Naming it
+// would hand a member of one workspace the id and the *name* of a project in another, which is the
+// enumeration §C-8's uniform refusals exist to prevent. The collision is still reported; only its
+// subject is withheld.
+func TestCreateCheckoutDoesNotNameAHolderInAnotherWorkspace(t *testing.T) {
+	f := newFixture(t, "co_held_elsewhere")
+	seedCheckoutScope(t, f)
+
+	// m1 files a folder under p1 in w1, then moves to w2, where p2 lives.
+	f.write(t, func(ctx context.Context, s *Session) error {
+		_, err := s.CreateCheckout(ctx, NewCheckout{
+			ProjectID: "p1", MachineID: "m1", Path: "/src/website", DaemonProjectID: "dp-1",
+		})
+		return err
+	})
+	f.write(t, func(ctx context.Context, s *Session) error {
+		_, err := s.SetMachineWorkspace(ctx, "m1", "w2")
+		return err
+	})
+
+	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		_, err := s.CreateCheckout(ctx, NewCheckout{
+			ProjectID: "p2", MachineID: "m1", Path: "/src/website", DaemonProjectID: "dp-1",
+		})
+		return err
+	})
+	if !errors.Is(err, ErrCheckoutFolderHeld) {
+		t.Fatalf("error is %v, want ErrCheckoutFolderHeld", err)
+	}
+	var held *CheckoutHeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("error %v does not carry a *CheckoutHeldError", err)
+	}
+	if held.Named() {
+		t.Errorf("held = %+v; the holder is in a workspace the caller has no membership of and "+
+			"must not be named", held)
+	}
+	if held.DaemonProjectID != "dp-1" {
+		t.Errorf("held.DaemonProjectID = %q, want the value the caller supplied", held.DaemonProjectID)
+	}
+}
+
+// The refusals must stay distinguishable. A conflict that reported ErrScopeMismatch would answer
+// 400 `machine not in this workspace` for a machine that is very much in it, and the client would
+// never offer the move.
+func TestCreateCheckoutStillReportsAScopeMismatchWithADaemonProjectID(t *testing.T) {
+	f := newFixture(t, "co_scope_vs_held")
+	seedCheckoutScope(t, f)
+
+	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		_, err := s.CreateCheckout(ctx, NewCheckout{
+			ProjectID: "p1", MachineID: "m2", Path: "/src/elsewhere", DaemonProjectID: "dp-unheld",
+		})
+		return err
+	})
+	if !errors.Is(err, ErrScopeMismatch) {
+		t.Errorf("error is %v, want ErrScopeMismatch -- nothing holds dp-unheld", err)
+	}
+	if errors.Is(err, ErrCheckoutFolderHeld) {
+		t.Errorf("error is %v, which also reads as a folder collision", err)
+	}
+}
+
 func TestListCheckoutsForProjectIsScopedToTheProject(t *testing.T) {
 	f := newFixture(t, "co_list_project")
 	seedCheckoutScope(t, f)
@@ -208,5 +356,27 @@ func TestSetCheckoutDaemonProjectID(t *testing.T) {
 	})
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("error is %v, want ErrNotFound", err)
+	}
+}
+
+// The second writer of `daemonProjectId` breaches the same index, and must report the same
+// outcome. No route reaches this method today; the point is that whichever route does reaches a
+// method that already answers, rather than one that 500s on a rule the neighbour enforces.
+func TestSetCheckoutDaemonProjectIDRefusesADaemonProjectAnotherCheckoutHolds(t *testing.T) {
+	f := newFixture(t, "co_daemon_id_held")
+	seedCheckoutScope(t, f)
+	dbtest.SeedCheckout(t, f.dsn, "c1", "p1", "m1", "/one", "dp-1")
+	dbtest.SeedCheckout(t, f.dsn, "c2", "p1", "m1", "/two", "")
+
+	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		_, err := s.SetCheckoutDaemonProjectID(ctx, "c2", "dp-1")
+		return err
+	})
+	if !errors.Is(err, ErrCheckoutFolderHeld) {
+		t.Fatalf("error is %v, want ErrCheckoutFolderHeld", err)
+	}
+	if n := countRows(t, f.dsn,
+		`SELECT count(*) FROM public."ProjectCheckout" WHERE "daemonProjectId" = 'dp-1'`); n != 1 {
+		t.Errorf("%d checkouts name dp-1, want 1", n)
 	}
 }
