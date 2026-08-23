@@ -18,11 +18,16 @@ import { normalizePath } from "./machine-overview.js";
  * already registered is answered with the project that holds it.
  *
  * What this module is for is the *decision* the daemon cannot make: which project a folder should
- * belong to when an **org project** already holds it. Those rows live in the relay's database, any
- * client can write them, and there is no single writer -- so this is also the layer where a genuine
- * race remains. It is narrower than it looks: given the daemon's guarantee, `daemonProjectId` is a
- * unique proxy for "this folder on this machine", so closing it needs a unique index on
- * `ProjectCheckout(daemonProjectId)` rather than anything path-shaped.
+ * belong to when an **org project** already holds it. Those rows live in the relay's database and
+ * any client can write them, so a check here has no single writer and cannot be the enforcement.
+ *
+ * **The relay now enforces it too** (#368). `ProjectCheckout` carries a partial unique index on
+ * `daemonProjectId`, which -- given the daemon's per-`(machine, path)` guarantee -- is a unique
+ * proxy for "this folder on this machine", so the constraint is narrower than anything path-shaped.
+ * Two clients racing therefore no longer both win: the loser gets `409 folder already checked out`,
+ * carrying the holding project and its checkout id when it is in the same workspace. Nothing here
+ * reads that answer yet -- `relay/org.ts` discards response bodies -- so a lost race still surfaces
+ * as a failed create rather than as a second confirm-and-move offer.
  *
  * Reading a stale snapshot here therefore costs a missed confirm dialog, not a duplicate project.
  */

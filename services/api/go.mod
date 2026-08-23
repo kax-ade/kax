@@ -1,6 +1,7 @@
 module github.com/AlayaCapybara/gear-cadre/services/api
 
-// A floor, not a pin, but no longer a floor this module chooses.
+// A floor, not a pin, and it is the migration runner's floor rather than this module's - which is
+// a price paid on purpose, not an accident to apologise for.
 //
 // Through spec 2b this was `go 1.21` with no `require` block at all: `crypto/ed25519`,
 // `encoding/json`, `encoding/base64` and `net/http` covered EdDSA JWT signing and the two
@@ -9,6 +10,12 @@ module github.com/AlayaCapybara/gear-cadre/services/api
 // `github.com/pressly/goose/v3` declares `go 1.25.7` in its own go.mod - so the floor is
 // raised *by the dependency*, not by anything written here. Development and CI use Go 1.26.4,
 // which satisfies it.
+//
+// goose was **ratified** as the migration tool on 2026-08-18 (#155, and the reasoning is in
+// spec 2026-08-14-go-services-migration-architecture.md §10.1.3) with this floor named as its
+// known cost. So the paragraph above is a record of what the dependency costs, not a defence
+// of an unexamined choice: the bill is that building this module needs a Go newer than its own
+// code needs, and that the floor moves when goose's does.
 //
 // Still no JOSE library, now on both sides of the seam: internal/tokens signs one algorithm
 // and internal/auth verifies that same one. The signing argument is on `signRaw`; the

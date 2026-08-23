@@ -77,6 +77,24 @@ A rule absent from this document is a privilege hole nothing downstream will cat
 > Corrections 1-8 all hold against the Go source, checked symbol by symbol on 2026-08-17 while
 > re-anchoring #104. Cite Go by **symbol**: a line number here would rot the same way the ones
 > below did, which is why this table carries none.
+>
+> ### 10. `POST /projects/:id/checkouts` has a Go-only answer the relay never had (#368)
+>
+> **409 `folder already checked out`**, when another project already holds the folder. §1.3's row
+> and §A.1's non-enumeration list both predate it: the relay had no unique index on
+> `ProjectCheckout`, so two clients could file one folder under two projects and neither was
+> refused. Migration `00006_one_checkout_per_daemon_project.sql` adds a partial unique index on
+> `daemonProjectId` — the daemon guarantees one project per `(machine, path)`, so that column is a
+> unique proxy for the folder — and `CreateCheckout` maps the violation onto this answer.
+>
+> **It is the one refusal on this surface whose body carries more than `error`**, and that is a
+> disclosure decision rather than an oversight: it names `projectId`, `projectName` and
+> `checkoutId` **only when the holding checkout's project shares a workspace with the project the
+> caller asked for**, which is precisely when `GET /checkouts` already shows the caller that row.
+> A holder in another workspace — reachable, because a machine can move workspace and nothing
+> rewrites its old checkouts — is refused with the bare string. The disclosure is what lets the
+> client offer confirm-and-move in one round trip; withholding it in the other case keeps the
+> route off §C-8's list of enumeration oracles.
 
 **Sources read in full, and the only sources the body of this document asserts from** — all of
 them deleted with the relay; the corrections block above is the one part that asserts from Go:
