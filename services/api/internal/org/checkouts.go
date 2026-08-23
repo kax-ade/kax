@@ -47,6 +47,26 @@ var ErrCheckoutFolderHeld = errors.New("org: that folder is already a checkout o
 //
 // A caller who cannot be told cannot perform the move either: deleting the holding checkout needs
 // write access to a project they cannot see.
+//
+// # The refusal itself still says "something holds this", and that is deliberate
+//
+// Codex review called this an existence oracle: a caller who gets the bare conflict has learnt that
+// *some* checkout names that `daemonProjectId`, outside their own workspace. True, and kept, for
+// three reasons.
+//
+//   - **The key is unguessable.** A `daemonProjectId` is a cuid minted by a daemon, so probing it
+//     means guessing a 25-character id. That is not the shape of the oracles §C-8 conceals, where a
+//     prober plausibly holds ids collected from another context.
+//   - **The caller already reads that machine.** The route requires `canRead` on the machine whose
+//     daemon minted the id, and the id names a folder on that machine. The fact disclosed is about a
+//     folder on a machine they can see, not about another tenant's project.
+//   - **Every quieter answer is a false one.** There is no truthful cheaper reply: 200 would claim a
+//     write that did not happen, `400 machine not in this workspace` would deny containment that
+//     holds, and a uniform 401 would conceal from a caller already proven a writer -- and would
+//     leave someone whose own machine holds the folder with no way to find out why.
+//
+// If cross-tenant *existence* of a checkout ever becomes confidential in its own right, this is the
+// paragraph to revisit, and the fix is at the route rather than here.
 type CheckoutHeldError struct {
 	// DaemonProjectID is the value that collided. Always set: the caller supplied it.
 	DaemonProjectID string
@@ -296,22 +316,48 @@ func (s *Session) CreateCheckout(ctx context.Context, checkout NewCheckout) (Che
 // workspace, or `ON CONFLICT DO NOTHING` skipped the row. A checkout with no `daemonProjectId`
 // cannot hit the second -- the index does not cover NULLs -- so that case needs no query at all.
 //
-// # Ordering: look for a holder first, ErrScopeMismatch second
+// # It asks about the pairing, rather than inferring it from the holder's absence
 //
-// Not the other way around. `DO NOTHING` skips on a conflict with a row that *committed* while this
-// transaction was open, and under READ COMMITTED the following statement takes a fresh snapshot and
-// sees it -- so "a holder exists" is the more specific and better-evidenced finding of the two, and
-// worth preferring when both hold.
+// An earlier draft looked for a holder and read "no holder" as "the pairing refused it". That is
+// wrong under READ COMMITTED, and Codex review found it: `DO NOTHING` waits for the conflicting
+// transaction to finish, but it takes **no lock on the row that beat it**, so the holder can be
+// deleted or re-pointed between the skip and the diagnostic read. The insert would then be
+// reported as `400 machine not in this workspace` for a machine squarely in it.
 //
-// The scope re-read is a *classification* of a failure, not part of the write's predicate: the
-// INSERT still carries the containment in its own statement, so nothing here weakens the atomicity
-// CreateCheckout's doc comment claims. If the pairing were invalidated concurrently between the two
-// statements the only consequence is which refusal is reported, because nothing was written either
-// way.
+// So the pairing is the question asked, and the holder is only looked up to decorate the answer:
+//
+//  1. The pairing does not hold -> ErrScopeMismatch. Present tense and true.
+//  2. The pairing holds and nothing was inserted -> the conflict is the only remaining cause, so
+//     ErrCheckoutFolderHeld, named if a holder is still there to name and bare if it has since gone.
+//
+// **The residue, stated rather than hidden.** If the pairing was invalid at insert time and became
+// valid before step 1 -- a concurrent `setMachineWorkspace` landing in that window -- this reports a
+// conflict where the cause was scope. Nothing was written either way, so the cost is which refusal
+// the caller reads, and the caller's retry gets the right answer. The window is also strictly
+// narrower than the one it replaces, and it errs towards the answer that resolves itself.
+//
+// None of this weakens the write: the INSERT still carries the containment predicate in its own
+// statement, and everything here runs only after that statement wrote nothing.
 func (s *Session) explainUninsertedCheckout(ctx context.Context, checkout NewCheckout) error {
 	scopeMismatch := fmt.Errorf("%w: machine %q is not in project %q's workspace",
 		ErrScopeMismatch, checkout.MachineID, checkout.ProjectID)
 	if checkout.DaemonProjectID == "" {
+		return scopeMismatch
+	}
+
+	// The INSERT's own `FROM ... JOIN ... WHERE`, asked as a question. `EXISTS` rather than a row
+	// count because one row is the most it can yield: both sides are matched on a primary key.
+	var pairingHolds bool
+	if err := s.tx.QueryRowContext(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM public."WorkspaceProject" p
+		     JOIN public."Machine" m ON m."workspaceId" = p."workspaceId"
+		    WHERE p."id" = $1 AND m."id" = $2)`,
+		checkout.ProjectID, checkout.MachineID,
+	).Scan(&pairingHolds); err != nil {
+		return fmt.Errorf("org: re-reading a refused checkout's scope: %w", err)
+	}
+	if !pairingHolds {
 		return scopeMismatch
 	}
 
@@ -333,11 +379,11 @@ func (s *Session) explainUninsertedCheckout(ctx context.Context, checkout NewChe
 	).Scan(&holderID, &holderProject, &holderName, &sameWorkspace)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		// Nothing holds it and it was not inserted, so the pairing is what refused it. (A holder
-		// inserted by a transaction that has not committed is invisible here and lands in this
-		// branch; it cannot, because `DO NOTHING` waited for that transaction to finish before
-		// skipping.)
-		return scopeMismatch
+		// The holder was deleted or re-pointed between the skip and this read. Still a conflict --
+		// step 1 already established that scope was not the cause -- so it is reported as one,
+		// without a name. The client's move offer needs a holder and will not get one; its fallback
+		// is the same as for a cross-workspace holder.
+		return held
 	case err != nil:
 		return fmt.Errorf("org: reading the checkout that holds a daemon project: %w", err)
 	}
