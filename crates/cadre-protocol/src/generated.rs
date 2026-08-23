@@ -6194,8 +6194,8 @@ pub type WorktreeId = String;
 pub struct WorktreeInfo {
     #[serde(rename = "isPrimary")]
     pub is_primary: bool,
-    #[serde(rename = "lastActivityAt")]
-    pub last_activity_at: Timestamp,
+    #[serde(rename = "lastActivityAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub last_activity_at: Option<Timestamp>,
     pub path: String,
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,

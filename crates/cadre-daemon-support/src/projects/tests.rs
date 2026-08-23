@@ -141,8 +141,9 @@ fn counter_ids() -> IdFactory {
     Arc::new(move || format!("id-{}", n.fetch_add(1, Ordering::SeqCst)))
 }
 
-fn fixed_clock() -> Clock {
-    Arc::new(|| "2026-06-21T00:00:00.000Z".to_string())
+/// No sessions anywhere: what a daemon that never wired the roster reports.
+fn no_sessions() -> SessionActivitySource {
+    SessionActivitySource::default()
 }
 
 fn sample_project() -> ProjectInfo {
@@ -191,7 +192,7 @@ fn watcher_fixture(caps: &'static VcsCapabilities) -> (ProjectInfo, WorktreeInfo
                 behind: None,
                 summary: None,
             },
-            last_activity_at: "t".into(),
+            last_activity_at: Some("t".into()),
         },
     )
 }
@@ -558,7 +559,6 @@ impl Harness {
             store: Arc::new(MemStore::default()),
             worktree_root: Some(root.join("wts")),
             new_id: counter_ids(),
-            now: fixed_clock(),
             create_watcher,
         });
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -882,7 +882,7 @@ async fn refuses_to_remove_the_primary_worktree() {
         Arc::new(cadre_vcs::GitProvider::new()),
         Some(root.join("wts")),
         counter_ids(),
-        fixed_clock(),
+        no_sessions(),
     );
     let all = manager.list(&project).await.unwrap();
     let primary = all.iter().find(|w| w.is_primary).expect("a primary");
@@ -923,7 +923,7 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
         Arc::new(cadre_vcs::GitProvider::new()),
         Some(root.join("wts")),
         counter_ids(),
-        fixed_clock(),
+        no_sessions(),
     );
     let created = manager.create(&project, "feat/x", Some("main")).await.unwrap();
     assert!(
@@ -941,4 +941,389 @@ async fn creates_a_worktree_under_the_worktree_root_and_lists_it_with_a_stable_i
         listed.worktree_id, created.worktree_id,
         "a create/list pair minted two ids for one checkout"
     );
+    assert_eq!(
+        created.last_activity_at, None,
+        "a checkout that has existed for a millisecond claimed activity in it"
+    );
+}
+
+// ── WorktreeInfo.lastActivityAt (#367) ────────────────────────────────────────────────────────
+//
+// **new** — the TypeScript has nothing here, because the TypeScript had the same defect: the field
+// was the clock at the moment the struct was built, so every worktree read "now" on every list. The
+// cases below are the three claims the fix makes (it dates a session, an empty worktree gets no
+// date, and nothing moves when the struct is rebuilt) plus the two the *join* rests on (a declared
+// worktree wins, and the innermost checkout owns a nested cwd).
+
+/// A provider that lists exactly the checkouts it was handed.
+///
+/// `FakeProvider` cannot serve these: it lists nothing and its `status` asserts one hard-coded path.
+/// What is under test is which sessions a worktree claims, which is a question about paths and ids
+/// and never about what the VCS says, so the provider only has to be *shaped* right.
+struct ListingProvider {
+    worktrees: Vec<ProviderWorktree>,
+}
+
+/// `(ref, path, isPrimary)` per checkout.
+fn listing_provider(worktrees: &[(&str, &str, bool)]) -> Arc<dyn VcsProvider> {
+    Arc::new(ListingProvider {
+        worktrees: worktrees
+            .iter()
+            .map(|(git_ref, path, is_primary)| ProviderWorktree {
+                git_ref: (*git_ref).to_string(),
+                path: (*path).into(),
+                is_primary: *is_primary,
+            })
+            .collect(),
+    })
+}
+
+#[async_trait::async_trait]
+impl VcsProvider for ListingProvider {
+    fn kind(&self) -> &'static str {
+        "git"
+    }
+    fn ref_kind(&self) -> &'static str {
+        "branch"
+    }
+    fn capabilities(&self) -> &'static VcsCapabilities {
+        &CAPS
+    }
+    async fn detect_root(&self, _: &Path) -> VcsResult<Option<DetectResult>> {
+        Ok(None)
+    }
+    async fn default_ref(&self, _: &Path, _: Option<&serde_json::Value>) -> VcsResult<String> {
+        Ok("main".into())
+    }
+    async fn health(&self, _: &Path, _: Option<&serde_json::Value>) -> VcsResult<VcsHealth> {
+        Ok(VcsHealth::Ok)
+    }
+    async fn list_worktrees(
+        &self,
+        _: &Path,
+        _: Option<&serde_json::Value>,
+    ) -> VcsResult<Vec<ProviderWorktree>> {
+        Ok(self.worktrees.clone())
+    }
+    async fn add_worktree(&self, _: &CreateWorktreeParams) -> VcsResult<ProviderWorktree> {
+        unreachable!("these cases only list")
+    }
+    async fn remove_worktree(&self, _: &RemoveWorktreeParams) -> VcsResult<()> {
+        Ok(())
+    }
+    async fn status(
+        &self,
+        _: &Path,
+        _: Option<&str>,
+        _: Option<&serde_json::Value>,
+    ) -> VcsResult<WorktreeStatus> {
+        Ok(WorktreeStatus {
+            state: WorktreeState::Clean,
+            changed_files: 0,
+            ahead: None,
+            behind: None,
+            summary: None,
+        })
+    }
+    async fn file_statuses(
+        &self,
+        _: &Path,
+        _: Option<&serde_json::Value>,
+    ) -> VcsResult<Vec<FileStatusEntry>> {
+        Ok(Vec::new())
+    }
+    async fn merge(&self, _: &MergeParams) -> VcsResult<MergeResult> {
+        Ok(MergeResult::merged())
+    }
+    async fn current_ref(&self, _: &Path, _: Option<&serde_json::Value>) -> VcsResult<String> {
+        Ok("main".into())
+    }
+}
+
+fn listing_project() -> ProjectInfo {
+    ProjectInfo {
+        path: "/repo".into(),
+        ..sample_project()
+    }
+}
+
+/// `(worktreeId, cwd, at)` per session.
+fn roster(rows: &[(Option<&str>, &str, &str)]) -> SessionActivityProbe {
+    let rows: Vec<SessionActivity> = rows
+        .iter()
+        .map(|(worktree_id, cwd, at)| SessionActivity {
+            worktree_id: worktree_id.map(str::to_string),
+            cwd: (*cwd).to_string(),
+            at: (*at).to_string(),
+        })
+        .collect();
+    Arc::new(move || rows.clone())
+}
+
+fn activity_manager(
+    worktrees: &[(&str, &str, bool)],
+    sessions: &SessionActivitySource,
+) -> WorktreeManager {
+    WorktreeManager::new(
+        listing_provider(worktrees),
+        Some("/wts".into()),
+        counter_ids(),
+        sessions.clone(),
+    )
+}
+
+fn activity_of(worktrees: &[WorktreeInfo], git_ref: &str) -> Option<String> {
+    worktrees
+        .iter()
+        .find(|worktree| worktree.r#ref == git_ref)
+        .unwrap_or_else(|| panic!("no worktree on {git_ref}"))
+        .last_activity_at
+        .clone()
+}
+
+/// The newest session wins, and the answer is a *session's* timestamp rather than the clock.
+#[tokio::test]
+async fn a_worktree_reports_the_newest_activity_of_the_sessions_in_it() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[
+        (None, "/repo/src", "2026-06-01T10:00:00.000Z"),
+        (None, "/repo", "2026-06-02T10:00:00.000Z"),
+        (None, "/repo/docs", "2026-05-30T10:00:00.000Z"),
+    ]));
+    let manager = activity_manager(&[("main", "/repo", true)], &sessions);
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-02T10:00:00.000Z"),
+        "the newest session in the checkout is what dates it"
+    );
+}
+
+/// The case that matters most, because it is the common one: **no sessions means no date**.
+///
+/// "Now" is precisely the lie being removed, so the assertion is on absence rather than on a
+/// particular string — anything present here is the old behaviour under a new name.
+#[tokio::test]
+async fn a_worktree_with_no_sessions_reports_no_activity_rather_than_now() {
+    let manager = activity_manager(&[("main", "/repo", true)], &no_sessions());
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main"),
+        None,
+        "a worktree nobody has worked in claimed a timestamp"
+    );
+}
+
+/// The defect itself: the value must not move because the struct was built again.
+///
+/// Two listings from one manager *and* a listing from a second manager built afterwards. What
+/// rejects the old behaviour is the **equality against the session's own stamp**, not the three-way
+/// agreement — three `(self.now)()` calls inside one millisecond would have agreed with each other
+/// while all three said "now", which is why the assertion names the timestamp rather than only
+/// comparing the readings. The comparisons are still here because they are what a *future*
+/// clock-shaped regression would break first.
+#[tokio::test]
+async fn rebuilding_the_manager_does_not_move_a_worktrees_last_activity() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[(None, "/repo", "2026-06-02T10:00:00.000Z")]));
+    let worktrees = [("main", "/repo", true)];
+    let first = activity_manager(&worktrees, &sessions);
+    let once = activity_of(&first.list(&listing_project()).await.unwrap(), "main");
+    let twice = activity_of(&first.list(&listing_project()).await.unwrap(), "main");
+    let rebuilt = activity_manager(&worktrees, &sessions);
+    let elsewhere = activity_of(&rebuilt.list(&listing_project()).await.unwrap(), "main");
+    assert_eq!(once.as_deref(), Some("2026-06-02T10:00:00.000Z"));
+    assert_eq!(once, twice, "a second list of the same worktree re-dated it");
+    assert_eq!(once, elsewhere, "a rebuilt manager re-dated the worktree");
+}
+
+/// Nesting is the normal case, not an exotic one — `cadre`'s own worktrees live inside the repo —
+/// so the innermost checkout owns a session and the enclosing one does not also claim it.
+#[tokio::test]
+async fn a_nested_worktrees_session_does_not_also_date_the_worktree_containing_it() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[
+        (
+            None,
+            "/repo/.cadre/worktrees/wt-a/src",
+            "2026-06-09T10:00:00.000Z",
+        ),
+        (None, "/repo/src", "2026-06-03T10:00:00.000Z"),
+    ]));
+    let manager = activity_manager(
+        &[
+            ("main", "/repo", true),
+            ("feat/a", "/repo/.cadre/worktrees/wt-a", false),
+        ],
+        &sessions,
+    );
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "feat/a").as_deref(),
+        Some("2026-06-09T10:00:00.000Z")
+    );
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-03T10:00:00.000Z"),
+        "the enclosing checkout swallowed the nested one's session"
+    );
+}
+
+/// A session that carries a resolved `worktreeId` belongs to that worktree **and to no other**,
+/// whatever its `cwd` says. Otherwise one session dates two checkouts.
+#[tokio::test]
+async fn a_session_that_names_a_worktree_is_counted_only_there() {
+    // Two passes, because the ids are minted by the manager: the first learns them, the second
+    // asserts against a roster that names one. Re-reading the roster per list is also what makes a
+    // session started after the first listing visible to the second.
+    let sessions = SessionActivitySource::default();
+    let manager = activity_manager(
+        &[
+            ("main", "/repo", true),
+            ("feat/a", "/repo/.cadre/worktrees/wt-a", false),
+        ],
+        &sessions,
+    );
+    let listed = manager.list(&listing_project()).await.unwrap();
+    let nested = listed
+        .iter()
+        .find(|worktree| worktree.r#ref == "feat/a")
+        .expect("the nested worktree")
+        .worktree_id
+        .clone();
+    // The cwd is the *primary's*, and the declaration must beat it.
+    sessions.set(roster(&[(
+        Some(nested.as_str()),
+        "/repo/src",
+        "2026-06-04T10:00:00.000Z",
+    )]));
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "feat/a").as_deref(),
+        Some("2026-06-04T10:00:00.000Z")
+    );
+    assert_eq!(
+        activity_of(&listed, "main"),
+        None,
+        "a declared worktree was overruled by the session's cwd"
+    );
+}
+
+/// A stamp that will not parse has no place on the timeline, so it is skipped rather than compared
+/// as text — `"yesterday"` sorts after every ISO string and would win every comparison.
+#[tokio::test]
+async fn an_unparseable_session_timestamp_is_ignored_rather_than_ordered_as_text() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[
+        (None, "/repo", "yesterday"),
+        (None, "/repo/src", "2026-06-05T10:00:00.000Z"),
+    ]));
+    let manager = activity_manager(&[("main", "/repo", true)], &sessions);
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-05T10:00:00.000Z")
+    );
+}
+
+/// The roster is installed **after** the manager is constructed, and a `WorktreeManager` cached
+/// before that must still see it.
+///
+/// The wiring is circular at the composition root — the session manager's spawn-target resolver is
+/// built from the `ProjectManager`, so the `ProjectManager` is older — and `manager_for` caches one
+/// `WorktreeManager` per project for the life of the daemon. A per-manager *copy* of the roster
+/// taken at that moment would compile and would leave the first project listed reporting nothing
+/// forever, which is the shared-cell property this pins. It also runs through real `git`, so the
+/// path comparison faces git's forward slashes against the daemon's backslashes.
+#[tokio::test]
+async fn a_roster_installed_after_the_first_listing_still_reaches_the_worktree_manager() {
+    let root = TempDir::new("cadre-pm");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let reply = {
+        let seen = Arc::clone(&seen);
+        Reply {
+            worktrees: Box::new(move |_, worktrees| seen.lock().unwrap().push(worktrees)),
+            ..Reply::discarding()
+        }
+    };
+    let project_id = h.add_project(&root, None).await.project_id;
+
+    // The first listing builds and caches the project's `WorktreeManager`, with nothing wired.
+    h.manager
+        .handle(
+            ProjectCommand::WorktreeList {
+                project_id: project_id.clone(),
+            },
+            &reply,
+        )
+        .await;
+    assert_eq!(seen.lock().unwrap()[0][0].last_activity_at, None);
+
+    let cwd = root.path().display().to_string();
+    h.manager.on_session_activity(Arc::new(move || {
+        vec![SessionActivity {
+            worktree_id: None,
+            cwd: cwd.clone(),
+            at: "2026-06-12T09:00:00.000Z".into(),
+        }]
+    }));
+    h.manager
+        .handle(ProjectCommand::WorktreeList { project_id }, &reply)
+        .await;
+    assert_eq!(
+        seen.lock().unwrap()[1][0].last_activity_at.as_deref(),
+        Some("2026-06-12T09:00:00.000Z"),
+        "a worktree manager cached before the roster was wired never saw it"
+    );
+}
+
+/// Ordering is on the parsed instant, at full precision and across offsets.
+///
+/// Two traps in one case. **Sub-millisecond**: the newest stamp is listed *first*, so truncating to
+/// milliseconds would make both keys equal and `max_by_key` — which returns the *last* maximum —
+/// would answer the older one. **Offsets**: `+08:00` and `Z` for one wall clock are eight hours
+/// apart as text and one instant as time, and the later instant here is the one written with an
+/// offset, so string comparison picks the wrong row too.
+#[tokio::test]
+async fn activity_is_ordered_by_instant_not_by_truncated_millis_or_text() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[
+        (None, "/repo/a", "2026-06-02T10:00:00.000900Z"),
+        (None, "/repo/b", "2026-06-02T10:00:00.000100Z"),
+    ]));
+    let manager = activity_manager(&[("main", "/repo", true)], &sessions);
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-02T10:00:00.000900Z"),
+        "sub-millisecond precision was truncated away and the tie broke the wrong way"
+    );
+
+    // `18:00+08:00` is `10:00Z` — the same instant as the first row, one minute *before* the second.
+    sessions.set(roster(&[
+        (None, "/repo/a", "2026-06-02T18:00:00.000+08:00"),
+        (None, "/repo/b", "2026-06-02T10:01:00.000Z"),
+    ]));
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2026-06-02T10:01:00.000Z"),
+        "an offset-bearing stamp was compared as text rather than as an instant"
+    );
+}
+
+/// A session running somewhere else on the disk dates nothing here — and in particular a *sibling*
+/// directory whose name merely begins with the checkout's is not inside it.
+#[tokio::test]
+async fn a_session_outside_every_checkout_dates_no_worktree() {
+    let sessions = SessionActivitySource::default();
+    sessions.set(roster(&[
+        (None, "/elsewhere/other", "2026-06-06T10:00:00.000Z"),
+        (None, "/repo-old/src", "2026-06-07T10:00:00.000Z"),
+    ]));
+    let manager = activity_manager(&[("main", "/repo", true)], &sessions);
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(activity_of(&listed, "main"), None);
 }

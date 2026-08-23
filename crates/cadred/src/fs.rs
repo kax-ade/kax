@@ -464,7 +464,6 @@ mod tests {
             )),
             worktree_root: Some(state_dir.join("worktrees")),
             new_id: cadre_daemon_support::projects::uuid_ids(),
-            now: cadre_daemon_support::projects::iso_clock(),
             create_watcher: cadre_daemon_support::projects::default_create_watcher(),
         }))
     }
