@@ -212,6 +212,79 @@ func TestAProjectWriterMayDeleteACheckoutTheyCouldNotCreate(t *testing.T) {
 	}
 }
 
+// The 409 that makes the client's confirm-and-move possible in one round trip (#368).
+//
+// A bare "it failed" is what this route answered before -- a 500, since the unique violation had no
+// mapping -- and a client cannot build the prompt from that: it needs the project to name and the
+// checkout to delete. Both are asserted on the raw body, because a struct with no field for them
+// cannot notice their absence, which is exactly how the omission would ship.
+func TestCreatingASecondCheckoutOfOneFolderAnswers409NamingTheHolder(t *testing.T) {
+	h := newOrgHarness(t, "org_checkout_held", orgHarnessOptions{})
+	token := h.token(t, "u_member")
+	dbtest.SeedWorkspaceProject(t, h.dsn, "p1b", "w1", "Project One (fork)")
+
+	first := h.request(t, http.MethodPost, "/projects/p1/checkouts", token,
+		map[string]string{"machineId": "m1", "path": "/srv/web", "daemonProjectId": "dp-1"})
+	if first.Code != http.StatusOK {
+		t.Fatalf("the first checkout answered %d: %s", first.Code, first.Body.String())
+	}
+	created := decodeJSON[checkoutInfoResponse](t, first)
+
+	second := h.request(t, http.MethodPost, "/projects/p1b/checkouts", token,
+		map[string]string{"machineId": "m1", "path": "/srv/web", "daemonProjectId": "dp-1"})
+	if second.Code != http.StatusConflict {
+		t.Fatalf("filing one folder under a second project answered %d, want 409: %s",
+			second.Code, second.Body.String())
+	}
+	body := decodeJSON[map[string]string](t, second)
+	if body["error"] != "folder already checked out" {
+		t.Errorf("error = %q: %s", body["error"], second.Body.String())
+	}
+	if body["projectId"] != "p1" || body["projectName"] != "Project One" {
+		t.Errorf("the refusal does not name the holding project: %s", second.Body.String())
+	}
+	if body["checkoutId"] != created.CheckoutID {
+		t.Errorf("checkoutId = %q, want the holder %q -- this is the row the move deletes",
+			body["checkoutId"], created.CheckoutID)
+	}
+
+	// Nothing was written, and the event fan-out did not fire for a checkout that does not exist.
+	if events := h.events.taken(); len(events) != 1 {
+		t.Errorf("events = %v, want only the first creation's", events)
+	}
+}
+
+// The same collision seen from a workspace with no claim on the holder: still refused, and the
+// holder still not named.
+//
+// Reachable because a machine can move: `m1` files a folder while it is in `w1`, moves to `w2`, and
+// `w2`'s owner then asks for the same folder under a project of their own. Containment passes -- the
+// machine really is in `p2`'s workspace now -- so the conflict is what refuses it, and the project
+// holding it is one the caller has no membership of.
+func TestAHolderInAnotherWorkspaceIsRefusedWithoutBeingNamed(t *testing.T) {
+	h := newOrgHarness(t, "org_checkout_held_elsewhere", orgHarnessOptions{})
+
+	first := h.request(t, http.MethodPost, "/projects/p1/checkouts", h.token(t, "u_member"),
+		map[string]string{"machineId": "m1", "path": "/srv/web", "daemonProjectId": "dp-1"})
+	if first.Code != http.StatusOK {
+		t.Fatalf("the first checkout answered %d: %s", first.Code, first.Body.String())
+	}
+	dbtest.MoveMachineToWorkspace(t, h.dsn, "m1", "w2")
+
+	second := h.request(t, http.MethodPost, "/projects/p2/checkouts", h.token(t, "u_stranger"),
+		map[string]string{"machineId": "m1", "path": "/srv/web", "daemonProjectId": "dp-1"})
+	if second.Code != http.StatusConflict {
+		t.Fatalf("answered %d, want 409: %s", second.Code, second.Body.String())
+	}
+	raw := second.Body.String()
+	for _, leaked := range []string{"p1", "Project One", "w1"} {
+		if strings.Contains(raw, leaked) {
+			t.Errorf("the refusal names %q, which is in a workspace this caller has no membership "+
+				"of: %s", leaked, raw)
+		}
+	}
+}
+
 // --- auth keys ------------------------------------------------------------------------------------
 
 // TestTheAuthKeyTTLClampAppliesToTheOperatorsFallback is the clamp `app.ts:1425` spells as

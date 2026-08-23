@@ -10,6 +10,88 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/cuid"
 )
 
+// checkoutDaemonProjectIndex is the partial unique index migration 00006 creates:
+// one checkout per `daemonProjectId`, over the rows where it is not NULL.
+//
+// Named here because the store maps a violation of *this* index onto CheckoutHeldError, and a
+// 23505 from any other index on the table must keep arriving as a 500. See isUniqueViolation.
+const checkoutDaemonProjectIndex = "ProjectCheckout_daemonProjectId_key"
+
+// ErrCheckoutFolderHeld reports that another checkout already names this daemon project -- which,
+// since the daemon registers one project per `(machine, path)`, means another project already
+// holds this folder on this machine.
+//
+// A sentinel to match against; the answer a caller wants also carries *which* project holds it, so
+// the value returned is a *CheckoutHeldError and this is what its Is reports.
+var ErrCheckoutFolderHeld = errors.New("org: that folder is already a checkout of another project")
+
+// CheckoutHeldError is ErrCheckoutFolderHeld plus the identity of the holder, when the caller may
+// be told it.
+//
+// # Why the holder is named at all
+//
+// The client's answer to this collision is an offer to *move* the folder -- confirm, delete the old
+// checkout, create the new one (`packages/client/src/components/addFolder.ts`). It cannot make that
+// offer from a bare refusal: it needs the project to name in the prompt and the checkout id to
+// delete. Carrying both on the refusal is what keeps that one round trip.
+//
+// # Why it is sometimes not named
+//
+// The holding checkout can belong to a project in **another workspace**: the machine's workspace
+// may have changed since that row was written, and nothing rewrites it. Naming it would tell a
+// member of one tenant that a project in another exists, which is precisely the enumeration the
+// uniform 401 elsewhere on this surface exists to prevent. So the identity is filled in only when
+// the holder's project shares a workspace with the project the caller asked for -- and in that case
+// it discloses nothing new, because `GET /checkouts` already lists every checkout in every
+// workspace the caller belongs to.
+//
+// A caller who cannot be told cannot perform the move either: deleting the holding checkout needs
+// write access to a project they cannot see.
+//
+// # The refusal itself still says "something holds this", and that is deliberate
+//
+// Codex review called this an existence oracle: a caller who gets the bare conflict has learnt that
+// *some* checkout names that `daemonProjectId`, outside their own workspace. True, and kept, for
+// three reasons.
+//
+//   - **The key is unguessable.** A `daemonProjectId` is a cuid minted by a daemon, so probing it
+//     means guessing a 25-character id. That is not the shape of the oracles §C-8 conceals, where a
+//     prober plausibly holds ids collected from another context.
+//   - **The caller already reads that machine.** The route requires `canRead` on the machine whose
+//     daemon minted the id, and the id names a folder on that machine. The fact disclosed is about a
+//     folder on a machine they can see, not about another tenant's project.
+//   - **Every quieter answer is a false one.** There is no truthful cheaper reply: 200 would claim a
+//     write that did not happen, `400 machine not in this workspace` would deny containment that
+//     holds, and a uniform 401 would conceal from a caller already proven a writer -- and would
+//     leave someone whose own machine holds the folder with no way to find out why.
+//
+// If cross-tenant *existence* of a checkout ever becomes confidential in its own right, this is the
+// paragraph to revisit, and the fix is at the route rather than here.
+type CheckoutHeldError struct {
+	// DaemonProjectID is the value that collided. Always set: the caller supplied it.
+	DaemonProjectID string
+	// CheckoutID, ProjectID and ProjectName describe the holder, or are empty. Named reports which.
+	CheckoutID  string
+	ProjectID   string
+	ProjectName string
+}
+
+// Named reports whether the holder may be disclosed to the caller.
+func (e *CheckoutHeldError) Named() bool { return e.ProjectID != "" }
+
+func (e *CheckoutHeldError) Error() string {
+	if e.Named() {
+		return fmt.Sprintf("%s: daemon project %q is checkout %q of project %q",
+			ErrCheckoutFolderHeld.Error(), e.DaemonProjectID, e.CheckoutID, e.ProjectID)
+	}
+	return fmt.Sprintf("%s: daemon project %q, held outside this workspace",
+		ErrCheckoutFolderHeld.Error(), e.DaemonProjectID)
+}
+
+// Is makes `errors.Is(err, ErrCheckoutFolderHeld)` the way this is matched, so a caller that only
+// wants the outcome does not have to know the type carries detail.
+func (e *CheckoutHeldError) Is(target error) bool { return target == ErrCheckoutFolderHeld }
+
 // Checkout is a row of `public."ProjectCheckout"`: one machine's working copy of one project.
 type Checkout struct {
 	ID        string
@@ -179,6 +261,19 @@ func (r *Repository) ListCheckoutsForUser(ctx context.Context, userID string) ([
 // workspace, a machine in none, a machine that does not exist, and a project that does not exist.
 // One answer for four causes, deliberately: the caller has already been proven a writer on the
 // project, so distinguishing them costs a round trip and tells a prober which ids are real.
+//
+// # And ErrCheckoutFolderHeld when another project already holds the folder
+//
+// Migration 00006 puts a partial unique index on `daemonProjectId`, which is the one-folder-one-
+// project rule made enforceable (#368). `ON CONFLICT ... DO NOTHING` rather than letting the
+// constraint fire, for the reason accounts.CreateDevice sets out at length: a raised 23505 aborts
+// the transaction, so nothing further can be read on it -- and reading is exactly what this needs
+// to do next, because the useful refusal names the holder. `DO NOTHING` waits for a concurrent
+// inserter to finish, inserts nothing, returns no row, and leaves the transaction usable.
+//
+// The conflict target is named (`("daemonProjectId") WHERE ... IS NOT NULL`, which is how Postgres
+// infers a partial index) rather than left bare, so a violation of some *other* unique index on
+// this table still surfaces as an error instead of being silently swallowed as "already held".
 func (s *Session) CreateCheckout(ctx context.Context, checkout NewCheckout) (Checkout, error) {
 	id, err := cuid.New()
 	if err != nil {
@@ -194,16 +289,108 @@ func (s *Session) CreateCheckout(ctx context.Context, checkout NewCheckout) (Che
 		   FROM public."WorkspaceProject" p
 		   JOIN public."Machine" m ON m."workspaceId" = p."workspaceId"
 		  WHERE p."id" = $2 AND m."id" = $3
+		 ON CONFLICT ("daemonProjectId") WHERE "daemonProjectId" IS NOT NULL DO NOTHING
 		 RETURNING `+checkoutColumns,
 		id, checkout.ProjectID, checkout.MachineID, checkout.Path, daemonProjectID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Checkout{}, fmt.Errorf("%w: machine %q is not in project %q's workspace",
-			ErrScopeMismatch, checkout.MachineID, checkout.ProjectID)
+		// Two causes now reach here and they answer differently, so which one it was has to be
+		// asked rather than assumed.
+		return Checkout{}, s.explainUninsertedCheckout(ctx, checkout)
 	}
 	if err != nil {
+		// Defence in depth, the shape CreateMachine uses: if the conflict target is ever narrowed
+		// or the index renamed out from under the clause above, a raised violation still arrives as
+		// the answer the route promises rather than as a 500. It cannot carry the holder -- the
+		// transaction is aborted by the time this runs and no further read is possible on it.
+		if isUniqueViolation(err, checkoutDaemonProjectIndex) {
+			return Checkout{}, &CheckoutHeldError{DaemonProjectID: checkout.DaemonProjectID}
+		}
 		return Checkout{}, fmt.Errorf("org: creating a checkout: %w", err)
 	}
 	return created, nil
+}
+
+// explainUninsertedCheckout says why CreateCheckout's INSERT returned no row.
+//
+// Only two things can produce that: the `SELECT` found no `(project, machine)` pair sharing a
+// workspace, or `ON CONFLICT DO NOTHING` skipped the row. A checkout with no `daemonProjectId`
+// cannot hit the second -- the index does not cover NULLs -- so that case needs no query at all.
+//
+// # It asks about the pairing, rather than inferring it from the holder's absence
+//
+// An earlier draft looked for a holder and read "no holder" as "the pairing refused it". That is
+// wrong under READ COMMITTED, and Codex review found it: `DO NOTHING` waits for the conflicting
+// transaction to finish, but it takes **no lock on the row that beat it**, so the holder can be
+// deleted or re-pointed between the skip and the diagnostic read. The insert would then be
+// reported as `400 machine not in this workspace` for a machine squarely in it.
+//
+// So the pairing is the question asked, and the holder is only looked up to decorate the answer:
+//
+//  1. The pairing does not hold -> ErrScopeMismatch. Present tense and true.
+//  2. The pairing holds and nothing was inserted -> the conflict is the only remaining cause, so
+//     ErrCheckoutFolderHeld, named if a holder is still there to name and bare if it has since gone.
+//
+// **The residue, stated rather than hidden.** If the pairing was invalid at insert time and became
+// valid before step 1 -- a concurrent `setMachineWorkspace` landing in that window -- this reports a
+// conflict where the cause was scope. Nothing was written either way, so the cost is which refusal
+// the caller reads, and the caller's retry gets the right answer. The window is also strictly
+// narrower than the one it replaces, and it errs towards the answer that resolves itself.
+//
+// None of this weakens the write: the INSERT still carries the containment predicate in its own
+// statement, and everything here runs only after that statement wrote nothing.
+func (s *Session) explainUninsertedCheckout(ctx context.Context, checkout NewCheckout) error {
+	scopeMismatch := fmt.Errorf("%w: machine %q is not in project %q's workspace",
+		ErrScopeMismatch, checkout.MachineID, checkout.ProjectID)
+	if checkout.DaemonProjectID == "" {
+		return scopeMismatch
+	}
+
+	// The INSERT's own `FROM ... JOIN ... WHERE`, asked as a question. `EXISTS` rather than a row
+	// count because one row is the most it can yield: both sides are matched on a primary key.
+	var pairingHolds bool
+	if err := s.tx.QueryRowContext(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM public."WorkspaceProject" p
+		     JOIN public."Machine" m ON m."workspaceId" = p."workspaceId"
+		    WHERE p."id" = $1 AND m."id" = $2)`,
+		checkout.ProjectID, checkout.MachineID,
+	).Scan(&pairingHolds); err != nil {
+		return fmt.Errorf("org: re-reading a refused checkout's scope: %w", err)
+	}
+	if !pairingHolds {
+		return scopeMismatch
+	}
+
+	held := &CheckoutHeldError{DaemonProjectID: checkout.DaemonProjectID}
+	// One statement for both halves: does a checkout name this daemon project, and is its project
+	// in the same workspace as the one the caller asked for. `sameWorkspace` is computed in SQL
+	// because both `workspaceId` columns are NOT NULL there and a Go comparison of the two would be
+	// the shape that reads two absent values as equal -- see this method's neighbour above.
+	var holderID, holderProject, holderName string
+	var sameWorkspace bool
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT held."id", held."projectId", holder."name",
+		        (holder."workspaceId" = asked."workspaceId") AS same_workspace
+		   FROM public."ProjectCheckout" held
+		   JOIN public."WorkspaceProject" holder ON holder."id" = held."projectId"
+		   JOIN public."WorkspaceProject" asked ON asked."id" = $2
+		  WHERE held."daemonProjectId" = $1`,
+		checkout.DaemonProjectID, checkout.ProjectID,
+	).Scan(&holderID, &holderProject, &holderName, &sameWorkspace)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// The holder was deleted or re-pointed between the skip and this read. Still a conflict --
+		// step 1 already established that scope was not the cause -- so it is reported as one,
+		// without a name. The client's move offer needs a holder and will not get one; its fallback
+		// is the same as for a cross-workspace holder.
+		return held
+	case err != nil:
+		return fmt.Errorf("org: reading the checkout that holds a daemon project: %w", err)
+	}
+	if sameWorkspace {
+		held.CheckoutID, held.ProjectID, held.ProjectName = holderID, holderProject, holderName
+	}
+	return held
 }
 
 // DeleteCheckout removes a checkout and returns the row as it was.
@@ -227,6 +414,17 @@ func (s *Session) DeleteCheckout(ctx context.Context, checkoutID string) (Checko
 }
 
 // SetCheckoutDaemonProjectID records which of the daemon's own projects this checkout maps onto.
+//
+// The second writer of `daemonProjectId`, and so the second way to breach migration 00006's index:
+// pointing this checkout at a daemon project another checkout already names is the same collision
+// CreateCheckout answers, arrived at by UPDATE. Mapped to the same sentinel rather than left to
+// become a 500 -- the two writers of one column reporting one violation two ways is how a route
+// wired up later inherits a bug that was already fixed next door.
+//
+// Unnamed, unlike CreateCheckout's: a raised 23505 aborts the transaction, so no holder can be read
+// afterwards. There is no `ON CONFLICT` here to keep it alive, because no route reaches this method
+// today and inventing the recovery path for a caller that does not exist would be guessing at what
+// it wants.
 func (s *Session) SetCheckoutDaemonProjectID(ctx context.Context, checkoutID, daemonProjectID string) (Checkout, error) {
 	updated, err := scanCheckout(s.tx.QueryRowContext(ctx,
 		`UPDATE public."ProjectCheckout" SET "daemonProjectId" = $2 WHERE "id" = $1
@@ -235,6 +433,9 @@ func (s *Session) SetCheckoutDaemonProjectID(ctx context.Context, checkoutID, da
 		return Checkout{}, fmt.Errorf("%w: no checkout %q", ErrNotFound, checkoutID)
 	}
 	if err != nil {
+		if isUniqueViolation(err, checkoutDaemonProjectIndex) {
+			return Checkout{}, &CheckoutHeldError{DaemonProjectID: daemonProjectID}
+		}
 		return Checkout{}, fmt.Errorf("org: setting a checkout's daemon project id: %w", err)
 	}
 	return updated, nil

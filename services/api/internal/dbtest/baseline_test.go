@@ -97,6 +97,25 @@ var addedAfterBaseline = map[string]string{
 	"AltchaSolution": "migration 00005; single-use record for the register proof of work",
 }
 
+// indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration
+// puts on a table the reference *does* have.
+//
+// Keyed `Table.indexname`, the way publicCatalog.indexes is. The table allow-list cannot cover
+// these -- it excuses every object on a table the reference never had, and `ProjectCheckout` is a
+// table the reference has had all along; only the index is new.
+//
+// The bar for an entry is the same, and it is high: an index the reference does not have is
+// normally either a renamed one (in which case the original is reported missing) or a constraint
+// invented during the rewrite, and a *unique* one refuses rows production accepts. So each entry
+// says which migration adds it and what it enforces, and an index here that no migration creates
+// fails too.
+var indexesAddedAfterBaseline = map[string]string{
+	// Migration 00006. Prisma gave `ProjectCheckout` a primary key and two non-unique indexes, so
+	// one folder could be filed under two projects; this makes the rule an invariant (#368).
+	"ProjectCheckout.ProjectCheckout_daemonProjectId_key": "migration 00006; one checkout per " +
+		"daemon project, which is one project per folder per machine (#368)",
+}
+
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
 // working directory of a Go test).
 var prismaReferencePath = filepath.Join("..", "..", "migrations", "testdata", "prisma-reference.sql")
@@ -399,10 +418,27 @@ func compareIndexes(t *testing.T, reference, baseline publicCatalog) {
 		if _, tableExists := reference.tables[got.table]; !tableExists {
 			continue
 		}
+		if why, added := indexesAddedAfterBaseline[key]; added {
+			t.Logf(`note: public."%s" index "%s" is newer than the reference (%s).`,
+				got.table, got.name, why)
+			continue
+		}
 		t.Errorf(`public."%s": index "%s" is in the baseline and not in the reference.`+
 			"\n  baseline: %s\nAn index the reference does not have is either a renamed one -- in "+
-			"which case the original is reported missing above -- or an invented constraint.",
+			"which case the original is reported missing above -- or an invented constraint."+
+			"\nIf a migration after 00003 adds it on purpose, add it to indexesAddedAfterBaseline "+
+			"with the reason.",
 			got.table, got.name, got.definition)
+	}
+
+	// The allow-list must not outlive the migration it documents, for the reason compareTables
+	// gives about addedAfterBaseline.
+	for _, key := range sortedKeys(indexesAddedAfterBaseline) {
+		if _, ok := baseline.indexes[key]; !ok {
+			t.Errorf("index %q: indexesAddedAfterBaseline says a migration creates it (%s), and "+
+				"none does. The allow-list is the documentation, so this is a contradiction "+
+				"rather than a difference.", key, indexesAddedAfterBaseline[key])
+		}
 	}
 }
 
