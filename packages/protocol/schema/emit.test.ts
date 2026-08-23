@@ -77,23 +77,29 @@ describe("schema emission", () => {
     check(/across all (\d+) schemas/g, exported);
     check(/(\d+) `\$defs` carry the marker/g, marked.length);
 
-    // The count alone would pass a rename, which is the drift most likely to go unnoticed:
-    // gap 7's paragraph names each marked `$def`, and a reader trusts that list to be the
-    // artifact's. Assert membership both ways so neither a new marker nor a stale name slips.
-    const listed = new Set(
-      [...prose.matchAll(/`([A-Z][A-Za-z]+)`/g)].map((match) => match[1] as string),
-    );
-    for (const name of marked) {
-      if (!listed.has(name)) wrong.push(`README.md never names \`${name}\`, which carries the marker`);
+    // The count alone would pass a rename, which is the drift least likely to be noticed: gap 7's
+    // paragraph names each marked `$def`, and a reader trusts that list to be the artifact's.
+    //
+    // `matchAll`, not `match`, and every occurrence is compared rather than the first. A second
+    // census sentence carrying the right count and a stale name would otherwise be invisible —
+    // the count rule above accepts it and the first sentence satisfies the comparison.
+    //
+    // Names are read as whole backtick contents rather than as `[A-Za-z]+`. A narrower identifier
+    // grammar guessed here is a fence that fails on a *correct* README the day a marked `$def`
+    // contains a digit or an underscore: `` `OAuth2Mode` `` parses to nothing under `[A-Za-z]+`,
+    // so the list would silently lose a member and the comparison would fail with no hint why.
+    let censuses = 0;
+    for (const match of prose.matchAll(
+      /(\d+) `\$defs` carry the marker today \(([^)]*)\)/g,
+    )) {
+      censuses += 1;
+      const quoted = [...match[2]!.matchAll(/`([^`]+)`/g)].map((name) => name[1] as string).sort();
+      expect(quoted, `the marked \`$defs\` README.md names beside census ${censuses}`).toEqual(
+        marked,
+      );
     }
-    const namesNearCensus = prose.match(/(\d+) `\$defs` carry the marker today \(([^)]*)\)/);
-    if (namesNearCensus === null) {
+    if (censuses === 0) {
       wrong.push("README.md no longer lists the marked `$defs` by name beside their count");
-    } else {
-      const quoted = [...namesNearCensus[2]!.matchAll(/`([A-Za-z]+)`/g)]
-        .map((match) => match[1] as string)
-        .sort();
-      expect(quoted, "the marked `$defs` README.md names beside the count").toEqual(marked);
     }
 
     expect(wrong).toEqual([]);
