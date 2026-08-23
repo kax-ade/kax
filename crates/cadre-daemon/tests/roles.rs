@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
+
 use cadre_protocol::generated::{
     ClientCommand, ClientHello, EventKind, PermissionDecision, PermissionDecisionDecision,
     PermissionDecisionScope, Role, RoleGrant, SessionAttach, SessionDetach, SessionInput,
@@ -88,6 +90,77 @@ async fn stamps_the_spawner_as_owner_and_others_as_collaborator() {
             ("Bob".to_string(), Some(Role::Collaborator)),
         ]
     );
+}
+
+/// **A roster never goes backwards, however the two attaches interleave (#371).**
+///
+/// Presence carries no sequence number and every client stores it last-write-wins, so an *older*
+/// snapshot delivered after a newer one is not a hiccup that the next event repairs — it is a viewer
+/// who stays missing from everyone's list until something unrelated emits presence again. That is
+/// what a second person joining at the same moment as the first used to cost: measured at four
+/// occurrences in 1,719 runs of the GUI's two-viewer case before the fix.
+///
+/// The interleaving is **forced rather than raced**, which is the only way a test of this can mean
+/// anything on a loaded machine (and this repo cannot run `-race` locally at all). A handler that
+/// blocks *before* recording holds the delivery of Alice's snapshot open; Bob's attach then runs to
+/// completion while it is held; releasing the handler lets the rest arrive. What the subscriber sees
+/// is therefore a deliberate schedule, not a coin toss: before the fix it recorded `[Alice, Bob]`
+/// and then `[Alice]`, because Bob's `deliver` overtook Alice's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn never_delivers_an_older_presence_snapshot_after_a_newer_one() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    // Every blocking wait below is bounded. `cargo test` has no timeout of its own, so an
+    // unbounded `recv` here would turn "the event was never emitted" into a CI job that hangs
+    // until the workflow kills it — and a cancelled job uploads no log naming this test.
+    let budget = Duration::from_secs(30);
+    let h = owned().await;
+    let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let first = AtomicBool::new(true);
+    let recorder = Arc::clone(&seen);
+    let unsubscribe = h.manager.on_event(move |event| {
+        let cadre_protocol::generated::DaemonEvent::Presence(presence) = event else { return };
+        // The block is before the record on purpose: the record is what a client *sees*, so a
+        // delivery held open has to be a record held open too, or the test would order itself.
+        if first.swap(false, Ordering::SeqCst) {
+            entered_tx.send(()).expect("the test is still waiting for this");
+            // Bounded, so a test that panics before releasing leaves a worker thread parked for
+            // half a minute rather than for the life of the process.
+            let _ = release_rx.lock().unwrap().recv_timeout(budget);
+        }
+        recorder.lock().unwrap().push(presence.viewers.iter().map(|v| v.name.clone()).collect());
+    });
+
+    let alice = h.manager.clone();
+    let attaching = tokio::spawn(async move {
+        alice.handle(attach("s-1"), &quiet_ctx("c-a", Some(ALICE))).await;
+    });
+    // Alice's snapshot is now inside the handler, undelivered.
+    entered_rx.recv_timeout(budget).expect("Alice's attach reaches the handler");
+    h.manager.handle(attach("s-1"), &quiet_ctx("c-b", Some(BOB))).await;
+    release_tx.send(()).expect("the handler is waiting");
+    attaching.await.expect("Alice's attach finishes once the handler is released");
+
+    // Both snapshots arrive, and the fresher one is last. Waited for rather than asserted straight
+    // away: with the delivery of Bob's snapshot handed to Alice's thread, it lands just after the
+    // `await` above rather than inside it.
+    for _ in 0..200 {
+        if seen.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![vec!["Alice".to_string()], vec!["Alice".to_string(), "Bob".to_string()]],
+        "the roster went backwards: an older presence snapshot was delivered after a newer one"
+    );
+    unsubscribe();
 }
 
 #[tokio::test]

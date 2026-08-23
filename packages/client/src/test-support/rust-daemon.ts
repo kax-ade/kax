@@ -114,6 +114,23 @@ export interface RunningDaemon {
   decisions(): { requestId: string; decision: string; scope: string; by?: { userId: string; name: string } | null }[];
   /** The daemon's own stdout+stderr, for a failure that has to say what the daemon thought. */
   output(): string;
+  /**
+   * This daemon's account of itself, for a failure message.
+   *
+   * Port, directories, whether the process is still alive, how much the fake adapter recorded, and
+   * the tail of {@link RunningDaemon.output}. Written for the failure nobody is watching: an
+   * intermittent one seen once on someone else's machine, whose whole diagnosis is the text that
+   * scrolled past (#371 is exactly that, and the daemon's own log was not in it).
+   */
+  describe(): string;
+  /**
+   * {@link waitFor}, with {@link RunningDaemon.describe} attached to the failure.
+   *
+   * A method rather than an argument to the free function on purpose: a daemon-backed wait that
+   * times out with no word from the daemon is the shape of report that cannot be acted on, and the
+   * only reliable way to stop writing one is for the diagnostics to come along by construction.
+   */
+  waitFor(condition: () => boolean, message: string, ms?: number): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -303,6 +320,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
    * whole budget on a process that is already dead.
    */
   const exited = new Promise<void>((done) => child.on("exit", () => done()));
+  // Recorded rather than derived from `child.killed`, which reports the *signal being sent* and is
+  // true for a process that has not gone yet. A failure message needs the difference: "the daemon
+  // is still up and said nothing" and "the daemon died" are different bugs.
+  let exit: { code: number | null; signal: string | null } | undefined;
+  child.on("exit", (code, signal) => (exit = { code, signal }));
 
   const port = await new Promise<number>((resolvePort, reject) => {
     // A start that never becomes ready still leaves a *process*, and the caller is about to be
@@ -341,6 +363,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const observations = (): FakeObservation[] =>
     observationsPath === undefined ? [] : observationsOf(observationsPath);
 
+  /** The last few lines of the daemon's log — the whole of it is minutes of chatter. */
+  const tail = (lines: number): string => {
+    const all = transcript.split("\n").filter((line) => line !== "");
+    return all.slice(-lines).join("\n");
+  };
+  const describe = (): string =>
+    [
+      `pid ${child.pid ?? "?"} on port ${port}, ${exit === undefined ? "still running" : `exited (code ${exit.code}, signal ${exit.signal})`}`,
+      `state dir ${stateDir}`,
+      `home ${home}`,
+      `${observations().length} fake-adapter observation(s)${observationsPath === undefined ? " (no fake adapter configured)" : ""}`,
+      `its own last 20 log lines:\n${tail(20)}`,
+    ].join("\n  ");
+
   return {
     url: `ws://127.0.0.1:${port}`,
     port,
@@ -356,6 +392,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         .filter((o): o is Extract<FakeObservation, { type: "decision" }> => o.type === "decision")
         .map(({ requestId, decision, scope, by }) => ({ requestId, decision, scope, by })),
     output: () => transcript,
+    describe,
+    async waitFor(condition, message, ms) {
+      await waitFor(condition, message, ms, describe);
+    },
     async stop() {
       if (stopped) return;
       stopped = true;
@@ -470,11 +510,36 @@ async function shutdownGracefully(url: string, timeoutMs: number): Promise<void>
  */
 export const DAEMON_TEST_TIMEOUT_MS = 60_000;
 
-/** Poll until `condition` holds, or fail with what it was still waiting for. */
-export async function waitFor(condition: () => boolean, message = "waitFor timeout", ms = 15_000): Promise<void> {
+/**
+ * Poll until `condition` holds, or fail with what it was still waiting for.
+ *
+ * `describe` is evaluated **only on the failure path**, which is what lets a caller hand over
+ * something expensive (a daemon's whole log) without paying for it on every poll. It is also
+ * evaluated **defensively**: a diagnostic that throws (a half-written observation line, a log file
+ * that has gone) would otherwise replace the timeout it exists to explain with a `SyntaxError`
+ * naming neither. The elapsed time is part of the message for a reason: "waited 15 s" and "waited
+ * 40 ms because the process had already died" are the same sentence otherwise.
+ */
+export async function waitFor(
+  condition: () => boolean,
+  message = "waitFor timeout",
+  ms = 15_000,
+  describe?: () => string,
+): Promise<void> {
   const start = Date.now();
   while (!condition()) {
-    if (Date.now() - start > ms) throw new Error(message);
+    const waited = Date.now() - start;
+    if (waited > ms) {
+      let context = "";
+      if (describe !== undefined) {
+        try {
+          context = `\n  ${describe()}`;
+        } catch (error) {
+          context = `\n  (the diagnostics themselves failed: ${String(error)})`;
+        }
+      }
+      throw new Error(`${message} (waited ${waited}ms)${context}`);
+    }
     await new Promise((r) => setTimeout(r, 10));
   }
 }
