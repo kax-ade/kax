@@ -32,6 +32,16 @@
 //!    `listSessionSummaries` from inside an `onEvent`), and a re-entrant `std::sync::Mutex` lock is
 //!    a deadlock rather than a re-entrancy bug you can see. The outbox makes re-entrancy free.
 //!
+//! 3. **Delivery is in the order the events were computed, across every thread.** Rule 2 alone was
+//!    not enough, and the gap was a live bug (#371): with delivery outside the lock, two threads
+//!    could compute two snapshots in one order and put them on the wire in the other. For anything
+//!    the client stores last-write-wins — `presence`, `turn` — that is a roster left permanently
+//!    wrong rather than a transient. The outbox is therefore **one shared queue**, appended to under
+//!    the state lock, and drained by whichever thread wins a `try_lock` turn; see `Inner::drain` in
+//!    [`manager`] for why a `try_lock` hand-off rather than a lock around delivery,
+//!    and for the one property this costs — under concurrency a `handle` can return before its own
+//!    events are delivered, which no single-threaded caller can observe.
+//!
 //! ## What was inverted rather than locked
 //!
 //! `crates/cadre-claude-sdk/src/session.rs` records a hand-off race whose resolution was to change
