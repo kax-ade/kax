@@ -1,7 +1,10 @@
 export { encodeFrame, decodeClientFrame, decodeDaemonFrame } from "./frame.js";
 export { TransportClient, type ClientSocket, type SocketFactory } from "./client.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
-export { RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
+export {
+  RelayTransportClient, relayAuthenticate,
+  type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,
+} from "./relay-client.js";
 export {
   createRelayWsSocket, relayWsUrl,
   RELAY_WS_CLOSE, RELAY_WS_PATH,

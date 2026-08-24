@@ -1,4 +1,6 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
+import { generateSigningKeyPair } from "@cadre/crypto";
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 import {
@@ -121,7 +123,8 @@ function makeTransport(failures = new Set<string>(), extra: Partial<MultiMachine
   const dials = new Map<string, number>();
   const transport = new MultiMachineTransport({
     relayUrl: "http://relay.test",
-    identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+    // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
     clientHello: { userId: "u-1", name: "User One" },
     clientFactory: (machineId) => {
       dials.set(machineId, (dials.get(machineId) ?? 0) + 1);
@@ -141,7 +144,8 @@ function makeInfoTransport(infos: Record<string, TransportInfo>, relayOnly = fal
   const clients = new Map<string, FakeRelayClient>();
   const transport = new MultiMachineTransport({
     relayUrl: "http://relay.test",
-    identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+    // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
     relayOnly,
     clientFactory: (machineId) => {
       const client = new FakeRelayClient(machineId, undefined, infos[machineId]);
@@ -451,7 +455,8 @@ describe("MultiMachineTransport", () => {
     const textOnly = new Map<string, TextOnlyClient>();
     const transport = new MultiMachineTransport({
       relayUrl: "http://relay.test",
-      identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+      // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
       clientFactory: (machineId) => {
         if (machineId !== "text-only") return new FakeRelayClient(machineId);
         const client = new TextOnlyClient();
@@ -758,7 +763,8 @@ describe("MultiMachineTransport", () => {
       // Every caller `void`s it, so that was an unhandled rejection *and* a machine with no window.
       const transport = new MultiMachineTransport({
         relayUrl: "http://relay.test",
-        identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+        // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
         clientFactory: () => { throw new Error("no transport for this machine"); },
       });
       const changes: MachineDialChange[] = [];
@@ -779,7 +785,8 @@ describe("MultiMachineTransport", () => {
       client.connect = () => new Promise<void>((_resolve, reject) => { refuse = reject; });
       const transport = new MultiMachineTransport({
         relayUrl: "http://relay.test",
-        identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+        // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
         clientFactory: () => client,
       });
       const changes: MachineDialChange[] = [];
@@ -804,7 +811,8 @@ describe("MultiMachineTransport", () => {
       client.connect = () => new Promise<void>((_resolve, reject) => { refuse = reject; });
       const transport = new MultiMachineTransport({
         relayUrl: "http://relay.test",
-        identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+        // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
         clientFactory: () => client,
       });
 
@@ -827,6 +835,82 @@ describe("MultiMachineTransport", () => {
 
       expect(changes).toEqual([{ machineId: "m-a" }]);
       expect(transport.machineDialFailures()).toEqual([]);
+    });
+  });
+
+  /*
+   * `clientFactory` is absent here on purpose: the pool's *default* branch is the one that ships,
+   * and the callbacks it forwards are the only route by which a refused key reaches a person. A
+   * fan-out client that carried them in its options and dropped them on the way to the pooled
+   * client would look exactly like a working one until a machine answered 401.
+   */
+  describe("key-access reporting over a fan-out", () => {
+    /** A relay socket that connects, acks every room join, and does nothing else. */
+    function fakeSocket() {
+      const emitter = new EventEmitter();
+      return {
+        on: (event: string, handler: (...args: never[]) => void) => { emitter.on(event, handler as (...args: unknown[]) => void); },
+        once: (event: string, handler: (...args: never[]) => void) => { emitter.once(event, handler as (...args: unknown[]) => void); },
+        off: (event: string, handler: (...args: never[]) => void) => { emitter.off(event, handler as (...args: unknown[]) => void); },
+        emit: (event: string, _payload?: unknown, ack?: (result: never) => void) => {
+          if (event === "room") ack?.({ ok: true } as never);
+        },
+        connect: () => undefined,
+        disconnect: () => undefined,
+        // The client subscribes to "connect" inside `connect()`, so the resolution has to land
+        // after this turn of the loop rather than during construction.
+        go: () => queueMicrotask(() => emitter.emit("connect")),
+      };
+    }
+
+    function pool(keysStatus: number) {
+      const failures: Array<{ machineId: string; status?: number; permanent: boolean }> = [];
+      const restored: string[] = [];
+      const sockets: Array<ReturnType<typeof fakeSocket>> = [];
+      const transport = new MultiMachineTransport({
+        relayUrl: "http://relay.test",
+        // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
+        identity: { userId: "u-1", ...generateSigningKeyPair() },
+        fetchImpl: (async (url: string) => {
+          if (String(url).endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c", nonce: "AAAA" }) };
+          if (String(url).endsWith("/auth/verify")) return { ok: true, json: async () => ({ token: "tok", principal: { kind: "user", id: "u-1" } }) };
+          if (String(url).includes("/keys")) return { ok: keysStatus === 200, status: keysStatus, json: async () => [] };
+          throw new Error(`unexpected fetch ${String(url)}`);
+        }) as unknown as MultiMachineTransportOptions["fetchImpl"],
+        socketFactory: ((): never => {
+          const socket = fakeSocket();
+          sockets.push(socket);
+          socket.go();
+          return socket as never;
+        }) as unknown as MultiMachineTransportOptions["socketFactory"],
+        // Signing is not what this is about, and the fake relay accepts anything.
+        log: () => undefined,
+        onKeyAccessFailure: (failure) => failures.push({ machineId: failure.machineId, status: failure.status, permanent: failure.permanent }),
+        onKeyAccessRestored: (machineId) => restored.push(machineId),
+      });
+      return { transport, failures, restored };
+    }
+
+    it("names the machine whose keys were refused, from inside the pool", async () => {
+      const p = pool(401);
+
+      const dials: string[] = [];
+      p.transport.onMachineDialChange((c) => { if (c.failure) dials.push(c.failure.reason); });
+      await p.transport.addMachine("m-9");
+
+      // The dial itself succeeded - which is precisely the trap: connected, joined, and unable to
+      // decrypt anything. Only this callback distinguishes it from a working machine.
+      expect(dials).toEqual([]);
+      expect(p.transport.connectedMachines()).toContain("m-9");
+      expect(p.failures).toEqual([{ machineId: "m-9", status: 401, permanent: true }]);
+    });
+
+    it("keeps a transient refusal marked retryable when it comes through the pool", async () => {
+      const p = pool(503);
+
+      await p.transport.addMachine("m-8");
+
+      expect(p.failures).toEqual([{ machineId: "m-8", status: 503, permanent: false }]);
     });
   });
 });
