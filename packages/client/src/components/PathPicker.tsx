@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 import { useController } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { createPathTree, type PathNode, type PathTreeHandle } from "./pathTree.js";
 
 export interface PathPickerProps {
   machineId: string;
@@ -12,197 +13,271 @@ export interface PathPickerProps {
   onCancel: () => void;
 }
 
-interface Entry { name: string; path: string; isDir: boolean; }
-interface DirState { path: string; parent: string | null; entries: Entry[]; truncated?: boolean; }
-interface RootsState { home: string; roots: { name: string; path: string }[]; separator: string; }
-
+/**
+ * Browse a machine's filesystem and choose a path, as a tree.
+ *
+ * **`PathPicker`, never a native dialog (D8).** It browses *the machine* over the protocol, so it is
+ * the only route that answers for a box reached over the relay -- and the webview is deliberately
+ * granted no filesystem permission at all.
+ *
+ * The widget is **VS Code's own `AsyncDataTree`** (see `pathTree.ts` for why that is free here), which
+ * replaced a flat one-directory-at-a-time list. Two behaviours changed with it, deliberately:
+ *
+ * - **A click selects; the twisty expands.** The flat list navigated *into* a folder on click and
+ *   `Select` then took whichever directory you had ended up standing in -- so the folder you clicked
+ *   was never the folder you got, and nothing on screen said which one `Select` meant. The footer now
+ *   names the selection outright.
+ * - **A folder that will not list no longer replaces what is on screen.** It is one failed branch
+ *   beside its siblings, so the message names that folder rather than having to explain that the
+ *   entries under it belong to some other path.
+ */
 export function PathPicker({ machineId, select, initialPath, onSelect, onCancel }: PathPickerProps) {
   const t = useT();
   const controller = useController();
-  const [roots, setRoots] = useState<RootsState | undefined>();
-  const [dir, setDir] = useState<DirState | undefined>();
+  /**
+   * The tree's host element as **state**, not a ref.
+   *
+   * `DialogContent` renders through a Radix portal, which has no container on its first commit and
+   * therefore renders nothing: a `useRef` is still `null` when this component's effects run, and the
+   * effect that builds the tree would never run again because its other dependencies never change.
+   * Measured -- the effect fired once, saw `null`, and bailed, leaving an empty box that said
+   * "Listing this folder..." forever. A callback ref re-renders when the node attaches, so the
+   * element is a dependency like any other.
+   */
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const tree = useRef<PathTreeHandle | undefined>(undefined);
+
   const [showDotfiles, setShowDotfiles] = useState(false);
+  const [chosen, setChosen] = useState<PathNode | undefined>();
+  const [loading, setLoading] = useState(true);
   /**
-   * The failed listing, *and which path it was for*.
+   * The last directory that would not list, *and which one it was*.
    *
-   * A rejected browse deliberately leaves `dir` alone - abandoning the folder the user can still see
-   * and act on would be a worse answer than keeping it - but that means the entries on screen belong
-   * to a different path from the one that failed. The message has to name both, or a red line under
-   * a working listing reads as "these entries are broken".
+   * Named rather than bare: the tree keeps every other branch on screen, so an unattributed message
+   * under a working listing reads as "these entries are broken".
    */
-  const [error, setError] = useState<{ path?: string; message: string } | undefined>();
-  const [busy, setBusy] = useState(false);
-
+  const [failed, setFailed] = useState<{ path: string; message: string } | undefined>();
   /**
-   * The browse in flight, so a superseded one can be cancelled.
+   * A directory the daemon would not list in full.
    *
-   * Listing a directory is real work on the other machine - a `readdir` plus a stat per entry -
-   * and a user clicking through a tree abandons most of what they ask for. `request.cancel` tells
-   * the daemon to stop rather than finishing into a promise nobody awaits. Closing the picker
-   * cancels the last one for the same reason.
+   * Kept because it is the one thing a tree cannot show: entries that were withheld leave a folder
+   * looking merely small. The flat list had a "... truncated" line for exactly this and the first
+   * cut of this rewrite dropped the flag on the floor.
    */
-  const inFlight = useRef<AbortController | undefined>(undefined);
-  const cancelInFlight = useCallback(() => {
-    inFlight.current?.abort();
-    inFlight.current = undefined;
-  }, []);
-  const aborted = (err: unknown) => err instanceof Error && err.name === "AbortError";
+  const [truncated, setTruncated] = useState<string | undefined>();
 
-  const navigate = useCallback(async (path: string) => {
-    cancelInFlight();
-    const attempt = new AbortController();
-    inFlight.current = attempt;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const r = await controller.browseDir(machineId, path, { signal: attempt.signal });
-      setDir({ path: r.path, parent: r.parent, entries: r.entries, truncated: r.truncated });
-    } catch (err) {
-      // A cancelled browse is not a failure to report: the user asked for something else.
-      if (!aborted(err)) setError({ path, message: err instanceof Error ? err.message : String(err) });
-    } finally {
-      if (inFlight.current === attempt) inFlight.current = undefined;
-      if (!attempt.signal.aborted) setBusy(false);
-    }
-  }, [cancelInFlight, controller, machineId]);
+  /*
+    `onSelect`/`onCancel` change identity on every render of most callers, and rebuilding the tree
+    would throw away the user's expansion state each time. The widget is built once per
+    (machine, mode) and reads the current callbacks through a ref.
+  */
+  const latest = useRef({ onSelect, onCancel });
+  latest.current = { onSelect, onCancel };
+
+  /*
+    `showDotfiles` as a ref as well as state, for the same reason.
+
+    The tree reads it per listing, so a toggle is a `refresh()` of the branches already open rather
+    than a rebuild. It was an effect dependency, which meant every toggle disposed the widget and
+    collapsed everything the user had expanded.
+  */
+  const dotfiles = useRef(showDotfiles);
+  dotfiles.current = showDotfiles;
 
   useEffect(() => {
+    const container = host;
+    if (!container) return;
+    let disposed = false;
+    let handle: PathTreeHandle | undefined;
+    // The roots call happens before the tree exists, so it is not covered by the tree's own
+    // in-flight set. Closing the picker must still stop it.
     const boot = new AbortController();
-    inFlight.current = boot;
+
+    setLoading(true);
     void (async () => {
       try {
-        const r = await controller.browseRoots(machineId, { signal: boot.signal });
-        setRoots(r);
-        // `navigate` supersedes `boot`, which has already settled; aborting a settled request is a
-        // no-op, so the handover needs no special case.
-        await navigate(initialPath ?? r.home);
+        /*
+          Asked once, and used twice: the roots are the tree's top level, and the same answer carries
+          `home`, which is where a picker with no `initialPath` opens. Fetching them inside the tree's
+          data source and again for `home` was two round trips for one answer.
+        */
+        const answer = await controller.browseRoots(machineId, { signal: boot.signal });
+        if (disposed) return;
+        const roots = answer.roots.map((root) => ({ path: root.path, name: root.name, isDir: true }));
+
+        /*
+          Whether *this* boot has already named a failure.
+
+          Without it, an ancestor that refused with `EACCES` was reported by the listing and then
+          immediately overwritten by the walk's own "no such folder" -- turning an actionable
+          permissions error into a wrong claim that the folder does not exist. Raised by an
+          independent review.
+        */
+        let reported = false;
+        /*
+          Every callback is gated on `disposed`.
+
+          The widget outlives a React commit, and its callbacks are ordinary closures: a listing that
+          settles after the picker closed, or after the mode changed and a second tree was built,
+          would otherwise write this effect's state over the replacement's.
+        */
+        handle = await createPathTree(container, {
+          select,
+          separator: answer.separator,
+          showDotfiles: () => dotfiles.current,
+          ariaLabel: t("project.pathPicker.entriesAria"),
+          source: {
+            roots: async () => roots,
+            children: async (path, signal) => {
+              const listed = await controller.browseDir(machineId, path, { signal });
+              return {
+                entries: listed.entries.map((e) => ({ path: e.path, name: e.name, isDir: e.isDir })),
+                ...(listed.truncated === undefined ? {} : { truncated: listed.truncated }),
+              };
+            },
+          },
+          onSelect: (node) => { if (!disposed) setChosen(node); },
+          onConfirm: (node) => { if (!disposed) latest.current.onSelect(node.path); },
+          onError: (path, message) => {
+            if (disposed) return;
+            reported = true;
+            setFailed({ path, message });
+          },
+          onTruncated: (path) => { if (!disposed) setTruncated(path); },
+        });
+        if (disposed) return handle.dispose();
+        tree.current = handle;
+        // `home` is where a picker with nothing to go on should open, and it is the roots call that
+        // knows it -- so the reveal waits for the tree rather than racing it.
+        /*
+          A path that does not resolve is reported, not swallowed.
+
+          The flat picker asked the daemon for `initialPath` directly, so a bad one came back as the
+          daemon's own `ENOENT` and was shown. A tree walk instead runs out of matching children and
+          stops -- which would leave the picker open on the last real ancestor saying nothing about
+          why it is not where it was asked to be.
+        */
+        const open = initialPath ?? answer.home;
+        const found = await handle.reveal(open);
+        // `disposed` is re-read *after* the await. Reading it once before was a race: cleanup during
+        // a pending reveal left this branch still writing state for a picker that had gone.
+        if (!disposed && !found && !reported) {
+          setFailed({ path: open, message: t(select === "file" ? "project.pathPicker.noSuchFile" : "project.pathPicker.noSuchPath") });
+        }
+        /*
+          Focus lands in the tree, not on `Cancel`.
+
+          Radix focuses the first tabbable child of a dialog, which here is the dotfiles checkbox --
+          so arrow keys did nothing until the user clicked a row. A picker whose entire job is
+          choosing one of these rows should arrive ready to move between them, and it is also what
+          makes the selection read as *active* rather than as the dimmer inactive wash.
+        */
+        if (!disposed) handle.focus();
       } catch (err) {
-        if (!aborted(err)) setError({ message: err instanceof Error ? err.message : String(err) });
+        if (!disposed) {
+          setFailed({ path: "", message: err instanceof Error ? err.message : String(err) });
+        }
+      } finally {
+        if (!disposed) setLoading(false);
       }
     })();
-  }, [controller, machineId, initialPath, navigate]);
 
-  // Unmount is a cancellation: a closed panel must stop a listing it will never render.
-  useEffect(() => cancelInFlight, [cancelInFlight]);
+    return () => {
+      disposed = true;
+      boot.abort();
+      tree.current = undefined;
+      handle?.dispose();
+    };
+    // `initialPath` is where to *open*, not a controlled value; re-revealing on every change would
+    // fight the user's own navigation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controller, machineId, select, host, t]);
 
-  const filtered = useMemo(() => {
-    if (!dir) return [];
-    return showDotfiles ? dir.entries : dir.entries.filter((e) => !e.name.startsWith("."));
-  }, [dir, showDotfiles]);
+  /*
+    A dotfile toggle re-reads the directories already open, keeping the tree where the user left it.
+    Skipped on the first run: the tree has just listed everything with the current setting.
+  */
+  const firstDotfileRun = useRef(true);
+  useEffect(() => {
+    if (firstDotfileRun.current) { firstDotfileRun.current = false; return; }
+    void tree.current?.refresh();
+  }, [showDotfiles]);
 
-  const breadcrumb = useMemo(() => splitBreadcrumb(dir?.path ?? "", roots?.separator ?? "/"), [dir, roots]);
+  // The widget is virtualized, so it needs a real height and has to be told when it changes.
+  useEffect(() => {
+    if (!host || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => tree.current?.layout());
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [host]);
 
-  const canSelect = !!dir && (select === "directory" ? true : false); // current cwd is a directory
-  const isFileSelectable = (e: Entry) => (select === "file" || select === "both") && !e.isDir;
-  const isDirSelectable = (e: Entry) => (select === "directory" || select === "both") && e.isDir;
+  const confirm = useCallback(() => {
+    if (chosen) onSelect(chosen.path);
+  }, [chosen, onSelect]);
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-xl">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
           <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: machineId })}</DialogTitle>
-          <Button variant="ghost" size="icon" aria-label={t("project.pathPicker.closeAria")} onClick={onCancel}>
-            <span aria-hidden>x</span>
-          </Button>
+          <label className="inline-flex items-center gap-1 text-xs font-normal">
+            <input
+              type="checkbox"
+              aria-label={t("project.pathPicker.dotfilesAria")}
+              checked={showDotfiles}
+              onChange={(event) => setShowDotfiles(event.target.checked)}
+            />
+            <span>{t("project.pathPicker.dotfilesLabel")}</span>
+          </label>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
-          <div className="flex items-center gap-2 text-xs">
-            <select aria-label={t("project.pathPicker.rootAria")} value={roots?.roots.find((r) => dir?.path.startsWith(r.path))?.path ?? ""}
-              onChange={(e) => void navigate(e.target.value)}>
-              {(roots?.roots ?? []).map((r) => <option key={r.path} value={r.path}>{r.name}</option>)}
-            </select>
-            <div className="flex flex-wrap items-center gap-1">
-              {breadcrumb.map((seg, i) => (
-                <button key={`${seg.path}-${i}`} className="underline-offset-2 hover:underline" onClick={() => void navigate(seg.path)}>
-                  {seg.label}
-                </button>
-              ))}
-            </div>
-            <label className="ml-auto inline-flex items-center gap-1">
-              <input type="checkbox" aria-label={t("project.pathPicker.dotfilesAria")} checked={showDotfiles} onChange={(e) => setShowDotfiles(e.target.checked)} />
-              <span>{t("project.pathPicker.dotfilesLabel")}</span>
-            </label>
-          </div>
+          <div
+            ref={setHost}
+            data-testid="path-tree"
+            className="cadre-path-tree h-[40vh] min-h-[12rem] overflow-hidden rounded bg-accent"
+          />
 
           {/*
-            `role="group"`, not `role="listbox"`. It declared one for years with `button` children,
-            no `option` roles, no `aria-selected` and no arrow-key handling - a listbox contract
-            announced to assistive tech and then not honoured, which is worse than the plain grouping
-            these buttons actually are.
+            `data-scenario-loading` the way `ArchivedSessionView` uses it: the scenario harness waits
+            for the marker to clear before it calls the page ready, and without it every screenshot of
+            this picker catches the empty box -- the tree loads two VS Code modules dynamically, which
+            takes longer than the harness's own settle.
           */}
-          <div className="max-h-[40vh] min-h-[10rem] overflow-auto rounded bg-accent" role="group" aria-label={t("project.pathPicker.entriesAria")}>
-            {/*
-              Which of the three reasons there is nothing to show. An empty box was indistinguishable
-              between "still listing", "this folder holds nothing" and "everything in it is a dotfile
-              and dotfiles are hidden" - and the third is reachable in one click on any `.config`.
-            */}
-            {filtered.length === 0 ? (
-              <p className="px-2 py-1 text-xs text-muted-foreground">
-                {busy
-                  ? t("project.pathPicker.listing")
-                  : !dir
-                    // Nothing listed and nothing in flight: the first browse failed, and the line
-                    // below says which path and why. Claiming to still be listing would be the
-                    // *third* wrong answer for an empty box.
-                    ? (error ? t("project.pathPicker.nothingListed") : t("project.pathPicker.listing"))
-                    : dir.entries.length > 0
-                      ? t("project.pathPicker.dotfilesOnly", { count: dir.entries.length })
-                      : t("project.pathPicker.empty")}
-              </p>
-            ) : null}
-            {filtered.map((e) => {
-              const disabled = (e.isDir && !(select === "directory" || select === "both")) ? false : (!e.isDir && !isFileSelectable(e));
-              return (
-                <button
-                  key={e.path}
-                  type="button"
-                  disabled={!e.isDir && !isFileSelectable(e)}
-                  onClick={() => {
-                    if (e.isDir) return void navigate(e.path);
-                    if (isFileSelectable(e)) onSelect(e.path);
-                  }}
-                  className={`flex w-full items-center gap-2 px-2 py-1 text-left ${disabled ? "opacity-40" : "hover:bg-accent"}`}
-                >
-                  <span aria-hidden>{e.isDir ? "[D]" : "[F]"}</span>
-                  <span>{e.name}</span>
-                </button>
-              );
-            })}
-            {dir?.truncated ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("project.pathPicker.truncated")}</p> : null}
-          </div>
-
-          {error ? (
-            <p role="alert" className="text-[10px] text-destructive">
-              {/* Whole sentences, not a stem plus a " Still showing …" tail: a lone trailing clause
-                  is untranslatable on its own, and only the path failure ever grows one. */}
-              {error.path
-                ? (dir
-                    ? t("project.pathPicker.errorPathStillShowing", { path: error.path, message: error.message, shown: dir.path })
-                    : t("project.pathPicker.errorPath", { path: error.path, message: error.message }))
-                : t("project.pathPicker.errorMachine", { message: error.message })}
+          {loading ? (
+            <p data-scenario-loading="the path tree to load" className="text-xs text-muted-foreground">
+              {t("project.pathPicker.listing")}
             </p>
           ) : null}
 
+          {failed ? (
+            <p role="alert" className="text-[10px] text-destructive">
+              {failed.path
+                ? t("project.pathPicker.errorPath", { path: failed.path, message: failed.message })
+                : t("project.pathPicker.errorMachine", { message: failed.message })}
+            </p>
+          ) : null}
+
+          {/* Entries the daemon withheld. Without this a truncated folder just looks small. */}
+          {truncated ? (
+            <p className="break-all text-[10px] text-muted-foreground">
+              {t("project.pathPicker.truncated", { path: truncated })}
+            </p>
+          ) : null}
+
+          {/* What `Select` will do, which the flat list never said. */}
+          <p className="min-h-[1rem] break-all text-[10px] text-muted-foreground" data-testid="path-selection">
+            {chosen
+              ? t("project.pathPicker.selecting", { path: chosen.path })
+              : t(select === "file" ? "project.pathPicker.selectNoFile" : "project.pathPicker.selectNothing")}
+          </p>
+
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={onCancel}>{t("project.pathPicker.cancel")}</Button>
-            {dir?.parent ? <Button variant="outline" disabled={busy} onClick={() => void navigate(dir.parent!)}>{t("project.pathPicker.up")}</Button> : null}
-            <Button disabled={!canSelect || busy} onClick={() => dir && onSelect(dir.path)}>{t("project.pathPicker.select")}</Button>
+            <Button disabled={!chosen} onClick={confirm}>{t("project.pathPicker.select")}</Button>
           </div>
         </div>
       </DialogContent>
     </Dialog>
   );
-}
-
-function splitBreadcrumb(path: string, sep: string): { label: string; path: string }[] {
-  if (!path) return [];
-  const segs = path.split(sep).filter((x, i) => i === 0 || x.length > 0);
-  const out: { label: string; path: string }[] = [];
-  let acc = "";
-  for (const s of segs) {
-    acc = acc ? `${acc}${sep}${s}` : (s || sep);
-    out.push({ label: s || sep, path: acc });
-  }
-  return out;
 }
