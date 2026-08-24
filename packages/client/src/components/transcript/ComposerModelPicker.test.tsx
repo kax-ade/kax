@@ -6,6 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { SessionPanel } from "../SessionPanel.js";
+import { SWITCH_PENDING_MS } from "./ComposerModelPicker.js";
 
 /**
  * The composer's model picker, driven through `SessionPanel` rather than in isolation.
@@ -153,6 +154,67 @@ describe("composer model picker", () => {
     await user.click(await screen.findByRole("option", { name: "Default" }));
 
     expect(controller.setModel).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * ...and the window **closes**, which is the half that was missing.
+   *
+   * The dedup keys on the model last sent, and that entry used to be cleared only by a report that
+   * *agreed* with it. A switch the daemon refuses never produces one - a refused `session.setModel`
+   * is a targeted `reply_error` that correlates with nothing in `sentText`, so it writes no send
+   * failure and moves no summary - and neither does one the transport dropped. The entry therefore
+   * outlived the round trip it was documented to cover, and every later pick of that same model was
+   * swallowed: the one action a user takes after being told "Your model change was not sent".
+   */
+  it("lets the model be picked again once the switch has provably not happened", async () => {
+    // `shouldAdvanceTime`, not a bare `useFakeTimers`: Radix's Select drives its own open/close on
+    // timers, so a frozen clock hangs the menu and every case after this one in the file with it.
+    // This keeps real time flowing and only borrows the ability to jump the deadline.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      const { controller } = setup({ machine: MACHINE });
+
+      await user.click(screen.getByLabelText(PICKER));
+      await user.click(await screen.findByRole("option", { name: "Default" }));
+      expect(controller.setModel).toHaveBeenCalledTimes(1);
+
+      // Nothing has answered, and the daemon's word never moved. Past any plausible round trip.
+      await act(async () => { await vi.advanceTimersByTimeAsync(SWITCH_PENDING_MS + 1); });
+      await user.click(screen.getByLabelText(PICKER));
+      await user.click(await screen.findByRole("option", { name: "Default" }));
+
+      expect(controller.setModel).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Any report answers the pick, not only an agreeing one.
+   *
+   * A report of some *third* model is still the daemon having spoken since the command went out, so
+   * it ends the window - and it has to, because the trigger now shows that third model and the
+   * suppressed one is an ordinary forward choice from it.
+   */
+  it("stops suppressing a model once the daemon reports a different one", async () => {
+    const user = userEvent.setup();
+    const { controller, store } = setup({ machine: MACHINE });
+
+    await user.click(screen.getByLabelText(PICKER));
+    await user.click(await screen.findByRole("option", { name: "Default" }));
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...store.getState().sessions.get("s-1")!, model: "claude-sonnet-5" },
+      });
+    });
+
+    await user.click(screen.getByLabelText(PICKER));
+    await user.click(await screen.findByRole("option", { name: "Default" }));
+
+    expect(controller.setModel).toHaveBeenNthCalledWith(2, "s-1", "default");
   });
 
   /** ...and a genuine change of mind inside the same window is still a second command. */
