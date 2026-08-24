@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -366,6 +367,42 @@ export default defineConfig(({ mode, command }) => {
        * second, for a suite whose subjects are processes.
        */
       pool: "forks",
+      /**
+       * **Fork concurrency, bounded — the fix for #382's `Test timed out in 5000ms`.**
+       *
+       * Vitest defaults `maxForks` to the core count, so 171 files on a 32-core box means 32 forks
+       * of jsdom competing. A case whose honest cost is a second then fails not for being slow but
+       * for having been descheduled, and 5s is not many multiples of a second. Measured here, with
+       * 24 CPU hogs alongside to make it reproducible:
+       *
+       * | forks | runs | red |
+       * |---|---|---|
+       * | default (32) | 5 | **2** |
+       * | 16 | 8 | **0** |
+       *
+       * **Per-file `testTimeout` was tried first and is not the fix.** Raising it on the seven files
+       * holding a case over 700ms kept those seven green and moved the failure to two others -- one
+       * of them `CredentialsStep.test.tsx`, whose honest cost is *below* that threshold. The stall is
+       * a large multiple, not a marginal overrun, so which case loses is close to random and no list
+       * derived from idle timings can be stable. That is why this is a concurrency bound and not a
+       * budget: the 5s default stays a working hang-detector for every file.
+       *
+       * **The ceiling costs 3s idle** on this machine (12.2s -> 15.0s) and buys the stability above.
+       * Eight forks was also clean under load and cost 10s (22.5s), which is too much for a suite
+       * whose value is being fast enough to run without thinking about it.
+       *
+       * **It deliberately does not bind on a small machine.** `min(cores, 16)` is the identity on the
+       * six-processor runners this project's CI uses, where the default already equals the core count
+       * and there is nothing to give back. So this addresses oversubscription on developer machines;
+       * a small machine that still sees timeouts is a different measurement, and the recipe is: run
+       * `npx vitest run` in a loop with `node -e "while(true){}" x N` alongside, and count.
+       */
+      poolOptions: {
+        forks: {
+          minForks: 1,
+          maxForks: Math.max(1, Math.min(availableParallelism(), 16)),
+        },
+      },
       /**
        * The teardown budget, stated rather than defaulted: 10 s is the ceiling on how long a leaked
        * handle may delay the *end* of a file before vitest gives up on it and says so.
