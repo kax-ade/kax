@@ -235,6 +235,7 @@ export const spawn = {
     keystrokes: "Your keystrokes were not sent",
     terminalSwitch: "Your switch to the terminal was not sent",
     stop: "Your stop request was not sent",
+    modelSwitch: "Your model change was not sent",
     /** `{{decision}}` is the wire enum the user chose (`approve`, `deny`, ...), never translated. */
     decision: 'Your "{{decision}}" decision was not sent',
     takeOver: "Your take-over was not sent",

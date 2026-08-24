@@ -71,6 +71,7 @@ function noopController(): Controller {
     setSessionDone: vi.fn(() => true),
     sendInput: vi.fn(),
     interrupt: vi.fn(),
+    setModel: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),
     sendPtyInput: vi.fn(),

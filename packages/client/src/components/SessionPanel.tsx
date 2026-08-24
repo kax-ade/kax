@@ -5,6 +5,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
+import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
 import { sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
@@ -405,6 +406,15 @@ export function SessionPanel({
   const alive = session?.state === "alive";
   const dead = session?.state === "dead";
   const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
+  /**
+   * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a
+   * rebind require an idle conversation).
+   *
+   * Memoized here rather than computed in the render, unlike the Esc handler below which computes it
+   * on the keypress: this one is read on every render, so the memo on the array identity
+   * `insertBySeq` guarantees is what keeps a per-token render from re-scanning the turn.
+   */
+  const turnRunning = useMemo(() => sessionActivity(events).kind === "running", [events]);
   /**
    * Can a terminal exist for this session at all — which is not a state of the session and not a
    * question this pane used to ask.
@@ -1274,7 +1284,26 @@ export function SessionPanel({
             field that would not accept typing and no way to find out why. Both reasons are
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
           */
-          <TranscriptComposer reason={composerReason(status, isObserver)} problem={attachProblem} />
+          <TranscriptComposer
+            reason={composerReason(status, isObserver)}
+            problem={attachProblem}
+            /*
+              The model picker, on the composer's own footer row.
+
+              `writable` is `composerReason`'s condition read as a boolean rather than a second
+              opinion about the same thing: the picker must be dead in exactly the states the field
+              is, because a model chosen for a session that cannot be typed into is a change with no
+              message to apply it to. `busy` is the same activity read Esc and the `Stop` button use.
+            */
+            footer={
+              <ComposerModelPicker
+                sessionId={sessionId}
+                writable={composerReason(status, isObserver) === undefined}
+                busy={turnRunning}
+                vendorName={vendorName}
+              />
+            }
+          />
         )}
       </TranscriptRuntimeProvider>
     </div>
