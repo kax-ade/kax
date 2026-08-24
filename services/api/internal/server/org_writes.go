@@ -105,10 +105,15 @@ func writeKeyAlreadyEnrolled(w http.ResponseWriter) {
 // move the folder -- confirm, delete the old checkout, create the new one
 // (`packages/client/src/components/addFolder.ts`) -- and it needs a project to put in the prompt and
 // a checkout id to delete. A bare 409 would cost a second round trip to find out what it already
-// asked about. `projectId`/`projectName`/`checkoutId` are therefore *optional* members: they are
-// present exactly when the holding checkout is in the same workspace as the project the caller asked
-// for, which is when the caller could already see it through `GET /checkouts`. See
-// org.CheckoutHeldError for why the other case is not disclosed.
+// asked about. `projectId`/`projectName`/`checkoutId` are therefore *optional* members.
+//
+// **When they are absent changed with 00008.** They used to be withheld for a holder in another
+// workspace, which the caller had no membership of and must not be able to enumerate. Since the
+// unique index is scoped to a workspace, a checkout elsewhere is not a conflict at all and that case
+// cannot reach here -- every holder this route can report is one the caller could already see
+// through `GET /checkouts`. What remains unnamed is the race: the holder was deleted or re-pointed
+// between the insert skipping and `explainUninsertedCheckout` reading it. So a client must still
+// handle both shapes, for a much rarer reason.
 //
 // No relay precedent to copy: the TypeScript relay had no unique index here, so this collision was a
 // 500 in Go and a silently duplicated row before that. The string is new.
