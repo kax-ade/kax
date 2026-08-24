@@ -5,6 +5,7 @@ import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineSettingsButton } from "./MachineSettingsButton.js";
+import { ThisMachineBadge, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
 
@@ -36,6 +37,7 @@ export function MachineSection({
   const t = useT();
   const { collapsed, toggle } = useMachineCollapse(host.machineId);
   const count = host.sessions.length;
+  const thisMachineId = useThisMachineId();
 
   return (
     <div className="mb-1">
@@ -78,6 +80,9 @@ export function MachineSection({
           )}
         />
         <span className="min-w-0 flex-1 truncate">{host.name}</span>
+        {/* After the name, before the count: the badge qualifies *which machine this is*, and a
+            reader scanning names should meet it as a suffix rather than as something to read past. */}
+        {host.machineId === thisMachineId ? <ThisMachineBadge /> : null}
         {/* Only while folded, and only when there is something to count. A collapsed machine that
             said nothing would be indistinguishable from an empty one, which is the whole thing a
             fold is supposed to let you skip past safely. */}

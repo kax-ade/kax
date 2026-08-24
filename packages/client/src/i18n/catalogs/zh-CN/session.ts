@@ -94,6 +94,7 @@ export const session = {
     statusTitle: "{{status}} 会话",
     renameSessionAria: "重命名会话 {{title}}",
     renameTitle: "重命名",
+    thisMachineBadge: "本机",
     thisMachine: "本机",
     thisMachineNotAdded: "尚未加入此服务器",
     addThisMachineAria: "将本机添加到工作区",

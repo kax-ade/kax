@@ -29,6 +29,8 @@ import {
   worktreeRunIn,
 } from "./draftSpawn.js";
 import type { DraftChat } from "../../store/drafts.js";
+import { LOCAL_MACHINE } from "../../store/controller.js";
+import { normalizePath } from "../machine-overview.js";
 
 /**
  * A chat before it exists.
@@ -64,6 +66,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const controller = useController();
   const draft = useSessionState((s) => s.drafts[machineId]);
   const drafts = useSessionState((s) => s.drafts);
+  const lastFolders = useSessionState((s) => s.lastFolders);
   const setDraft = useSessionState((s) => s.setDraft);
   const discardDraft = useSessionState((s) => s.discardDraft);
   const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
@@ -86,6 +89,18 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     [host?.paths, machineProjects],
   );
   /**
+   * Whether this window is scoped to a relay, which decides whether `local` is a machine.
+   *
+   * Keyed on the active context's `kind`, the way `useAddProjectTarget` keys the same question: a
+   * relay context reaches this box under its *relay* machine id, while the direct daemon connection
+   * seeds the roster with the synthesized `local` and every daemon project carries it. Offering both
+   * is offering the same directories twice, one group named after a bare id -- and moving a draft to
+   * `local` from a workspace produces a spawn target the workspace cannot name.
+   *
+   * In a purely local context `local` is the only machine there is, so it stays.
+   */
+  const relayScoped = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind !== "local");
+  /**
    * The same question as `folders`, asked of **every** machine, for the folder control's menu.
    *
    * The two are not redundant. `folders` is what `draft.path` resolves against and is deliberately
@@ -95,8 +110,11 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * removed a control from the row.
    */
   const groups = useMemo(
-    () => machineFolderGroups({ hosts, projects, machines, machineId }),
-    [hosts, projects, machines, machineId],
+    () => machineFolderGroups({
+      hosts, projects, machines, machineId,
+      ...(relayScoped ? { omit: [LOCAL_MACHINE.machineId] } : {}),
+    }),
+    [hosts, projects, machines, machineId, relayScoped],
   );
   /**
    * Where sessions have actually been started, newest first, for the quick-start chips.
@@ -163,6 +181,8 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     if (draft === undefined && !finished && !held.current) setDraft(machineId, {});
   }, [draft, finished, machineId, setDraft]);
 
+
+
   /**
    * Close the tab once the draft it holds is gone for good.
    *
@@ -187,7 +207,28 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * hand the resolved values *down* to the controls and *across* to `sendDraft`, and neither can drift.
    */
   const text = draft?.text ?? "";
-  const folder = selectedFolder(folders, draft?.path);
+  /**
+   * The folder a draft that has not chosen one **resolves to** anyway.
+   *
+   * Preference order: the folder this machine's chats were last pointed at, then the first folder the
+   * machine offers. A new chat therefore opens ready to send rather than opening a menu -- including
+   * for the machine that has exactly one folder, where the question had one possible answer.
+   *
+   * **Resolved, not written.** Setting `draft.path` here was the first attempt and it broke something
+   * unrelated: `draftIsDurable` is "has a path", so every pane was born durable, closing an untouched
+   * new chat stopped discarding it (`closeDraft`), and every machine ever visited accumulated a stored
+   * draft. A default is a presentation of an unanswered question, not an answer -- so it lives here,
+   * beside the other `resolve*` calls, and the draft stays empty until the reader does something.
+   *
+   * Both candidates go through `selectedFolder` below, so a remembered path whose folder has since
+   * been unregistered simply does not resolve -- the same protection the chips rely on.
+   */
+  const fallbackPath = useMemo(() => {
+    const remembered = lastFolders[machineId];
+    const kept = folders.find((option) => normalizePath(option.path) === normalizePath(remembered ?? ""));
+    return kept?.path ?? folders[0]?.path;
+  }, [folders, lastFolders, machineId]);
+  const folder = selectedFolder(folders, draft?.path ?? fallbackPath);
   const worktrees = useSessionState(
     useShallow((s) => s.worktrees.get(folder?.project?.projectId ?? "") ?? []),
   );
@@ -330,7 +371,15 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       path,
       vendor: draft.vendor,
       model: draft.model,
-      text: draft.text,
+      /*
+        The one field that is *not* replaced when this draft has none.
+
+        A move with no writing of its own now happens without asking (see `pickFolder`), so blanking
+        the target's text here would be the silent data loss the dialog used to stand in front of.
+        Carrying `undefined` is right when this draft has writing -- the reader is moving it, and the
+        confirm has already been answered -- and wrong when it does not.
+      */
+      ...(hasText(draft) ? { text: draft.text } : {}),
       runIn: undefined,
     });
     /*
@@ -355,9 +404,16 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       setDraft(machineId, { path, runIn: undefined });
       return;
     }
-    // Asked only when there is something to lose. An empty or absent draft on the other side is not
-    // worth a dialog, and a confirm that always appears is one people learn to click through.
-    if (hasContent(drafts[target])) {
+    /*
+      Asked only when there is writing on **both** sides, because that is the only case where moving
+      destroys something.
+
+      It used to be gated on the target holding *content*, and content counted a folder or a model --
+      so picking a folder elsewhere, from a draft you had not typed a word into, asked permission to
+      throw away a folder choice. A dialog that appears when nothing is at stake is one people learn
+      to click through, which costs the one that matters its meaning.
+    */
+    if (hasText(draft) && hasText(drafts[target])) {
       setConfirmMove({ machineId: target, path });
       return;
     }
@@ -688,6 +744,18 @@ function hasContent(draft: DraftChat | undefined): boolean {
     || draft.path !== undefined
     || draft.vendor !== undefined
     || draft.model !== undefined;
+}
+
+/**
+ * Writing, specifically -- not "anything has been chosen".
+ *
+ * What a cross-machine move can destroy is prose somebody typed; a folder or a model is a selection
+ * they can remake in one click, and treating those as losses is what made the confirm fire in cases
+ * with nothing at stake. {@link hasContent} stays for the questions that really are about "is this
+ * draft worth keeping at all".
+ */
+function hasText(draft: DraftChat | undefined): boolean {
+  return (draft?.text ?? "") !== "";
 }
 
 /** A machine's own name for the confirm, from whichever source has one. Its id is the last resort. */
