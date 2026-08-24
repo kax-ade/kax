@@ -104,7 +104,13 @@ func TestAUserWithNoPublicKeyIsNotADerivedShare(t *testing.T) {
 	}
 }
 
-func TestAnExplicitShareOverwritesTheWorkspaceDerivedRole(t *testing.T) {
+// The union, in the direction that used to be a downgrade.
+//
+// An `observer` grant on a workspace admin no longer demotes them: the grid and the grant *add*, and
+// a maximum can only raise. This is the behaviour change the permissions pane rests on, and it is
+// asserted rather than left to be discovered -- demoting one person is what `denied` is for, which
+// the next test covers.
+func TestAnExplicitShareUnionsWithTheWorkspaceDerivedRole(t *testing.T) {
 	store := sharesFixture()
 	if err := store.Registry().UpsertShare(context.Background(), testMachine, testAdmin, ShareObserver); err != nil {
 		t.Fatalf("seeding the explicit share: %v", err)
@@ -115,12 +121,145 @@ func TestAnExplicitShareOverwritesTheWorkspaceDerivedRole(t *testing.T) {
 		t.Fatalf("computeMachineShares: %v", err)
 	}
 
-	// Last-write-wins, and the order is load-bearing: the explicit rows are applied *after* the
-	// workspace-derived ones. An implementation that seeded the map from the shares first would
-	// leave this admin a `collaborator` and silently un-demote every observer share in the fleet.
 	admin := sharesByUser(t, shares)[testAdmin]
-	if admin.Role != string(ShareObserver) {
-		t.Fatalf("an explicit observer share resolved to %q, want %q", admin.Role, ShareObserver)
+	if admin.Role != string(ShareCollaborator) {
+		t.Fatalf("an observer grant on an admin resolved to %q, want %q: the two layers union",
+			admin.Role, ShareCollaborator)
+	}
+}
+
+// A `denied` row takes the user out of the set, and it must do so by an explicit branch.
+//
+// Two ways to get this wrong, both of which this catches. Treating `denied` as a zero and taking a
+// maximum against the grid leaves the admin a `collaborator`. Letting it travel verbatim puts
+// `"denied"` in `MachineShareInfo.role`, which `ShareRole` cannot parse -- the Rust client happens
+// to drop such an element, so it would be right by accident on one path and wrong on the socket one.
+func TestADeniedShareRemovesTheUserFromTheDerivedSet(t *testing.T) {
+	store := sharesFixture()
+	if err := store.Registry().UpsertShare(context.Background(), testMachine, testAdmin, ShareDenied); err != nil {
+		t.Fatalf("seeding the denial: %v", err)
+	}
+
+	shares, err := computeMachineShares(context.Background(), store, testMachine)
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+
+	for _, share := range shares {
+		if share.Role == string(ShareDenied) {
+			t.Fatalf("a denial travelled verbatim as a role: %+v", share)
+		}
+	}
+	if admin, listed := sharesByUser(t, shares)[testAdmin]; listed {
+		t.Fatalf("a denied admin is still in the derived shares as %q", admin.Role)
+	}
+}
+
+// The grid replaces the hardcoded mapping, and the default is the point of the change.
+//
+// `u-keyless` is the fixture's only plain `member`, and it has no device key, so this asserts
+// against the grid directly rather than through the derived set -- which drops keyless users for a
+// different reason and would make the test pass without the grid being consulted at all.
+func TestTheDefaultGridMakesAWorkspaceMemberARead(t *testing.T) {
+	store := sharesFixture()
+	grid, err := store.MachineRoleGrid(context.Background(), testMachine)
+	if err != nil {
+		t.Fatalf("MachineRoleGrid: %v", err)
+	}
+	if len(grid) != 0 {
+		t.Fatalf("a machine whose owner never set a grid has %d stored rows, want none", len(grid))
+	}
+	if got := GridPermissionFor(grid, RoleMember); got != PermissionRead {
+		t.Fatalf("the default grid gives a member %q, want %q: a plain workspace member used to "+
+			"hold write access on every machine in the workspace", got, PermissionRead)
+	}
+	if got := GridPermissionFor(grid, RoleAdmin); got != PermissionWrite {
+		t.Fatalf("the default grid gives an admin %q, want %q", got, PermissionWrite)
+	}
+}
+
+// The two resolvers must agree about a stored role neither vocabulary contains.
+//
+// Raised by an independent review, and it was a real disagreement: `PermissionOfShare` defaulted an
+// unknown value to `none` while `rolelattice.ShareToRole` has always read one as `viewer`, so a
+// corrupt row let a user into the room and then dropped them from the daemon's roster. Both now
+// read it as read-access -- the direction `ShareToRole` documents, so that a role somebody renames
+// does not silently revoke.
+func TestAnUnrecognisedStoredRoleReadsTheSameWayInBothResolvers(t *testing.T) {
+	store := sharesFixture()
+	ctx := context.Background()
+	if err := store.Registry().UpsertShare(ctx, "m-personal", testStranger, ShareRole("wat")); err != nil {
+		t.Fatalf("seeding the corrupt row: %v", err)
+	}
+
+	shares, err := computeMachineShares(ctx, store, "m-personal")
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	stranger, listed := sharesByUser(t, shares)[testStranger]
+	if !listed {
+		t.Fatalf("an unrecognised role dropped the user from the roster: %+v", shares)
+	}
+	if stranger.Role != string(ShareObserver) {
+		t.Fatalf("an unrecognised role derived as %q, want %q", stranger.Role, ShareObserver)
+	}
+
+	role, err := EffectiveRole(ctx, store, testStranger, RoleScope{MachineID: "m-personal"})
+	if err != nil {
+		t.Fatalf("EffectiveRole: %v", err)
+	}
+	if role != RoleViewer {
+		t.Fatalf("the lattice read the same row as %q while the roster said %q", role, stranger.Role)
+	}
+}
+
+// A grid entry that exists and holds nonsense is `none`, where an *absent* one is the default.
+//
+// Also raised by review. Sharing one arm between the two makes a mangled `admin` row grant `write`
+// -- a fail-open on precisely the value an owner set out to restrict. The CHECK constraint makes it
+// unreachable through this database, which is not a reason for the resolver to fail open if a
+// replica restored from elsewhere ever presents one.
+func TestACorruptGridEntryGrantsNothingWhileAnAbsentOneTakesTheDefault(t *testing.T) {
+	if got := GridPermissionFor(map[string]string{}, RoleAdmin); got != PermissionWrite {
+		t.Errorf("an absent entry read as %q, want the default %q", got, PermissionWrite)
+	}
+	if got := GridPermissionFor(map[string]string{"admin": "collaborator"}, RoleAdmin); got != PermissionNone {
+		t.Errorf("a corrupt entry read as %q, want %q", got, PermissionNone)
+	}
+	if got := GridPermissionFor(map[string]string{"admin": ""}, RoleAdmin); got != PermissionNone {
+		t.Errorf("an empty entry read as %q, want %q", got, PermissionNone)
+	}
+}
+
+// A grid of `none` for a role removes every member holding it, and a grant is how one comes back.
+func TestAGridOfNoneSuppressesAWorkspaceRole(t *testing.T) {
+	store := sharesFixture()
+	ctx := context.Background()
+	if err := store.Registry().ReplaceMachineRoleGrid(ctx, testMachine, map[Role]Permission{
+		RoleOwner: PermissionWrite, RoleAdmin: PermissionNone,
+		RoleMember: PermissionNone, RoleViewer: PermissionNone,
+	}); err != nil {
+		t.Fatalf("seeding the grid: %v", err)
+	}
+
+	shares, err := computeMachineShares(ctx, store, testMachine)
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	if len(shares) != 0 {
+		t.Fatalf("a grid of none derived %d shares, want none: %+v", len(shares), shares)
+	}
+
+	if err := store.Registry().UpsertShare(ctx, testMachine, testAdmin, ShareCollaborator); err != nil {
+		t.Fatalf("seeding the grant: %v", err)
+	}
+	shares, err = computeMachineShares(ctx, store, testMachine)
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	admin, listed := sharesByUser(t, shares)[testAdmin]
+	if !listed || admin.Role != string(ShareCollaborator) {
+		t.Fatalf("a grant did not raise a user the grid had set to none: %+v", shares)
 	}
 }
 

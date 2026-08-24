@@ -243,33 +243,33 @@ describe("new chat", () => {
   });
 });
 
-describe("share", () => {
-  it("offers one share item per machine the project is checked out on", async () => {
+describe("permissions", () => {
+  it("offers one permissions item per machine the project is checked out on", async () => {
     const user = userEvent.setup();
     renderSwitcher(relayStore());
 
     await user.click(screen.getByLabelText("active workspace"));
 
-    expect(screen.getByLabelText("share Studio")).toBeDefined();
-    expect(screen.getByLabelText("share Laptop")).toBeDefined();
+    expect(screen.getByLabelText("permissions for Studio")).toBeDefined();
+    expect(screen.getByLabelText("permissions for Laptop")).toBeDefined();
   });
 
   // Selecting an item unmounts the menu content, so a dialog (or the state that decides to show
   // one) owned inside the menu would be destroyed in the same tick and the action would silently
   // do nothing. The dialog is a sibling of the menu, and this is what proves it.
-  it("actually opens the share dialog for the machine chosen, after the menu closes", async () => {
+  it("actually opens machine settings for the machine chosen, after the menu closes", async () => {
     const user = userEvent.setup();
     renderSwitcher(relayStore());
 
     await user.click(screen.getByLabelText("active workspace"));
-    await user.click(screen.getByLabelText("share Laptop"));
+    await user.click(screen.getByLabelText("permissions for Laptop"));
 
-    expect(screen.queryByLabelText("share Laptop")).toBeNull();
+    expect(screen.queryByLabelText("permissions for Laptop")).toBeNull();
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
-  // §4.2.2: sharing is a relay operation. In a local context there is no server and no registry,
-  // so the affordance is absent rather than failing on click.
+  // §4.2.2: permissions are a relay concept. In a local context there is no server and no
+  // registry, so the affordance is absent rather than failing on click.
   it("is absent in a local context", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -279,7 +279,7 @@ describe("share", () => {
 
     await user.click(screen.getByLabelText("active workspace"));
 
-    expect(screen.queryByLabelText(/^share/)).toBeNull();
+    expect(screen.queryByLabelText(/^permissions for/)).toBeNull();
   });
 });
 

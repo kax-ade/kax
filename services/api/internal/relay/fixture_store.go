@@ -240,6 +240,14 @@ func (s *FixtureStore) ListShares(_ context.Context, machineID string) ([]Share,
 	return s.registry.listShares(machineID), nil
 }
 
+// MachineRoleGrid goes through the registry rather than the document, for the reason the three
+// share reads do: a grid written by `PUT /machines/{id}/permissions/roles` must be visible to the
+// very next `GET`, and a store answering from a frozen copy of the fixture would report the old
+// permissions while every route test passed.
+func (s *FixtureStore) MachineRoleGrid(_ context.Context, machineID string) (map[string]string, error) {
+	return s.registry.machineRoleGrid(machineID), nil
+}
+
 func (s *FixtureStore) ListWorkspaceMembers(_ context.Context, workspaceID string) ([]WorkspaceMember, error) {
 	members := []WorkspaceMember{}
 	for _, member := range s.fixture.WorkspaceMembers {

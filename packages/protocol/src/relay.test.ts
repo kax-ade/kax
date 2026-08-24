@@ -39,7 +39,11 @@ import {
   WriterLease,
   MachineShareInfo,
   MachineShareRevoked,
-  ShareCreateRequest,
+  MachinePermission,
+  MachinePermissionSetting,
+  MachinePermissionsResponse,
+  MachineRoleGrid,
+  MachineUserPermissionWriteRequest,
   ShareRole,
   SessionForkEvent,
   SessionRotateKeyEvent,
@@ -210,8 +214,6 @@ describe("relay schemas", () => {
   it("accepts share schemas (3R)", () => {
     expect(ShareRole.parse("collaborator")).toBe("collaborator");
     expect(ShareRole.safeParse("owner").success).toBe(false); // owner is not shareable
-    const req = { userId: "u-2", role: "observer" };
-    expect(ShareCreateRequest.parse(req)).toEqual(req);
     const info = {
       machineId: "m-1", userId: "u-2", role: "collaborator",
       publicKey: "pk", displayName: "Bob",
@@ -228,6 +230,58 @@ describe("relay schemas", () => {
     expect(MachineShareInfo.safeParse(revoked).success).toBe(false);
     expect(MachineShareRevoked.safeParse({ machineId: "m-1" }).success).toBe(false);
     expect(MachineShareRevoked.safeParse({ userId: "u-2" }).success).toBe(false);
+  });
+
+  /**
+   * The wall between the two vocabularies, asserted from both sides.
+   *
+   * `ShareRole` is what a daemon enforces and `MachinePermission` is what an owner assigns. The
+   * failure this guards against is not a typo - it is somebody widening `ShareRole` to carry
+   * `none` so that one enum can do both jobs, which would put a value in `MachineShareInfo` and in
+   * the `share` frame that no daemon can act on. `none` has no daemon spelling *by design*:
+   * absence from the derived set is what says it.
+   */
+  it("keeps the policy vocabulary out of the daemon's", () => {
+    for (const value of ["none", "read", "write"]) {
+      expect(MachinePermission.parse(value)).toBe(value);
+      expect(ShareRole.safeParse(value).success).toBe(false);
+    }
+    for (const value of ["collaborator", "observer"]) {
+      expect(MachinePermission.safeParse(value).success).toBe(false);
+    }
+    // `inherit` is a write-request value only: it removes a row, so it can never be a resolved
+    // permission and must not parse as one.
+    expect(MachinePermissionSetting.parse("inherit")).toBe("inherit");
+    expect(MachinePermission.safeParse("inherit").success).toBe(false);
+  });
+
+  it("requires every role in the grid, because the write is a whole-grid replace", () => {
+    const grid = { owner: "write", admin: "write", member: "read", viewer: "read" };
+    expect(MachineRoleGrid.parse(grid)).toEqual(grid);
+    // A partial grid would need a merge rule to tell "leave it" from "reset it".
+    const { viewer: _dropped, ...partial } = grid;
+    expect(MachineRoleGrid.safeParse(partial).success).toBe(false);
+    expect(MachineUserPermissionWriteRequest.parse({ permission: "inherit" }))
+      .toEqual({ permission: "inherit" });
+  });
+
+  it("carries the resolved permission beside the setting that produced it", () => {
+    const response = {
+      machineId: "m-1",
+      workspaceId: "w-1",
+      roles: { owner: "write", admin: "write", member: "read", viewer: "read" },
+      users: [
+        // `grant: null` is inherit, and `workspaceRole: null` is somebody holding a grant without
+        // being a member - both are states the pane renders differently, so both must survive.
+        { userId: "u-2", displayName: "Bob", workspaceRole: "member", grant: null, effective: "read" },
+        { userId: "u-3", displayName: "Carol", workspaceRole: null, grant: "write", effective: "write" },
+        { userId: "u-4", displayName: "Dan", workspaceRole: "admin", grant: "none", effective: "none" },
+      ],
+    };
+    expect(MachinePermissionsResponse.parse(response)).toEqual(response);
+    // A machine in no workspace: the grid is inert but still present, so the pane can explain it.
+    expect(MachinePermissionsResponse.parse({ ...response, workspaceId: null, users: [] }).workspaceId)
+      .toBeNull();
   });
 });
 

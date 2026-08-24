@@ -104,10 +104,10 @@ export const project = {
 
     // Chinese has one plural form; `_one` and `_other` both exist anyway because i18next selects on
     // the key suffix, and a missing branch would resolve to the key itself.
-    shareAria_one: "共享 {{project}}",
-    shareAria_other: "共享 {{machine}}",
-    shareLabel_one: "共享…",
-    shareLabel_other: "共享 {{machine}}…",
+    permissionsAria_one: "{{project}} 的权限",
+    permissionsAria_other: "{{machine}} 的权限",
+    permissionsLabel_one: "权限…",
+    permissionsLabel_other: "{{machine}} 的权限…",
 
     reconnectAria_one: "重新连接 {{project}}",
     reconnectAria_other: "在 {{machine}} 上重新连接 {{project}}",

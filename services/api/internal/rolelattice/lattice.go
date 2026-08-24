@@ -37,15 +37,17 @@
 //
 // Each is pinned by a test in internal/org/lattice_test.go and in internal/relay/role_test.go:
 //
-//  1. **A share shadows the machine owner.** The share lookup runs first and returns
-//     unconditionally, so an owner who also holds an `observer` share on their own machine
-//     resolves to `viewer`. That looks like a bug and is the shipped behaviour; changing it would
-//     grant *more* than the TypeScript relay in the one case the two would be compared.
-//     `POST /machines/:id/shares` refuses to create that row and nothing else does, so rows
-//     already in the table reach here.
-//  2. **A share's role maps through a two-value table**: `collaborator` -> `member`, and
-//     *everything else* -> `viewer`, including a string the vocabulary does not contain.
-//     `Share.role` is free `text` with no CHECK, so that is reachable rather than theoretical.
+//  1. **The machine layer unions two sources and is terminal.** It was once true that "a share
+//     shadows the machine owner" -- the share lookup ran first and returned unconditionally, which
+//     made a share a ceiling as well as a floor. That is gone. A machine's permissions are now the
+//     union of the per-machine role grid and the explicit share, ownership is checked before
+//     either, and a `denied` share is the only thing that still short-circuits. The layer returns
+//     whatever it computed, `None` included, instead of falling through to the workspace layer --
+//     which would return the raw role and undo every demotion the grid had just applied.
+//  2. **A share's role maps through a three-value table**: `collaborator` -> `member`, `denied` ->
+//     `None`, and *everything else* -> `viewer`, including a string the vocabulary does not
+//     contain. `Share.role` is free `text` with no CHECK, so that is reachable rather than
+//     theoretical.
 //  3. **The machine layer widens the scope only when no workspace was named.** An explicit
 //     workspace in the scope wins over the machine's own, so a caller asking "may this user see
 //     this machine *as part of that workspace*" gets that question answered.
@@ -84,12 +86,137 @@ const (
 	None = ""
 	// Owner is what the machine layer grants its owner. Never read from a row here.
 	Owner = "owner"
+	// Admin is read from a row and returned verbatim, never written. It was deliberately not a
+	// constant while nothing compared against it; the role grid ranks roles, and a rank needs to
+	// name every rung it orders.
+	Admin = "admin"
 	// Member and Viewer are the two values a share collapses to. See ShareToRole.
 	Member = "member"
 	Viewer = "viewer"
 	// Collaborator is the one `Share.role` value that is not a viewer.
 	Collaborator = "collaborator"
+	// Denied is a `Share.role` that means "no access to this machine, whatever any other layer
+	// says". It is **stored only**: it never reaches a daemon, because a denial is expressed on the
+	// wire by the user's *absence* from the derived share set rather than by a role nothing can
+	// enforce. `ShareRole` in the schema is still exactly `collaborator | observer`.
+	Denied = "denied"
 )
+
+// The permission vocabulary of the per-machine role grid: what a machine's owner assigns to each
+// workspace role. Free text in the column, so every read of it is total and unknown reads as
+// PermissionNone -- the restrictive direction, matching ShareToRole's posture.
+const (
+	PermissionNone  = "none"
+	PermissionRead  = "read"
+	PermissionWrite = "write"
+)
+
+// DefaultGrid is what a machine whose owner has never set a grid resolves against.
+//
+// It lives here, once, and is deliberately not repeated in the migration: a default duplicated
+// between a schema and a resolver is a default that will disagree with itself. `member` is `read`
+// rather than `write`, which is the one place this differs from the behaviour `toDaemonShareRole`
+// hardcoded, and the reason the grid exists at all -- a plain workspace member used to hold write
+// access on every machine in the workspace, granted by whoever administers the workspace rather
+// than by whoever owns the host.
+var DefaultGrid = map[string]string{
+	Owner:  PermissionWrite,
+	Admin:  PermissionWrite,
+	Member: PermissionRead,
+	Viewer: PermissionRead,
+}
+
+// GridPermission reads one role's permission out of a machine's stored grid.
+//
+// # An absent row is the default; a *present* unreadable one is `none`
+//
+// The two are different states and must not share an arm. Absence is the ordinary case -- most
+// machines have no grid at all -- and means DefaultGrid. A row that exists and holds something
+// outside the vocabulary is corruption, and falling back to the default for it would make a
+// mangled `admin` row grant `write`: a fail-open on exactly the value an owner set out to
+// restrict. The CHECK constraint on `MachineRolePolicy` makes that unreachable through this
+// database, which is a reason to expect it never happens and not a reason for the resolver to
+// behave badly if it does -- a replica restored from elsewhere carries no constraint with it.
+//
+// A workspace role outside the four is `none` for the same reason: it must not inherit a
+// neighbour's permission.
+func GridPermission(grid map[string]string, workspaceRole string) string {
+	if permission, present := grid[workspaceRole]; present {
+		switch permission {
+		case PermissionNone, PermissionRead, PermissionWrite:
+			return permission
+		default:
+			return PermissionNone
+		}
+	}
+	if permission, ok := DefaultGrid[workspaceRole]; ok {
+		return permission
+	}
+	return PermissionNone
+}
+
+// GridRole applies a grid permission to the role a user actually holds in the workspace.
+//
+// # Why `write` returns the role verbatim instead of a fixed one
+//
+// Because a machine-scoped question is asked by callers that go on to test `CanManage`, and
+// collapsing every writer onto `member` would quietly strip a workspace admin of management on
+// machine scopes. Returning the row's own role keeps the four-tier vocabulary intact, so this
+// function changes exactly one thing at the default grid -- `member` becomes a `viewer` -- and
+// leaves owner, admin and viewer resolving as they always did.
+//
+// The two adjustments it does make are the ones the permission is *for*: `write` lifts a `viewer`
+// to `member`, because a grid that grants write to viewers means it, and `read` demotes anything
+// above `viewer` down to it. An unrecognised role travels verbatim in both directions, which is
+// what it did before this function existed: `CanRead` accepts it and `CanWrite` does not.
+func GridRole(permission, workspaceRole string) string {
+	switch permission {
+	case PermissionWrite:
+		if workspaceRole == Viewer {
+			return Member
+		}
+		return workspaceRole
+	case PermissionRead:
+		switch workspaceRole {
+		case Owner, Admin, Member:
+			return Viewer
+		}
+		return workspaceRole
+	default:
+		return None
+	}
+}
+
+// rank orders the role vocabulary so two layers can be unioned.
+//
+// An unrecognised role ranks with `viewer` rather than with `none`, because that is how the rest of
+// the system already treats it: `CanRead` says yes to any non-empty string and `CanWrite` says no.
+// Ranking it at zero would turn a corrupt row into a revocation, which is a decision this function
+// has no business making.
+func rank(role string) int {
+	switch role {
+	case None:
+		return 0
+	case Viewer:
+		return 1
+	case Member:
+		return 2
+	case Admin:
+		return 3
+	case Owner:
+		return 4
+	default:
+		return 1
+	}
+}
+
+// MaxRole is the union of two layers: the more permissive of the two, ties going to the first.
+func MaxRole(a, b string) string {
+	if rank(a) >= rank(b) {
+		return a
+	}
+	return b
+}
 
 // Scope is what a role question is asked about. Every field is optional and the resolver widens
 // it as it goes -- a machine names a workspace, a project names a workspace -- which is what makes
@@ -123,6 +250,17 @@ type Reader interface {
 	// belongs to no workspace", which must not be confused with membership of a workspace named
 	// "" -- so an implementation over a nullable column reports NULL as "".
 	Machine(ctx context.Context, machineID string) (ownerUserID, workspaceID string, found bool, err error)
+	// MachineRoleGrid reads one machine's stored role grid, keyed by workspace role. A machine
+	// whose owner has never set one is an **empty map and a nil error**, not a failure: an absent
+	// row means DefaultGrid, and GridPermission is what applies that.
+	//
+	// This is the read that widens the interface past the five it was designed around, and the
+	// doc above says why that was resisted. It is admitted because the alternative is worse than
+	// the precedent it breaks: without it the grid governs what a daemon enforces but not who the
+	// relay lets into a room, so an owner who set `member: none` would still find members joining.
+	// A rule that applies in one of the two places it is checked is a hole, not a simplification.
+	// The surface is still enumerable from this type, which is the property that mattered.
+	MachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error)
 	// ProjectMember reads a user's role in a project, verbatim, `owner` included: rows predating
 	// the mint-time bound exist and the resolver must report what is there.
 	ProjectMember(ctx context.Context, projectID, userID string) (role string, found bool, err error)
@@ -135,31 +273,63 @@ type Reader interface {
 // Resolve resolves a user's role over a scope. Most-specific-wins; None when no layer grants.
 func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (string, error) {
 	if scope.MachineID != "" {
-		share, found, err := reader.Share(ctx, scope.MachineID, userID)
-		if err != nil {
-			return None, err
-		}
-		if found {
-			// Returns unconditionally -- corner 1. The owner check below never runs for a user
-			// who holds an explicit share, which is what makes a share a ceiling as well as a
-			// floor.
-			return ShareToRole(share), nil
-		}
-
 		ownerUserID, machineWorkspaceID, found, err := reader.Machine(ctx, scope.MachineID)
 		if err != nil {
 			return None, err
 		}
 		if found {
+			// Ownership is checked **first**, and the order is load-bearing. A `denied` share on
+			// the machine's own owner is data corruption -- no route can write one -- but it is
+			// reachable, and resolving it before ownership would lock an owner out of their own
+			// host with no way back. The daemon guards the same way round (`machine_role_for`).
 			if ownerUserID == userID {
 				return Owner, nil
 			}
-			// Corner 3: only when the caller named no workspace of their own.
-			if machineWorkspaceID != "" && scope.WorkspaceID == "" {
-				scope.WorkspaceID = machineWorkspaceID
+
+			share, shareFound, err := reader.Share(ctx, scope.MachineID, userID)
+			if err != nil {
+				return None, err
 			}
+			if shareFound && share == Denied {
+				// A deny floors, and it is the one thing that still short-circuits: it must beat
+				// the grid, or naming a person would be unable to overrule their role.
+				return None, nil
+			}
+
+			granted := None
+			if shareFound {
+				granted = ShareToRole(share)
+			}
+			// Corner 3, unchanged: an explicit workspace in the scope wins over the machine's own.
+			workspaceID := scope.WorkspaceID
+			if workspaceID == "" {
+				workspaceID = machineWorkspaceID
+			}
+			if workspaceID != "" {
+				workspaceRole, memberFound, err := reader.WorkspaceMember(ctx, workspaceID, userID)
+				if err != nil {
+					return None, err
+				}
+				if memberFound {
+					grid, err := reader.MachineRoleGrid(ctx, scope.MachineID)
+					if err != nil {
+						return None, err
+					}
+					granted = MaxRole(granted,
+						GridRole(GridPermission(grid, workspaceRole), workspaceRole))
+				}
+			}
+			// **Terminal**, where this layer used to fall through, and that is corner 1's
+			// replacement. A share is no longer a ceiling -- the two layers union -- so the
+			// workspace layer must not also answer for a machine scope: it would return the raw
+			// role and undo every `none` and every demotion the grid just applied. Safe because
+			// the machine layer has already consulted the workspace layer through the grid, and
+			// because no caller names a machine and a project together (checked: every
+			// `RoleScope{MachineID: ...}` in this tree sets that field alone).
+			return granted, nil
 		}
-		// Corner 4 otherwise: fall through with the scope unchanged.
+		// Corner 4 otherwise: an unknown machine narrows nothing, and falls through with the scope
+		// unchanged.
 	}
 
 	if scope.ProjectID != "" {
@@ -200,8 +370,16 @@ func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (st
 // inverse mapping (org.ToDaemonShareRole), whose default is `collaborator`; both defaults are the
 // TypeScript's, and swapping either changes what a daemon is told a user may do.
 func ShareToRole(share string) string {
-	if share == Collaborator {
+	switch share {
+	case Collaborator:
 		return Member
+	case Denied:
+		// A deny grants nothing. Resolve short-circuits before reaching here, so this arm exists
+		// for every *other* caller: without it a denial would fall into the `viewer` default and
+		// read as read-access, which is the exact inversion the restrictive default is meant to
+		// prevent.
+		return None
+	default:
+		return Viewer
 	}
-	return Viewer
 }

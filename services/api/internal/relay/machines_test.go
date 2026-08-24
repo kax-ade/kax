@@ -266,17 +266,26 @@ func TestTheMachineRefusalsAreByteIdentical(t *testing.T) {
 			conceals: "machine existence and ownership",
 		},
 		{
-			name: "POST /machines/{id}/shares", method: http.MethodPost,
-			unknownPath: "/machines/m-nope/shares", unauthorisedPath: "/machines/" + testMachine + "/shares",
-			unknownBody:      map[string]any{"userId": testAdmin, "role": "collaborator"},
-			unauthorisedBody: map[string]any{"userId": testAdmin, "role": "collaborator"},
+			name: "GET /machines/{id}/permissions", method: http.MethodGet,
+			unknownPath:      "/machines/m-nope/permissions",
+			unauthorisedPath: "/machines/" + testMachine + "/permissions",
 			conceals:         "machine existence and ownership",
 		},
 		{
-			name: "DELETE /machines/{id}/shares/{userId}", method: http.MethodDelete,
-			unknownPath:      "/machines/m-nope/shares/" + testAdmin,
-			unauthorisedPath: "/machines/" + testMachine + "/shares/" + testAdmin,
-			conceals:         "machine existence, ownership, and whether the share exists",
+			name: "PUT /machines/{id}/permissions/roles", method: http.MethodPut,
+			unknownPath:      "/machines/m-nope/permissions/roles",
+			unauthorisedPath: "/machines/" + testMachine + "/permissions/roles",
+			unknownBody:      defaultGridBody(),
+			unauthorisedBody: defaultGridBody(),
+			conceals:         "machine existence and ownership",
+		},
+		{
+			name: "PUT /machines/{id}/permissions/users/{userId}", method: http.MethodPut,
+			unknownPath:      "/machines/m-nope/permissions/users/" + testAdmin,
+			unauthorisedPath: "/machines/" + testMachine + "/permissions/users/" + testAdmin,
+			unknownBody:      map[string]any{"permission": "write"},
+			unauthorisedBody: map[string]any{"permission": "write"},
+			conceals:         "machine existence and ownership",
 		},
 	}
 
@@ -314,7 +323,7 @@ func TestTheMachineRefusalsAreByteIdentical(t *testing.T) {
 // or "I am in this machine's workspace" becomes measurable.
 func TestAWorkspaceAdminIsNotAMachineOwner(t *testing.T) {
 	harness := newMachineHarness(t)
-	for _, path := range []string{"/owner", "/fence", "/shares"} {
+	for _, path := range []string{"/owner", "/fence", "/shares", "/permissions"} {
 		admin := harness.call(t, http.MethodGet, "/machines/"+testMachine+path, testAdmin, nil)
 		stranger := harness.call(t, http.MethodGet, "/machines/"+testMachine+path, testStranger, nil)
 		if admin.Status != http.StatusUnauthorized {
@@ -325,15 +334,18 @@ func TestAWorkspaceAdminIsNotAMachineOwner(t *testing.T) {
 				path, admin, stranger)
 		}
 	}
-	// ...and the same for the two owner-only writes.
-	created := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/shares", testAdmin,
-		map[string]any{"userId": testStranger, "role": "collaborator"})
-	if created.Status != http.StatusUnauthorized {
-		t.Fatalf("POST /shares admitted a workspace admin with %d", created.Status)
+	// ...and the same for the two owner-only writes. A workspace admin administers the *workspace*;
+	// a permission on this plane is what lets somebody run commands on a host, so the machine's
+	// owner is the only one who may set it.
+	grid := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/roles", testAdmin,
+		defaultGridBody())
+	if grid.Status != http.StatusUnauthorized {
+		t.Fatalf("PUT /permissions/roles admitted a workspace admin with %d", grid.Status)
 	}
-	removed := harness.call(t, http.MethodDelete, "/machines/"+testMachine+"/shares/"+testStranger, testAdmin, nil)
+	removed := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/users/"+testStranger,
+		testAdmin, map[string]any{"permission": "write"})
 	if removed.Status != http.StatusUnauthorized {
-		t.Fatalf("DELETE /shares admitted a workspace admin with %d", removed.Status)
+		t.Fatalf("PUT /permissions/users admitted a workspace admin with %d", removed.Status)
 	}
 }
 
@@ -654,50 +666,167 @@ func TestTheShareListingIsTheDerivedSet(t *testing.T) {
 	}
 }
 
-// ---- POST /machines/{id}/shares ---------------------------------------------------------------
+// ---- the permissions plane --------------------------------------------------------------------
 
-func TestASharePutsTheGranteeOnTheDaemonsRoster(t *testing.T) {
+// defaultGridBody is the grid as the pane sends it when nothing has been changed.
+func defaultGridBody() map[string]any {
+	return map[string]any{"owner": "write", "admin": "write", "member": "read", "viewer": "read"}
+}
+
+func TestThePermissionsReadCarriesTheGridTheGrantsAndTheAnswer(t *testing.T) {
 	harness := newMachineHarness(t)
-	answer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/shares", testOwner,
-		map[string]any{"userId": testStranger, "role": "observer"})
+	ctx := context.Background()
+	if err := harness.registry.UpsertShare(ctx, testMachine, "u-viewer", ShareCollaborator); err != nil {
+		t.Fatalf("seeding the grant: %v", err)
+	}
+	if err := harness.registry.UpsertShare(ctx, testMachine, testAdmin, ShareDenied); err != nil {
+		t.Fatalf("seeding the denial: %v", err)
+	}
+
+	answer := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/permissions", testOwner, nil)
 	if answer.Status != http.StatusOK {
-		t.Fatalf("the owner could not share: %d %s", answer.Status, answer.Body)
+		t.Fatalf("the owner could not read the permissions: %d %s", answer.Status, answer.Body)
 	}
-	if answer.Body != `{"machineId":"`+testMachine+`","userId":"`+testStranger+`","role":"observer"}` {
-		t.Fatalf("the share response is %q", answer.Body)
+	var body struct {
+		MachineID   string            `json:"machineId"`
+		WorkspaceID *string           `json:"workspaceId"`
+		Roles       map[string]string `json:"roles"`
+		Users       []struct {
+			UserID        string  `json:"userId"`
+			DisplayName   string  `json:"displayName"`
+			WorkspaceRole *string `json:"workspaceRole"`
+			Grant         *string `json:"grant"`
+			Effective     string  `json:"effective"`
+		} `json:"users"`
 	}
-	frames := harness.announce.seen("share")
-	if len(frames) != 1 {
-		t.Fatalf("the daemon was told %d times, want once", len(frames))
+	answer.json(t, &body)
+
+	if body.WorkspaceID == nil || *body.WorkspaceID != testWorkspace {
+		t.Fatalf("the workspace is %v, want %q", body.WorkspaceID, testWorkspace)
 	}
-	share, ok := frames[0].Payload.(MachineShareInfo)
-	if !ok || share.Role != string(ShareObserver) || share.PublicKey != "pk-stranger" {
-		t.Fatalf("the daemon was told %+v", frames[0].Payload)
+	if body.Roles["member"] != "read" || body.Roles["admin"] != "write" {
+		t.Fatalf("an unset grid did not report the defaults: %v", body.Roles)
+	}
+	byUser := map[string]string{}
+	grants := map[string]*string{}
+	for _, user := range body.Users {
+		byUser[user.UserID] = user.Effective
+		grants[user.UserID] = user.Grant
+		if user.UserID == testOwner {
+			t.Fatalf("the machine's owner is in its own people list")
+		}
+	}
+	// A denial resolves to none even though the workspace role would grant write...
+	if byUser[testAdmin] != "none" || grants[testAdmin] == nil || *grants[testAdmin] != "none" {
+		t.Fatalf("a denied admin reads as %q with grant %v", byUser[testAdmin], grants[testAdmin])
+	}
+	// ...a grant raises a viewer the grid left at read...
+	if byUser["u-viewer"] != "write" {
+		t.Fatalf("a granted viewer reads as %q, want write", byUser["u-viewer"])
+	}
+	// ...and a keyless member is *listed*, though the derived share set drops them: an owner has to
+	// be able to set a permission for somebody who has not signed in on a device yet.
+	if effective, listed := byUser["u-keyless"]; !listed || effective != "read" {
+		t.Fatalf("a keyless member reads as (%q, listed=%v), want read and listed", effective, listed)
+	}
+	if grants["u-keyless"] != nil {
+		t.Fatalf("a user with no row reported a grant of %v, want null for inherit", grants["u-keyless"])
 	}
 }
 
-// `ShareRole` excludes `owner`, and that is a *schema-level* privilege bound rather than a handler
-// check -- which is exactly the class the migration spec §4 says a hand-written Go binding loses.
-func TestAShareCannotMintOwnership(t *testing.T) {
+// A machine in no workspace has an inert grid: the explicit rows are its whole answer, and the pane
+// needs `workspaceId: null` to say so rather than looking broken.
+func TestThePermissionsReadOfAMachineInNoWorkspace(t *testing.T) {
 	harness := newMachineHarness(t)
-	for _, role := range []string{"owner", "admin", "member", "viewer", ""} {
-		answer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/shares", testOwner,
-			map[string]any{"userId": testStranger, "role": role})
-		if answer.Status != http.StatusBadRequest {
-			t.Fatalf("role %q was accepted with %d; ShareRole is collaborator|observer", role, answer.Status)
-		}
+	if err := harness.registry.UpsertShare(context.Background(), testPersonalMachine, testStranger,
+		ShareCollaborator); err != nil {
+		t.Fatalf("seeding the grant: %v", err)
+	}
+
+	answer := harness.call(t, http.MethodGet, "/machines/"+testPersonalMachine+"/permissions", testOwner, nil)
+	var body struct {
+		WorkspaceID *string `json:"workspaceId"`
+		Users       []struct {
+			UserID        string  `json:"userId"`
+			WorkspaceRole *string `json:"workspaceRole"`
+			Effective     string  `json:"effective"`
+		} `json:"users"`
+	}
+	answer.json(t, &body)
+	if body.WorkspaceID != nil {
+		t.Fatalf("a machine in no workspace reported workspace %q", *body.WorkspaceID)
+	}
+	if len(body.Users) != 1 || body.Users[0].UserID != testStranger {
+		t.Fatalf("the people list is %+v, want the one grant holder", body.Users)
+	}
+	if body.Users[0].WorkspaceRole != nil || body.Users[0].Effective != "write" {
+		t.Fatalf("the grant holder is %+v, want a null workspace role and write", body.Users[0])
+	}
+}
+
+// One grid write can move many people at once and in both directions, so the route re-derives and
+// announces the difference rather than announcing what it wrote.
+func TestAGridWriteAnnouncesTheDifference(t *testing.T) {
+	harness := newMachineHarness(t)
+	answer := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/roles", testOwner,
+		map[string]any{"owner": "write", "admin": "none", "member": "read", "viewer": "write"})
+	if answer.Status != http.StatusOK || answer.Body != `{"ok":true}` {
+		t.Fatalf("the grid write answered %d %q", answer.Status, answer.Body)
+	}
+
+	// The admin lost everything -- a revocation. The viewer went observer -> collaborator -- a
+	// changed grant. Nobody else moved, and nobody unchanged is re-announced.
+	revoked := harness.announce.seen("share.revoked")
+	if len(revoked) != 1 || revoked[0].Payload.(ShareRevoked).UserID != testAdmin {
+		t.Fatalf("the revocations are %+v, want one for the admin", revoked)
+	}
+	granted := harness.announce.seen("share")
+	if len(granted) != 1 {
+		t.Fatalf("the daemon got %d grants, want one: only the viewer changed", len(granted))
+	}
+	share := granted[0].Payload.(MachineShareInfo)
+	if share.UserID != "u-viewer" || share.Role != string(ShareCollaborator) {
+		t.Fatalf("the grant is %+v, want the viewer raised to collaborator", share)
+	}
+}
+
+// The grid is a whole-grid replace: every role required, every value bounded.
+func TestAGridWriteIsBoundedAndComplete(t *testing.T) {
+	harness := newMachineHarness(t)
+	partial := defaultGridBody()
+	delete(partial, "viewer")
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"a missing role", partial},
+		{"a permission outside the vocabulary", map[string]any{
+			"owner": "write", "admin": "write", "member": "read", "viewer": "collaborator"}},
+		{"a workspace role as a permission", map[string]any{
+			"owner": "write", "admin": "write", "member": "read", "viewer": "admin"}},
+		{"an empty permission", map[string]any{
+			"owner": "write", "admin": "write", "member": "read", "viewer": ""}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			answer := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/roles",
+				testOwner, testCase.body)
+			if answer.Status != http.StatusBadRequest {
+				t.Fatalf("%s was accepted with %d", testCase.name, answer.Status)
+			}
+		})
 	}
 }
 
 // `encoding/json` matches member names case-insensitively and applies them in document order, so a
-// struct decode would read `collaborator` from this body while the TypeScript relay reads
-// `observer`. Issue #105; on this route the difference is a privilege level.
-func TestAShareRoleIsReadByExactName(t *testing.T) {
+// struct decode would read `write` from this body while the TypeScript that wrote it reads `none`.
+// Issue #105; on this route the difference is a privilege level.
+func TestAPermissionIsReadByExactName(t *testing.T) {
 	harness := newMachineHarness(t)
-	answer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/shares", testOwner, json.RawMessage(
-		`{"userId":"`+testStranger+`","role":"observer","ROLE":"collaborator"}`))
+	answer := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/users/"+testStranger,
+		testOwner, json.RawMessage(`{"permission":"read","PERMISSION":"write"}`))
 	if answer.Status != http.StatusOK {
-		t.Fatalf("the share was refused: %d %s", answer.Status, answer.Body)
+		t.Fatalf("the write was refused: %d %s", answer.Status, answer.Body)
 	}
 	role, _ := harness.registry.findShare(testMachine, testStranger)
 	if role != ShareObserver {
@@ -705,73 +834,100 @@ func TestAShareRoleIsReadByExactName(t *testing.T) {
 	}
 }
 
-func TestTheThreeBadShareTargets(t *testing.T) {
-	harness := newMachineHarness(t)
+func TestAUserPermissionWriteStoresTheRightRow(t *testing.T) {
 	cases := []struct {
-		name   string
-		userID string
-		why    string
+		permission string
+		want       ShareRole
 	}{
-		{"unknown user", "u-nobody", "there is nobody to share with"},
-		{"keyless user", "u-keyless", "a daemon cannot box a session key for them"},
-		{"the owner", testOwner, "a Share row on the owner downgrades them through the lattice"},
+		{"write", ShareCollaborator},
+		{"read", ShareObserver},
+		{"none", ShareDenied},
 	}
 	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			answer := harness.call(t, http.MethodPost, "/machines/"+testMachine+"/shares", testOwner,
-				map[string]any{"userId": testCase.userID, "role": "collaborator"})
-			if answer.Status != http.StatusBadRequest {
-				t.Fatalf("sharing with %s answered %d, want 400: %s", testCase.name, answer.Status, testCase.why)
+		t.Run(testCase.permission, func(t *testing.T) {
+			harness := newMachineHarness(t)
+			answer := harness.call(t, http.MethodPut,
+				"/machines/"+testMachine+"/permissions/users/"+testStranger, testOwner,
+				map[string]any{"permission": testCase.permission})
+			if answer.Status != http.StatusOK {
+				t.Fatalf("%q answered %d %s", testCase.permission, answer.Status, answer.Body)
+			}
+			role, ok := harness.registry.findShare(testMachine, testStranger)
+			if !ok || role != testCase.want {
+				t.Fatalf("%q stored (%q, %v), want %q", testCase.permission, role, ok, testCase.want)
 			}
 		})
 	}
-	if _, ok := harness.registry.findShare(testMachine, testOwner); ok {
-		t.Fatalf("a self-share was written")
+}
+
+// `inherit` removes the row, and removing one that is not there is **not** an error.
+//
+// The route this replaces answered 401 for "no such share", to stop a caller learning whether an id
+// is a machine at all. That argument does not reach here: `ownerOnly` has already confirmed this
+// caller owns this machine. Answering 401 would make a pane that sets three rows back to `inherit`
+// fail on the two that were already inherited.
+func TestInheritIsIdempotent(t *testing.T) {
+	harness := newMachineHarness(t)
+	ctx := context.Background()
+	if err := harness.registry.UpsertShare(ctx, testMachine, testStranger, ShareCollaborator); err != nil {
+		t.Fatalf("seeding the grant: %v", err)
+	}
+	for attempt := range 2 {
+		answer := harness.call(t, http.MethodPut,
+			"/machines/"+testMachine+"/permissions/users/"+testStranger, testOwner,
+			map[string]any{"permission": "inherit"})
+		if answer.Status != http.StatusOK || answer.Body != `{"ok":true}` {
+			t.Fatalf("attempt %d answered %d %q", attempt, answer.Status, answer.Body)
+		}
+	}
+	if _, ok := harness.registry.findShare(testMachine, testStranger); ok {
+		t.Fatalf("the grant row survived")
 	}
 }
 
-// ---- DELETE /machines/{id}/shares/{userId} ----------------------------------------------------
-
-// Withdrawing a share from somebody who is also a workspace member is **not** a revocation: they
-// fall back to their workspace-derived role. Telling the daemon `share.revoked` would strip an
+// Clearing a grant from somebody who is also a workspace member is **not** a revocation: they fall
+// back to what the grid gives their role. Telling the daemon `share.revoked` would strip an
 // entitlement they still hold, which is why the route re-derives instead of assuming.
-func TestWithdrawingAShareFallsBackToTheWorkspaceRole(t *testing.T) {
+func TestClearingAGrantFallsBackToTheGrid(t *testing.T) {
 	harness := newMachineHarness(t)
 	ctx := context.Background()
-	if err := harness.registry.UpsertShare(ctx, testMachine, testAdmin, ShareObserver); err != nil {
-		t.Fatalf("seeding the share: %v", err)
+	// A member, whom the default grid leaves at read, raised to write by name.
+	if err := harness.registry.UpsertShare(ctx, testMachine, "u-viewer", ShareCollaborator); err != nil {
+		t.Fatalf("seeding the grant: %v", err)
 	}
 
-	answer := harness.call(t, http.MethodDelete, "/machines/"+testMachine+"/shares/"+testAdmin, testOwner, nil)
-	if answer.Status != http.StatusOK || answer.Body != `{"ok":true}` {
-		t.Fatalf("withdrawing answered %d %q", answer.Status, answer.Body)
+	answer := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/users/u-viewer",
+		testOwner, map[string]any{"permission": "inherit"})
+	if answer.Status != http.StatusOK {
+		t.Fatalf("clearing answered %d %q", answer.Status, answer.Body)
 	}
 	if revoked := harness.announce.seen("share.revoked"); len(revoked) != 0 {
-		t.Fatalf("a workspace member was revoked when their share was withdrawn: %v", revoked)
+		t.Fatalf("a workspace member was revoked when their grant was cleared: %v", revoked)
 	}
 	frames := harness.announce.seen("share")
 	if len(frames) != 1 {
 		t.Fatalf("the daemon was told %d times, want one re-derived role", len(frames))
 	}
-	share := frames[0].Payload.(MachineShareInfo)
-	if share.Role != string(ShareCollaborator) {
-		t.Fatalf("the re-derived role is %q, want the workspace admin's %q", share.Role, ShareCollaborator)
+	if share := frames[0].Payload.(MachineShareInfo); share.Role != string(ShareObserver) {
+		t.Fatalf("the re-derived role is %q, want the grid's %q", share.Role, ShareObserver)
 	}
 }
 
-// Withdrawing a share from somebody with no other layer *is* a revocation, and the retraction is an
+// Clearing a grant from somebody with no other layer *is* a revocation, and the retraction is an
 // event rather than an omission -- a bare delete would leave the daemon's `?? "collaborator"`
 // fallback free to promote them.
-func TestWithdrawingTheOnlyShareRevokes(t *testing.T) {
+func TestClearingTheOnlyGrantRevokes(t *testing.T) {
 	harness := newMachineHarness(t)
 	ctx := context.Background()
 	if err := harness.registry.UpsertShare(ctx, testPersonalMachine, testStranger, ShareCollaborator); err != nil {
-		t.Fatalf("seeding the share: %v", err)
+		t.Fatalf("seeding the grant: %v", err)
 	}
 
-	answer := harness.call(t, http.MethodDelete, "/machines/"+testPersonalMachine+"/shares/"+testStranger, testOwner, nil)
+	answer := harness.call(t, http.MethodPut,
+		"/machines/"+testPersonalMachine+"/permissions/users/"+testStranger, testOwner,
+		map[string]any{"permission": "inherit"})
 	if answer.Status != http.StatusOK {
-		t.Fatalf("withdrawing answered %d", answer.Status)
+		t.Fatalf("clearing answered %d", answer.Status)
 	}
 	revoked := harness.announce.seen("share.revoked")
 	if len(revoked) != 1 {
@@ -781,7 +937,38 @@ func TestWithdrawingTheOnlyShareRevokes(t *testing.T) {
 		t.Fatalf("the revocation names %q", payload.UserID)
 	}
 	if _, ok := harness.registry.findShare(testPersonalMachine, testStranger); ok {
-		t.Fatalf("the share row survived the delete")
+		t.Fatalf("the grant row survived")
+	}
+}
+
+// The two refusals the user write owes, and the one it deliberately does not make.
+func TestTheUserPermissionWriteRefusesTheOwnerAndTheUnknown(t *testing.T) {
+	harness := newMachineHarness(t)
+	// The machine's own owner. No route may write a row on them: the resolver checks ownership
+	// first, so it could not lock them out -- but a `denied` row on an owner is still a row that
+	// should not exist, and refusing it keeps the two write paths agreeing.
+	owner := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/users/"+testOwner,
+		testOwner, map[string]any{"permission": "none"})
+	if owner.Status != http.StatusBadRequest {
+		t.Fatalf("a grant on the machine's owner answered %d, want 400", owner.Status)
+	}
+	if _, ok := harness.registry.findShare(testMachine, testOwner); ok {
+		t.Fatalf("a self-grant was written")
+	}
+
+	unknown := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/users/u-nobody",
+		testOwner, map[string]any{"permission": "write"})
+	if unknown.Status != http.StatusBadRequest {
+		t.Fatalf("a grant on an unknown user answered %d, want 400", unknown.Status)
+	}
+
+	// A *keyless* user is accepted, where the route this replaces refused them. The grant is stored
+	// and starts having an effect when they sign in on a device; until then the derivation drops
+	// them for want of a public key, which is a property of the roster rather than of the grant.
+	keyless := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/permissions/users/u-keyless",
+		testOwner, map[string]any{"permission": "write"})
+	if keyless.Status != http.StatusOK {
+		t.Fatalf("a grant on a keyless user answered %d, want 200", keyless.Status)
 	}
 }
 

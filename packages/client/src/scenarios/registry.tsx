@@ -50,7 +50,7 @@ import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
 import type { DraftChat } from "../store/drafts.js";
-import { SharePanel } from "../components/SharePanel.js";
+import { PermissionsSection } from "../components/machine/PermissionsSection.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
@@ -2576,10 +2576,19 @@ const shareFetch: typeof fetch = async (input, init) => {
       { userId: "user-cal", displayName: "Cal", online: false },
     ]);
   }
-  if (url.pathname === "/machines/machine-studio/shares" && method === "GET") {
-    return jsonResponse([
-      { machineId: "machine-studio", userId: "user-bea", role: "observer", displayName: "Bea" },
-    ]);
+  if (url.pathname === "/machines/machine-studio/permissions" && method === "GET") {
+    // The three rows the pane has to tell apart: inherited, raised by name, and denied by name.
+    return jsonResponse({
+      machineId: "machine-studio",
+      workspaceId: "workspace-scenario",
+      roles: { owner: "write", admin: "write", member: "read", viewer: "read" },
+      users: [
+        { userId: "user-bea", displayName: "Bea", workspaceRole: "member", grant: null, effective: "read" },
+        { userId: "user-cal", displayName: "Cal", workspaceRole: "member", grant: "write", effective: "write" },
+        { userId: "user-dee", displayName: "Dee", workspaceRole: "admin", grant: "none", effective: "none" },
+        { userId: "user-eli", displayName: "Eli", workspaceRole: null, grant: "read", effective: "read" },
+      ],
+    });
   }
   if (url.pathname === "/machines/machine-studio/shares" && method === "POST") {
     return jsonResponse({});
@@ -3177,9 +3186,9 @@ function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
       </section>
       <section className="rounded-md bg-card">
         <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
-          Share panel, listing failed
+          Permissions, read failed
         </h3>
-        <SharePanel machineId="machine-studio" fetchImpl={failingShares} />
+        <PermissionsSection machineId="machine-studio" machineName="Studio" fetchImpl={failingShares} />
       </section>
       <section className="col-span-2 flex max-h-64 flex-col rounded-md bg-card">
         <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
@@ -4968,9 +4977,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "share-panel",
-    title: "Share Panel",
-    description: "Owner-side machine share panel with current shares and users.",
+    id: "machine-permissions",
+    title: "Machine permissions",
+    description: "The owner-side role grid and people list, with an inherited, a raised and a denied row.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       activateServer(store);
@@ -4979,7 +4988,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <div className="h-full max-w-xl p-4">
-          <SharePanel machineId="machine-studio" fetchImpl={shareFetch} />
+          <PermissionsSection machineId="machine-studio" machineName="Studio" fetchImpl={shareFetch} />
         </div>,
       );
     },

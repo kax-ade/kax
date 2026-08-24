@@ -177,6 +177,7 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		// The lattice's own reads (lattice.go). Each is a role or a row the resolver needs, and
 		// each has a Session twin that takes `FOR UPDATE`; these are the non-locking halves.
 		"FindShare":           true,
+		"FindMachineRoleGrid": true,
 		"FindMachine":         true,
 		"FindWorkspaceMember": true,
 		"FindProjectMember":   true,

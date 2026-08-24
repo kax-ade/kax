@@ -25,11 +25,28 @@ func SeedMachine(t *testing.T, dsn, id, publicKey, name, ownerUserID, workspaceI
 
 // SeedShare grants a user an explicit share on a machine. `role` is free text in the schema, so
 // a test can seed one the vocabulary does not contain.
+// It upserts, so a test can move a grant the way the route does -- seeding `observer` and then
+// `denied` for one pair is how the union and the denial are asserted against the same world.
 func SeedShare(t *testing.T, dsn, machineID, userID, role string) {
 	t.Helper()
 	execFixture(t, dsn,
-		`INSERT INTO public."Share" ("machineId", "userId", "role") VALUES ($1, $2, $3)`,
+		`INSERT INTO public."Share" ("machineId", "userId", "role") VALUES ($1, $2, $3)
+		 ON CONFLICT ("machineId", "userId") DO UPDATE SET "role" = EXCLUDED."role"`,
 		"seed a share", machineID, userID, role)
+}
+
+// SeedMachineRolePolicy sets one cell of a machine's role grid.
+//
+// One cell rather than the whole grid, unlike the route: a test that had to name all four values to
+// change one would say less about which one it was changing, and an absent row is a legitimate
+// state meaning "the default" that the resolver must go on handling beside the rows this writes.
+func SeedMachineRolePolicy(t *testing.T, dsn, machineID, workspaceRole, permission string) {
+	t.Helper()
+	execFixture(t, dsn,
+		`INSERT INTO public."MachineRolePolicy" ("machineId", "workspaceRole", "permission")
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT ("machineId", "workspaceRole") DO UPDATE SET "permission" = EXCLUDED."permission"`,
+		"seed a machine role policy", machineID, workspaceRole, permission)
 }
 
 // SeedSession inserts one session. An empty projectID stores NULL.

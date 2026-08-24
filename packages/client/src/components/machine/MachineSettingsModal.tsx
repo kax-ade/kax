@@ -5,6 +5,7 @@ import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
 import { ModelsSection } from "./ModelsSection.js";
+import { PermissionsSection } from "./PermissionsSection.js";
 
 /**
  * Which page of machine settings is open.
@@ -13,7 +14,7 @@ import { ModelsSection } from "./ModelsSection.js";
  * with the second one named, and the second one cost exactly what that note predicted: a member
  * here, an entry in {@link SECTIONS}, and one render line below.
  */
-export type MachineSection = "folders" | "models";
+export type MachineSection = "folders" | "models" | "permissions";
 
 /**
  * Keys, not labels, and for the reason `SettingsModal` gives: the array is module scope, so
@@ -22,6 +23,7 @@ export type MachineSection = "folders" | "models";
 const SECTIONS = [
   { id: "folders", labelKey: "machine.settings.folders" },
   { id: "models", labelKey: "machine.settings.models" },
+  { id: "permissions", labelKey: "machine.settings.permissions" },
 ] as const satisfies readonly {
   id: MachineSection;
   labelKey: MessageKey;
@@ -41,6 +43,7 @@ export function MachineSettingsModal({
   machineName,
   onClose,
   initialSection = "folders",
+  fetchImpl,
 }: {
   open: boolean;
   machineId: string;
@@ -48,6 +51,8 @@ export function MachineSettingsModal({
   machineName: string;
   onClose: () => void;
   initialSection?: MachineSection;
+  /** A test seam, forwarded to the one section that talks to the relay over REST. */
+  fetchImpl?: typeof fetch;
 }) {
   const t = useT();
   const [section, setSection] = useState<MachineSection>(initialSection);
@@ -121,6 +126,11 @@ export function MachineSettingsModal({
               that command to every machine whose gear anybody ever clicked.
             */}
             {current.id === "models" ? <ModelsSection machineId={machineId} machineName={machineName} /> : null}
+            {/* Lazy for the same reason: this one reads the relay on mount, and an always-mounted
+                copy would ask about every machine whose gear anybody ever clicked. */}
+            {current.id === "permissions" ? (
+              <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />
+            ) : null}
           </div>
         </div>
       </div>

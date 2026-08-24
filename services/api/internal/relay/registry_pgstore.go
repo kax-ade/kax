@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -488,6 +489,48 @@ func (s *PostgresRegistryStore) UpsertShare(ctx context.Context, machineID, user
 		// The machine id is named and the user id is not, for UpsertKeyGrant's reason: a person's id
 		// in an error string ends up in a log that a machine id does not make any less useful.
 		return fmt.Errorf("relay: writing a share on machine %q: %w", machineID, err)
+	}
+	return nil
+}
+
+// ReplaceMachineRoleGrid rewrites a machine's whole role grid.
+//
+// # One statement, and no transaction, because the key space is closed
+//
+// The obvious shape is DELETE-then-INSERT inside a transaction, and it is not needed here: GridRoles
+// is the complete set of rows this table may hold for one machine -- the request requires all four,
+// and `MachineRolePolicy_workspaceRole_check` refuses a fifth -- so a four-row upsert leaves exactly
+// the grid that was asked for with nothing stale behind it. One statement is also atomic by
+// definition, which is the property that matters: a grid half-written by a failed second statement
+// would be a permission set nobody chose.
+//
+// `createdAt` is left alone by the update, as UpsertShare leaves it: the column records when this
+// machine first had a grid written, and refreshing it on every edit would erase that.
+func (s *PostgresRegistryStore) ReplaceMachineRoleGrid(ctx context.Context, machineID string, grid map[Role]Permission) error {
+	args := make([]any, 0, 1+2*len(GridRoles))
+	args = append(args, machineID)
+	values := make([]string, 0, len(GridRoles))
+	for _, role := range GridRoles {
+		permission, ok := grid[role]
+		if !ok {
+			// Unreachable through the route, which decodes a schema requiring all four. Refused
+			// rather than defaulted, because a store that silently invented a permission would
+			// turn a decoding bug into a grant.
+			return fmt.Errorf("relay: writing the role grid of machine %q: no permission for %q",
+				machineID, role)
+		}
+		values = append(values, fmt.Sprintf("($1, $%d, $%d, CURRENT_TIMESTAMP)", len(args)+1, len(args)+2))
+		args = append(args, string(role), string(permission))
+	}
+	_, err := s.writer.exec(ctx,
+		`INSERT INTO public."MachineRolePolicy" ("machineId", "workspaceRole", "permission", "updatedAt")
+		 VALUES `+strings.Join(values, ", ")+`
+		 ON CONFLICT ("machineId", "workspaceRole") DO UPDATE
+		    SET "permission" = EXCLUDED."permission", "updatedAt" = EXCLUDED."updatedAt"`,
+		args...,
+	)
+	if err != nil {
+		return fmt.Errorf("relay: writing the role grid of machine %q: %w", machineID, err)
 	}
 	return nil
 }
