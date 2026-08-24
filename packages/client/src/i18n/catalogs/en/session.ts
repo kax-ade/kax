@@ -127,6 +127,9 @@ export const session = {
     statusTitle: "{{status}} session",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
+    // The badge marking the box the reader is on, in every list that names machines. Short because
+    // it sits inside a row beside a name that may already be long.
+    thisMachineBadge: "this machine",
     thisMachine: "This machine",
     thisMachineNotAdded: "not on this server yet",
     addThisMachineAria: "add this machine to the workspace",

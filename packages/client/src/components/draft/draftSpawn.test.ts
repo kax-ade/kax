@@ -7,6 +7,7 @@ import {
   draftTarget,
   folderHasIsolation,
   folderOptions,
+  machineFolderGroups,
   modelArgs,
   resolveModel,
   resolveRunIn,
@@ -399,5 +400,44 @@ describe("sendDraft", () => {
     })).rejects.toThrow("the relay refused the checkout");
 
     expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Which machines the folder menu offers, and the one it must not.
+ *
+ * In a relay context the same physical box is reachable under two identities: its relay machine id,
+ * and the synthesized `local` the direct daemon connection is seeded with. Daemon projects carry the
+ * latter, so the menu grew a second group -- named after a bare id, holding the same directories --
+ * and choosing a folder from it would move the draft to a "machine" the workspace does not know.
+ */
+describe("machineFolderGroups", () => {
+  const local: ProjectInfo = { ...gitProject, projectId: "p-local", machineId: "local", path: "C:/work/cadre" };
+  const remote: ProjectInfo = { ...gitProject, projectId: "p-remote", machineId: "m-2", path: "D:/laptop/notes" };
+
+  it("groups every machine that holds a folder", () => {
+    const groups = machineFolderGroups({
+      hosts: [], projects: [local, remote], machines: [{ machineId: "m-2", name: "Laptop" }], machineId: "m-2",
+    });
+    expect(groups.map((group) => group.machineId).sort()).toEqual(["local", "m-2"]);
+  });
+
+  it("omits the machines it is told to omit", () => {
+    const groups = machineFolderGroups({
+      hosts: [], projects: [local, remote], machines: [{ machineId: "m-2", name: "Laptop" }], machineId: "m-2",
+      omit: ["local"],
+    });
+    expect(groups.map((group) => group.machineId)).toEqual(["m-2"]);
+    // And the folder that only existed under it is gone with it, rather than reappearing unowned.
+    expect(groups.flatMap((group) => group.folders.map((folder) => folder.path))).toEqual(["D:/laptop/notes"]);
+  });
+
+  it("never omits the draft's own machine, whatever it is asked", () => {
+    // A draft whose own machine were dropped would have no folder it could legally point at, and the
+    // panel would offer a menu that cannot satisfy its own Send.
+    const groups = machineFolderGroups({
+      hosts: [], projects: [local], machines: [], machineId: "local", omit: ["local"],
+    });
+    expect(groups.map((group) => group.machineId)).toEqual(["local"]);
   });
 });

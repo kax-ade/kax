@@ -217,6 +217,20 @@ export interface SessionState {
    * {@link selectionMemory}.
    */
   collapsedMachines: Record<string, true>;
+  /**
+   * The folder each machine's chats were last pointed at, one per machine.
+   *
+   * Beside {@link drafts} rather than inside one, because it has to survive the event that deletes
+   * them: a spawn's `created` retires the draft that carried the path, and without this the next new
+   * chat on that machine starts with nothing chosen -- so the folder someone lives in has to be
+   * picked from a menu every single time.
+   *
+   * A path is *remembered*, not resolved. Whether it still names a folder that machine has is the
+   * reader's question, asked where the answer is known (`DraftPanel`), because a stale entry here is
+   * ordinary -- a folder is unregistered, a machine is rebuilt -- and pruning it would need this
+   * store to watch every project list for the purpose.
+   */
+  lastFolders: Record<string, string>;
   /** Unsent chats, one per machine. See `drafts.ts`. */
   drafts: DraftMap;
   connection: ConnectionState;
@@ -466,6 +480,7 @@ interface PersistedSettings {
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
+  lastFolders: Record<string, string>;
   drafts: DraftMap;
 }
 
@@ -521,6 +536,7 @@ function defaultSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
+    lastFolders: {},
     drafts: emptyDrafts(),
   };
 }
@@ -540,6 +556,21 @@ function loadCollapsedMachines(value: unknown): Record<string, true> {
     if (entry === true) collapsed[machineId] = true;
   }
   return collapsed;
+}
+
+/**
+ * One remembered folder per machine, with anything that is not a path dropped.
+ *
+ * Same shape of validation as {@link loadCollapsedMachines}, and same reason: this document is
+ * hand-editable and older launches wrote versions of it that knew nothing about this field.
+ */
+function loadLastFolders(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const folders: Record<string, string> = {};
+  for (const [machineId, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === "string" && entry !== "") folders[machineId] = entry;
+  }
+  return folders;
 }
 
 /**
@@ -751,6 +782,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      lastFolders: loadLastFolders(parsed.lastFolders),
       // `durableDrafts` on the way in as well as on the way out: a build that shipped before the
       // durability rule wrote folderless drafts to this document, and closing one deliberately does
       // not rewrite settings -- nothing durable changed by construction. So without a filter here a
@@ -1113,6 +1145,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     keybindings: s.keybindings,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
+    lastFolders: s.lastFolders,
     drafts: durableDrafts(s.drafts),
   };
 }
@@ -1329,6 +1362,7 @@ export function createSessionStore(options: {
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
+    lastFolders: initial.lastFolders,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
@@ -1769,7 +1803,16 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     setDraft: (machineId, patch) => {
-      set({ drafts: putDraft(get().drafts, machineId, patch) });
+      /*
+        Recorded here rather than at the call sites that pick folders, and that is deliberate: every
+        route that points a draft somewhere -- the folder menu, a recent chip, a cross-machine move --
+        already comes through here, so a new one cannot forget to remember. A patch that says nothing
+        about `path` is not a folder choice and leaves the memory alone.
+      */
+      const remembered = patch.path !== undefined && get().lastFolders[machineId] !== patch.path
+        ? { lastFolders: { ...get().lastFolders, [machineId]: patch.path } }
+        : undefined;
+      set({ drafts: putDraft(get().drafts, machineId, patch), ...remembered });
       saveSettings(currentSettings(get));
     },
     discardDraft: (machineId) => {
