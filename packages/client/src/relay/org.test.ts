@@ -2,6 +2,7 @@ import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { RelayUser } from "../store/store.js";
 import {
+  RelayOrgError,
   createCheckout,
   createOrgProject,
   createOrgWorkspace,
@@ -149,5 +150,80 @@ describe("relay org REST", () => {
     await expect(deleteCheckout(relayUser, "co-1", fetchImpl)).rejects.toThrow(/delete checkout failed \(401\)/);
     await expect(createOrgWorkspace(relayUser, { name: "Core" }, fetchImpl)).rejects.toThrow(/create workspace failed \(409\)/);
     await expect(createOrgProject(relayUser, "w-1", { name: "App" }, fetchImpl)).rejects.toThrow(/create project failed \(403\)/);
+  });
+
+  /*
+    The body a refusal carries, which used to be thrown away.
+
+    `jsonRequest` reported the status and nothing else, so `{"error": "folder already checked out"}`
+    reached the reader as `create checkout failed (409)`. Two things went with it: the relay's own
+    sentence -- the only part a reader can act on -- and the `projectId`/`projectName`/`checkoutId`
+    that `POST /checkouts` answers 409 with *precisely* so the client can offer to move the folder
+    without a second round trip (#379, #383).
+  */
+  it("carries the relay's own sentence, the status and the parsed body", async () => {
+    const fetchImpl = fakeFetch({
+      "/projects/p-1/checkouts": () => ({
+        status: 409,
+        body: {
+          error: "folder already checked out",
+          projectId: "op-holder",
+          projectName: "cadre",
+          checkoutId: "co-9",
+        },
+      }),
+    });
+
+    const failure = await createCheckout(relayUser, "p-1", { machineId: "m-1", path: "/repo/app" }, fetchImpl)
+      .then(() => undefined, (err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(RelayOrgError);
+    const error = failure as RelayOrgError;
+    expect(error.status).toBe(409);
+    expect(error.detail).toBe("folder already checked out");
+    // The message is what a notice line renders, so the sentence has to be in it -- and the label
+    // stays, because one notice reports several different calls.
+    expect(error.message).toContain("folder already checked out");
+    expect(error.message).toContain("create checkout");
+    expect(error.body).toMatchObject({ projectId: "op-holder", projectName: "cadre", checkoutId: "co-9" });
+  });
+
+  /*
+    A refusal that names no holder is ordinary, not malformed. `writeFolderAlreadyCheckedOut` omits
+    those three fields when it cannot name the holder, so their absence must read as "not disclosed".
+  */
+  it("accepts a refusal that names no holder", async () => {
+    const fetchImpl = fakeFetch({
+      "/projects/p-1/checkouts": () => ({ status: 409, body: { error: "folder already checked out" } }),
+    });
+
+    const error = (await createCheckout(relayUser, "p-1", { machineId: "m-1", path: "/repo/app" }, fetchImpl)
+      .then(() => undefined, (err: unknown) => err)) as RelayOrgError;
+
+    expect(error.detail).toBe("folder already checked out");
+    expect(error.body.projectName).toBeUndefined();
+  });
+
+  /*
+    A body that is not JSON at all -- a proxy's HTML error page, a 502 with nothing in it. The status
+    is the only fact there is, and losing it to a parse exception would replace a useful failure with
+    an unrelated one.
+  */
+  it("still reports the status when the body cannot be parsed", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      return { ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token <"); } };
+    }) as unknown as typeof fetch;
+
+    const error = (await fetchOrgTree(relayUser, fetchImpl)
+      .then(() => undefined, (err: unknown) => err)) as RelayOrgError;
+
+    expect(error).toBeInstanceOf(RelayOrgError);
+    expect(error.status).toBe(502);
+    expect(error.detail).toBeUndefined();
+    expect(error.message).toContain("502");
   });
 });
