@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
-import { SharePanel } from "../SharePanel.js";
+import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
 import { Button } from "../ui/button.js";
 import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
 
@@ -12,7 +12,7 @@ import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
  * because a page in a settings modal is already a place to stand. And `RelayOnlySwitch` is gone,
  * because it is a client-wide privacy setting that already lives in app Settings > Connection.
  *
- * `fetchImpl` is a test seam, threaded to `SharePanel`.
+ * `fetchImpl` is a test seam, threaded to the machine-settings Permissions page.
  *
  * "No active server" splits in two, and the two need different advice: on a server but looking at a
  * workspace it does not cover, or on no server at all. Telling someone already on a server to join one
@@ -89,15 +89,17 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 />
                 <span>{machine.name}</span>
               </div>
+              {/* Opens machine settings on its Permissions page rather than expanding a panel
+                  here. There is one place a machine's permissions are set, and a second copy of
+                  the controls in this list would be a second thing to keep in step with the rule
+                  they encode. */}
               <button
                 type="button"
-                title={`share ${machine.name}`}
+                title={`permissions for ${machine.name}`}
                 className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
-                onClick={() =>
-                  setSharingMachineId((prev) => (prev === machine.machineId ? undefined : machine.machineId))
-                }
+                onClick={() => setSharingMachineId(machine.machineId)}
               >
-                share
+                permissions
               </button>
             </div>
             {machine.capabilities.length > 0 ? (
@@ -110,7 +112,14 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
               </div>
             ) : null}
             {sharingMachineId === machine.machineId ? (
-              <SharePanel machineId={machine.machineId} fetchImpl={fetchImpl} />
+              <MachineSettingsModal
+                open
+                machineId={machine.machineId}
+                machineName={machine.name}
+                initialSection="permissions"
+                fetchImpl={fetchImpl}
+                onClose={() => setSharingMachineId(undefined)}
+              />
             ) : null}
           </li>
         ))}

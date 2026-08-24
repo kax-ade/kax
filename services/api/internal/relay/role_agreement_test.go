@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -240,12 +241,23 @@ func TestBothEffectiveRolesTurnAReadFailureIntoAnError(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("the database is on fire")
 
+	// The machine layer reads its rows in order -- machine, then share, then grid -- and stops at
+	// the first one that answers the question, so a scope pointing at a machine that does not exist
+	// never reaches the reads below it. That is corner 4 working, and it means this fixture has to
+	// carry the machine (owned by somebody else, so ownership does not short-circuit either) and a
+	// membership, or four of these cases would pass by never performing the read they name.
+	present := Fixture{
+		Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+		WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleMember}},
+	}
+
 	cases := []struct {
 		read  string
 		scope RoleScope
 	}{
 		{"share", RoleScope{MachineID: "m-1"}},
 		{"machine", RoleScope{MachineID: "m-1"}},
+		{"role grid", RoleScope{MachineID: "m-1"}},
 		{"project member", RoleScope{ProjectID: "p-1"}},
 		{"project workspace", RoleScope{ProjectID: "p-1"}},
 		{"workspace member", RoleScope{WorkspaceID: "ws-1"}},
@@ -255,7 +267,7 @@ func TestBothEffectiveRolesTurnAReadFailureIntoAnError(t *testing.T) {
 			t.Parallel()
 
 			relayRole, relayErr := EffectiveRole(context.Background(),
-				brokenAt{Store: NewFixtureStore(Fixture{}), read: testCase.read, err: boom},
+				brokenAt{Store: NewFixtureStore(present), read: testCase.read, err: boom},
 				"u-1", testCase.scope)
 			orgRole, orgErr := org.EffectiveRole(context.Background(),
 				brokenOrgReader{read: testCase.read, err: boom}, "u-1", org.RoleScope{
@@ -299,6 +311,13 @@ func (s brokenAt) FindMachine(ctx context.Context, machineID string) (Machine, e
 	return s.Store.FindMachine(ctx, machineID)
 }
 
+func (s brokenAt) MachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error) {
+	if s.read == "role grid" {
+		return nil, s.err
+	}
+	return s.Store.MachineRoleGrid(ctx, machineID)
+}
+
 func (s brokenAt) FindProjectMember(ctx context.Context, projectID, userID string) (Role, error) {
 	if s.read == "project member" {
 		return RoleNone, s.err
@@ -339,8 +358,35 @@ func (r brokenOrgReader) FindShare(context.Context, string, string) (org.ShareRo
 	return "", r.fail("share")
 }
 
+// FindWorkspaceMember answers with a membership unless it is the read under test, for FindMachine's
+// reason: the grid is only consulted for somebody who *is* a member, so an absent row here would
+// make the "role grid" case assert that a read which never happened did not fail.
+func (r brokenOrgReader) FindWorkspaceMember(context.Context, string, string) (org.Role, error) {
+	if r.read == "workspace member" {
+		return org.RoleNone, r.err
+	}
+	return org.RoleMember, nil
+}
+
+// FindMachine answers with a real row unless it is the read under test, mirroring the relay
+// fixture: the layers below it are unreachable for a machine that does not exist, so an absent row
+// here would make four of the cases assert nothing.
 func (r brokenOrgReader) FindMachine(context.Context, string) (org.Machine, error) {
-	return org.Machine{}, r.fail("machine")
+	if r.read == "machine" {
+		return org.Machine{}, r.err
+	}
+	return org.Machine{
+		ID:          "m-1",
+		OwnerUserID: "u-owner",
+		WorkspaceID: sql.NullString{String: "ws-1", Valid: true},
+	}, nil
+}
+
+func (r brokenOrgReader) FindMachineRoleGrid(context.Context, string) (map[string]string, error) {
+	if r.read == "role grid" {
+		return nil, r.err
+	}
+	return map[string]string{}, nil
 }
 
 func (r brokenOrgReader) FindProjectMember(context.Context, string, string) (org.Role, error) {
@@ -349,8 +395,4 @@ func (r brokenOrgReader) FindProjectMember(context.Context, string, string) (org
 
 func (r brokenOrgReader) FindWorkspaceProject(context.Context, string) (org.Project, error) {
 	return org.Project{}, r.fail("project workspace")
-}
-
-func (r brokenOrgReader) FindWorkspaceMember(context.Context, string, string) (org.Role, error) {
-	return org.RoleNone, r.fail("workspace member")
 }

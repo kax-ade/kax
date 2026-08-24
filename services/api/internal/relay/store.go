@@ -72,6 +72,15 @@ type ShareRole string
 const (
 	ShareCollaborator ShareRole = "collaborator"
 	ShareObserver     ShareRole = "observer"
+	// ShareDenied is a **stored-only** role: "this user has no access to this machine, whatever
+	// their workspace role says".
+	//
+	// It is not part of the daemon's vocabulary and never reaches one -- `computeMachineShares`
+	// omits the user from the derived set instead, which is how a denial is expressed on the wire.
+	// So ParseShareRole still refuses it: that function is the mint-time bound for values a
+	// *daemon* will be handed, and this value exists to stop one being handed anything at all.
+	// `Permission.StoredShare` is what writes it, and `rolelattice.ShareToRole` maps it to `None`.
+	ShareDenied ShareRole = "denied"
 )
 
 // ParseShareRole admits exactly the two values the schema admits.
@@ -183,6 +192,14 @@ type Store interface {
 	FindShare(ctx context.Context, machineID, userID string) (ShareRole, error)
 	// FindWorkspaceMember reads a user's role in a workspace.
 	FindWorkspaceMember(ctx context.Context, workspaceID, userID string) (Role, error)
+	// MachineRoleGrid reads one machine's `public."MachineRolePolicy"` rows, keyed by workspace
+	// role.
+	//
+	// An **empty map and a nil error** for a machine whose owner has never set a grid, which is
+	// most of them: an absent row means `rolelattice.DefaultGrid`, and GridPermission is what
+	// applies that. There is no ErrNotFound arm because a grid is a set of rows rather than one,
+	// so its absence is emptiness rather than a missing presence.
+	MachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error)
 	// FindProjectMember reads a user's role in a project.
 	FindProjectMember(ctx context.Context, projectID, userID string) (Role, error)
 	// FindProjectWorkspace reads which workspace a project belongs to.
@@ -348,4 +365,11 @@ type RegistryStore interface {
 	// a revocation for a user who instead holds a *workspace*-derived role would be applied as a
 	// removal of that role. The route re-derives instead; see machines.go.
 	DeleteShare(ctx context.Context, machineID, userID string) (bool, error)
+	// ReplaceMachineRoleGrid rewrites a machine's whole role grid in one transaction.
+	//
+	// Whole-grid rather than per-role because the route is a whole-grid replace, and because a
+	// grid half-written by a failed second statement is a permission set nobody chose. All four
+	// roles are always present in the map -- the request schema requires them -- so this is a
+	// delete-and-insert rather than an upsert-and-hope.
+	ReplaceMachineRoleGrid(ctx context.Context, machineID string, grid map[Role]Permission) error
 }

@@ -3023,6 +3023,77 @@
       ],
       "additionalProperties": true
     },
+    "MachinePermission": {
+      "type": "string",
+      "enum": [
+        "none",
+        "read",
+        "write"
+      ]
+    },
+    "MachinePermissionSetting": {
+      "type": "string",
+      "enum": [
+        "inherit",
+        "none",
+        "read",
+        "write"
+      ]
+    },
+    "MachinePermissionsResponse": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "workspaceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "$ref": "#/$defs/MachineRoleGrid"
+        },
+        "users": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineUserPermission"
+          }
+        }
+      },
+      "required": [
+        "machineId",
+        "workspaceId",
+        "roles",
+        "users"
+      ],
+      "additionalProperties": true
+    },
+    "MachineRoleGrid": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/MachinePermission"
+        },
+        "admin": {
+          "$ref": "#/$defs/MachinePermission"
+        },
+        "member": {
+          "$ref": "#/$defs/MachinePermission"
+        },
+        "viewer": {
+          "$ref": "#/$defs/MachinePermission"
+        }
+      },
+      "required": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ],
+      "additionalProperties": true
+    },
     "MachineShareInfo": {
       "type": "object",
       "properties": {
@@ -3071,6 +3142,60 @@
       "required": [
         "machineId",
         "userId"
+      ],
+      "additionalProperties": true
+    },
+    "MachineUserPermission": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "workspaceRole": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachinePermission"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/MachinePermission"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "workspaceRole",
+        "grant",
+        "effective"
+      ],
+      "additionalProperties": true
+    },
+    "MachineUserPermissionWriteRequest": {
+      "type": "object",
+      "properties": {
+        "permission": {
+          "$ref": "#/$defs/MachinePermissionSetting"
+        }
+      },
+      "required": [
+        "permission"
       ],
       "additionalProperties": true
     },
@@ -5347,22 +5472,6 @@
         "sessionId",
         "userId",
         "clientMsgId"
-      ],
-      "additionalProperties": true
-    },
-    "ShareCreateRequest": {
-      "type": "object",
-      "properties": {
-        "userId": {
-          "$ref": "#/$defs/UserId"
-        },
-        "role": {
-          "$ref": "#/$defs/ShareRole"
-        }
-      },
-      "required": [
-        "userId",
-        "role"
       ],
       "additionalProperties": true
     },

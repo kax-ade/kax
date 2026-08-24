@@ -65,7 +65,11 @@ func TestEffectiveRoleResolvesMostSpecificFirst(t *testing.T) {
 		{"a project-member row promotes above the workspace role", "u_member", RoleScope{ProjectID: "p1"}, RoleAdmin},
 		{"a nonexistent project grants nothing", "u_owner", RoleScope{ProjectID: "nope"}, RoleNone},
 		{"a machine owner is owner on their machine", "u_owner", RoleScope{MachineID: "m1"}, RoleOwner},
-		{"a machine widens to its workspace", "u_member", RoleScope{MachineID: "m1"}, RoleMember},
+		// `viewer`, not `member`: the default role grid gives a plain workspace member `read` on a
+		// machine. This is the one place the grid differs from the mapping it replaced, and the
+		// reason it exists -- a member used to hold write access on every machine in the workspace.
+		{"a machine widens to its workspace at the grid's permission", "u_member",
+			RoleScope{MachineID: "m1"}, RoleViewer},
 		{"a machine in no workspace grants nothing to a workspace member", "u_member", RoleScope{MachineID: "m2"}, RoleNone},
 		{"a collaborator share reads as member", "u_stranger", RoleScope{MachineID: "m2"}, RoleMember},
 		{"a nonexistent machine grants nothing", "u_owner", RoleScope{MachineID: "nope"}, RoleNone},
@@ -77,32 +81,60 @@ func TestEffectiveRoleResolvesMostSpecificFirst(t *testing.T) {
 	}
 }
 
-// TestAnObserverShareDowngradesAWorkspaceAdmin is `effective-role.test.ts:53-63`.
+// The replacement for `TestAnObserverShareDowngradesAWorkspaceAdmin`
+// (`effective-role.test.ts:53-63`), asserting the opposite.
 //
-// The share is consulted *before* workspace membership, so the explicit grant is a ceiling as well
-// as a floor. A port that resolved the workspace first, or that took the maximum of the layers,
-// would hand this admin `canWrite` on a machine somebody deliberately restricted them on.
-func TestAnObserverShareDowngradesAWorkspaceAdmin(t *testing.T) {
-	f := newFixture(t, "org_lattice_downgrade")
+// The share used to be consulted *before* workspace membership, which made an explicit grant a
+// ceiling as well as a floor. The two layers now union, so an `observer` grant can no longer take
+// write access away from a workspace admin -- a maximum only raises. What takes access away is a
+// `denied` row, which is the second half of this test, and the grid, which is the third.
+func TestAGrantUnionsWithTheWorkspaceRoleAndADenialFloorsIt(t *testing.T) {
+	f := newFixture(t, "org_lattice_union")
 	latticeWorld(t, f)
 	dbtest.SeedShare(t, f.dsn, "m1", "u_admin", "observer")
 
 	assertRoleBothWays(t, f, "u_admin", RoleScope{WorkspaceID: "w1"}, RoleAdmin)
-	assertRoleBothWays(t, f, "u_admin", RoleScope{MachineID: "m1"}, RoleViewer)
+	assertRoleBothWays(t, f, "u_admin", RoleScope{MachineID: "m1"}, RoleAdmin)
+
+	dbtest.SeedShare(t, f.dsn, "m1", "u_admin", "denied")
+	assertRoleBothWays(t, f, "u_admin", RoleScope{MachineID: "m1"}, RoleNone)
+	// The denial is per machine: it must not follow them to the workspace.
+	assertRoleBothWays(t, f, "u_admin", RoleScope{WorkspaceID: "w1"}, RoleAdmin)
 }
 
-// TestAShareShadowsTheMachineOwner is the second precedence fact of matrix §0.
+// The replacement for `TestAShareShadowsTheMachineOwner`, asserting the opposite.
 //
-// The owner check runs after the share lookup, so a share row naming the owner downgrades them.
-// `POST /machines/:id/shares` blocks that one case in the handler and nowhere else, which means the
-// resolver must reproduce it -- a resolver that special-cased the owner would disagree with the
-// TypeScript one for every row already in the table.
-func TestAShareShadowsTheMachineOwner(t *testing.T) {
+// The owner check used to run *after* the share lookup, so a share row naming the owner downgraded
+// them. It now runs first. That order is what makes a `denied` row on an owner survivable: no route
+// can write one -- both writes refuse an owner-targeted grant -- but the column is reachable by
+// other means, and resolving it before ownership would lock an owner out of their own host with
+// nothing able to let them back in.
+func TestAShareCannotShadowTheMachineOwner(t *testing.T) {
 	f := newFixture(t, "org_lattice_owner_share")
 	latticeWorld(t, f)
 	dbtest.SeedShare(t, f.dsn, "m1", "u_owner", "observer")
+	assertRoleBothWays(t, f, "u_owner", RoleScope{MachineID: "m1"}, RoleOwner)
 
-	assertRoleBothWays(t, f, "u_owner", RoleScope{MachineID: "m1"}, RoleViewer)
+	dbtest.SeedShare(t, f.dsn, "m1", "u_owner", "denied")
+	assertRoleBothWays(t, f, "u_owner", RoleScope{MachineID: "m1"}, RoleOwner)
+}
+
+// The grid is what a machine's owner sets, and `none` for a role removes every member holding it.
+func TestTheRoleGridDecidesWhatAWorkspaceRoleEarns(t *testing.T) {
+	f := newFixture(t, "org_lattice_grid")
+	latticeWorld(t, f)
+
+	// Raise the member the default grid left at read...
+	dbtest.SeedMachineRolePolicy(t, f.dsn, "m1", "member", "write")
+	assertRoleBothWays(t, f, "u_member", RoleScope{MachineID: "m1"}, RoleMember)
+
+	// ...and take an admin's access away entirely, which the grant layer cannot do.
+	dbtest.SeedMachineRolePolicy(t, f.dsn, "m1", "admin", "none")
+	assertRoleBothWays(t, f, "u_admin", RoleScope{MachineID: "m1"}, RoleNone)
+
+	// A grant is how that admin comes back, which is the pane's whole point.
+	dbtest.SeedShare(t, f.dsn, "m1", "u_admin", "collaborator")
+	assertRoleBothWays(t, f, "u_admin", RoleScope{MachineID: "m1"}, RoleMember)
 }
 
 // TestAnUnrecognisedShareRoleReadsAsViewer pins the two-value mapping.

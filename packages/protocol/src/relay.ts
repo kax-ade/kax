@@ -410,9 +410,6 @@ export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
 export const ShareRole = z.enum(["collaborator", "observer"]);
 export type ShareRole = z.infer<typeof ShareRole>;
 
-export const ShareCreateRequest = z.object({ userId: UserId, role: ShareRole });
-export type ShareCreateRequest = z.infer<typeof ShareCreateRequest>;
-
 /**
  * Shares listing entry / `share` uplink event payload. publicKey is relay-asserted (spec §7).
  *
@@ -542,6 +539,88 @@ export const WorkspaceMemberInfo = z.object({
   createdAt: Timestamp,
 });
 export type WorkspaceMemberInfo = z.infer<typeof WorkspaceMemberInfo>;
+
+// ---- machine permissions: the role grid and the people list ----
+
+/**
+ * What a machine's owner may *assign*, in either section of machine settings → Permissions.
+ *
+ * Deliberately not {@link ShareRole}. This is the **policy** vocabulary — what an owner sets — and
+ * `ShareRole` is the **derived** one a daemon enforces. The two differ in a way that is easy to
+ * paper over and expensive to get wrong: `ShareRole` has no way to spell "no access", because
+ * absence from the derived set already says it, and widening it so that it could would put an
+ * unenforceable value in `MachineShareInfo` and in the `share` frame. So the grid stops at the
+ * relay, which maps `write → collaborator`, `read → observer` and `none → omitted`, and
+ * `relay.test.ts` holds `ShareRole` closed against all three of these spellings.
+ */
+export const MachinePermission = z.enum(["none", "read", "write"]);
+export type MachinePermission = z.infer<typeof MachinePermission>;
+
+/**
+ * The grid: what each workspace role may do on one machine.
+ *
+ * Every role is required rather than optional because the write route is a whole-grid replace. An
+ * optional key would have to distinguish "leave this one alone" from "put it back to the default",
+ * which is a merge rule earned by nothing — the whole table is four rows and fits in one request.
+ *
+ * `owner` here is the **workspace's** owner, who need not be the machine's. The machine's own owner
+ * is always `write`, is not stored, and appears in neither section.
+ *
+ * This is also the body of `PUT /machines/:id/permissions/roles`, flat rather than wrapped in a
+ * `{ roles }` envelope. The relay decodes request bodies through `internal/jsonx` by name rather
+ * than through struct tags — because `encoding/json` matches field names case-insensitively and
+ * would decode `{"role":"observer","ROLE":"collaborator"}` differently from the TypeScript that
+ * wrote it (issue #105), and on these routes that difference is a privilege level — and `jsonx`
+ * reads strings, not nested objects. A wrapper would have bought an envelope and cost a decoder.
+ */
+export const MachineRoleGrid = z.object({
+  owner: MachinePermission,
+  admin: MachinePermission,
+  member: MachinePermission,
+  viewer: MachinePermission,
+});
+export type MachineRoleGrid = z.infer<typeof MachineRoleGrid>;
+
+/**
+ * One row of the people list.
+ *
+ * `grant` is the per-user setting, `null` meaning *inherit*; `effective` is what the relay resolved
+ * from the grid and the grant together. Both travel because the pane must render the control and
+ * the consequence side by side, and only the relay can compute the second — a client that inferred
+ * it would be a second implementation of the ladder, disagreeing the moment either changed.
+ *
+ * `workspaceRole` is `null` for somebody who holds a grant without being a member of the machine's
+ * workspace, and for every row when the machine belongs to no workspace at all.
+ */
+export const MachineUserPermission = z.object({
+  userId: UserId,
+  displayName: z.string(),
+  workspaceRole: WorkspaceRole.nullable(),
+  grant: MachinePermission.nullable(),
+  effective: MachinePermission,
+});
+export type MachineUserPermission = z.infer<typeof MachineUserPermission>;
+
+/** `GET /machines/:id/permissions` — owner-only; the inputs and the resolved answer together. */
+export const MachinePermissionsResponse = z.object({
+  machineId: MachineId,
+  workspaceId: z.string().nullable(),
+  roles: MachineRoleGrid,
+  users: z.array(MachineUserPermission),
+});
+export type MachinePermissionsResponse = z.infer<typeof MachinePermissionsResponse>;
+
+/**
+ * `PUT /machines/:id/permissions/users/:userId`.
+ *
+ * `inherit` removes the per-user row, leaving the grid to answer. It is a fourth value rather than
+ * a `null` permission so that the wire says what it means at the one place a reader looks.
+ */
+export const MachinePermissionSetting = z.enum(["inherit", "none", "read", "write"]);
+export type MachinePermissionSetting = z.infer<typeof MachinePermissionSetting>;
+
+export const MachineUserPermissionWriteRequest = z.object({ permission: MachinePermissionSetting });
+export type MachineUserPermissionWriteRequest = z.infer<typeof MachineUserPermissionWriteRequest>;
 
 export const OrgProjectInfo = z.object({
   projectId: z.string(),

@@ -192,12 +192,13 @@ test("the sidebar carries a new chat per machine, and marks a project whose VCS 
   await expect(page.getByRole("menuitem", { name: "select project cadre" })).toContainText("offline");
 });
 
-test("the switcher carries share and new workspace in a relay workspace", async ({ page }) => {
+test("the switcher carries permissions and new workspace in a relay workspace", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project-menu");
 
-  // One org project checked out on two machines, so sharing names the machine rather than guessing.
-  await expect(page.getByRole("menuitem", { name: "share Studio Workstation" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "share Travel Laptop" })).toBeVisible();
+  // One org project checked out on two machines, so the item names the machine rather than
+  // guessing. Each opens machine settings on its Permissions page.
+  await expect(page.getByRole("menuitem", { name: "permissions for Studio Workstation" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "permissions for Travel Laptop" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "new workspace" })).toBeVisible();
   // "Add checkout..." is gone: the path is chosen per session now, so a checkout with no session to
   // run in it is a registration nobody asked for. See `OrgDialogs.tsx`.

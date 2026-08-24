@@ -65,7 +65,8 @@ func TestADroppedRevocationIsCorrectedByTheSweep(t *testing.T) {
 	// Now revoke it, and lose the message. This is the exact failure orgbus.go describes: the
 	// decision was made and nothing reached the daemon.
 	harness.announce.dropped = true
-	answer := harness.call(t, "DELETE", "/machines/"+testPersonalMachine+"/shares/"+testStranger, testOwner, nil)
+	answer := harness.call(t, "PUT", "/machines/"+testPersonalMachine+"/permissions/users/"+testStranger,
+		testOwner, map[string]any{"permission": "inherit"})
 	if answer.Status != 200 {
 		t.Fatalf("withdrawing the share answered %d", answer.Status)
 	}
@@ -99,8 +100,8 @@ func TestADroppedGrantIsCorrectedByTheSweep(t *testing.T) {
 	harness.announce.frames = nil
 
 	harness.announce.dropped = true
-	answer := harness.call(t, "POST", "/machines/"+testPersonalMachine+"/shares", testOwner,
-		map[string]any{"userId": testStranger, "role": "observer"})
+	answer := harness.call(t, "PUT", "/machines/"+testPersonalMachine+"/permissions/users/"+testStranger,
+		testOwner, map[string]any{"permission": "read"})
 	if answer.Status != 200 {
 		t.Fatalf("sharing answered %d: %s", answer.Status, answer.Body)
 	}
@@ -131,8 +132,8 @@ func TestADroppedDowngradeIsCorrectedByTheSweep(t *testing.T) {
 	harness.announce.frames = nil
 
 	harness.announce.dropped = true
-	answer := harness.call(t, "POST", "/machines/"+testPersonalMachine+"/shares", testOwner,
-		map[string]any{"userId": testStranger, "role": "observer"})
+	answer := harness.call(t, "PUT", "/machines/"+testPersonalMachine+"/permissions/users/"+testStranger,
+		testOwner, map[string]any{"permission": "read"})
 	if answer.Status != 200 {
 		t.Fatalf("downgrading answered %d: %s", answer.Status, answer.Body)
 	}

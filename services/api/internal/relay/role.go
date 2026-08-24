@@ -102,6 +102,13 @@ func (l latticeReader) Machine(ctx context.Context, machineID string) (string, s
 	return machine.OwnerUserID, machine.WorkspaceID, true, nil
 }
 
+// MachineRoleGrid has no ErrNotFound arm, and that is not an omission: "this machine has no stored
+// grid" is an empty map, which GridPermission reads as the default for every role. A grid is a set
+// of rows rather than one row, so its absence is emptiness rather than a missing presence.
+func (l latticeReader) MachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error) {
+	return l.store.MachineRoleGrid(ctx, machineID)
+}
+
 func (l latticeReader) ProjectMember(ctx context.Context, projectID, userID string) (string, bool, error) {
 	role, err := l.store.FindProjectMember(ctx, projectID, userID)
 	if errors.Is(err, ErrNotFound) {

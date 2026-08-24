@@ -22,23 +22,32 @@ import (
 //
 // Ported from `computeMachineShares` (`packages/relay/src/effective-role.ts:61-86`):
 //
-//  1. **Every workspace member of the machine's workspace is a share.** A machine in no workspace
-//     derives nothing and the explicit rows are its whole answer -- the personal-machine case.
-//  2. **The role maps through `toDaemonShareRole`**: `viewer` becomes `observer` and *everything
-//     else* becomes `collaborator`, including a role outside the vocabulary. Losing the default
-//     direction promotes strangers; losing the `viewer` arm promotes every workspace viewer to
-//     write access on every machine in their workspace.
-//  3. **The owner is excluded.** They are usually a workspace member too, and `Share`-shaped entries
-//     shadow ownership in EffectiveRole -- which is precisely why `POST /machines/{id}/shares`
-//     refuses a self-share (`app.ts:1734`). Including them here would do by derivation what that
-//     handler refuses to do by request.
+//  1. **Every workspace member of the machine's workspace is a candidate.** A machine in no
+//     workspace derives nothing from this layer and the explicit rows are its whole answer -- the
+//     personal-machine case.
+//  2. **The role maps through the machine's own grid**, not through `toDaemonShareRole`. That
+//     function's `viewer -> observer, everything else -> collaborator` is what gave a plain
+//     workspace `member` write access on every machine in the workspace, granted by whoever
+//     administers the workspace rather than by whoever owns the host. The grid is that mapping made
+//     per-machine and owner-controlled; an absent grid is `rolelattice.DefaultGrid`, which differs
+//     from the old hardcoding in exactly one place -- `member` is `read`.
+//  3. **The owner is excluded, from both loops.** They are usually a workspace member too, and
+//     `Share`-shaped entries used to shadow ownership -- which is why both write paths refuse a
+//     self-share. Including them here would do by derivation what those handlers refuse to do by
+//     request, and a `denied` row on an owner would do it destructively.
 //  4. **A user with no public key is dropped.** `MachineShareInfo.publicKey` is
 //     `z.string().min(1)`, and a daemon told about somebody it cannot box a key for has been told
 //     nothing it can act on.
-//  5. **Explicit `Share` rows are applied last and overwrite.** An `observer` share on a workspace
-//     admin must leave them an observer. Seeding the map from the shares first and layering the
-//     workspace over it -- the natural way to write it if the order is not stated -- silently
-//     promotes every downgrade in the fleet back to `collaborator`.
+//  5. **Explicit `Share` rows union with the grid; they no longer overwrite it.** The two sections
+//     of the permissions pane add, so a user's access is the more permissive of what their role
+//     earns and what they were granted by name. The order still matters -- workspace first,
+//     explicit second -- because the fold reads the grant while walking the members.
+//  6. **A `denied` row removes the user from the set entirely**, and it is the one thing that beats
+//     the grid. It must be an explicit branch rather than a maximum against zero (a maximum can
+//     only raise) *and* it must never travel verbatim: `denied` is not a `ShareRole`, so putting it
+//     in a `MachineShareInfo` would emit a value the schema refuses. The Rust client happens to
+//     `filter_map` such an element away, which would make this right by accident on one path and
+//     wrong on the socket path.
 //
 // # Reads fail rather than answering "nobody"
 //
@@ -67,6 +76,18 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 	if err != nil {
 		return nil, err
 	}
+	grid, err := store.MachineRoleGrid(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	explicit, err := store.ListShares(ctx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	grants := make(map[string]ShareRole, len(explicit))
+	for _, share := range explicit {
+		grants[share.UserID] = share.Role
+	}
 
 	shares := []MachineShareInfo{}
 	positions := map[string]int{}
@@ -79,6 +100,43 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 		shares = append(shares, share)
 	}
 
+	// admit resolves one user and appends them **if** they end up with any access at all. A `none`
+	// is the absence of an entry rather than an entry saying nothing: that is how a denial is
+	// expressed on the wire, and it is why the deny check cannot live at the call sites.
+	admit := func(userID string, permission Permission) error {
+		role, granted := permission.DerivedShareRole()
+		if !granted {
+			return nil
+		}
+		user, ok, err := lookupShareUser(ctx, store, userID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		put(MachineShareInfo{
+			MachineID: machineID, UserID: userID, Role: string(role),
+			PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
+		})
+		return nil
+	}
+
+	// union folds a user's explicit grant into what their workspace role earned them. A `denied`
+	// row is **not** a zero to be maximised against -- a maximum can only raise -- so it
+	// short-circuits, which is the whole point of being able to name one person.
+	union := func(userID string, fromRole Permission) Permission {
+		grant, held := grants[userID]
+		if !held {
+			return fromRole
+		}
+		if grant == ShareDenied {
+			return PermissionNone
+		}
+		return MaxPermission(PermissionOfShare(grant), fromRole)
+	}
+
+	seen := map[string]bool{}
 	if machine.WorkspaceID != "" {
 		members, err := store.ListWorkspaceMembers(ctx, machine.WorkspaceID)
 		if err != nil {
@@ -88,43 +146,34 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 			if member.UserID == machine.OwnerUserID {
 				continue
 			}
-			user, ok, err := lookupShareUser(ctx, store, member.UserID)
-			if err != nil {
+			seen[member.UserID] = true
+			// The grid, not toDaemonShareRole. That function's `everything else -> collaborator`
+			// default is what gave a plain workspace member write access on every machine in the
+			// workspace; the grid is that mapping made per-machine and owner-controlled, and it
+			// defaults `member` to read.
+			if err := admit(member.UserID, union(member.UserID, GridPermissionFor(grid, member.Role))); err != nil {
 				return nil, err
 			}
-			if !ok {
-				continue
-			}
-			put(MachineShareInfo{
-				MachineID: machineID, UserID: member.UserID,
-				Role:        string(toDaemonShareRole(member.Role)),
-				PublicKey:   user.PublicKey(),
-				Devices:     user.Devices,
-				DisplayName: user.DisplayName,
-			})
 		}
 	}
 
-	explicit, err := store.ListShares(ctx, machineID)
-	if err != nil {
-		return nil, err
-	}
 	for _, share := range explicit {
-		user, ok, err := lookupShareUser(ctx, store, share.UserID)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
+		if seen[share.UserID] {
 			continue
 		}
-		// The role travels verbatim, *not* through toDaemonShareRole: the column already holds the
-		// daemon's vocabulary, and mapping it a second time would be a no-op for the two legal
-		// values and would rewrite an illegal one into `collaborator` -- turning a corrupt row into a
-		// grant. TypeScript passes `s.role` straight through for the same reason.
-		put(MachineShareInfo{
-			MachineID: machineID, UserID: share.UserID, Role: string(share.Role),
-			PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
-		})
+		// The owner is skipped here as well as in the workspace loop. No route writes a share on a
+		// machine's owner -- both write paths refuse it -- but the column is reachable by other
+		// means, and the resolver now checks ownership *before* the share for exactly this reason:
+		// a `denied` row on an owner must never be the thing that locks them out of their own host.
+		if share.UserID == machine.OwnerUserID {
+			continue
+		}
+		// Somebody holding a grant without being a member of the machine's workspace -- or on a
+		// machine that belongs to no workspace at all, where the grid contributes nothing and the
+		// explicit rows are the whole answer.
+		if err := admit(share.UserID, union(share.UserID, PermissionNone)); err != nil {
+			return nil, err
+		}
 	}
 	return shares, nil
 }

@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useChatListModel } from "./use-chat-list.js";
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
-import { ShareDialog } from "./ShareDialog.js";
+import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
 import { WorkspaceSettingsModal, type WorkspaceSection } from "./workspace/WorkspaceSettingsModal.js";
 import type { ProjectEntry } from "./session-list.js";
@@ -59,6 +59,9 @@ export function ProjectSwitcher() {
   const connection = useSessionState((s) => s.connection);
   const addTarget = useAddProjectTarget();
   const org = useSessionState((s) => s.org);
+  // Only for the name in the permissions modal's heading; the menu items get theirs
+  // from `ProjectActions`, which reads the same map.
+  const machines = useSessionState((s) => s.machines);
   const workspace = useActiveWorkspace();
   // Snapshotted when the item is chosen, not read live while the dialog is open. The org tree
   // arrives from the relay and can change under an open dialog: read live, a tree landing mid-edit
@@ -75,7 +78,7 @@ export function ProjectSwitcher() {
   // Held here rather than in `ProjectActions`, which renders *inside* the menu content: Radix
   // unmounts that content the moment an item is selected, so state owned there is destroyed in
   // the same tick it is set and the dialog never appears. Same for the two above.
-  const [shareMachine, setShareMachine] = useState<string | undefined>();
+  const [permissionsMachine, setPermissionsMachine] = useState<string | undefined>();
   const openings = useRef(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
@@ -158,7 +161,7 @@ export function ProjectSwitcher() {
                 </span>
               </DropdownMenuItem>
             ))}
-            {active ? <ProjectActions entry={active} onShare={setShareMachine} /> : null}
+            {active ? <ProjectActions entry={active} onPermissions={setPermissionsMachine} /> : null}
             <DropdownMenuSeparator />
             <DropdownMenuItem aria-label={t("project.projectSwitcher.workspaceSettingsAria")} onSelect={() => setSettingsSection("general")}>
               <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -216,7 +219,15 @@ export function ProjectSwitcher() {
           onClose={() => setSettingsSection(undefined)}
         />
       ) : null}
-      {shareMachine ? <ShareDialog machineId={shareMachine} onClose={() => setShareMachine(undefined)} /> : null}
+      {permissionsMachine ? (
+        <MachineSettingsModal
+          open
+          machineId={permissionsMachine}
+          machineName={machines.get(permissionsMachine)?.name ?? permissionsMachine}
+          initialSection="permissions"
+          onClose={() => setPermissionsMachine(undefined)}
+        />
+      ) : null}
     </div>
   );
 }
