@@ -9,6 +9,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import { addFolder } from "./addFolder.js";
 import { claimProjectName, type FolderClaim } from "./folderClaims.js";
+import { folderName, normalizePath } from "./machine-overview.js";
 import { MoveFolderConfirm } from "./MoveFolderConfirm.js";
 import { PathPicker } from "./PathPicker.js";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
@@ -180,6 +181,15 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
   /** What the pending confirm should say. Its unanswered promise lives in `pendingMove` below. */
   const [move, setMove] = useState<{ path: string; holder: string } | undefined>();
   const [error, setError] = useState<string | undefined>();
+  /**
+   * A successful add that did not register the folder that was asked for.
+   *
+   * Not an `error` -- nothing failed -- but not a reason to close either: the daemon registers a
+   * folder's *repository root*, so picking a subfolder of a repo that is already registered changes
+   * nothing at all, and closing on that reports success for a request that did nothing. Held apart
+   * from `error` so it renders as a plain notice rather than in the destructive slot.
+   */
+  const [notice, setNotice] = useState<string | undefined>();
   // §4.2.2: derived from the store rather than hard-coded "local", so it resolves to the
   // synthesized local machine locally and to a real machine in a relay context.
   //
@@ -236,9 +246,11 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
     if (blocked) return;
     setBusy(true);
     setError(undefined);
+    setNotice(undefined);
+    const requested = path.trim();
     try {
       const outcome = await addFolder(
-        { machineId: selected!.id, path: path.trim() },
+        { machineId: selected!.id, path: requested },
         { projects, org },
         controller,
         confirmMove,
@@ -247,6 +259,21 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
       // Declined the move: the folder is untouched and the form still holds what the user typed, so
       // staying open is the only answer that lets them pick a different one.
       if (outcome.kind === "cancelled") return;
+      /*
+        Registered, but not the folder that was named -- the daemon resolved it to a repository root.
+        The same report machine settings makes, and for the same reason: closing here would be a
+        success report for a request that, when that root was already registered, did nothing at all.
+        The strings live under `machine.folders` because they describe folders, not this surface.
+      */
+      if (outcome.kind === "added" && normalizePath(outcome.path) !== normalizePath(requested)) {
+        const held = projects.find((p) => p.projectId === outcome.projectId);
+        setNotice(
+          held
+            ? t("machine.folders.belongsToRegistered", { path: requested, name: held.name, root: held.path })
+            : t("machine.folders.registeredRoot", { path: requested, name: folderName(outcome.path), root: outcome.path }),
+        );
+        return;
+      }
       onClose();
     } catch (err) {
       // Keep the dialog open: closing on a failed add throws the input away and shows nothing.
@@ -310,6 +337,11 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
               </p>
             ) : null}
             {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+            {notice ? (
+              <p role="status" aria-label={t("project.addProjectDialog.noticeAria")} className="text-[10px] text-muted-foreground">
+                {notice}
+              </p>
+            ) : null}
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
               <Button disabled={blocked} onClick={() => void submit()}>{t("project.addProjectDialog.addCta")}</Button>

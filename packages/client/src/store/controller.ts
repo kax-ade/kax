@@ -2239,7 +2239,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         const requestId = nextRequestId();
         const timer = setTimeout(() => { pendingAdd.delete(requestId); reject(new Error(`project.add timeout: ${path}`)); }, fsTimeoutMs);
         pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer });
-        engine.send({ type: "project.add", machineId, path, requestId });
+        // Checked, exactly as `askModels` checks it. A frame that never left cannot be answered, so
+        // waiting out {@link fsTimeoutMs} to say so leaves the caller with ten seconds of nothing --
+        // which is indistinguishable from "selecting a folder did nothing at all".
+        if (!engine.send({ type: "project.add", machineId, path, requestId })) {
+          pendingAdd.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`project.add was not sent: no connection to this machine (${path})`));
+        }
       });
     },
     readMachineModels(machineId) {

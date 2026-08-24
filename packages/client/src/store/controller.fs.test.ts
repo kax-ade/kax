@@ -7,7 +7,13 @@ function makeEngine() {
   // and a single-slot fake would silently let the later one evict the earlier.
   const handlers = new Set<(e: any) => void>();
   return {
-    send: vi.fn(),
+    // `true`, like the real engine, and not a bare `vi.fn()`. `project.add` checks the return value
+    // -- `false` means the frame never left -- so `undefined` would reject every add in this file
+    // instantly and the tests would be measuring the fake. Same trap `controller.models.test.ts`
+    // documents at its own fake.
+    // The parameter is declared, not just the return: `vi.fn(() => true)` infers a *zero-arg* mock,
+    // which types `send.mock.calls[0]` as an empty tuple and fails every `calls[0][0]` below.
+    send: vi.fn((_command: any) => true),
     onEvent(fn: any) { handlers.add(fn); return () => handlers.delete(fn); },
     sendBinary: vi.fn(() => false),
     onBinary: vi.fn(() => () => {}),
@@ -63,6 +69,14 @@ describe("controller fs.* correlator", () => {
     expect(typeof cmd.requestId).toBe("string");
     engine.emit({ type: "project.lifecycle", change: "added", project: { projectId: "pid", machineId: "m1", path: "/p", vcs: { kind: "none", config: {}, capabilities: { isolation: "none", review: "none" } }, name: "p", createdAt: "t", health: { state: "ok" } }, requestId: cmd.requestId });
     await expect(p).resolves.toMatchObject({ projectId: "pid" });
+  });
+
+  it("addDaemonProject rejects at once when the frame never left", async () => {
+    engine.send.mockReturnValue(false);
+    // No transport, or no route to that machine under fan-out. Knowable now, so spending the full
+    // ten-second deadline to report it leaves the user watching a dialog that has already failed --
+    // which read as "selecting a folder does nothing". `askModels` has always checked this.
+    await expect(controller.addDaemonProject("m1", "/p")).rejects.toThrow(/no connection/);
   });
 
   it("addDaemonProject rejects on the daemon's vcs refusal instead of waiting out its deadline", async () => {
