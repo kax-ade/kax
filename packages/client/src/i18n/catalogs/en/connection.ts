@@ -101,17 +101,14 @@ export const connection = {
   },
 
   /**
-   * The consent dialog. `shellsLost` and `draftsLost` are whole sentences with `{{count}}` inside
-   * them, not a counted noun glued to surrounding prose: the English verb inflects too ("closes"
-   * vs "close", "is" vs "are"), and a bare copula is the one thing that cannot survive
-   * translation at all.
+   * The consent dialog. `draftsLost` is a whole sentence with `{{count}}` inside it, not a counted
+   * noun glued to surrounding prose: the English verb inflects too ("is" vs "are"), and a bare
+   * copula is the one thing that cannot survive translation at all.
    */
   reconnectForPrivacyDialog: {
     title: "Reconnect now to hide your address?",
     lead: "Whether peers see your address is decided when a connection is made, so this one has to be replaced. Until it is, the peers you are connected to can still see your address.",
     whatGoes: "Your sessions keep running on their machines and this window re-attaches to them. What goes is here:",
-    shellsLost_one: "1 terminal panel closes in this window. The terminals themselves keep running on the machine.",
-    shellsLost_other: "{{count}} terminal panels close in this window. The terminals themselves keep running on the machine.",
     draftsLost_one: "1 message CADRE is holding after a refusal is dropped - copy the text out first if you want to keep it.",
     draftsLost_other: "{{count}} messages CADRE is holding after a refusal are dropped - copy the text out first if you want to keep it.",
     pendingCommand: "A command still waiting for the daemon's answer stops being tracked here.",

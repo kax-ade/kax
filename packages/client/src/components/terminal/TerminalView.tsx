@@ -126,8 +126,7 @@ export function TerminalView({
    *   viewer cannot reflow a TUI under somebody mid-sentence, which is the failure that matters:
    *   a reflow moves the line they are reading and re-wraps what they have written.
    * - Two viewers measuring the same terminal would otherwise resize it on every layout change in
-   *   either, and the agent would redraw at whichever size lost the race last. `ShellTerminalView`
-   *   carries the same note for the same reason.
+   *   either, and the agent would redraw at whichever size lost the race last.
    * - A **free** lease still lets a reader fit it, because the alternative is worse than the race it
    *   avoids: a solo reader who has not typed yet would sit at the size the child was born at -
    *   80x24 - which is the very complaint that retired the size picker. The race it admits needs two
@@ -170,8 +169,7 @@ export function TerminalView({
    * new size *rebuilt* the terminal, so between the snapshot and the rebuild `sinkRef` pointed at a
    * terminal that was about to be disposed and draining into it consumed the snapshot the
    * replacement needed. Nothing rebuilds on a size change any more - the renderer is resized in
-   * place, exactly as `ShellTerminalView` does it - so that window does not exist and neither does
-   * the ref that guarded it.
+   * place - so that window does not exist and neither does the ref that guarded it.
    */
   const sizeRef = useRef<{ cols: number; rows: number } | undefined>(undefined);
 
@@ -367,7 +365,7 @@ export function TerminalView({
   /**
    * Fit the grid to the pane, and tell the daemon - **only while this view may drive the size**.
    *
-   * The same shape `ShellTerminalView` uses, down to the guard against a redundant resize: a
+   * Guarded against a redundant resize: a
    * `ResizeObserver` fires for changes that do not cross a cell boundary, and a message per pixel
    * would put a `SIGWINCH` on the wire for every frame of a splitter drag.
    *

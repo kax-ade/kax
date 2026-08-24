@@ -248,7 +248,7 @@ describe("controller reconnect", () => {
    * workspace stops being
    * answered with a local socket (local-mode UX spec §7.2). The spec suggests
    * `switchContext(active)` for that, and a switch disconnects first - `teardownConnection` clears
-   * `pendingResume`, the pty resume set and the shell panels. Those sets are populated by the drop
+   * `pendingResume` and the pty resume set. Those sets are populated by the drop
    * itself and are the only record of what has to be re-attached, so routing this button through a
    * switch would leave every open panel on screen and permanently silent: the exact defect the
    * rest of this file exists to prevent. Connect is on screen *precisely* when the connection is

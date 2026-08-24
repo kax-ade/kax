@@ -6,7 +6,6 @@ import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
-import { ShellPanelStrip } from "./shell/ShellPanelStrip.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
@@ -78,12 +77,6 @@ export function AppShell() {
   // then store `https://relay.test#u-1` as a relay of its own and split one server in two.
   const activeRelayUrl = useSessionState(selectActiveRelayUrl);
   const layoutMode = useSessionState((s) => s.layoutMode);
-  // Where a new terminal starts. `activeProjectKey` is the *registered daemon* project's id for the
-  // ordinary case; anything else (an org project, a checkout, a cwd group) has no daemon project to
-  // name, and the daemon then starts the shell in the user's home rather than guessing.
-  const shellProjectId = useSessionState((s) => (s.activeProjectKey !== undefined && s.projects.has(s.activeProjectKey)
-    ? s.activeProjectKey
-    : undefined));
   // D1: gate on "does this context need a login", never on "is there an active server" -
   // the latter is undefined by construction in a local context and pinned the overlay open.
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
@@ -454,13 +447,6 @@ export function AppShell() {
           ) : null}
         </div>
       </div>
-      {/*
-        The terminal panel, under both parts and across the full width - the shape a terminal panel
-        has in every editor, and the answer to "where is the terminal?". React-owned rather than a
-        VS Code panel part: a shell is a CADRE object with its own authorization, not an editor of
-        anything, and the panel part would make it one.
-      */}
-      <ShellPanelStrip {...(shellProjectId === undefined ? {} : { defaultProjectId: shellProjectId })} />
       <SettingsModal open={settingsOpen} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is

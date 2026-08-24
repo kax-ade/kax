@@ -352,7 +352,7 @@ test.describe("the chat | terminal | diff switch", () => {
 /**
  * **The terminal used to be an absolute keyboard trap, and this is what proves it is not.**
  *
- * Measured before the fix, on this scenario and on `shell-terminal`: focus lands in the terminal on
+ * Measured before the fix on this scenario: focus lands in the terminal on
  * load, and all twelve of `Tab`, `Shift+Tab`, `Escape`, `F6`, `Shift+F6`, `Ctrl+F6`, `Ctrl+Tab`,
  * `Ctrl+Shift+Tab`, `Alt+Tab`, `Alt+ArrowLeft`, `Ctrl+M` and `Escape`-then-`Tab` left
  * `document.activeElement` as `textarea.xterm-helper-textarea`. 12 / 12.
@@ -375,7 +375,6 @@ test.describe("getting the keyboard back out of a terminal", () => {
 
   for (const [name, scenario, hint] of [
     ["an agent terminal", "session-terminal", "terminal keyboard"],
-    ["a plain shell", "shell-terminal", "terminal keyboard"],
   ] as const) {
     test(`${name} says how to leave, and Shift+F6 does it`, async ({ page }) => {
       await gotoScenario(page, scenario);

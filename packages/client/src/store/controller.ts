@@ -13,8 +13,6 @@ import type {
   PtyOutputMsg,
   PtySnapshotMsg,
   Role,
-  ShellOutputMsg,
-  ShellSnapshotMsg,
   SpawnTargetMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -66,7 +64,7 @@ export interface Controller {
    * "connected" over a local daemon's sessions (§7.2 of the local-mode UX spec).
    *
    * Not `switchContext(active)`, which §7.2 suggests: a switch **tears the connection down
-   * first**, and that teardown clears the pending re-attach sets, the shell panels and the pty
+   * first**, and that teardown clears the pending re-attach sets and the pty
    * state. Those exist precisely to survive a drop, and the Connect button is on screen exactly
    * when the connection is down - so routing it through a switch would silently turn a local
    * reconnect into "every open session panel stays on screen and is never re-attached". This
@@ -166,24 +164,6 @@ export interface Controller {
    * message the daemon throws away.
    */
   resizePty(sessionId: string, cols: number, rows: number): void;
-  /**
-   * Open a plain shell terminal — a panel that runs a shell rather than an agent.
-   *
-   * Separate from everything above it because a shell is not a session: it has no conversation, no
-   * transcript and no binding, so none of `spawn`, `attach` or `enterPtyMode` describes it. The
-   * daemon authorizes it on its own terms (owner role **and** a local transport), and a refusal
-   * arrives as `shell.error` rather than as a session event.
-   */
-  openShell(options?: { projectId?: string; cwd?: string; cols?: number; rows?: number }): void;
-  listShells(): void;
-  /** Subscribe to one terminal's bytes; returns the unsubscribe. Same contract as {@link ptyAttach}. */
-  shellAttach(terminalId: string, listener: (frame: ShellSnapshotMsg | ShellOutputMsg) => void): () => void;
-  shellResync(terminalId: string): void;
-  sendShellInput(terminalId: string, dataB64: string): void;
-  resizeShell(terminalId: string, cols: number, rows: number): void;
-  /** Take the keyboard for this terminal. Explicit, never implied by typing (§6). */
-  claimShell(terminalId: string): void;
-  closeShell(terminalId: string): void;
   /**
    * Move a conversation into `pty` mode: the T1 rebind that **restarts the agent process** (§4.1).
    *
@@ -542,15 +522,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const ptyAttachCounts = new Map<string, number>();
   /**
-   * And again for **shell** terminals, which are a third independent subscription.
-   *
-   * Kept apart from the two above for the reason the daemon keeps them apart: a shell is not a
-   * session, so its id lives in a different namespace, and one map keyed by both would let a
-   * terminal id that happened to equal a session id detach the wrong stream.
-   */
-  const shellAttachCounts = new Map<string, number>();
-  const pendingShellResume = new Set<string>();
-  /**
    * Terminals waiting to be re-subscribed after a drop.
    *
    * The daemon forgets every `pty.attach` when a connection closes, and a byte channel gives the
@@ -786,23 +757,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
-  /**
-   * Re-subscribe the shell panels after a drop, and re-read the roster.
-   *
-   * Driven from the connection coming back rather than from a session list, because a shell is in no
-   * session list: the terminals a principal owns are learned from `shell.list`, which is also what
-   * proves the daemon still has them. A panel whose terminal is gone learns so by its absence there.
-   */
-  function resumeShellAttachments(): void {
-    if (engine.send({ type: "shell.list" })) {
-      for (const terminalId of [...pendingShellResume]) {
-        if (engine.send({ type: "shell.attach", target: { kind: "shell", terminalId } })) {
-          pendingShellResume.delete(terminalId);
-        }
-      }
-    }
-  }
-
   // -- redial ----------------------------------------------------------------
 
   const reconnectBaseMs = options.reconnect?.baseMs ?? RECONNECT_BASE_MS;
@@ -875,10 +829,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     connectionExpected = false;
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
-    // Shell subscriptions die with the connection the same way, and the daemon's terminals do not:
-    // ownership is by principal, so the panels are still there to re-attach to. See
-    // `resumeShellAttachments`.
-    for (const terminalId of shellAttachCounts.keys()) pendingShellResume.add(terminalId);
     /**
      * The terminal state this connection reported dies with it.
      *
@@ -1649,36 +1599,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "session.list.result" && (pendingResume.size > 0 || pendingPtyResume.size > 0)) {
       resumeAttachments(event.sessions.map((session) => session.sessionId));
     }
-    // A session list also means the socket is answering, which is the signal shell panels need: they
-    // are in no session list, so nothing else here would tell them a connection came back.
-    if (event.type === "session.list.result" && pendingShellResume.size > 0) resumeShellAttachments();
-    /**
-     * Plain shell terminals.
-     *
-     * Metadata only, deliberately: the bytes are handed to whoever subscribed through
-     * {@link Controller.shellAttach} and never written here, for the same reason `pty.output` is not
-     * (invariant I4, and a zustand write per chunk is a React render per redraw). What the store
-     * holds is what a *list* of panels needs — the cwd, the size, and whether this client holds the
-     * keyboard.
-     */
-    if (event.type === "shell.opened") store.getState().putShell(event.terminal);
-    if (event.type === "shell.list.result") store.getState().setShells(event.terminals);
-    if (event.type === "shell.closed") store.getState().removeShell(event.terminalId);
-    if (event.type === "shell.writer") store.getState().setShellControlling(event.terminalId, event.controlling);
-    // The size is on the snapshot and nowhere else, exactly as it is for an agent PTY - so a panel
-    // that resized learns the new geometry from the snapshot the daemon broadcasts afterwards.
-    if (event.type === "shell.snapshot") {
-      store.getState().setShellSize(event.terminalId, { cols: event.cols, rows: event.rows });
-    }
-    /**
-     * A refusal, said out loud.
-     *
-     * Every shell operation is authorized daemon-side and refused by name, and a terminal renders no
-     * transcript - so without this a refused open, a keystroke that reached no process, or a
-     * revocation would all be perfectly silent, which is indistinguishable from a shell that is
-     * simply slow.
-     */
-    if (event.type === "shell.error") store.getState().setShellError(event.message);
     /**
      * What the local daemon says it can execute, filed on the one machine a local context has.
      *
@@ -1774,10 +1694,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        *
        * Sent from here after the await it would not be first on the wire: the transport flushes the
        * commands it buffered during the handshake inside the socket's own `open` listener, a
-       * microtask ahead of this line. `ShellPanelStrip` renders before the socket exists, so a user
-       * who pressed "New terminal" during those milliseconds had their `shell.open` arrive on a
-       * connection with no identity - which the daemon's shell authorizer refuses outright and
-       * permanently, blaming the caller for not having said hello.
+       * microtask ahead of this line. The UI renders before the socket exists, so a command sent
+       * during those milliseconds would arrive on a connection with no identity - which the daemon's
+       * authorizers refuse outright and permanently, blaming the caller for not having said hello.
        */
       await engine.connect(daemonUrl, { handshake: () => ({ type: "client.hello", userId, name }) });
       if (!isCurrent()) return;
@@ -1902,7 +1821,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     lastConnect = undefined;
     pendingResume.clear();
     pendingPtyResume.clear();
-    pendingShellResume.clear();
     /**
      * A spawn whose answer went with the socket is not outstanding any more.
      *
@@ -1934,17 +1852,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     dropDraftlessSendFailures();
     store.getState().clearPtyState();
     forgetPresence();
-    /**
-     * Shell panels go on a **deliberate** disconnect, and stay on an unexpected one.
-     *
-     * The difference is which daemon they belong to. A drop is the same daemon and the same
-     * principal - the terminals are still there, because ownership is by principal and survives a
-     * connection - so the panels stay and `resumeShellAttachments` picks them back up. A disconnect
-     * or a context switch means these are another machine's terminals, or nobody's; leaving them on
-     * screen would offer panels that cannot be typed into, in a context that has none.
-     */
-    store.getState().setShells([]);
-    store.getState().setShellError(undefined);
     disposeFanoutReconciler();
     fanoutTransport = undefined;
     // The workspace list belonged to the connection being let go. A retry timer for it would fire
@@ -2140,81 +2047,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     ptyResync(sessionId) {
       if (!engine.send({ type: "pty.attach", sessionId })) pendingPtyResume.add(sessionId);
-    },
-    openShell(options = {}) {
-      const delivered = engine.send({
-        type: "shell.open",
-        ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
-        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-        ...(options.cols === undefined ? {} : { cols: options.cols }),
-        ...(options.rows === undefined ? {} : { rows: options.rows }),
-      });
-      /**
-       * The one shell command with nothing to retry it.
-       *
-       * `shell.attach` re-issues itself from `pendingShellResume` and `shell.list` runs again on the
-       * next connect, so both survive a send that did not leave. An open does not: the panel is
-       * driven by `shell.opened`, nothing re-asks, and a dropped one leaves "New terminal" looking
-       * like a button that does nothing - for as long as the window stays open. Queueing it would be
-       * worse (a terminal that appears minutes later, in whatever directory the app has moved on to),
-       * so it is *reported* instead, through the channel the panel already renders refusals on.
-       *
-       * As complete as `engine.send` is, which is "there is no transport, or the one there threw" -
-       * not "the daemon did not get it". A socket that has closed without its close event having been
-       * dispatched yet still accepts and discards this, silently, exactly as it does every other
-       * command in this file; closing that gap means a delivery result from `SessionTransport.send`,
-       * which returns void on all five transports.
-       */
-      if (!delivered) {
-        store.getState().setShellError("the daemon connection is not up, so no terminal was opened; reconnect and try again");
-      }
-    },
-    listShells() {
-      engine.send({ type: "shell.list" });
-    },
-    shellAttach(terminalId, listener) {
-      // Per-view subscription, exactly like `ptyAttach`: `engine.onEvent` multicasts and survives a
-      // transport swap, so nothing else is needed to keep two panels of one terminal in step.
-      const unsubscribe = engine.onEvent((event) => {
-        if (event.type !== "shell.snapshot" && event.type !== "shell.output") return;
-        if (event.terminalId !== terminalId) return;
-        listener(event);
-      });
-      const target = { kind: "shell", terminalId } as const;
-      shellAttachCounts.set(terminalId, (shellAttachCounts.get(terminalId) ?? 0) + 1);
-      if (!engine.send({ type: "shell.attach", target })) pendingShellResume.add(terminalId);
-      let released = false;
-      return () => {
-        // Idempotent: StrictMode runs an effect's cleanup twice, and a second decrement would take
-        // the count below the panels still open.
-        if (released) return;
-        released = true;
-        unsubscribe();
-        const remaining = (shellAttachCounts.get(terminalId) ?? 0) - 1;
-        if (remaining > 0) {
-          shellAttachCounts.set(terminalId, remaining);
-          return;
-        }
-        shellAttachCounts.delete(terminalId);
-        pendingShellResume.delete(terminalId);
-        engine.send({ type: "shell.detach", target });
-      };
-    },
-    shellResync(terminalId) {
-      const target = { kind: "shell", terminalId } as const;
-      if (!engine.send({ type: "shell.snapshot", target })) pendingShellResume.add(terminalId);
-    },
-    sendShellInput(terminalId, dataB64) {
-      engine.send({ type: "shell.input", target: { kind: "shell", terminalId }, dataB64 });
-    },
-    resizeShell(terminalId, cols, rows) {
-      engine.send({ type: "shell.resize", target: { kind: "shell", terminalId }, cols, rows });
-    },
-    claimShell(terminalId) {
-      engine.send({ type: "shell.claim", target: { kind: "shell", terminalId } });
-    },
-    closeShell(terminalId) {
-      engine.send({ type: "shell.close", target: { kind: "shell", terminalId } });
     },
     sendPtyInput(sessionId, dataB64) {
       send(
