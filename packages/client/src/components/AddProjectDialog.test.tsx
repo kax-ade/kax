@@ -6,6 +6,20 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { NewLocalProjectDialog } from "./AddProjectDialog.js";
+import { stubPathTree } from "../test-support/path-tree-stub.js";
+
+// The picker's VS Code tree renders no rows under jsdom (it is virtualized and jsdom has no
+// layout), so the widget alone is stood in for. See `test-support/path-tree-stub.ts`.
+const pathTree = stubPathTree();
+/*
+  Lazy, not `createPathTree: pathTree.createPathTree`. `vi.mock` factories are hoisted above the
+  `const` above, so naming the binding eagerly throws "Cannot access 'pathTree' before
+  initialization" at collection time -- the whole file fails rather than one case.
+*/
+vi.mock("./pathTree.js", () => ({
+  createPathTree: (...args: Parameters<typeof import("./pathTree.js").createPathTree>) =>
+    pathTree.createPathTree(...args),
+}));
 
 /**
  * `NewLocalProjectDialog` on its own, not through the switcher.
@@ -118,10 +132,18 @@ describe("NewLocalProjectDialog", () => {
     await user.click(screen.getByRole("button", { name: /^Browse$/ }));
 
     await waitFor(() => expect(controller.browseRoots).toHaveBeenCalledWith("m-1", expect.anything()));
-    await user.click(await screen.findByRole("button", { name: "repo" }));
+    /*
+      No row is clicked, because the tree that draws rows is stood in for here (jsdom renders none of
+      them -- see `test-support/path-tree-stub.ts`). The picker opens *on* a folder and selects it,
+      which is the behaviour this case is really about: what `Select` hands back to the dialog. The
+      rows themselves, and clicking one to change the selection, are covered in
+      `e2e/path-picker.spec.ts` where the widget can actually lay out.
+    */
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: /^Select$/ }) as HTMLButtonElement).disabled).toBe(false));
     await user.click(screen.getByRole("button", { name: /^Select$/ }));
 
-    expect((screen.getByLabelText(/project path/i) as HTMLInputElement).value).toBe("/home/me/repo");
+    expect((screen.getByLabelText(/project path/i) as HTMLInputElement).value).toBe("/home/me");
     // Selecting a folder is not adding it: the user still has a machine to check and an Add to press.
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
   });

@@ -3055,7 +3055,7 @@ function answerBrowse(mock: MockSessionTransport): void {
 }
 
 /** The daemon-backed picker over a fake FS, opened on `initialPath`. */
-function pathPickerScenario(initialPath: string): ReactElement {
+function pathPickerScenario(initialPath: string, select: "directory" | "file" = "directory"): ReactElement {
       const { store, controller, mock } = createScenarioContext();
       const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
         "/home/u": {
@@ -3074,6 +3074,16 @@ function pathPickerScenario(initialPath: string): ReactElement {
           ],
         },
         "/": { parent: null, entries: [{ name: "home", path: "/home", isDir: true }] },
+        /*
+          `/home` is listed too, which the flat picker never needed.
+
+          That picker navigated straight to `initialPath` in one call, so intermediate directories
+          could be absent from this fixture and nothing noticed. A tree reveals a path by expanding
+          each ancestor in turn -- it holds elements, not strings, so every level has to be produced
+          before the next can be found -- which makes the chain down to `/home/u` real traffic. A
+          filesystem missing `/home` is not a case worth fixturing.
+        */
+        "/home": { parent: "/", entries: [{ name: "u", path: "/home/u", isDir: true }] },
         // Two folders that exercise the "there is nothing to show, and here is why" cases: one
         // genuinely empty, one holding only dotfiles while the filter hides them.
         "/home/u/empty": { parent: "/home/u", entries: [] },
@@ -3121,7 +3131,7 @@ function pathPickerScenario(initialPath: string): ReactElement {
         controller,
         <PathPicker
           machineId="local"
-          select="directory"
+          select={select}
           initialPath={initialPath}
           onSelect={() => undefined}
           onCancel={() => undefined}
@@ -5821,6 +5831,14 @@ export const SCENARIOS: Scenario[] = [
     description: "Daemon-backed picker driven by a fake-FS responder; covers loading, navigation, dotfile toggle, and errors.",
     render() {
       return pathPickerScenario("/home/u");
+    },
+  },
+  {
+    id: "path-picker-file",
+    title: "Path picker - choosing a file",
+    description: "The same tree in file mode: folders are inert, files are the selectable rows.",
+    render() {
+      return pathPickerScenario("/home/u", "file");
     },
   },
   {

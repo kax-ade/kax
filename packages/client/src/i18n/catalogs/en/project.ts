@@ -155,24 +155,23 @@ export const project = {
 
   pathPicker: {
     title: "Browse {{machine}}",
-    closeAria: "close path picker",
-    rootAria: "root",
     dotfilesAria: "show dotfiles",
     dotfilesLabel: "dotfiles",
     entriesAria: "directory entries",
     listing: "Listing this folder...",
-    nothingListed: "Nothing is listed.",
-    dotfilesOnly_one: "Nothing here but dotfiles ({{count}} hidden). Tick \"dotfiles\" to show them.",
-    dotfilesOnly_other: "Nothing here but dotfiles ({{count}} hidden). Tick \"dotfiles\" to show them.",
-    empty: "This folder is empty.",
-    truncated: "... truncated",
-    // Three whole sentences rather than a stem plus a " Still showing …" fragment: the trailing
-    // clause only ever appears with the path failure, and a lone fragment cannot be translated.
     errorPath: "Could not open {{path}}: {{message}}.",
-    errorPathStillShowing: "Could not open {{path}}: {{message}}. Still showing {{shown}}.",
+    // A directory the daemon did not list in full. The tree cannot show what it was not sent, so
+    // saying which folder is short is the only way the user learns to look with something else.
+    truncated: "Some entries in {{path}} were not listed.",
+    noSuchPath: "no such folder on this machine",
+    noSuchFile: "no such file on this machine",
     errorMachine: "Could not browse this machine: {{message}}.",
     cancel: "Cancel",
-    up: "Up",
+    // What `Select` will actually do. The flat list this replaced never said, because "the folder
+    // you are standing in" is not a thing the screen showed.
+    selecting: "Selecting {{path}}",
+    selectNothing: "Pick a folder to continue.",
+    selectNoFile: "Pick a file to continue.",
     select: "Select",
   },
 };

@@ -7,6 +7,24 @@ import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { MachineSettingsButton } from "../MachineSettingsButton.js";
 import { MachineSettingsModal } from "./MachineSettingsModal.js";
+import { stubPathTree } from "../../test-support/path-tree-stub.js";
+
+/*
+  The picker's tree is VS Code's `AsyncDataTree`, which renders zero rows under jsdom -- it is
+  virtualized and jsdom has no layout. Only the widget is stood in for; the dialog around it, the
+  `Select` button and the path it hands back are the real component, which is what these cases are
+  about. See `test-support/path-tree-stub.ts`.
+*/
+const pathTree = stubPathTree();
+/*
+  Lazy, not `createPathTree: pathTree.createPathTree`. `vi.mock` factories are hoisted above the
+  `const` above, so naming the binding eagerly throws "Cannot access 'pathTree' before
+  initialization" at collection time -- the whole file fails rather than one case.
+*/
+vi.mock("../pathTree.js", () => ({
+  createPathTree: (...args: Parameters<typeof import("../pathTree.js").createPathTree>) =>
+    pathTree.createPathTree(...args),
+}));
 
 /**
  * Machine settings, from the gear down to the one route that registers a folder.

@@ -1,10 +1,23 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { PreviewEmpty, openPickedFile, parentDirectory, type PreviewOpen } from "./PreviewEmpty.js";
+import { stubPathTree } from "../test-support/path-tree-stub.js";
+
+/*
+  The picker's VS Code tree renders no rows under jsdom (it is virtualized and jsdom has no layout),
+  so the widget alone is stood in for -- the dialog, `Select`, and the path handed back are real.
+  Lazy, because `vi.mock` factories hoist above the `const` below.
+  See `test-support/path-tree-stub.ts`.
+*/
+const pathTree = stubPathTree();
+vi.mock("./pathTree.js", () => ({
+  createPathTree: (...args: Parameters<typeof import("./pathTree.js").createPathTree>) =>
+    pathTree.createPathTree(...args),
+}));
 
 const SESSION = {
   sessionId: "s-1",
@@ -59,6 +72,9 @@ function spyOpen(overrides: Partial<PreviewOpen> = {}): PreviewOpen & { calls: s
 }
 
 describe("PreviewEmpty", () => {
+  // The stub outlives each case (its `vi.mock` factory hoists), so "the tree this case opened" needs
+  // the slate cleared first.
+  beforeEach(() => pathTree.reset());
   it("says why the column is empty and offers the way out of it", () => {
     mount();
     expect(screen.getByText("No file open")).toBeTruthy();
@@ -78,17 +94,25 @@ describe("PreviewEmpty", () => {
   it("browses the active session's machine, starting in its folder", async () => {
     const { controller } = mount();
     fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
-    await waitFor(() =>
-      expect(controller.browseDir).toHaveBeenCalledWith("m1", "/home/u/project", { signal: expect.anything() }),
-    );
+    /*
+      The picker now asks for the machine's *roots* and reveals the path down from them, rather than
+      listing `initialPath` directly -- a tree holds elements, not strings, so each ancestor has to be
+      produced before the next can be found. What the session's folder still decides is where it
+      opens, which is what `revealed` records.
+    */
+    await waitFor(() => expect(controller.browseRoots).toHaveBeenCalledWith("m1", { signal: expect.anything() }));
+    await waitFor(() => expect(pathTree.revealed).toContain("/home/u/project"));
   });
 
   it("registers the folder before opening the file it was picked from", async () => {
     const open = spyOpen();
     mount({ open });
     fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
-    await waitFor(() => screen.getByText("beta.txt"));
-    fireEvent.click(screen.getByText("beta.txt"));
+    // Choosing a row then confirming, which is the picker's shape now: the flat list opened a file
+    // on the click itself, so there was nothing between pointing at it and acting on it.
+    await waitFor(() => expect(pathTree.calls).toHaveLength(1));
+    act(() => pathTree.choose("/home/u/project/beta.txt", false));
+    fireEvent.click(screen.getByRole("button", { name: /^Select$/ }));
 
     await waitFor(() => expect(open.calls).toEqual(["register:/home/u/project", "open:/home/u/project/beta.txt"]));
     expect(open.openFile).toHaveBeenCalledWith("m1", "/home/u/project/beta.txt");
@@ -103,10 +127,11 @@ describe("PreviewEmpty", () => {
     const open = spyOpen();
     const { store } = mount({ open });
     fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
-    await waitFor(() => screen.getByText("beta.txt"));
+    await waitFor(() => expect(pathTree.calls).toHaveLength(1));
 
     act(() => store.setState({ sessions: new Map([[SESSION.sessionId, { ...SESSION, machineId: "m2" }]]) }));
-    fireEvent.click(screen.getByText("beta.txt"));
+    act(() => pathTree.choose("/home/u/project/beta.txt", false));
+    fireEvent.click(screen.getByRole("button", { name: /^Select$/ }));
 
     await waitFor(() => expect(open.openFile).toHaveBeenCalledWith("m1", "/home/u/project/beta.txt"));
     expect(open.registerRoot).toHaveBeenCalledWith("m1", "/home/u/project");
@@ -118,8 +143,9 @@ describe("PreviewEmpty", () => {
     const open = spyOpen({ openFile: vi.fn(async () => Promise.reject(new Error("NoPermissions (FileSystemError)"))) });
     mount({ open });
     fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
-    await waitFor(() => screen.getByText("beta.txt"));
-    fireEvent.click(screen.getByText("beta.txt"));
+    await waitFor(() => expect(pathTree.calls).toHaveLength(1));
+    act(() => pathTree.choose("/home/u/project/beta.txt", false));
+    fireEvent.click(screen.getByRole("button", { name: /^Select$/ }));
 
     expect((await screen.findByRole("alert")).textContent).toBe("NoPermissions (FileSystemError)");
   });
