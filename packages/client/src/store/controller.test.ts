@@ -2151,3 +2151,44 @@ describe("a draft chat's first message", () => {
     expect(store.getState().activeSessionId).toBeUndefined();
   });
 });
+
+/**
+ * The one command behind the composer's model picker.
+ *
+ * Its own block because the *shape* is the claim: `session.setModel` and not `session.rebind`. The
+ * narrow command exists so a model picker needs no tier machinery - the daemon turns it into a `T0`
+ * rebind with `acceptTier: "T0"`, which is what makes a vendor that would need a restart a refusal
+ * rather than a silent one. A `session.rebind` appearing here would be that machinery coming back,
+ * and with it the chance of a client asking for `T1` by accident.
+ */
+describe("switching a live session's model", () => {
+  it("sends session.setModel, not a rebind", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.setModel("s-1", "claude-opus-5");
+
+    expect(engine.sent).toContainEqual({ type: "session.setModel", sessionId: "s-1", model: "claude-opus-5" });
+    expect(engine.sent.filter((command) => command.type === "session.rebind")).toEqual([]);
+  });
+
+  /**
+   * A switch that never left has to say so, and this is the failure that most needs saying: the
+   * picker would sit on the new model while every following prompt ran on the old one. Told success,
+   * got the wrong model - the shape `rebind.rs`'s #149 C6 comment records as already having cost us
+   * once, arrived at from the other end.
+   */
+  it("reports a switch that never reached the daemon", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    // No transport, so `send` answers false - the one thing that distinguishes "not sent" from
+    // "sent and refused", which the daemon reports for itself in the transcript.
+    engine.send = () => false;
+    const controller = createController(store, engine);
+
+    controller.setModel("s-1", "claude-opus-5");
+
+    expect(store.getState().sendFailures.get("s-1")?.what).toBe("Your model change was not sent");
+  });
+});

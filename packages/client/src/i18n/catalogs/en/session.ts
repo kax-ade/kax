@@ -289,5 +289,23 @@ export const session = {
     sendAria: "Send message",
     attachAria: "Attach a file",
     send: "Send",
+    /**
+     * The model picker on the composer's footer row. `spawn.draft.model*` says the same words for
+     * the new-chat card and is deliberately *not* reused: these belong to a live session, the
+     * disabled states below have no counterpart there, and a shared key would tie the two surfaces'
+     * copy together for no reason beyond their both containing the word "model".
+     */
+    modelAria: "Model for the next message",
+    modelPlaceholder: "Model",
+    /**
+     * Why the picker is dead, as the trigger's own description - one sentence per cause the daemon
+     * would refuse for, said *before* the click rather than as a refusal in the scrollback
+     * afterwards.
+     *
+     * `{{vendor}}` is the vendor as a person writes it (`Claude`, `Codex`), never the wire enum.
+     */
+    modelBusyWhy: "Wait for the current turn to finish before changing the model.",
+    modelVendorWhy: "{{vendor}} cannot change model without restarting the agent.",
+    modelUnavailableWhy: "This session cannot be written to from here.",
   },
 };

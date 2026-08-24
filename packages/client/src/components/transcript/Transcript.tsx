@@ -875,9 +875,19 @@ export function TranscriptComposer({
   readOnly = false,
   reason,
   problem,
+  footer,
 }: {
   readOnly?: boolean;
   reason?: string;
+  /**
+   * Controls that belong to the composer but not to the message - the model picker.
+   *
+   * A slot rather than the control itself, because this component is also the archive reader's
+   * composer and `ReadOnlyTranscript`'s: it has no controller, no session summary and no machine
+   * roster behind it, so anything reading those has to be built by a caller that does. The row is
+   * rendered only when a caller fills it, so every existing mount is unchanged.
+   */
+  footer?: ReactNode;
   /**
    * Why the last attachment did not happen, if it did not.
    *
@@ -1000,6 +1010,13 @@ export function TranscriptComposer({
             {tr("session.transcript.send")}
           </ComposerPrimitive.Send>
         </div>
+        {/*
+          Under the field, not above it, and for the reason `DraftControls` gives for the same row on
+          the new-chat card: a control beside a textarea that grows is a row that reflows while
+          somebody is typing into it. Keeping the two composers' footers in the same place is the
+          other half - the muscle memory transfers.
+        */}
+        {footer === undefined ? null : <div className="flex items-center gap-1 pt-1">{footer}</div>}
       </ComposerPrimitive.AttachmentDropzone>
       {problem !== undefined ? (
         <p id={problemId} role="alert" className="px-1 pt-1 text-xs text-destructive">

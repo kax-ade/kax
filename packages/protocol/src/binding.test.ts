@@ -3,6 +3,7 @@ import {
   BindingChangedData, MODE_REFUSAL_REASONS, MachineCapability, McpServerConfig,
   ModeRefusalReason, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
+  vendorCanSetModel,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
   reservedSpawnArgRefusal, takeoverRefusal, tierExceeds, vendorCanRunMode,
   type BindingSpec,
@@ -379,6 +380,25 @@ describe("which vendors can run in a terminal", () => {
     expect(TERMINAL_CAPABLE_VENDORS).toEqual([]);
     expect(vendorCanRunMode("codex", "sdk")).toBe(true);
     expect(vendorCanRunMode("claude", "acp")).toBe(false);
+  });
+
+  /**
+   * The other product-half table, and the one a model picker reads. Asserted here rather than left to
+   * the client, because getting it wrong is not a dead control: `session.setModel` accepts `T0`, so a
+   * vendor that needs `T1` is refused - and a UI that offered the switch anyway would put the daemon's
+   * refusal in the tab the reader has just left.
+   */
+  it("changes model in place for claude only, because that is where can_set_model is registered", () => {
+    // `crates/cadred/src/adapters.rs` registers claude with `can_set_model: true` and both others
+    // with `false`. Codex runs in `sdk` exactly as claude does and still cannot: its app-server
+    // protocol has no equivalent of claude's `set_model` control request, which is why this is a
+    // table of its own rather than a reading of `VENDOR_MODES`.
+    expect(vendorCanSetModel("claude")).toBe(true);
+    expect(vendorCanSetModel("codex")).toBe(false);
+    expect(vendorCanSetModel("gemini")).toBe(false);
+    // A summary with no vendor is a session this build cannot reason about, and an in-place switch
+    // for it would be a guess about a process it cannot name.
+    expect(vendorCanSetModel(undefined)).toBe(false);
   });
 
   it("runs gemini in acp mode and nothing else, because that is the only driver it has", () => {

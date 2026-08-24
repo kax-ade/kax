@@ -225,5 +225,10 @@ export const session = {
     sendAria: "发送消息",
     attachAria: "附加文件",
     send: "发送",
+    modelAria: "下一条消息使用的模型",
+    modelPlaceholder: "模型",
+    modelBusyWhy: "请等待当前回合结束后再更改模型。",
+    modelVendorWhy: "{{vendor}} 无法在不重启代理的情况下更改模型。",
+    modelUnavailableWhy: "无法从这里向此会话写入。",
   },
 };

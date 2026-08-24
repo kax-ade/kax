@@ -207,6 +207,22 @@ export interface Controller {
    * while its output went on arriving.
    */
   interrupt(sessionId: string): void;
+  /**
+   * Change the model a live conversation uses, in place — the composer's model picker.
+   *
+   * `session.setModel` and not `session.rebind`, and that is the whole reason this is one line: the
+   * command exists precisely so a model picker needs no tier machinery. The daemon turns it into a
+   * `T0` rebind with `acceptTier: "T0"`, so a vendor that cannot change in place is **refused**
+   * rather than quietly restarted, and a model that is already the current one is a no-op the daemon
+   * performs silently (`rebind_tier` answers `None`), which is what makes a picker re-asserting its
+   * own state safe.
+   *
+   * Nothing here is optimistic. The trigger keeps showing the model the daemon last reported, and it
+   * moves when the daemon says so — `binding_changed` updates the summary and shows `switched to X`
+   * in the transcript. A picker that jumped on the click would show a model the agent is not using
+   * for exactly the cases the daemon refuses: a turn still in flight, or an observer.
+   */
+  setModel(sessionId: string, model: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   /**
    * @param force proceed even though it takes an **unexpired** lease from somebody who has not
@@ -2136,6 +2152,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // A stop that never left has to say so. Silence reads as a stop the daemon ignored, and the
         // next thing the user does about that is press it again — or give up and kill the session.
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
+      );
+    },
+    setModel(sessionId, model) {
+      send(
+        // No `userId`: `SessionSetModel` carries none. The daemon attributes the command to the
+        // connection it arrived on, which is also how it knows whether the sender is an observer -
+        // a field here would be a claim the daemon does not consult.
+        { type: "session.setModel", sessionId, model },
+        // A switch that never left is the one failure the transcript cannot report, and it is the
+        // dangerous one: the picker would sit on the new model while every following prompt ran on
+        // the old, which is the silent-wrong-model shape #149 C6 already cost us once.
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.modelSwitch") }) },
       );
     },
     decide(sessionId, requestId, decision) {
