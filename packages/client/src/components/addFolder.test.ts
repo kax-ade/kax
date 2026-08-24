@@ -67,15 +67,30 @@ describe("addFolder", () => {
   it("registers a free folder locally", async () => {
     const c = stub();
     const out = await addFolder({ machineId: "m-1", path: "/a" }, NO_SOURCES, c, yes);
-    expect(out).toEqual({ kind: "added", projectId: "p-new" });
+    expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/a" });
     expect(c.createCheckout).not.toHaveBeenCalled();
+  });
+
+  /*
+    The daemon resolves whatever it is handed to its **vcs root** (`ProjectRegistry::add` stores
+    `detect.root`, not the argument), so "the folder that was registered" is a fact only the answer
+    carries. Discarding it is what made a subfolder add silently do nothing: the caller had no way to
+    tell "registered what you asked for" from "collapsed onto a repo you already had".
+  */
+  it("reports the path the daemon resolved to, not the one it was asked for", async () => {
+    const c = stub();
+    // `as never`, the same escape `stub()` itself uses: its fields are typed `Mock<any[], unknown>`,
+    // which no concretely-typed mock is assignable to.
+    c.addDaemonProject = vi.fn(async () => ({ projectId: "p-repo", path: "/repo" })) as never;
+    const out = await addFolder({ machineId: "m-1", path: "/repo/packages/client" }, NO_SOURCES, c, yes);
+    expect(out).toEqual({ kind: "added", projectId: "p-repo", path: "/repo" });
   });
 
   it("registers a free folder into an org project, checkout and all", async () => {
     const c = stub();
     const target = orgProject("op-target", []);
     const out = await addFolder({ machineId: "m-1", path: "/a", orgProject: target }, NO_SOURCES, c, yes);
-    expect(out).toEqual({ kind: "added", projectId: "p-new", checkoutId: "co-new" });
+    expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/a", checkoutId: "co-new" });
     expect(c.createCheckout).toHaveBeenCalledWith("op-target", {
       machineId: "m-1",
       path: "/a",
@@ -101,7 +116,30 @@ describe("addFolder", () => {
     // reused rather than a second one minted for the same path.
     expect(confirm).not.toHaveBeenCalled();
     expect(c.addDaemonProject).not.toHaveBeenCalled();
-    expect(out).toEqual({ kind: "added", projectId: "p-1", checkoutId: "co-new" });
+    expect(out).toEqual({ kind: "added", projectId: "p-1", path: "/a", checkoutId: "co-new" });
+  });
+
+  /*
+    A reused daemon project reports **its own** path, not the checkout's.
+
+    `OrgCheckoutInfo.path` is relay metadata: it records what somebody asked for, and the daemon
+    stores the repo root it resolved to, so the two disagree exactly when this notice matters. Taking
+    the checkout's path made the outcome claim the folder was registered where the relay merely says
+    it is -- which reads back as "no collapse happened" and re-hides the thing the field exists to
+    show. Raised by an independent review.
+  */
+  it("reports the reused daemon project's own path, not the checkout's record of it", async () => {
+    const c = stub();
+    const holder = orgProject("op-holder", [checkout("op-holder", "/repo/packages/client", "p-1")]);
+    const out = await addFolder(
+      { machineId: "m-1", path: "/repo/packages/client", orgProject: orgProject("op-target", []) },
+      // The daemon has the folder registered at the repo root; the relay row still names the subfolder.
+      { projects: [project("p-1", "/repo")], org: tree([holder]) },
+      c,
+      yes,
+    );
+
+    expect(out).toEqual({ kind: "added", projectId: "p-1", path: "/repo", checkoutId: "co-new" });
   });
 
   it("is a no-op when the checkout is already under the target project", async () => {
@@ -119,7 +157,7 @@ describe("addFolder", () => {
     const out = await addFolder({ machineId: "m-1", path: "/a", orgProject: target }, { projects: [], org: tree([target]) }, c, yes);
 
     // `already` would be wrong: without the daemon project nothing can be spawned in the folder.
-    expect(out).toEqual({ kind: "added", projectId: "p-new", checkoutId: "co-op-t" });
+    expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/a", checkoutId: "co-op-t" });
     expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/a");
     expect(c.createCheckout).not.toHaveBeenCalled();
   });
@@ -142,7 +180,7 @@ describe("addFolder", () => {
       path: "/a",
       daemonProjectId: "p-1",
     });
-    expect(out).toEqual({ kind: "added", projectId: "p-1", checkoutId: "co-new" });
+    expect(out).toEqual({ kind: "added", projectId: "p-1", path: "/a", checkoutId: "co-new" });
   });
 
   it("sends nothing when the move is declined", async () => {

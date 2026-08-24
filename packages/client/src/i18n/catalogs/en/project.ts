@@ -26,6 +26,9 @@ export const project = {
     nameAria: "project name",
     // One aria-label for all four failure lines, exactly as the component had it.
     errorAria: "add project error",
+    // Its own label, and not `errorAria`: a folder resolved onto its repository root is a report,
+    // not a failure, and a test that matched both could not tell them apart.
+    noticeAria: "add project notice",
     cancel: "Cancel",
     createCta: "Create",
     // NewLocalProjectDialog: pick the machine, name the directory.

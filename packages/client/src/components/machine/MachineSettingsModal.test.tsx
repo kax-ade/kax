@@ -242,6 +242,42 @@ describe("MachineSettingsModal - local folders", () => {
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
   });
 
+  /*
+    The silent no-op this section shipped with.
+
+    `ProjectRegistry::add` resolves whatever it is handed to its **vcs root** and, when that root is
+    already registered, answers with the project that holds it -- verified against a real daemon: an
+    add of `<repo>/packages/client` comes back as `<repo>` with the *same* `projectId`. The store then
+    writes that project over itself, so the Registered list cannot change, and the outcome used to be
+    discarded, so nothing was said either. Browsing into any folder under a repo you already had gave
+    a closed dialog, an unchanged list and silence.
+  */
+  it("says the folder belongs to a project already registered when the daemon resolves it there", async () => {
+    const controller = stubController({
+      // The daemon's answer for a subfolder of `C:/work/cadre`: the project that already holds it.
+      addDaemonProject: vi.fn(async () => ({ projectId: "p-1", path: "C:/work/cadre" })),
+    });
+    renderModal(seed({ projects: [project()] }), controller);
+    await userEvent.click(screen.getByText("Browse…"));
+    await screen.findByText("Browse m-1");
+    await userEvent.click(screen.getByText("Select"));
+
+    expect(await screen.findByText("/home/u belongs to cadre (C:/work/cadre), which is already registered.")).toBeTruthy();
+  });
+
+  it("names the repository it registered when that is not the folder that was picked", async () => {
+    const controller = stubController({
+      // A repo root nothing holds yet: a real add, but not of the folder the user chose.
+      addDaemonProject: vi.fn(async () => ({ projectId: "p-new", path: "/home/u/repo" })),
+    });
+    renderModal(seed(), controller);
+    await userEvent.click(screen.getByText("Browse…"));
+    await screen.findByText("Browse m-1");
+    await userEvent.click(screen.getByText("Select"));
+
+    expect(await screen.findByText("Registered repo (/home/u/repo), the repository that contains /home/u.")).toBeTruthy();
+  });
+
   it("confirms before moving a folder another project holds, and cancelling sends nothing", async () => {
     const controller = stubController();
     const org = {

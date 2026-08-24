@@ -13,6 +13,7 @@ export const project = {
     nameLabel: "名称",
     nameAria: "项目名称",
     errorAria: "添加项目错误",
+    noticeAria: "添加项目提示",
     cancel: "取消",
     createCta: "创建",
     addProjectTitle: "添加项目",

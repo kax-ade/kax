@@ -39,6 +39,13 @@ export const machine = {
     // registered is an ordinary way to arrive at it, and the honest answer is to say so.
     alreadyRegistered: "{{path}} is already registered here.",
     addFailed: "{{path}} was not registered: {{message}}",
+    // The daemon registers a folder's *repository root*, not the folder handed to it, so picking a
+    // subfolder of a repo that is already registered changes nothing at all. Saying which project
+    // swallowed it is the difference between an answer and the silence this replaced.
+    belongsToRegistered: "{{path}} belongs to {{name}} ({{root}}), which is already registered.",
+    // The same collapse, but onto a root nothing held yet: something *was* registered, just not the
+    // folder that was picked, so naming both is the only honest report.
+    registeredRoot: "Registered {{name}} ({{root}}), the repository that contains {{path}}.",
   },
 
   models: {
