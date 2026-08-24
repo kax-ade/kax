@@ -131,9 +131,6 @@ describe("RelayOnlySwitch", () => {
     activate(store);
     store.getState().setConnection("connected");
     store.getState().setTransportMode({ mode: "p2p" });
-    store.getState().setShells([
-      { terminalId: "t-1", cwd: "/w", cols: 80, rows: 24, shell: "bash", createdAt: "", controlling: true },
-    ]);
     store.getState().setSendFailure("s-1", { sessionId: "s-1", what: "not sent", reason: "no", draft: "hello" });
     renderSwitch(store);
 
@@ -141,7 +138,6 @@ describe("RelayOnlySwitch", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toMatch(/has to be\s+replaced/i);
     expect(dialog.textContent).toMatch(/sessions keep running/i);
-    expect(dialog.textContent).toMatch(/1 terminal panel closes/i);
     expect(dialog.textContent).toMatch(/1 message CADRE is holding after a\s+refusal is dropped/i);
   });
 

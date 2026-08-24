@@ -13,7 +13,6 @@ import { misc } from "./misc.js";
 import { project } from "./project.js";
 import { session } from "./session.js";
 import { settings } from "./settings.js";
-import { shell } from "./shell.js";
 import { signin } from "./signin.js";
 import { spawn } from "./spawn.js";
 import { workbench } from "./workbench.js";
@@ -26,7 +25,6 @@ export const en = {
   project,
   session,
   settings,
-  shell,
   signin,
   spawn,
   workbench,

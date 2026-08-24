@@ -25,7 +25,7 @@ export interface EngineConnectOptions {
    * while the socket is opening and flushes them the instant it opens - a microtask *before* the
    * caller's continuation runs - so a `client.hello` sent after the await is not first, and any
    * command the user managed to issue during the handshake reaches the daemon on a connection with
-   * no identity. The daemon refuses a `shell.open` in that state permanently.
+   * no identity, which the daemon's authorizers refuse permanently.
    */
   handshake?: () => ClientCommandMsg | undefined;
 }

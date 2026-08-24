@@ -126,7 +126,6 @@ export function RelayOnlySwitch({ id }: { id: string }) {
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
   const setRelayOnly = useSessionState((s) => s.setRelayOnly);
-  const openShells = useSessionState((s) => s.shells.size);
   // Only the failures that actually carry text. `SendFailure.draft` is optional - a refusal with no
   // draft is a notice, and losing it costs the reader nothing they cannot get back - so counting the
   // whole map would tell someone to "copy the text out" of messages that have none.
@@ -185,7 +184,6 @@ export function RelayOnlySwitch({ id }: { id: string }) {
       </p>
       <ReconnectForPrivacyDialog
         open={asking}
-        openShells={openShells}
         heldDrafts={heldDrafts}
         onCancel={() => setAsking(false)}
         onConfirm={() => {
@@ -206,18 +204,16 @@ export function RelayOnlySwitch({ id }: { id: string }) {
  * What is lost is listed from the store rather than in general terms, so the dialog is specific when
  * there is something to be specific about and short when there is not. A reconnect does not touch the
  * sessions themselves - those run on the machine and this client re-attaches - so the losses are all
- * local to this window: `disconnectEngine` clears the shell panels, the undelivered drafts, the PTY
- * activity/size state and the pending spawn correlations.
+ * local to this window: `disconnectEngine` clears the undelivered drafts, the PTY activity/size
+ * state and the pending spawn correlations.
  */
 function ReconnectForPrivacyDialog({
   open,
-  openShells,
   heldDrafts,
   onCancel,
   onConfirm,
 }: {
   open: boolean;
-  openShells: number;
   heldDrafts: number;
   onCancel: () => void;
   onConfirm: () => void;
@@ -242,9 +238,6 @@ function ReconnectForPrivacyDialog({
               `_one`/`_other` suffixes are i18next's, so the singular and plural English stay
               exactly what they were.
             */}
-            {openShells > 0 ? (
-              <li>{tr("connection.reconnectForPrivacyDialog.shellsLost", { count: openShells })}</li>
-            ) : null}
             {heldDrafts > 0 ? (
               <li>{tr("connection.reconnectForPrivacyDialog.draftsLost", { count: heldDrafts })}</li>
             ) : null}
