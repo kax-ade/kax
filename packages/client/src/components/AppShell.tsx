@@ -13,7 +13,7 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
-import { createRelayRegistry } from "../relay/registry.js";
+import { createRelayRegistry, MACHINE_LIST_UNAVAILABLE } from "../relay/registry.js";
 import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
 import { activeSessionEditor, draftPaneMachineId } from "../workbench/draftPane.js";
@@ -28,7 +28,7 @@ import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
 import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../workbench/buddyLayout.js";
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
-import { reportWorkbenchProblem } from "../workbench/problems.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
@@ -345,8 +345,37 @@ export function AppShell() {
       onMachines: (machines) => setMachines(machines, server.serverId),
       onRegistryEvent: (event) => applyRegistryEvent(event, server.serverId),
     });
-    registry.start().catch(() => undefined);
-    return () => registry.stop();
+    /*
+     * Reported, not swallowed. `.catch(() => undefined)` meant a relay that refused the handshake or
+     * could not answer `/machines` produced an app with an empty machine list - your own machine
+     * included - and no indication anywhere that anything had failed. The registry retries the
+     * snapshot itself now, so reaching this handler means it tried and could not; a Retry runs the
+     * same start again, and success clears the notice.
+     */
+    let cancelledStart = false;
+    const attempt = (): void => {
+      // Guarded at the top, not only in the handlers. The Retry button lives on inside the problem
+      // entry, so it can be pressed after this effect was cleaned up - a switch to another relay, or
+      // the window closing - and starting *this* registry then would authenticate and open a socket
+      // for a context nobody is looking at, writing its roster under the old server id.
+      if (cancelledStart) return;
+      registry
+        .start()
+        .then(() => {
+          if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+        })
+        .catch((error: unknown) => {
+          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+        });
+    };
+    attempt();
+    return () => {
+      cancelledStart = true;
+      // The notice goes with the registry it belonged to: its Retry is now inert, and a dead button
+      // over a relay the user has already left is worse than no notice at all.
+      clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
+      registry.stop();
+    };
   }, [server, setMachines, applyRegistryEvent]);
 
   return (

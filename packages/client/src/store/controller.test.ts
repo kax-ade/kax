@@ -3,7 +3,7 @@ import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
-import { LOCAL_MACHINE, createController } from "./controller.js";
+import { LOCAL_MACHINE, ORG_TREE_UNAVAILABLE, createController } from "./controller.js";
 import { selectActiveServer } from "./context.js";
 import type { Engine } from "../engine/engine.js";
 
@@ -1301,6 +1301,240 @@ describe("superseded connection attempts", () => {
     expect(store.getState().contexts.get(server.serverId)?.org?.workspaces.map((w) => w.workspaceId)).toEqual(["ws-1"]);
     expect(store.getState().contexts.get("local")?.org).toBeUndefined();
   });
+
+  /*
+   * `GET /org` runs once per connect and on an inbound `org` event - and an org event describes a
+   * *change*, so a quiet relay never prompts a second look. That made one failed fetch permanent:
+   * the catch cleared the tree, `selectActiveWorkspace` fell through to "No workspace", and the
+   * sidebar said "No projects yet" over a connection that was still green.
+   */
+  describe("a workspace list that fails to load", () => {
+    const workspace = { workspaceId: "ws-1", name: "Core", role: "owner", createdAt: "2026-08-08T00:00:00.000Z" };
+
+    /** `/org` answers, then refuses every time after that. Counts the attempts. */
+    function orgThatBreaksAfterTheFirstCall() {
+      const calls = { count: 0 };
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith("/auth/challenge")) {
+          return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+        }
+        if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+        if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+        if (url.endsWith("/org")) {
+          calls.count += 1;
+          if (calls.count > 1) throw new Error("relay unreachable");
+          return { ok: true, status: 200, json: async () => ({ workspaces: [{ ...workspace, projects: [] }] }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }) as unknown as typeof fetch;
+      return { fetchImpl, calls };
+    }
+
+    it("keeps the workspaces it already had, and comes back for them", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        const server = activateRelayServer(store);
+        const { fetchImpl, calls } = orgThatBreaksAfterTheFirstCall();
+        const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+        const workspaceIds = () =>
+          store.getState().contexts.get(server.serverId)?.org?.workspaces.map((w) => w.workspaceId);
+
+        await controller.createWorkspace("Core");
+        expect(workspaceIds()).toEqual(["ws-1"]);
+
+        // The refresh that fails. The tree must survive it: a failed fetch is not evidence that the
+        // org is empty, and clearing it here is the regression this covers.
+        await controller.createWorkspace("Core");
+        expect(calls.count).toBe(2);
+        expect(workspaceIds()).toEqual(["ws-1"]);
+
+        // And it asks again on its own, rather than waiting for a restart.
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(calls.count).toBe(3);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("says so out loud once the retries are spent", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const problems: string[] = [];
+        const { fetchImpl, calls } = orgThatBreaksAfterTheFirstCall();
+        const controller = createController(store, fakeEngine(), {
+          fetchImpl,
+          reconnect: { enabled: false },
+          onProblem: (what) => problems.push(what),
+        });
+
+        await controller.createWorkspace("Core"); // succeeds, so the tree is there to keep
+        await controller.createWorkspace("Core"); // and from here every attempt refuses
+
+        // Nothing is said while there is still a try left: a blip that heals itself must not
+        // interrupt. 1s + 2s + 4s is the whole backoff.
+        expect(problems).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
+
+        expect(calls.count).toBe(5);
+        expect(problems).toEqual([ORG_TREE_UNAVAILABLE]);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /** `/org` answers, refuses the next `refusals` calls, then answers again. */
+    function orgThatRecoversAfter(refusals: number) {
+      const calls = { count: 0 };
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith("/auth/challenge")) {
+          return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+        }
+        if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+        if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+        if (url.endsWith("/org")) {
+          calls.count += 1;
+          if (calls.count > 1 && calls.count <= 1 + refusals) throw new Error("relay unreachable");
+          return { ok: true, status: 200, json: async () => ({ workspaces: [{ ...workspace, projects: [] }] }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }) as unknown as typeof fetch;
+      return { fetchImpl, calls };
+    }
+
+    it("takes the notice back down once the list loads again", async () => {
+      // A workbench problem is held until something removes it - there is no timeout - so a notice
+      // reported on an outage that has since healed sits over a relay that is answering fine. That
+      // is the same "screen disagrees with reality" failure this retry exists to fix.
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const problems: string[] = [];
+        const resolved: string[] = [];
+        const { fetchImpl, calls } = orgThatRecoversAfter(4);
+        const controller = createController(store, fakeEngine(), {
+          fetchImpl,
+          reconnect: { enabled: false },
+          onProblem: (what) => problems.push(what),
+          onProblemResolved: (what) => resolved.push(what),
+        });
+
+        await controller.createWorkspace("Core"); // answers
+        await controller.createWorkspace("Core"); // and from here the whole budget refuses
+        await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
+        expect(problems).toEqual([ORG_TREE_UNAVAILABLE]);
+
+        const before = resolved.length;
+        await controller.createWorkspace("Core"); // the relay is back
+        expect(calls.count).toBe(6);
+        expect(resolved.slice(before)).toEqual([ORG_TREE_UNAVAILABLE]);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gets a fresh set of tries the next time it is asked", async () => {
+      // The spent budget belongs to one outage, not to the rest of the session. Left at its limit it
+      // gave every later refresh a single attempt and no retry at all - so the second outage got the
+      // pre-fix behaviour back, which is the shape of bug that hides inside a fix.
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const { fetchImpl, calls } = orgThatBreaksAfterTheFirstCall();
+        const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+        await controller.createWorkspace("Core");
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
+        expect(calls.count).toBe(5); // one attempt plus the three retries
+
+        // Asked again, and the same four tries follow rather than one.
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
+        expect(calls.count).toBe(9);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("arms nothing for a relay the user has already left", async () => {
+      // The guard is on the failure rather than on the timer. A `GET /org` still in flight when the
+      // user steps onto another relay comes back to a sidebar nobody is looking at, and arming for it
+      // would spend the *new* relay's retry budget on the old one's outage.
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        const first = activateRelayServer(store);
+        const second = { ...first, serverId: "http://other.test#u-2", relayUrl: "http://other.test", userId: "u-2" };
+        let refuse: (() => void) | undefined;
+        const orgCalls = { count: 0 };
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith("/auth/challenge")) {
+            return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+          }
+          if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+          if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+          if (url.endsWith("/org")) {
+            orgCalls.count += 1;
+            return new Promise((_resolve, reject) => {
+              refuse = () => reject(new Error("relay unreachable"));
+            });
+          }
+          throw new Error(`unexpected fetch ${url}`);
+        }) as unknown as typeof fetch;
+        const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+        const pending = controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(0);
+        store.getState().addServer(second);
+        store.getState().ensureContextForServer(second);
+        store.getState().setActiveScope({ contextId: second.serverId });
+        refuse!();
+        await pending;
+
+        // Nothing comes back for the relay that was left behind, however long the clock runs.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(orgCalls.count).toBe(1);
+
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops retrying once the controller is disposed", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const { fetchImpl, calls } = orgThatBreaksAfterTheFirstCall();
+        const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+        await controller.createWorkspace("Core");
+        await controller.createWorkspace("Core");
+        const spent = calls.count;
+        controller.dispose?.();
+
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        expect(calls.count).toBe(spent);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });
 
 /**
@@ -1418,6 +1652,9 @@ describe("store notifications per inbound event", () => {
       const controller = createController(store, engine, {
         fetchImpl: fetchImpl as unknown as typeof fetch,
         reconnect: { enabled: false },
+        // The subject here is the dial re-arm, and `refusingRelay` refuses `GET /org` too. Its own
+        // retry would add fetches and timers to a clock these cases count exactly.
+        orgRetry: { enabled: false },
       });
       await controller.connectRelayFanout();
       store.getState().setMachines(machine(true));
@@ -1525,6 +1762,9 @@ describe("store notifications per inbound event", () => {
         const controller = createController(store, engine, {
           fetchImpl: fetchImpl as unknown as typeof fetch,
           reconnect: { enabled: false },
+          // Same reason: the third call has to be the retry dial, so the org tree must not be
+          // asking again on a timer of its own.
+          orgRetry: { enabled: false },
         });
         await controller.connectRelayFanout();
         store.getState().setMachines(machine(true));
