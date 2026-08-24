@@ -15,7 +15,7 @@ import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { startI18nBootstrap } from "./i18n/bootstrap.js";
 import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js";
-import { reportWorkbenchProblem } from "./workbench/problems.js";
+import { clearWorkbenchProblem, reportWorkbenchProblem } from "./workbench/problems.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
@@ -149,6 +149,9 @@ async function main(): Promise<void> {
    */
   const controller = createController(store, engine, {
     onProblem: (what, detail) => { reportWorkbenchProblem(what, detail); },
+    // A problem is keyed by its `what`, which is also how it is taken back down: nothing here
+    // expires on its own, so the recovery has to say so.
+    onProblemResolved: (what) => { clearWorkbenchProblem(what); },
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.
