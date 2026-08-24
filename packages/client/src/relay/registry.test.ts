@@ -26,6 +26,7 @@ function harness(overrides: {
   challenge?: () => { ok: boolean; status?: number; json?: () => Promise<unknown> };
   verify?: () => { ok: boolean; status?: number; json?: () => Promise<unknown> };
   machines?: () => { ok: boolean; status?: number; json?: () => Promise<unknown> };
+  retry?: { attempts?: number; baseMs?: number; maxMs?: number };
 } = {}) {
   const requests: Recorded[] = [];
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
@@ -44,6 +45,12 @@ function harness(overrides: {
     }
     throw new Error(`unexpected ${url}`);
   });
+  // The backoff is recorded rather than waited out: every test here would otherwise pay the real
+  // schedule, and the delays are part of what the retry tests assert.
+  const sleeps: number[] = [];
+  const sleepImpl = async (ms: number) => {
+    sleeps.push(ms);
+  };
   const socket = Object.assign(new EventEmitter(), { disconnect: vi.fn() });
   const socketFactory = vi.fn((_url: string, _getToken: () => Promise<string>) => socket as never);
   const signImpl = vi.fn((nonceB64: string) => `sig(${nonceB64})`);
@@ -57,9 +64,12 @@ function harness(overrides: {
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: socketFactory as unknown as RelayRegistryOptions["socketFactory"],
     signImpl,
+    sleepImpl,
+    retry: overrides.retry,
   });
   const requestTo = (suffix: string) => requests.find((entry) => entry.url.endsWith(suffix));
-  return { registry, requests, requestTo, socket, socketFactory, signImpl, machineBatches, registryEvents };
+  const countOf = (suffix: string) => requests.filter((entry) => entry.url.endsWith(suffix)).length;
+  return { registry, requests, requestTo, countOf, socket, socketFactory, signImpl, machineBatches, registryEvents, sleeps };
 }
 
 describe("relay registry client", () => {
@@ -159,5 +169,95 @@ describe("relay registry client", () => {
     await expect(h.registry.start()).rejects.toThrow(/relay auth failed: 401/);
     expect(h.socketFactory).not.toHaveBeenCalled();
     expect(h.requestTo("/machines")).toBeUndefined();
+  });
+
+  /*
+   * The snapshot is the only thing that fills the roster on a fresh connection - `registry` events
+   * describe a change, so a quiet relay never resends it. These four cover the regression that let a
+   * single failed fetch leave the app with no machines in it and nothing saying why.
+   */
+  describe("the opening snapshot", () => {
+    it("treats a non-ok machine list as a failure rather than an empty roster", async () => {
+      const h = harness({
+        machines: () => ({ ok: false, status: 500, json: async () => ({}) }),
+        retry: { attempts: 1 },
+      });
+
+      await expect(h.registry.start()).rejects.toThrow(/relay machine list failed: 500/);
+      // The bug this replaces: `onMachines` was never called and the failure was indistinguishable
+      // from a relay with nothing on it.
+      expect(h.machineBatches).toEqual([]);
+      expect(h.socketFactory).not.toHaveBeenCalled();
+    });
+
+    it("retries a failed machine list and delivers the roster once it answers", async () => {
+      let calls = 0;
+      const h = harness({
+        machines: () => {
+          calls += 1;
+          return calls < 3
+            ? { ok: false, status: 503, json: async () => ({}) }
+            : { ok: true, status: 200, json: async () => [machineRow] };
+        },
+      });
+
+      await h.registry.start();
+
+      expect(calls).toBe(3);
+      expect(h.machineBatches).toEqual([[{ ...machineRow, capabilities: [] }]]);
+      // Backed off between attempts, doubling from the base step.
+      expect(h.sleeps).toEqual([500, 1_000]);
+      // And the socket still opens, so pushed registry events keep the roster live afterwards.
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries a refused handshake too, then rejects once the tries are spent", async () => {
+      const h = harness({
+        challenge: () => ({ ok: false, status: 503, json: async () => ({}) }),
+        retry: { attempts: 3 },
+      });
+
+      await expect(h.registry.start()).rejects.toThrow(/relay challenge failed: 503/);
+
+      expect(h.countOf("/auth/challenge")).toBe(3);
+      expect(h.sleeps).toEqual([500, 1_000]);
+      expect(h.socketFactory).not.toHaveBeenCalled();
+    });
+
+    it("abandons a retry that is still waiting when the registry is stopped", async () => {
+      let calls = 0;
+      const h = harness({
+        machines: () => {
+          calls += 1;
+          // Stop lands while the first backoff is being awaited, as an unmount would.
+          h.registry.stop();
+          return { ok: false, status: 503, json: async () => ({}) };
+        },
+      });
+
+      await h.registry.start();
+
+      expect(calls).toBe(1);
+      expect(h.machineBatches).toEqual([]);
+      expect(h.socketFactory).not.toHaveBeenCalled();
+    });
+
+    it("supersedes the socket a previous start opened rather than adding a second", async () => {
+      // The Retry offered beside the machine-list notice calls `start` again, and it can be pressed
+      // twice. Both loops ran to the end and each opened a socket, while only the last was
+      // remembered - so the earlier one stayed connected past `stop`, delivering registry events
+      // that nothing could ever disconnect.
+      const h = harness();
+
+      await h.registry.start();
+      await h.registry.start();
+
+      expect(h.socketFactory).toHaveBeenCalledTimes(2);
+      expect(h.socket.disconnect).toHaveBeenCalledTimes(1);
+
+      // ...and the survivor is the one `stop` knows about.
+      h.registry.stop();
+      expect(h.socket.disconnect).toHaveBeenCalledTimes(2);
+    });
   });
 });

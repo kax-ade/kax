@@ -346,10 +346,27 @@ export interface ControllerOptions {
    */
   onProblem?: (what: string, detail: string) => void;
   /**
+   * The other half of {@link onProblem}: this failure is over.
+   *
+   * A workbench problem is held until something takes it away - there is no timeout - so a notice
+   * reported on a blip would sit over a relay that had since answered, which is the same
+   * "the screen disagrees with reality" complaint this whole retry path exists to fix.
+   */
+  onProblemResolved?: (what: string) => void;
+  /**
    * Redial policy after a connection drops on its own. Test hook; the defaults are
    * {@link RECONNECT_BASE_MS} / {@link RECONNECT_MAX_MS}.
    */
   reconnect?: { baseMs?: number; maxMs?: number; enabled?: boolean };
+  /**
+   * Retry policy for the workspace list. Test hook; the defaults are
+   * {@link ORG_RETRY_ATTEMPTS} / {@link ORG_RETRY_BASE_MS} / {@link ORG_RETRY_MAX_MS}.
+   *
+   * `enabled: false` is for a test whose subject is something else on the same clock: the retry is a
+   * background timer over `GET /org`, so a case that counts fetches or asserts an empty timer queue
+   * has to be able to silence it without also having to model it.
+   */
+  orgRetry?: { baseMs?: number; maxMs?: number; attempts?: number; enabled?: boolean };
   /**
    * The filesystem correlator. Defaults to one built on this controller's engine - the *same*
    * implementation the Explorer uses, which is the drift D1 set out to remove: the picker used to
@@ -402,6 +419,21 @@ const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing w
  */
 export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_MAX_MS = 30_000;
+
+/**
+ * How many times the workspace list is fetched before the failure is put in front of the user.
+ *
+ * `GET /org` happens once per connect and on an incoming `org` event, so nothing routine asks a
+ * second time: an org event describes a *change*, and a quiet relay never sends one. Before these
+ * retries a single failed fetch left the sidebar empty until the window was restarted.
+ */
+export const ORG_RETRY_ATTEMPTS = 4;
+/** First backoff step for {@link ORG_RETRY_ATTEMPTS}; doubles per attempt. */
+export const ORG_RETRY_BASE_MS = 1_000;
+/** Ceiling on that step, so the four attempts are spent inside about ten seconds. */
+export const ORG_RETRY_MAX_MS = 5_000;
+/** What the user is told when the workspace list could not be fetched. */
+export const ORG_TREE_UNAVAILABLE = "The workspace list could not be loaded";
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
@@ -480,6 +512,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let fanoutDialUnsubscribe: (() => void) | undefined;
   let fanoutRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let fanoutRetryAt: number | undefined;
+  let orgRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let orgRetryAttempt = 0;
+  /** Which server {@link orgRetryAttempt} is counting for; see `scheduleOrgRetry`. */
+  let orgRetryServerId: string | undefined;
   const pendingFanoutAdds = new Set<string>();
 
   /**
@@ -667,6 +703,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     options.onProblem?.(what, detail);
   }
 
+  /** Take a reported failure back down once the thing it was about has worked. */
+  function resolveProblem(what: string): void {
+    options.onProblemResolved?.(what);
+  }
+
   /**
    * The same contract as {@link send} for a command addressed to a **project**, not a conversation.
    *
@@ -767,6 +808,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const reconnectBaseMs = options.reconnect?.baseMs ?? RECONNECT_BASE_MS;
   const reconnectMaxMs = options.reconnect?.maxMs ?? RECONNECT_MAX_MS;
   const reconnectEnabled = options.reconnect?.enabled ?? true;
+  const orgRetryAttempts = options.orgRetry?.attempts ?? ORG_RETRY_ATTEMPTS;
+  const orgRetryBaseMs = options.orgRetry?.baseMs ?? ORG_RETRY_BASE_MS;
+  const orgRetryMaxMs = options.orgRetry?.maxMs ?? ORG_RETRY_MAX_MS;
+  const orgRetryEnabled = options.orgRetry?.enabled ?? true;
   /** How to get back where we were. Set only by a connect that actually succeeded. */
   let lastConnect: (() => Promise<void>) | undefined;
   /**
@@ -986,6 +1031,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function refreshOrgTree(): Promise<void> {
     const server = selectActiveServer(store.getState());
     if (!server) {
+      cancelOrgRetry();
       store.getState().setOrgTree(undefined);
       return;
     }
@@ -995,10 +1041,73 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // then render for a daemon that has no org at all, and nothing would correct it.
     try {
       const tree = await fetchOrgTree(server, fetchImpl);
+      cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
-    } catch {
-      store.getState().setOrgTree(undefined, server.serverId);
+      resolveProblem(ORG_TREE_UNAVAILABLE);
+    } catch (error) {
+      /*
+       * The tree this server already had is **kept**.
+       *
+       * This used to `setOrgTree(undefined)`, which is the whole reason a blip was permanent: the
+       * workspace list is fetched once per connect, so one failed `GET /org` cleared the sidebar and
+       * nothing ever asked again. `selectActiveWorkspace` then falls through to "No workspace" and
+       * the org sidebar to "No projects yet", on a connection that is still green - a screen that
+       * cannot be told apart from a relay you have been given nothing on.
+       *
+       * A failed refresh is not evidence that the org is empty, so it no longer says so.
+       */
+      scheduleOrgRetry(server.serverId, error);
     }
+  }
+
+  /**
+   * Stand down the org-tree retry: the tree landed, or there is no relay context to load one for.
+   *
+   * `owner` is the server whose answer is standing it down. A late success for the relay you just
+   * switched *away* from must not disarm the one you switched *to* - the two outages are unrelated,
+   * and that timer is the only thing that will fill the new sidebar. Called with no argument for the
+   * teardown cases, where nothing should stay armed whoever owns it.
+   */
+  function cancelOrgRetry(owner?: string): void {
+    if (owner !== undefined && orgRetryServerId !== undefined && orgRetryServerId !== owner) return;
+    if (orgRetryTimer !== undefined) clearTimeout(orgRetryTimer);
+    orgRetryTimer = undefined;
+    orgRetryAttempt = 0;
+    orgRetryServerId = undefined;
+  }
+
+  /**
+   * Come back for the workspace list after a failed fetch, and say so once out of tries.
+   *
+   * Counted per server rather than globally: switching relays is a fresh question, and inheriting
+   * the previous one's attempt count would spend a new server's retries on the old one's outage.
+   */
+  function scheduleOrgRetry(serverId: string, error: unknown): void {
+    if (disposed || !orgRetryEnabled) return;
+    // A failure that landed after a switch elsewhere is nobody's problem any more: the sidebar it
+    // would have filled is not on screen, and switching back reconnects and asks again. Arming for
+    // it here would hand the current server's counter to a context nobody is looking at.
+    if (selectActiveServer(store.getState())?.serverId !== serverId) return;
+    if (orgRetryServerId !== serverId) {
+      orgRetryAttempt = 0;
+      orgRetryServerId = serverId;
+    }
+    if (orgRetryTimer !== undefined) return;
+    orgRetryAttempt += 1;
+    if (orgRetryAttempt >= orgRetryAttempts) {
+      // Reported only once the retries are spent, so a blip that heals itself never interrupts.
+      reportProblem(ORG_TREE_UNAVAILABLE, error instanceof Error ? error.message : String(error));
+      // The budget is spent for *this* outage, not for the rest of the session. An incoming `org`
+      // event or a reconnect is a fresh reason to ask, and inheriting an exhausted counter would
+      // give that attempt one try and no retries at all.
+      orgRetryAttempt = 0;
+      orgRetryServerId = undefined;
+      return;
+    }
+    orgRetryTimer = setTimeout(() => {
+      orgRetryTimer = undefined;
+      void refreshOrgTree();
+    }, Math.min(orgRetryMaxMs, orgRetryBaseMs * 2 ** (orgRetryAttempt - 1)));
   }
 
   function requireActiveServer() {
@@ -1838,6 +1947,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setShellError(undefined);
     disposeFanoutReconciler();
     fanoutTransport = undefined;
+    // The workspace list belonged to the connection being let go. A retry timer for it would fire
+    // against a controller with no active relay, where `refreshOrgTree` can only clear the tree -
+    // and it would outlive the connection that armed it.
+    cancelOrgRetry();
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
     /**
      * A close that throws must not abandon the teardown half-done.
@@ -2354,6 +2467,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       disposed = true;
       connectionExpected = false;
       cancelReconnect();
+      cancelOrgRetry();
       unsubscribeStatus?.();
       lastConnect = undefined;
       pendingResume.clear();
