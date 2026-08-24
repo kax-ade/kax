@@ -12,6 +12,51 @@ export const machine = {
     closeAria: "close machine settings",
     folders: "Local folders",
     models: "Models",
+    permissions: "Permissions",
+  },
+
+  permissions: {
+    lead: "Who may use {{machine}}, and what they may do.",
+    loading: "Reading this machine's permissions…",
+    loadFailed: "The permissions could not be read: {{message}}",
+    retry: "Try again",
+    // The relay answers "not the owner", "no such machine" and "your token expired" with one
+    // uniform 401 so machine ids cannot be enumerated, so this names the rule rather than the
+    // cause -- claiming the machine does not exist would be a guess.
+    notOwner: "Only this machine's owner can see or change its permissions.",
+    // No relay, no permissions: a machine reached over the local socket has one user.
+    localOnly: "This machine is not on a server, so there is nobody to share it with.",
+
+    rolesHeading: "Workspace roles",
+    rolesLead: "What each role in this machine's workspace may do here.",
+    // The grid is rendered rather than hidden, so a machine in no workspace explains itself
+    // instead of looking like a section that failed to load.
+    rolesNoWorkspace: "This machine is not in a workspace, so roles grant nothing here. Give people access by name below.",
+    roleAria: "permission for the {{role}} role",
+    // The four `WorkspaceRole` values as people read them. The wire keeps its own spelling; only
+    // this is translated, which is why a Chinese locale cannot change what gets stored.
+    roleOwner: "Owner",
+    roleAdmin: "Admin",
+    roleMember: "Member",
+    roleViewer: "Viewer",
+
+    peopleHeading: "People",
+    // Says how the two sections combine, which is the one thing a grid and a list side by side do
+    // not say for themselves.
+    peopleLead: "Anyone here gets whichever is greater, their role's permission or their own — except No access, which wins.",
+    peopleEmpty: "There is nobody else here to give access to.",
+    personAria: "permission for {{name}}",
+    notAMember: "not in this workspace",
+    effective: "→ {{permission}}",
+    ownerNote: "This machine's owner always has full access, and is not listed.",
+
+    none: "No access",
+    read: "Read",
+    write: "Write",
+    // The per-person value that stores no row at all and lets the role decide.
+    inherit: "Use role",
+
+    saveFailed: "That change was not saved: {{message}}",
   },
 
   folders: {

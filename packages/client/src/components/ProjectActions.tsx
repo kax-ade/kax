@@ -90,28 +90,29 @@ export function MachineSpawnButton({ host, entry }: { host: HostGroup; entry?: P
 }
 
 /**
- * The menu half: sharing the machines the selected project lives on.
+ * The menu half: reaching the permissions of the machines the selected project lives on.
  *
  * Rendered inside the switcher's `DropdownMenuContent`, so it returns a fragment of items rather
  * than a menu of its own - and therefore **owns no dialog state**. Selecting an item unmounts the
- * menu content and everything React rendered inside it, so a `ShareDialog` (or the `useState` that
- * decides to show one) held here would be destroyed in the same tick it was asked for, and the
- * action would silently do nothing. The choice is reported upwards instead, and the switcher opens
- * the dialog from a sibling that outlives the menu.
+ * menu content and everything React rendered inside it, so a modal (or the `useState` that decides
+ * to show one) held here would be destroyed in the same tick it was asked for, and the action would
+ * silently do nothing. The choice is reported upwards instead, and the switcher opens the dialog
+ * from a sibling that outlives the menu.
  */
 export function ProjectActions({
   entry,
-  onShare,
+  onPermissions,
 }: {
   entry: ProjectEntry;
-  onShare: (machineId: string) => void;
+  onPermissions: (machineId: string) => void;
 }) {
   const t = useT();
   const machines = useSessionState((s) => s.machines);
   const activeServer = useSessionState(selectActiveServer);
 
-  // §4.2.2: sharing is a relay operation on a machine the relay registry knows. In a local context
-  // there is no server and no registry, so the affordance is absent rather than failing on click.
+  // §4.2.2: permissions are a relay concept about a machine the relay registry knows. In a local
+  // context there is no server and no registry, so the affordance is absent rather than failing on
+  // click.
   const shareable = activeServer
     ? [...new Set(entry.checkouts.map((checkout) => checkout.project.machineId))].filter((machineId) =>
         machines.has(machineId),
@@ -134,10 +135,10 @@ export function ProjectActions({
         return (
           <DropdownMenuItem
             key={machineId}
-            aria-label={t("project.projectActions.shareAria", vars)}
-            onSelect={() => onShare(machineId)}
+            aria-label={t("project.projectActions.permissionsAria", vars)}
+            onSelect={() => onPermissions(machineId)}
           >
-            <span className="text-sm">{t("project.projectActions.shareLabel", vars)}</span>
+            <span className="text-sm">{t("project.projectActions.permissionsLabel", vars)}</span>
           </DropdownMenuItem>
         );
       })}

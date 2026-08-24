@@ -7,6 +7,40 @@ export const machine: Catalog["machine"] = {
     closeAria: "关闭机器设置",
     folders: "本地文件夹",
     models: "模型",
+    permissions: "权限",
+  },
+
+  permissions: {
+    lead: "谁可以使用 {{machine}}，以及可以做什么。",
+    loading: "正在读取这台机器的权限……",
+    loadFailed: "无法读取权限：{{message}}",
+    retry: "重试",
+    notOwner: "只有这台机器的所有者才能查看或修改它的权限。",
+    localOnly: "这台机器不在服务器上，因此没有其他人可以共享。",
+
+    rolesHeading: "工作区角色",
+    rolesLead: "这台机器所在工作区中，每个角色在这里可以做什么。",
+    rolesNoWorkspace: "这台机器不属于任何工作区，因此角色在这里不授予任何权限。请在下方按人名授予访问权限。",
+    roleAria: "{{role}} 角色的权限",
+    roleOwner: "所有者",
+    roleAdmin: "管理员",
+    roleMember: "成员",
+    roleViewer: "查看者",
+
+    peopleHeading: "成员",
+    peopleLead: "每个人取角色权限与个人权限中较高的一个——但“禁止访问”优先。",
+    peopleEmpty: "这里没有其他人可以授予访问权限。",
+    personAria: "{{name}} 的权限",
+    notAMember: "不在此工作区中",
+    effective: "→ {{permission}}",
+    ownerNote: "这台机器的所有者始终拥有完全访问权限，不在列表中。",
+
+    none: "禁止访问",
+    read: "只读",
+    write: "读写",
+    inherit: "使用角色权限",
+
+    saveFailed: "该修改未保存：{{message}}",
   },
 
   folders: {

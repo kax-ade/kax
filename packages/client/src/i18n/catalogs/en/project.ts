@@ -138,10 +138,10 @@ export const project = {
      * item names it, with several the machine is what tells them apart and the item names that.
      * Both placeholders are always supplied; each branch uses the one it needs.
      */
-    shareAria_one: "share {{project}}",
-    shareAria_other: "share {{machine}}",
-    shareLabel_one: "Share…",
-    shareLabel_other: "Share {{machine}}…",
+    permissionsAria_one: "permissions for {{project}}",
+    permissionsAria_other: "permissions for {{machine}}",
+    permissionsLabel_one: "Permissions…",
+    permissionsLabel_other: "Permissions for {{machine}}…",
 
     reconnectAria_one: "reconnect {{project}}",
     reconnectAria_other: "reconnect {{project}} on {{machine}}",
