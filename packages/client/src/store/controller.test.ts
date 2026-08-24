@@ -3,7 +3,10 @@ import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
-import { LOCAL_MACHINE, ORG_TREE_UNAVAILABLE, createController } from "./controller.js";
+import {
+  LOCAL_MACHINE, ORG_TREE_UNAVAILABLE,
+  createController, keyAccessHandlers, machineKeysRefused, machineKeysUnavailable,
+} from "./controller.js";
 import { selectActiveServer } from "./context.js";
 import type { Engine } from "../engine/engine.js";
 
@@ -2430,5 +2433,78 @@ describe("switching a live session's model", () => {
     controller.setModel("s-1", "claude-opus-5");
 
     expect(store.getState().sendFailures.get("s-1")?.what).toBe("Your model change was not sent");
+  });
+});
+
+/*
+ * The relay hands a machine's keys to its owner or an explicit sharee and to nobody else - a
+ * workspace member is admitted to the machine's *room* and refused its *keys*, deliberately
+ * (`services/api/internal/relay/machines.go`). So "connected, online, and unable to decrypt a
+ * single frame" is a state the product reaches on purpose; what it must not do is reach it in
+ * silence, which is what a user hit when their colleague's machine answered 401.
+ */
+describe("a machine whose keys the relay will not release", () => {
+  const names: Record<string, string> = { "m-9": "dev-box", "m-8": "laptop" };
+
+  function recorder() {
+    const reported: Array<{ what: string; detail: string }> = [];
+    const resolved: string[] = [];
+    const handlers = keyAccessHandlers(
+      (what, detail) => reported.push({ what, detail }),
+      (what) => resolved.push(what),
+      (machineId) => names[machineId] ?? machineId,
+    );
+    return { reported, resolved, handlers };
+  }
+
+  it("asks the user to get the machine shared when the refusal is final", () => {
+    const r = recorder();
+
+    r.handlers.onKeyAccessFailure({
+      machineId: "m-9", status: 401, reason: "the relay refused the key grants (401)", permanent: true,
+    });
+
+    expect(r.reported).toEqual([{
+      what: "dev-box has not been shared with you",
+      // Which machine, always: over a fan-out this failure can come from any of several, and that
+      // is the one thing the person reading it needs.
+      detail: "m-9: the relay refused the key grants (401)",
+    }]);
+  });
+
+  it("says something a user can wait out when it might pass", () => {
+    const r = recorder();
+
+    r.handlers.onKeyAccessFailure({
+      machineId: "m-9", status: 503, reason: "the relay refused the key grants (503)", permanent: false,
+    });
+
+    expect(r.reported[0]!.what).toBe(machineKeysUnavailable("dev-box"));
+  });
+
+  it("falls back to the id when the roster has not named the machine yet", () => {
+    // The transport fetches grants during `connect`, which is earlier than the `/machines`
+    // snapshot: a refusal can be reported before any name for it exists.
+    const r = recorder();
+
+    r.handlers.onKeyAccessFailure({
+      machineId: "m-unknown", status: 401, reason: "refused", permanent: true,
+    });
+
+    expect(r.reported[0]!.what).toBe(machineKeysRefused("m-unknown"));
+  });
+
+  it("takes both of that machine's headlines down on recovery, and only that machine's", () => {
+    const r = recorder();
+
+    r.handlers.onKeyAccessRestored("m-9");
+
+    // Both, because an outage that follows a refusal replaces neither - they are keyed apart on
+    // purpose, and nothing on the problem surface expires by itself.
+    expect(r.resolved).toEqual([machineKeysRefused("dev-box"), machineKeysUnavailable("dev-box")]);
+    // And nothing belonging to the other machine, whose refusal may still be perfectly true. One
+    // shared headline for every machine meant the first recovery cleared the lot.
+    expect(r.resolved).not.toContain(machineKeysRefused("laptop"));
+    expect(r.resolved).not.toContain(machineKeysUnavailable("laptop"));
   });
 });

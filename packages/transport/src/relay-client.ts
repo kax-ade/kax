@@ -23,6 +23,33 @@ export interface RelayIdentity {
   secretKey: string; // base64 ed25519
 }
 
+/**
+ * Why this client cannot read anything, when `GET /machines/{id}/keys` will not answer.
+ *
+ * Reported rather than thrown, because the connection itself is fine and the relay *intends* this
+ * state to be reachable: `machine.join` admits a workspace member while `/keys` admits only the
+ * machine's owner or an explicit sharee (`services/api/internal/relay/machines.go`, "the ladder
+ * here is wider than `/keys`, deliberately"). So a member connects, holds no key, and every frame
+ * in both directions is dropped by design - which is worth saying out loud, not worth refusing.
+ */
+export interface KeyAccessFailure {
+  machineId: string;
+  /** The relay's status. Absent when the request never got an answer at all. */
+  status?: number;
+  /** The reason, verbatim, for whatever says this out loud. */
+  reason: string;
+  /**
+   * True when pressing anything again cannot help.
+   *
+   * The relay conceals "not the owner, and no share" as **401** - the same status as a bad token -
+   * and deliberately answers a store outage with a 5xx instead, precisely so the two can be told
+   * apart (`storeFailure`: "a database that cannot be read is not evidence of a missing grant").
+   * That is what makes a 401/403 here an enrolment answer rather than a blip: nobody has deposited
+   * a grant for this user on this machine, and only its owner sharing it will change that.
+   */
+  permanent: boolean;
+}
+
 export interface RelayTransportClientOptions {
   relayUrl: string;
   machineId: string;
@@ -45,6 +72,30 @@ export interface RelayTransportClientOptions {
   dataPathRetry?: { baseMs?: number; maxMs?: number };
   /** 4c: structured telemetry sink. Default: console.error. */
   log?: (line: string) => void;
+  /**
+   * Told when the relay will not hand over this client's key grants.
+   *
+   * The log line below goes to `console.error`, which in a packaged Tauri build is a place nobody
+   * can look; this is the seam that lets the app *show* it. Reported at most once per distinct
+   * refusal, because the retry that finds the miss is driven by inbound frames and would otherwise
+   * repeat the same sentence per frame.
+   */
+  onKeyAccessFailure?: (failure: KeyAccessFailure) => void;
+  /**
+   * The other half: this machine's traffic is readable again, so whatever was said comes down.
+   *
+   * Fired when a key is actually **installed**, not when a fetch returned 200. A relay that answers
+   * `[]` - the ordinary state before anyone has granted anything - is not a recovery, and neither is
+   * a body that fails to parse; announcing on the status would take the notice down while the client
+   * still could not read a frame. It also fires on the first key of a client that never saw a
+   * failure itself, because the one that did may have been discarded: a refusal at connect fails the
+   * connection, and the *next* attempt builds a new client that would otherwise never clear the
+   * notice its predecessor left standing.
+   *
+   * Carries the machine, because a fan-out holds one client per machine and a notice belongs to one
+   * of them - see `keyAccessHandlers` in the client's controller.
+   */
+  onKeyAccessRestored?: (machineId: string) => void;
   /**
    * The machine's ed25519 public key, learned **out of band** — at pair time (it is written into
    * `relay.json`) or alongside a share code. Set it and every key grant must be sealed by that key.
@@ -92,6 +143,16 @@ export class RelayTransportClient implements SessionTransport {
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
   private refetching = false;
+  /**
+   * The refusal already said out loud, so it is said once rather than once per dropped frame.
+   *
+   * `refetchOnce` is driven by key misses, and a miss happens for *every* frame while no key is
+   * held - so a machine that will never grant one produces a refusal per frame. Cleared by a fetch
+   * that answers, which is also what lets a second outage be reported after a recovery.
+   */
+  private keyAccessRefusal?: string;
+  /** Guards {@link RelayTransportClientOptions.onKeyAccessRestored} to one call per outage. */
+  private keyAccessAnnounced = false;
   private dataPath?: WebRTCDataPath;
   private dataPathAttempts = 0;
   private dataPathTimer?: ReturnType<typeof setTimeout>;
@@ -592,15 +653,84 @@ export class RelayTransportClient implements SessionTransport {
     if (!key) return;
     if (grant.scope === "machine") this.machineKey = key;
     else if (grant.sessionId) this.sessionKeys.set(grant.sessionId, key);
+    else return;
+    // Held a key: whatever was said about not having one is no longer true. Announced from here
+    // rather than from the fetch so that a grant pushed over the socket counts too - it is the
+    // other way a refusal ends, and the commonest one, since sharing a machine deposits a grant
+    // that the relay pushes straight out.
+    this.keyAccessRefusal = undefined;
+    if (this.keyAccessAnnounced) return;
+    this.keyAccessAnnounced = true;
+    this.options.onKeyAccessRestored?.(this.options.machineId);
+  }
+
+  /**
+   * Say a key-grant refusal once, through the log and the app's seam both.
+   *
+   * The log is unconditional and the callback is de-duplicated: a support line wants every attempt,
+   * a person wants one sentence.
+   */
+  private reportKeyAccessFailure(failure: KeyAccessFailure): void {
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    log(
+      `[cadre:relay] no key grants for machine=${failure.machineId}: ${failure.reason}. ` +
+      (failure.permanent
+        ? "Nothing on this machine can be read until its owner shares it with this user - "
+          + "retrying will keep getting the same answer."
+        : "Frames stay undecryptable until this succeeds; it is retried on the next miss."),
+    );
+    const signature = `${failure.status ?? "none"}:${failure.reason}`;
+    // Re-armed, so the recovery after this failure is announced even though an earlier one was.
+    this.keyAccessAnnounced = false;
+    if (this.keyAccessRefusal === signature) return;
+    this.keyAccessRefusal = signature;
+    this.options.onKeyAccessFailure?.(failure);
   }
 
   private async fetchGrants(): Promise<void> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/keys`, {
-      headers: { authorization: `Bearer ${this.token}` },
-    });
-    if (!res.ok) return;
-    const grants = (await res.json()) as unknown[];
+    const machineId = this.options.machineId;
+    /*
+     * A throw still escapes, as it always has: `connect` awaits this call, so a relay that cannot
+     * be reached at all keeps failing the connection outright rather than leaving a live-looking
+     * transport that can decrypt nothing. Only the *answered* refusals below are reported instead
+     * of thrown - see {@link KeyAccessFailure} for why the relay means them.
+     */
+    let res: Awaited<ReturnType<typeof fetchImpl>>;
+    try {
+      res = await fetchImpl(`${this.options.relayUrl}/machines/${machineId}/keys`, {
+        headers: { authorization: `Bearer ${this.token}` },
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.reportKeyAccessFailure({ machineId, reason, permanent: false });
+      throw error;
+    }
+    if (!res.ok) {
+      // The bug this replaces was `if (!res.ok) return;`. It made a refusal indistinguishable from
+      // a machine that had simply granted nothing yet: no key, so `emitFrame` discards every
+      // outbound command while reporting success and `onFrame` drops every inbound one, and the
+      // app sits there connected, empty, and silent.
+      this.reportKeyAccessFailure({
+        machineId,
+        status: res.status,
+        reason: `the relay refused the key grants (${res.status})`,
+        permanent: res.status === 401 || res.status === 403,
+      });
+      return;
+    }
+    let grants: unknown[];
+    try {
+      grants = (await res.json()) as unknown[];
+    } catch (error) {
+      // A 200 whose body cannot be read leaves exactly the same client - no key, every frame
+      // dropped - as a 401 does, so it gets the same treatment rather than the silence it had.
+      const reason = error instanceof Error ? error.message : String(error);
+      this.reportKeyAccessFailure({
+        machineId, status: res.status, reason: `the key grants could not be read: ${reason}`, permanent: false,
+      });
+      return;
+    }
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
       if (parsed.success) this.acceptGrant(parsed.data);
@@ -612,6 +742,10 @@ export class RelayTransportClient implements SessionTransport {
     this.refetching = true;
     try {
       await this.fetchGrants();
+    } catch {
+      // Swallowed *here only*: every caller of this one `void`s it, so a rethrow becomes an
+      // unhandled rejection rather than anything a user or a caller can act on. It has already been
+      // reported by `fetchGrants`, and the next miss tries again.
     } finally {
       // allow another refetch after this one settles (one-shot per miss burst)
       this.refetching = false;

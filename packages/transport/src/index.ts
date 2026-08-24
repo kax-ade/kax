@@ -10,7 +10,10 @@ export { TransportServer, isLoopbackAddress, type TransportServerOptions } from 
 export { TransportClient, type BinaryCapableSocket, type ClientSocket, type SocketFactory } from "./client.js";
 export { canReceiveBinaryFrames } from "./session-transport.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
-export { RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
+export {
+  RelayTransportClient, relayAuthenticate,
+  type KeyAccessFailure, type RelayIdentity, type RelayTransportClientOptions,
+} from "./relay-client.js";
 export {
   createRelayWsSocket, relayWsUrl,
   HEARTBEAT_INTERVAL_MS, HEARTBEAT_SESSION_ID, HEARTBEAT_TIMEOUT_MS,
