@@ -45,24 +45,39 @@ export type FolderClaim =
 export interface ClaimSources {
   /** Every daemon project the client knows, across machines. Filtered by `machineId` here. */
   projects: Iterable<ProjectInfo>;
-  /** The relay tree, when there is one. Searched across *all* workspaces, not just the active one. */
+  /** The relay tree, when there is one. */
   org: OrgTree | undefined;
+  /**
+   * The active workspace, which scopes the org search.
+   *
+   * The search used to span every workspace deliberately, because the relay's index was global: one
+   * folder, one project, anywhere on the relay. Migration 00008 narrowed that to one workspace -- a
+   * directory can serve two workspaces and belong to one project inside each -- so a checkout in
+   * another workspace is no longer a competing claim, and offering to *move* the folder out of it
+   * would be offering to undo something the schema now permits.
+   *
+   * Omitted means "scope unknown", and then every workspace is searched. That is the safe direction:
+   * a caller that cannot say which workspace it is in must not be told a folder is free on the
+   * strength of not having looked.
+   */
+  workspaceId?: string | undefined;
 }
 
 /**
- * Which project already claims `path` on `machineId`.
+ * Which project already claims `path` on `machineId`, **within a workspace**.
  *
  * Scoped to one machine by construction: the same absolute path on two machines is two unrelated
  * folders, and a rule that conflated them would refuse to register `/home/me/app` on a second box.
  *
- * The org search deliberately spans every workspace in the tree, including ones that are not
- * active. Scoping it to the active workspace would report `free` for a folder another workspace
- * holds, which is precisely the duplicate this exists to catch.
+ * Scoped to one *workspace* by `sources.workspaceId` -- see the note there for why that reversed.
  */
 export function claimFor(machineId: string, path: string, sources: ClaimSources): FolderClaim {
   const target = normalizePath(path);
   if (sources.org !== undefined) {
-    for (const workspace of sources.org.workspaces) {
+    const workspaces = sources.workspaceId === undefined
+      ? sources.org.workspaces
+      : sources.org.workspaces.filter((workspace) => workspace.workspaceId === sources.workspaceId);
+    for (const workspace of workspaces) {
       for (const project of workspace.projects) {
         for (const checkout of project.checkouts) {
           if (checkout.machineId === machineId && normalizePath(checkout.path) === target) {

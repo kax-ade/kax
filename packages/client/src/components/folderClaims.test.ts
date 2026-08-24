@@ -111,3 +111,37 @@ describe("claimFor", () => {
     expect(claimProjectId(claim)).toBe("op-2");
   });
 });
+
+/*
+  The org search is scoped to **one workspace**, which is what makes the confirm mean something.
+
+  It used to span every workspace in the tree, deliberately, because the relay's index was global:
+  one folder, one project, anywhere. 00008 narrowed that index to a workspace -- a directory can
+  serve two workspaces and belong to one project inside each -- so a claim from another workspace is
+  no longer a claim at all, and offering to *move* the folder out of it would offer to undo something
+  the schema now permits.
+*/
+describe("claimFor across workspaces", () => {
+  const held = orgProject("op-elsewhere", "Theirs", [checkout("op-elsewhere", "m-1", "C:/work/cadre")]);
+  const tree = orgTree({ "ws-1": [], "ws-2": [held] });
+
+  it("ignores a checkout in a workspace other than the active one", () => {
+    const claim = claimFor("m-1", "C:/work/cadre", { projects: [], org: tree, workspaceId: "ws-1" });
+    expect(claim.kind).toBe("free");
+  });
+
+  it("finds it when that workspace is the active one", () => {
+    const claim = claimFor("m-1", "C:/work/cadre", { projects: [], org: tree, workspaceId: "ws-2" });
+    expect(claim.kind).toBe("org");
+  });
+
+  /*
+    No active workspace named: every workspace is searched, which is the safe direction. A caller
+    that does not know its scope must not be told a folder is free on the strength of not having
+    looked.
+  */
+  it("searches every workspace when none is named", () => {
+    const claim = claimFor("m-1", "C:/work/cadre", { projects: [], org: tree });
+    expect(claim.kind).toBe("org");
+  });
+});
