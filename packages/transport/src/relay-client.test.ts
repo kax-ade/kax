@@ -1168,5 +1168,79 @@ describe("RelayTransportClient", () => {
       client.send({ type: "session.list" });
       await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     });
+
+    it("says so when a 200 releases nothing, which is the same client as a 401", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      // What the relay sends a *permitted* user before anyone has deposited a grant. It was the
+      // one answer that stayed silent: 200, no key, and every frame dropped regardless.
+      grants = [];
+      client = clientWith(seen);
+
+      await client.connect();
+
+      expect(seen.failures).toEqual([{
+        machineId: MACHINE_ID,
+        status: 200,
+        reason: "the relay released no key grants for this machine",
+        // Transient: unlike a refusal this ends by itself the moment a grant lands.
+        permanent: false,
+      }]);
+      expect(seen.restored).toBe(0);
+    });
+
+    it("says so when every grant released is unusable", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      grants = [{ scope: "machine" } as unknown as KeyGrant];
+      client = clientWith(seen);
+
+      await client.connect();
+
+      expect(seen.failures).toEqual([{
+        machineId: MACHINE_ID, status: 200,
+        reason: "the relay released 1 key grant(s), none of them usable for this machine",
+        permanent: false,
+      }]);
+    });
+
+    it("says so when the grants are not a list at all", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      // Iterating this threw *below* the parse guard, and every caller but `connect` voids the
+      // call - so the shape the relay is least likely to send was the one that vanished entirely.
+      grants = { grants: [] } as unknown as KeyGrant[];
+      client = clientWith(seen);
+
+      await client.connect();
+
+      expect(seen.failures).toEqual([{
+        machineId: MACHINE_ID, status: 200, reason: "the key grants were not a list", permanent: false,
+      }]);
+    });
+
+    it("keeps the refusal standing when only a session was shared", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      keysStatus = 401;
+      client = clientWith(seen);
+      await client.connect();
+      expect(seen.failures).toHaveLength(1);
+
+      // A session shared with this user, pushed over the socket, while the *machine* is not: the
+      // machine key is still absent, machine-scoped commands are still dropped, and the notice
+      // saying so is still true. Announcing on any grant at all took it down anyway.
+      const lateKey = generateSymmetricKey();
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: grantFor("session", lateKey, "s-7") });
+
+      // The session key really did install - traffic for *that* session decrypts...
+      const events: unknown[] = [];
+      client.onEvent((event) => events.push(event));
+      const event = { type: "session.event", sessionId: "s-7", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+      const sealed = secretboxSeal(JSON.stringify(event), lateKey);
+      await vi.waitFor(async () => {
+        serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-7", ...sealed });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(events.length).toBeGreaterThanOrEqual(1);
+      });
+      // ...and the machine notice is still up, because it is still true.
+      expect(seen.restored).toBe(0);
+    });
   });
 });

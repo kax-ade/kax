@@ -2444,9 +2444,7 @@ describe("switching a live session's model", () => {
  * silence, which is what a user hit when their colleague's machine answered 401.
  */
 describe("a machine whose keys the relay will not release", () => {
-  const names: Record<string, string> = { "m-9": "dev-box", "m-8": "laptop" };
-
-  function recorder() {
+  function recorder(names: Record<string, string> = { "m-9": "dev-box", "m-8": "laptop" }) {
     const reported: Array<{ what: string; detail: string }> = [];
     const resolved: string[] = [];
     const handlers = keyAccessHandlers(
@@ -2454,7 +2452,8 @@ describe("a machine whose keys the relay will not release", () => {
       (what) => resolved.push(what),
       (machineId) => names[machineId] ?? machineId,
     );
-    return { reported, resolved, handlers };
+    // Mutable, because the roster arrives *after* a refusal reported during `connect` does.
+    return { reported, resolved, handlers, names };
   }
 
   it("asks the user to get the machine shared when the refusal is final", () => {
@@ -2506,5 +2505,39 @@ describe("a machine whose keys the relay will not release", () => {
     // shared headline for every machine meant the first recovery cleared the lot.
     expect(r.resolved).not.toContain(machineKeysRefused("laptop"));
     expect(r.resolved).not.toContain(machineKeysUnavailable("laptop"));
+  });
+
+  it("takes down the headline it actually said, not the one it would say now", () => {
+    // The order a real refusal arrives in: the transport fetches grants during `connect`, which is
+    // before the `/machines` snapshot lands, so the notice is keyed by the id. The name turns up
+    // afterwards - and a recovery keyed by the *name* left the id-keyed notice up for good, because
+    // a problem is keyed by its headline and nothing on that surface expires by itself.
+    const r = recorder({});
+
+    r.handlers.onKeyAccessFailure({ machineId: "m-9", status: 401, reason: "refused", permanent: true });
+    r.names["m-9"] = "dev-box";
+    r.handlers.onKeyAccessRestored("m-9");
+
+    expect(r.reported[0]!.what).toBe(machineKeysRefused("m-9"));
+    expect(r.resolved).toContain(machineKeysRefused("m-9"));
+    // The current name's pair goes too, so a notice left by something outside this closure - the
+    // client discarded when a connect-time refusal failed the connection - still comes down.
+    expect(r.resolved).toContain(machineKeysRefused("dev-box"));
+  });
+
+  it("forgets a machine once its notices are down, so a later outage is said again", () => {
+    const r = recorder();
+
+    r.handlers.onKeyAccessFailure({ machineId: "m-9", status: 503, reason: "blip", permanent: false });
+    r.handlers.onKeyAccessRestored("m-9");
+    r.resolved.length = 0;
+    // A second, unrelated outage much later: nothing from the first should still be remembered.
+    r.handlers.onKeyAccessFailure({ machineId: "m-9", status: 401, reason: "refused", permanent: true });
+    r.handlers.onKeyAccessRestored("m-9");
+
+    expect(r.reported.map((entry) => entry.what)).toEqual([
+      machineKeysUnavailable("dev-box"), machineKeysRefused("dev-box"),
+    ]);
+    expect(r.resolved).toEqual([machineKeysRefused("dev-box"), machineKeysUnavailable("dev-box")]);
   });
 });

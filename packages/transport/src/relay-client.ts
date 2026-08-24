@@ -262,7 +262,9 @@ export class RelayTransportClient implements SessionTransport {
       for (const sessionId of this.joinedSessions) {
         socket.emit("room", { type: "session.join", sessionId }, () => undefined);
       }
-      void this.fetchGrants();
+      // `.catch` rather than `void`: this path is not `refetchOnce`, so a relay that has become
+      // unreachable would surface here as an unhandled rejection. It has already been reported.
+      void this.fetchGrants().catch(() => undefined);
     });
 
     if (this.options.peerFactory) {
@@ -658,6 +660,15 @@ export class RelayTransportClient implements SessionTransport {
     // rather than from the fetch so that a grant pushed over the socket counts too - it is the
     // other way a refusal ends, and the commonest one, since sharing a machine deposits a grant
     // that the relay pushes straight out.
+    /*
+     * The machine key, specifically, and not any key at all.
+     *
+     * A session-scoped grant can arrive over the socket for a session shared with this user while
+     * the *machine* is still not shared - `machineKey` stays absent, every machine-scoped command
+     * goes on being dropped, and the notice saying so is still true. Announcing on any grant took
+     * it down anyway.
+     */
+    if (!this.machineKey) return;
     this.keyAccessRefusal = undefined;
     if (this.keyAccessAnnounced) return;
     this.keyAccessAnnounced = true;
@@ -731,9 +742,36 @@ export class RelayTransportClient implements SessionTransport {
       });
       return;
     }
+    if (!Array.isArray(grants)) {
+      // Iterating a non-array threw *below* the parse guard, and every caller but `connect` voids
+      // this - so the shape the relay is least likely to send was the one failure that stayed silent.
+      this.reportKeyAccessFailure({
+        machineId, status: res.status, reason: "the key grants were not a list", permanent: false,
+      });
+      return;
+    }
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
       if (parsed.success) this.acceptGrant(parsed.data);
+    }
+    /*
+     * A 200 is not the same thing as a key.
+     *
+     * `[]` is what the relay sends a *permitted* user before anyone has deposited a grant, and a
+     * grant that fails `safeParse` or cannot be unsealed leaves just as little behind. Each of those
+     * ends in the identical client - connected, holding nothing, dropping every frame in both
+     * directions - so each gets said out loud rather than only the statuses that were easy to spot.
+     * Transient, because unlike a 401 this one does end the moment a grant lands.
+     */
+    if (this.machineKey === undefined) {
+      this.reportKeyAccessFailure({
+        machineId,
+        status: res.status,
+        reason: grants.length === 0
+          ? "the relay released no key grants for this machine"
+          : `the relay released ${grants.length} key grant(s), none of them usable for this machine`,
+        permanent: false,
+      });
     }
   }
 

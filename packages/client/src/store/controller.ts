@@ -481,21 +481,40 @@ export function keyAccessHandlers(
   onKeyAccessFailure: (failure: KeyAccessFailure) => void;
   onKeyAccessRestored: (machineId: string) => void;
 } {
+  /*
+   * What was actually said about each machine, because a problem is keyed by its *headline* and the
+   * headline is built from a name that moves.
+   *
+   * A refusal reported during `connect` is keyed by the machine's id - the `/machines` snapshot has
+   * not landed yet - and the recovery that follows would be keyed by the name that has since
+   * arrived, leaving the id-keyed notice up for the rest of the session. Renaming a machine
+   * mid-outage does the same thing. So the recovery resolves what was *said*, not what would be
+   * said now.
+   */
+  const said = new Map<string, Set<string>>();
   return {
     onKeyAccessFailure: (failure) => {
       const machine = nameOf(failure.machineId);
-      report(
-        failure.permanent ? machineKeysRefused(machine) : machineKeysUnavailable(machine),
-        `${failure.machineId}: ${failure.reason}`,
-      );
+      const what = failure.permanent ? machineKeysRefused(machine) : machineKeysUnavailable(machine);
+      const seen = said.get(failure.machineId) ?? new Set<string>();
+      seen.add(what);
+      said.set(failure.machineId, seen);
+      report(what, `${failure.machineId}: ${failure.reason}`);
     },
-    // Both headlines for **this machine**, and no other's: a refusal that was replaced by an outage
-    // (or the other way round) leaves the older one standing otherwise, since each is keyed
-    // separately and nothing on that surface expires by itself.
+    // Everything said about **this machine**, and nothing said about any other: a refusal that was
+    // replaced by an outage (or the other way round) leaves the older one standing otherwise, since
+    // each is keyed separately and nothing on that surface expires by itself.
     onKeyAccessRestored: (machineId) => {
       const machine = nameOf(machineId);
-      resolve(machineKeysRefused(machine));
-      resolve(machineKeysUnavailable(machine));
+      // The pair under the current name as well, so a notice left by something that did not report
+      // through this closure still comes down rather than sticking around unanswerable.
+      const stale = new Set<string>([
+        ...(said.get(machineId) ?? []),
+        machineKeysRefused(machine),
+        machineKeysUnavailable(machine),
+      ]);
+      said.delete(machineId);
+      for (const what of stale) resolve(what);
     },
   };
 }
@@ -772,6 +791,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function machineName(machineId: string): string {
     return store.getState().machines.get(machineId)?.name ?? machineId;
   }
+
+  /**
+   * One set of key-grant handlers for this controller, deliberately not one per connect.
+   *
+   * The refusal that matters most is the one reported *during* `connect`: it fails that connection,
+   * so the client that saw it is discarded and a fresh one announces the recovery. Handlers built
+   * per client would have no memory of what the previous one said.
+   */
+  const keyAccess = keyAccessHandlers(reportProblem, resolveProblem, machineName);
 
   /** Say a failure that belongs to no session out loud. See {@link ControllerOptions.onProblem}. */
   function reportProblem(what: string, detail: string): void {
@@ -1902,7 +1930,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
-        ...keyAccessHandlers(reportProblem, resolveProblem, machineName),
+        ...keyAccess,
       }));
       if (!isCurrent()) return;
       connectSucceeded(() => connectRelayMachine(machineId));
@@ -1933,7 +1961,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
-        ...keyAccessHandlers(reportProblem, resolveProblem, machineName),
+        ...keyAccess,
       });
       fanoutTransport = pool;
       await engine.connectWith(pool);
