@@ -1030,6 +1030,29 @@ type memberFanout struct {
 // picks up any explicit grant or denial the person already holds on a particular machine.
 func (h *orgWriteHandlers) writeWorkspaceMember(ctx context.Context, session *org.Session,
 	workspaceID, targetID string, role org.Role) (memberInfoResponse, memberFanout, error) {
+	machines, err := session.ListMachinesInWorkspace(ctx, workspaceID)
+	if err != nil {
+		return memberInfoResponse{}, memberFanout{}, err
+	}
+	// What this person could reach **before** the write, machine by machine.
+	//
+	// Read first, on the same transaction, because a revocation is only honest if there was
+	// something to revoke. Deriving only afterwards and sending `share.revoked` for every machine
+	// the new role cannot reach announces a retraction for somebody who never had access there --
+	// on a grid set to `none`, that is every machine in the workspace every time a member is added.
+	// The permission routes diff before against after for the same reason.
+	had := make(map[string]bool, len(machines))
+	for _, machine := range machines {
+		if machine.OwnerUserID == targetID {
+			continue
+		}
+		previous, err := org.EffectiveRole(ctx, session, targetID, org.RoleScope{MachineID: machine.ID})
+		if err != nil {
+			return memberInfoResponse{}, memberFanout{}, err
+		}
+		had[machine.ID] = org.CanRead(previous)
+	}
+
 	member, err := session.UpsertWorkspaceMember(ctx, workspaceID, targetID, role)
 	if err != nil {
 		return memberInfoResponse{}, memberFanout{}, err
@@ -1039,10 +1062,6 @@ func (h *orgWriteHandlers) writeWorkspaceMember(ctx context.Context, session *or
 		return memberInfoResponse{}, memberFanout{}, err
 	}
 	var fanout memberFanout
-	machines, err := session.ListMachinesInWorkspace(ctx, workspaceID)
-	if err != nil {
-		return memberInfoResponse{}, memberFanout{}, err
-	}
 	for _, machine := range machines {
 		if machine.OwnerUserID == targetID {
 			// A machine's owner keeps it whatever their workspace role becomes, so its daemon has
@@ -1062,7 +1081,11 @@ func (h *orgWriteHandlers) writeWorkspaceMember(ctx context.Context, session *or
 		// role it is being told about here is one they are gaining. Guarding both with one
 		// condition emits `share.revoked` when a keyless member is promoted.
 		if !org.CanRead(derived) {
-			fanout.revoked = append(fanout.revoked, machine.ID)
+			// Only if they could reach it a moment ago. Otherwise there is nothing to retract and
+			// the frame would be noise a daemon has to reason about.
+			if had[machine.ID] {
+				fanout.revoked = append(fanout.revoked, machine.ID)
+			}
 			continue
 		}
 		if len(target.Devices) == 0 {

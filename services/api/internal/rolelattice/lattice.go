@@ -126,20 +126,32 @@ var DefaultGrid = map[string]string{
 	Viewer: PermissionRead,
 }
 
-// GridPermission reads one role's permission out of a machine's stored grid, falling back to the
-// default for an absent or unrecognised entry.
+// GridPermission reads one role's permission out of a machine's stored grid.
+//
+// # An absent row is the default; a *present* unreadable one is `none`
+//
+// The two are different states and must not share an arm. Absence is the ordinary case -- most
+// machines have no grid at all -- and means DefaultGrid. A row that exists and holds something
+// outside the vocabulary is corruption, and falling back to the default for it would make a
+// mangled `admin` row grant `write`: a fail-open on exactly the value an owner set out to
+// restrict. The CHECK constraint on `MachineRolePolicy` makes that unreachable through this
+// database, which is a reason to expect it never happens and not a reason for the resolver to
+// behave badly if it does -- a replica restored from elsewhere carries no constraint with it.
+//
+// A workspace role outside the four is `none` for the same reason: it must not inherit a
+// neighbour's permission.
 func GridPermission(grid map[string]string, workspaceRole string) string {
-	if permission, ok := grid[workspaceRole]; ok {
+	if permission, present := grid[workspaceRole]; present {
 		switch permission {
 		case PermissionNone, PermissionRead, PermissionWrite:
 			return permission
+		default:
+			return PermissionNone
 		}
 	}
 	if permission, ok := DefaultGrid[workspaceRole]; ok {
 		return permission
 	}
-	// A workspace role outside the vocabulary. The column is free text, so this is reachable; it
-	// reads as the restrictive value rather than inheriting a neighbour's.
 	return PermissionNone
 }
 

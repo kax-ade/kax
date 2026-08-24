@@ -87,18 +87,30 @@ func (p Permission) DerivedShareRole() (ShareRole, bool) {
 // PermissionOfShare reads a stored `Share.role` as a permission, and is **total over every
 // string**.
 //
+// # The default is `read`, and it must stay that way
+//
 // The column is free `text` with no CHECK, so an unrecognised value is reachable rather than
-// theoretical; it reads as `none`. That is the restrictive direction and it matches
-// `rolelattice.ShareToRole`'s posture -- note the deliberate asymmetry with `ToDaemonShareRole`,
-// whose default is permissive, and which this replaces on the derivation path for that reason.
+// theoretical. It reads as `read` because that is what `rolelattice.ShareToRole` has always done
+// with one -- "an unrecognised stored role grants the *lesser* of the two rather than revoking
+// access", so that a role string somebody renames does not silently lock people out.
+//
+// **This function and ShareToRole must agree**, arm for arm, and an earlier version of it did not:
+// it defaulted an unknown value to `none`, so a corrupt row made `Resolve` grant `viewer` (the
+// caller may join the room) while `computeMachineShares` dropped them from the daemon's roster (the
+// daemon will not let them do anything). Two resolvers disagreeing about one row is the failure
+// `role_agreement_test.go` exists to catch and the reason the lattice is shared at all.
+//
+// The one value that means "no access" is the `denied` sentinel, which is written by exactly one
+// route and is not something a rename can produce.
 func PermissionOfShare(role ShareRole) Permission {
 	switch role {
 	case ShareCollaborator:
 		return PermissionWrite
-	case ShareObserver:
-		return PermissionRead
-	default:
+	case ShareDenied:
 		return PermissionNone
+	default:
+		// `observer`, and anything the vocabulary does not contain.
+		return PermissionRead
 	}
 }
 

@@ -45,8 +45,15 @@ vocabularies. Keeping them apart is what confines this change to the relay.
 Mapping is total in both directions:
 
 - policy → derived: `write → collaborator`, `read → observer`, `none → omitted from the set`.
-- stored share → policy: `collaborator → write`, `observer → read`, `denied → none`, **anything
-  else → `none`** (restrictive, matching `ShareToRole`'s existing posture toward unknown values).
+- stored share → policy: `collaborator → write`, `denied → none`, **anything else → `read`**.
+
+That last arm is `read` and not `none`, which the first draft of this design got backwards and
+review caught. `rolelattice.ShareToRole` has always read an unrecognised stored role as `viewer`, so
+that renaming a role string cannot silently revoke access; defaulting the policy side to `none`
+instead made the two resolvers disagree about one row — the lattice let the user into the room and
+the derivation dropped them from the daemon's roster. The two must agree arm for arm, which is what
+`role_agreement_test.go` exists to watch. `denied` is the only value meaning "no access", and it is
+a sentinel one route writes rather than anything a rename can produce.
 
 Evaluated for each user `u` who is not the machine's owner, with `none < read < write`:
 
@@ -394,6 +401,14 @@ visible in the diff instead of being a side effect nobody reviewed.
 - **A workspace admin can move a machine to another workspace** (`SetMachineWorkspace`) and so into a
   grid they control. Not closed here; the grid is per-machine and travels with it, but the roles it
   names then resolve against different people.
+- **A scope naming both a machine and a workspace resolves the membership in the *named* workspace,
+  not the machine's.** This is documented corner 3 and it predates this change — but the grid now
+  applies to it, so a role held in workspace B would be mapped through machine A's grid. Unreachable
+  today: every `RoleScope{MachineID: …}` in the tree sets that field alone, and `computeMachineShares`
+  only ever consults the machine's own workspace, so the two derivations cannot be made to disagree
+  by any caller that exists. Raised by an independent review, which could see neither fact. Worth
+  closing when something first needs to ask a machine-and-workspace question, by requiring the two to
+  match.
 - **Re-enrolment cannot reclaim an existing machine row** (§7), so key loss orphans the grid along
   with everything else keyed on `machineId`.
 - **Per-project machine permissions.** The lattice has a project layer; the grid does not reach it.

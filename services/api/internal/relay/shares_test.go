@@ -178,6 +178,59 @@ func TestTheDefaultGridMakesAWorkspaceMemberARead(t *testing.T) {
 	}
 }
 
+// The two resolvers must agree about a stored role neither vocabulary contains.
+//
+// Raised by an independent review, and it was a real disagreement: `PermissionOfShare` defaulted an
+// unknown value to `none` while `rolelattice.ShareToRole` has always read one as `viewer`, so a
+// corrupt row let a user into the room and then dropped them from the daemon's roster. Both now
+// read it as read-access -- the direction `ShareToRole` documents, so that a role somebody renames
+// does not silently revoke.
+func TestAnUnrecognisedStoredRoleReadsTheSameWayInBothResolvers(t *testing.T) {
+	store := sharesFixture()
+	ctx := context.Background()
+	if err := store.Registry().UpsertShare(ctx, "m-personal", testStranger, ShareRole("wat")); err != nil {
+		t.Fatalf("seeding the corrupt row: %v", err)
+	}
+
+	shares, err := computeMachineShares(ctx, store, "m-personal")
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	stranger, listed := sharesByUser(t, shares)[testStranger]
+	if !listed {
+		t.Fatalf("an unrecognised role dropped the user from the roster: %+v", shares)
+	}
+	if stranger.Role != string(ShareObserver) {
+		t.Fatalf("an unrecognised role derived as %q, want %q", stranger.Role, ShareObserver)
+	}
+
+	role, err := EffectiveRole(ctx, store, testStranger, RoleScope{MachineID: "m-personal"})
+	if err != nil {
+		t.Fatalf("EffectiveRole: %v", err)
+	}
+	if role != RoleViewer {
+		t.Fatalf("the lattice read the same row as %q while the roster said %q", role, stranger.Role)
+	}
+}
+
+// A grid entry that exists and holds nonsense is `none`, where an *absent* one is the default.
+//
+// Also raised by review. Sharing one arm between the two makes a mangled `admin` row grant `write`
+// -- a fail-open on precisely the value an owner set out to restrict. The CHECK constraint makes it
+// unreachable through this database, which is not a reason for the resolver to fail open if a
+// replica restored from elsewhere ever presents one.
+func TestACorruptGridEntryGrantsNothingWhileAnAbsentOneTakesTheDefault(t *testing.T) {
+	if got := GridPermissionFor(map[string]string{}, RoleAdmin); got != PermissionWrite {
+		t.Errorf("an absent entry read as %q, want the default %q", got, PermissionWrite)
+	}
+	if got := GridPermissionFor(map[string]string{"admin": "collaborator"}, RoleAdmin); got != PermissionNone {
+		t.Errorf("a corrupt entry read as %q, want %q", got, PermissionNone)
+	}
+	if got := GridPermissionFor(map[string]string{"admin": ""}, RoleAdmin); got != PermissionNone {
+		t.Errorf("an empty entry read as %q, want %q", got, PermissionNone)
+	}
+}
+
 // A grid of `none` for a role removes every member holding it, and a grant is how one comes back.
 func TestAGridOfNoneSuppressesAWorkspaceRole(t *testing.T) {
 	store := sharesFixture()

@@ -149,6 +149,44 @@ func TestAddingAMemberFansTheShareOutToEveryMachine(t *testing.T) {
 	}
 }
 
+// A member added to a machine whose grid grants their role nothing gets **no frame at all**, not a
+// revocation.
+//
+// Raised by an independent review. The fan-out derives the post-write role per machine, and the
+// obvious shape -- "not readable, so announce `share.revoked`" -- retracts an entitlement the person
+// never had: with a grid of `none`, adding anybody would announce a revocation for every machine in
+// the workspace. So the write reads the before-state first and only retracts what was there, the
+// way the permission routes diff before against after.
+func TestAMemberTheGridGrantsNothingIsNotRevoked(t *testing.T) {
+	h := newOrgHarness(t, "org_grid_none_fanout", orgHarnessOptions{})
+	dbtest.SeedMachineRolePolicy(t, h.dsn, "m1", "viewer", "none")
+	h.events.taken()
+
+	// u_member holds `member` on w1 and can reach m1 through the default grid's `read`. Demoting
+	// them to `viewer`, which this machine's owner set to `none`, is a real revocation...
+	got := h.request(t, http.MethodPatch, "/workspaces/w1/members/u_member", h.token(t, "u_owner"),
+		map[string]string{"role": "viewer"})
+	if got.Code != http.StatusOK {
+		t.Fatalf("the demotion answered %d: %s", got.Code, got.Body.String())
+	}
+	events := h.events.taken()
+	want := []string{"share.revoked:m1:u_member", "org:member.changed:w1:u_member"}
+	if strings.Join(events, "|") != strings.Join(want, "|") {
+		t.Fatalf("the demotion emitted %v, want %v", events, want)
+	}
+
+	// ...and doing it again is not. They already had nothing, so there is nothing to retract.
+	got = h.request(t, http.MethodPatch, "/workspaces/w1/members/u_member", h.token(t, "u_owner"),
+		map[string]string{"role": "viewer"})
+	if got.Code != http.StatusOK {
+		t.Fatalf("the second demotion answered %d: %s", got.Code, got.Body.String())
+	}
+	events = h.events.taken()
+	if len(events) != 1 || events[0] != "org:member.changed:w1:u_member" {
+		t.Fatalf("re-setting a role that grants nothing emitted %v, want the org event alone", events)
+	}
+}
+
 // TestAMemberWithNoPublicKeyIsNotFannedOut reproduces the `if (targetUser.publicKey)` guard.
 //
 // A daemon cannot be told about somebody it has no way to talk to, so the `share` is skipped
