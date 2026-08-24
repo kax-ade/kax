@@ -1043,7 +1043,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const tree = await fetchOrgTree(server, fetchImpl);
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
-      resolveProblem(ORG_TREE_UNAVAILABLE);
+      // Only by the relay in front of the user, for the reason `cancelOrgRetry` takes an owner one
+      // line up: the problem is keyed by its `what` **globally**, so it describes whichever relay is
+      // on screen. A `GET /org` still in flight when the user stepped onto another relay comes back
+      // to a sidebar nobody is looking at, and clearing here would take down a notice that belongs
+      // to the relay they actually switched to - which is still failing, and now says nothing.
+      if (selectActiveServer(store.getState())?.serverId === server.serverId) {
+        resolveProblem(ORG_TREE_UNAVAILABLE);
+      }
     } catch (error) {
       /*
        * The tree this server already had is **kept**.
@@ -1951,6 +1958,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // against a controller with no active relay, where `refreshOrgTree` can only clear the tree -
     // and it would outlive the connection that armed it.
     cancelOrgRetry();
+    // And so does anything already said about it. A workbench problem has no timeout, so once the
+    // budget was spent there was no timer left to stand down and the notice simply stayed - going on
+    // to describe the *next* relay, which may be answering perfectly well. `AppShell` clears
+    // `MACHINE_LIST_UNAVAILABLE` in its effect cleanup for exactly this reason; this is that rule on
+    // the other of the two fetches.
+    resolveProblem(ORG_TREE_UNAVAILABLE);
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
     /**
      * A close that throws must not abandon the teardown half-done.

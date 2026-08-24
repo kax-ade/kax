@@ -1514,6 +1514,97 @@ describe("superseded connection attempts", () => {
       }
     });
 
+    /**
+     * The notice belongs to the connection that raised it.
+     *
+     * `teardownConnection` stood the retry timer down but left the reported problem standing, and a
+     * workbench problem has no timeout - so once the budget was spent, the notice outlived the relay
+     * it described and went on saying "The workspace list could not be loaded" over the next one.
+     * `AppShell` already clears `MACHINE_LIST_UNAVAILABLE` in its effect cleanup for exactly this
+     * reason; this is the same rule on the other path.
+     */
+    it("takes the notice down with the connection that raised it", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const problems: string[] = [];
+        const resolved: string[] = [];
+        const { fetchImpl } = orgThatBreaksAfterTheFirstCall();
+        const controller = createController(store, fakeEngine(), {
+          fetchImpl,
+          reconnect: { enabled: false },
+          onProblem: (what) => problems.push(what),
+          onProblemResolved: (what) => resolved.push(what),
+        });
+
+        await controller.createWorkspace("Core");
+        await controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000);
+        expect(problems).toEqual([ORG_TREE_UNAVAILABLE]);
+
+        // Sliced from here: a successful `/org` resolves the key whether or not anything was
+        // reported, so the first `createWorkspace` above has already put one entry in this array.
+        // The claim is about the disconnect, so only what the disconnect adds may be counted.
+        const before = resolved.length;
+        await controller.disconnect();
+
+        expect(resolved.slice(before)).toEqual([ORG_TREE_UNAVAILABLE]);
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /**
+     * A workbench problem is keyed by its `what` **globally**, so it describes whatever relay is in
+     * front of the user - and only that one may take it down. The success path resolved it
+     * unconditionally, one line under a `cancelOrgRetry(server.serverId)` that does check ownership,
+     * so a `GET /org` still in flight when the user stepped onto another relay cleared the notice
+     * that belonged to the relay they were actually looking at.
+     */
+    it("does not clear the notice on a late success for a relay left behind", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        const first = activateRelayServer(store);
+        const second = { ...first, serverId: "http://other.test#u-2", relayUrl: "http://other.test", userId: "u-2" };
+        let answer: (() => void) | undefined;
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith("/auth/challenge")) {
+            return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+          }
+          if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+          if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+          if (url.endsWith("/org")) {
+            return new Promise((resolve) => {
+              answer = () => resolve({ ok: true, status: 200, json: async () => ({ workspaces: [] }) });
+            });
+          }
+          throw new Error(`unexpected fetch ${url}`);
+        }) as unknown as typeof fetch;
+        const resolved: string[] = [];
+        const controller = createController(store, fakeEngine(), {
+          fetchImpl,
+          reconnect: { enabled: false },
+          onProblemResolved: (what) => resolved.push(what),
+        });
+
+        const pending = controller.createWorkspace("Core");
+        await vi.advanceTimersByTimeAsync(0);
+        store.getState().addServer(second);
+        store.getState().ensureContextForServer(second);
+        store.getState().setActiveScope({ contextId: second.serverId });
+        answer!();
+        await pending;
+
+        expect(resolved).not.toContain(ORG_TREE_UNAVAILABLE);
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("stops retrying once the controller is disposed", async () => {
       vi.useFakeTimers();
       try {
