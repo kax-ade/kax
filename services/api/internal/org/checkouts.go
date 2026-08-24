@@ -15,7 +15,7 @@ import (
 //
 // Named here because the store maps a violation of *this* index onto CheckoutHeldError, and a
 // 23505 from any other index on the table must keep arriving as a 500. See isUniqueViolation.
-const checkoutDaemonProjectIndex = "ProjectCheckout_daemonProjectId_key"
+const checkoutDaemonProjectIndex = "ProjectCheckout_daemonProjectId_workspaceId_key"
 
 // ErrCheckoutFolderHeld reports that another checkout already names this daemon project -- which,
 // since the daemon registers one project per `(machine, path)`, means another project already
@@ -284,12 +284,12 @@ func (s *Session) CreateCheckout(ctx context.Context, checkout NewCheckout) (Che
 		daemonProjectID = checkout.DaemonProjectID
 	}
 	created, err := scanCheckout(s.tx.QueryRowContext(ctx,
-		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId")
-		 SELECT $1, p."id", m."id", $4, $5
+		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId", "workspaceId")
+		 SELECT $1, p."id", m."id", $4, $5, p."workspaceId"
 		   FROM public."WorkspaceProject" p
 		   JOIN public."Machine" m ON m."workspaceId" = p."workspaceId"
 		  WHERE p."id" = $2 AND m."id" = $3
-		 ON CONFLICT ("daemonProjectId") WHERE "daemonProjectId" IS NOT NULL DO NOTHING
+		 ON CONFLICT ("daemonProjectId", "workspaceId") WHERE "daemonProjectId" IS NOT NULL DO NOTHING
 		 RETURNING `+checkoutColumns,
 		id, checkout.ProjectID, checkout.MachineID, checkout.Path, daemonProjectID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -362,34 +362,35 @@ func (s *Session) explainUninsertedCheckout(ctx context.Context, checkout NewChe
 	}
 
 	held := &CheckoutHeldError{DaemonProjectID: checkout.DaemonProjectID}
-	// One statement for both halves: does a checkout name this daemon project, and is its project
-	// in the same workspace as the one the caller asked for. `sameWorkspace` is computed in SQL
-	// because both `workspaceId` columns are NOT NULL there and a Go comparison of the two would be
-	// the shape that reads two absent values as equal -- see this method's neighbour above.
+	/*
+		Who holds this folder **in the workspace that was asked about**.
+
+		The `same_workspace` column this query used to compute is gone with 00008: the unique index
+		is now `("daemonProjectId", "workspaceId")`, so a checkout elsewhere cannot refuse this one
+		and a cross-workspace holder is no longer a state the caller can reach. Scoping the lookup is
+		not tidiness -- unscoped it would match a holder in another workspace, which is now a
+		perfectly legal row, and `QueryRow` would name it as the reason this insert failed.
+	*/
 	var holderID, holderProject, holderName string
-	var sameWorkspace bool
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT held."id", held."projectId", holder."name",
-		        (holder."workspaceId" = asked."workspaceId") AS same_workspace
+		`SELECT held."id", held."projectId", holder."name"
 		   FROM public."ProjectCheckout" held
 		   JOIN public."WorkspaceProject" holder ON holder."id" = held."projectId"
 		   JOIN public."WorkspaceProject" asked ON asked."id" = $2
-		  WHERE held."daemonProjectId" = $1`,
+		  WHERE held."daemonProjectId" = $1
+		    AND held."workspaceId" = asked."workspaceId"`,
 		checkout.DaemonProjectID, checkout.ProjectID,
-	).Scan(&holderID, &holderProject, &holderName, &sameWorkspace)
+	).Scan(&holderID, &holderProject, &holderName)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// The holder was deleted or re-pointed between the skip and this read. Still a conflict --
 		// step 1 already established that scope was not the cause -- so it is reported as one,
-		// without a name. The client's move offer needs a holder and will not get one; its fallback
-		// is the same as for a cross-workspace holder.
+		// without a name. The client's move offer needs a holder and will not get one.
 		return held
 	case err != nil:
 		return fmt.Errorf("org: reading the checkout that holds a daemon project: %w", err)
 	}
-	if sameWorkspace {
-		held.CheckoutID, held.ProjectID, held.ProjectName = holderID, holderProject, holderName
-	}
+	held.CheckoutID, held.ProjectID, held.ProjectName = holderID, holderProject, holderName
 	return held
 }
 
@@ -415,7 +416,8 @@ func (s *Session) DeleteCheckout(ctx context.Context, checkoutID string) (Checko
 
 // SetCheckoutDaemonProjectID records which of the daemon's own projects this checkout maps onto.
 //
-// The second writer of `daemonProjectId`, and so the second way to breach migration 00006's index:
+// The second writer of `daemonProjectId`, and so the second way to breach the index (00006, narrowed
+// to one workspace by 00008):
 // pointing this checkout at a daemon project another checkout already names is the same collision
 // CreateCheckout answers, arrived at by UPDATE. Mapped to the same sentinel rather than left to
 // become a 500 -- the two writers of one column reporting one violation two ways is how a route

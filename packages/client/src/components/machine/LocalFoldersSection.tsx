@@ -29,6 +29,8 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
   const controller = useController();
   const allProjects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const org = useSessionState((s) => s.org);
+  // Scopes the claim check: a folder held by a *different* workspace is not a conflict (00008).
+  const workspaceId = useSessionState((s) => s.active.workspaceId);
 
   const registered = useMemo(
     () => allProjects.filter((project) => project.machineId === machineId),
@@ -122,7 +124,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
       inFlight.add(key);
       setBusy([...inFlight]);
       try {
-        const outcome = await addFolder({ machineId, path }, { projects: allProjects, org }, controller, confirmMove(path));
+        const outcome = await addFolder({ machineId, path }, { projects: allProjects, org, workspaceId }, controller, confirmMove(path));
         /*
           The answer, reported rather than discarded.
 

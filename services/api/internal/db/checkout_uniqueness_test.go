@@ -158,16 +158,18 @@ func TestMigration00006CreatesAPartialUniqueIndex(t *testing.T) {
 	if err := conn.QueryRowContext(ctx,
 		`SELECT indexdef FROM pg_indexes
 		  WHERE schemaname = 'public' AND tablename = 'ProjectCheckout'
-		    AND indexname = 'ProjectCheckout_daemonProjectId_key'`).Scan(&definition); err != nil {
-		t.Fatalf("reading the index definition: %v\nMigration 00006 is what creates it.", err)
+		    AND indexname = 'ProjectCheckout_daemonProjectId_workspaceId_key'`).Scan(&definition); err != nil {
+		t.Fatalf("reading the index definition: %v\nMigration 00008 is what creates it, replacing "+
+			"the global index 00006 added.", err)
 	}
-	const want = `CREATE UNIQUE INDEX "ProjectCheckout_daemonProjectId_key" ` +
-		`ON public."ProjectCheckout" USING btree ("daemonProjectId") ` +
+	const want = `CREATE UNIQUE INDEX "ProjectCheckout_daemonProjectId_workspaceId_key" ` +
+		`ON public."ProjectCheckout" USING btree ("daemonProjectId", "workspaceId") ` +
 		`WHERE ("daemonProjectId" IS NOT NULL)`
 	if definition != want {
 		t.Errorf("indexdef = %q,\nwant           %q\n"+
-			"UNIQUE is what makes the rule an invariant, and the WHERE is what keeps a checkout "+
-			"the machine has not registered yet legal.", definition, want)
+			"UNIQUE is what makes the rule an invariant, the WHERE is what keeps a checkout the "+
+			"machine has not registered yet legal, and `workspaceId` is what scopes the rule to one "+
+			"workspace instead of the whole relay.", definition, want)
 	}
 }
 
@@ -198,16 +200,18 @@ func TestMigration00006RefusesASecondCheckoutOfOneDaemonProject(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId")
-		 VALUES ('c2', 'p2', 'm1', '/src/website', 'dp-1')`); err == nil {
-		t.Error("a second checkout of daemon project dp-1 was accepted; one folder is back to " +
-			"belonging to two projects")
+		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId", "workspaceId")
+		 SELECT 'c2', 'p2', 'm1', '/src/website', 'dp-1', p."workspaceId"
+		   FROM public."WorkspaceProject" p WHERE p."id" = 'p2'`); err == nil {
+		t.Error("a second checkout of daemon project dp-1 in the same workspace was accepted; one " +
+			"folder is back to belonging to two projects inside one workspace")
 	}
 
 	// The same insert with no daemon project is legal, twice over.
 	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path")
-		 VALUES ('c_null_b', 'p2', 'm1', '/src/unregistered')`); err != nil {
+		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "workspaceId")
+		 SELECT 'c_null_b', 'p2', 'm1', '/src/unregistered', p."workspaceId"
+		   FROM public."WorkspaceProject" p WHERE p."id" = 'p2'`); err != nil {
 		t.Errorf("a second checkout with no daemonProjectId was refused: %v\nThe index must be "+
 			"partial: a checkout the machine has not registered yet is an ordinary state.", err)
 	}

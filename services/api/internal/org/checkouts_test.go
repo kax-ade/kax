@@ -188,15 +188,21 @@ func TestCreateCheckoutAllowsManyCheckoutsWithNoDaemonProject(t *testing.T) {
 	}
 }
 
-// The holder is named only when the caller could already see it.
-//
-// A machine can change workspace, and nothing rewrites the checkouts written before the move -- so
-// the project holding a folder may be one the caller has no relationship with at all. Naming it
-// would hand a member of one workspace the id and the *name* of a project in another, which is the
-// enumeration §C-8's uniform refusals exist to prevent. The collision is still reported; only its
-// subject is withheld.
-func TestCreateCheckoutDoesNotNameAHolderInAnotherWorkspace(t *testing.T) {
-	f := newFixture(t, "co_held_elsewhere")
+/*
+	One folder can be filed in two workspaces, and this is the case that made it necessary.
+
+	A machine can change workspace, and nothing rewrites the checkouts written before the move -- so
+	the same daemon project is legitimately named by a checkout in the old workspace and wanted by a
+	project in the new one. 00006's global index refused the second, which meant a machine that moved
+	could not file its own folders again; it refused *without naming the holder*, because naming a
+	project in another workspace is the enumeration §C-8's uniform refusals exist to prevent.
+
+	00008 scopes the index to a workspace, so the second checkout is simply allowed. Both rows stand,
+	and the enumeration risk is gone structurally rather than by withholding: there is no refusal left
+	on this path to leak a name through.
+*/
+func TestCreateCheckoutAllowsOneFolderInTwoWorkspaces(t *testing.T) {
+	f := newFixture(t, "co_two_workspaces")
 	seedCheckoutScope(t, f)
 
 	// m1 files a folder under p1 in w1, then moves to w2, where p2 lives.
@@ -211,25 +217,25 @@ func TestCreateCheckoutDoesNotNameAHolderInAnotherWorkspace(t *testing.T) {
 		return err
 	})
 
-	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+	if err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
 		_, err := s.CreateCheckout(ctx, NewCheckout{
 			ProjectID: "p2", MachineID: "m1", Path: "/src/website", DaemonProjectID: "dp-1",
 		})
 		return err
-	})
-	if !errors.Is(err, ErrCheckoutFolderHeld) {
-		t.Fatalf("error is %v, want ErrCheckoutFolderHeld", err)
+	}); err != nil {
+		t.Fatalf("filing one folder in a second workspace: %v", err)
 	}
-	var held *CheckoutHeldError
-	if !errors.As(err, &held) {
-		t.Fatalf("error %v does not carry a *CheckoutHeldError", err)
+
+	if n := countRows(t, f.dsn,
+		`SELECT count(*) FROM public."ProjectCheckout" WHERE "daemonProjectId" = 'dp-1'`); n != 2 {
+		t.Errorf("%d checkouts name dp-1, want 2 -- one per workspace", n)
 	}
-	if held.Named() {
-		t.Errorf("held = %+v; the holder is in a workspace the caller has no membership of and "+
-			"must not be named", held)
-	}
-	if held.DaemonProjectID != "dp-1" {
-		t.Errorf("held.DaemonProjectID = %q, want the value the caller supplied", held.DaemonProjectID)
+	// And each row carries the workspace of the project it was filed under, which is what the index
+	// is keyed on and what the composite foreign key guarantees.
+	if n := countRows(t, f.dsn,
+		`SELECT count(DISTINCT "workspaceId") FROM public."ProjectCheckout" WHERE "daemonProjectId" = 'dp-1'`,
+	); n != 2 {
+		t.Errorf("dp-1's checkouts span %d workspaces, want 2 -- each row carries its project's own", n)
 	}
 }
 
