@@ -34,11 +34,11 @@ export function terminalEscapeHint(tabMovesFocus: boolean): string {
 }
 
 /**
- * The state, the id and the sink options, in one place so both terminal views wire it identically.
+ * The state, the id and the sink options, in one place so every terminal view wires it identically.
  *
- * There are two of those views (`TerminalView`, `ShellTerminalView`) sharing one sink, and the
- * measured trap was in both. Anything either of them had to remember to do separately is a thing one
- * of them would eventually stop doing.
+ * Kept as a hook rather than inlined into the one caller: the measured trap is a property of the
+ * sink, not of the view, so anything a view had to remember to do separately is a thing it would
+ * eventually stop doing.
  */
 export function useTerminalFocusEscape(): {
   tabMovesFocus: boolean;
