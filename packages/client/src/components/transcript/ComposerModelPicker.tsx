@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { Cpu } from "lucide-react";
 import { vendorCanSetModel } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
@@ -6,6 +6,18 @@ import { cn } from "../../lib/utils.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+
+/**
+ * How long one pick suppresses an identical one, when nothing has answered it.
+ *
+ * A deadline rather than a state machine, because the thing being waited for **may never arrive**: a
+ * refused or dropped `session.setModel` leaves no trace in this store at all. The dedup only ever
+ * had to cover a double-click and an impatient re-pick inside one round trip, so a bound generous
+ * enough for a slow relay and short enough that a user retrying by hand never notices it is the
+ * whole requirement. Erring long only costs one suppressed duplicate the daemon answers as a no-op;
+ * erring short costs nothing at all.
+ */
+export const SWITCH_PENDING_MS = 5_000;
 
 /**
  * The model this conversation's **next** message runs under, switchable in place from the composer.
@@ -64,23 +76,39 @@ export function ComposerModelPicker({
     second pick of a switch already in flight reads as a change and sends the same command twice.
 
     A ref rather than state: nothing renders from it, and a re-render on send would be a re-render
-    that changes nothing on screen. It is cleared the moment the report agrees, so a *refused* switch
-    self-heals - the stale entry only ever costs one extra command the daemon answers as a no-op.
+    that changes nothing on screen.
 
-    **What this does not fix, stated rather than implied.** Re-picking the model *currently shown*
-    while another switch is in flight cannot reach this code at all: Radix's controlled setter drops
-    a selection equal to the `value` prop, so no event is raised. So "pick B, change your mind, pick
-    A back" inside the round trip is not expressible, and B lands. The alternative is showing the
-    pending model in the trigger, which trades this narrow window for a durable one - a refusal
-    arrives as a targeted `reply_error` with no model change behind it, so an optimistic trigger
-    would sit on a model the session is *not* running until something else moved it, which is the
-    lie this component is arranged around. The window here is one round trip, it closes on the
-    daemon's own report, and one further click corrects it.
+    **The window has to close on its own, and that is the half this got wrong.** It used to be
+    cleared only by a report that *agreed* with it, on the reasoning that a refused switch would
+    self-heal. It does not: a refused `session.setModel` is a targeted `reply_error` that correlates
+    with nothing in `sentText`, so it writes no send failure and moves no summary, and a command the
+    transport dropped moves nothing either. `current` therefore never catches up, the entry never
+    clears, and every later pick of that same model is swallowed - permanently, and precisely when
+    the user has just been told "Your model change was not sent" and is retrying. So it now closes
+    on **any** report ({@link current} moving at all, whether or not it agrees - a report of some
+    third model is still the daemon having spoken, and the suppressed model is then an ordinary
+    forward choice from what the trigger shows) and, failing that, on {@link SWITCH_PENDING_MS}.
+
+    **What this still does not fix, stated rather than implied.** Re-picking the model *currently
+    shown* while another switch is in flight cannot reach this code at all: Radix's controlled setter
+    drops a selection equal to the `value` prop, so no event is raised. So "pick B, change your mind,
+    pick A back" inside the round trip is not expressible, and B lands. The alternative is showing
+    the pending model in the trigger, which trades this narrow window for a durable one - a refusal
+    arrives with no model change behind it, so an optimistic trigger would sit on a model the session
+    is *not* running until something else moved it, which is the lie this component is arranged
+    around. The window here is one round trip, and one further click corrects it.
   */
   const sent = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (sent.current === current) sent.current = undefined;
-  }, [current]);
+  const sentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const forgetSent = useCallback(() => {
+    if (sentTimer.current !== undefined) clearTimeout(sentTimer.current);
+    sentTimer.current = undefined;
+    sent.current = undefined;
+  }, []);
+  // Any report answers the pick. Runs on mount too, which is a no-op on an empty ref.
+  useEffect(() => { forgetSent(); }, [current, forgetSent]);
+  // And nothing survives the pane: a stray timer would fire against an unmounted component.
+  useEffect(() => forgetSent, [forgetSent]);
 
   /*
     The running model is always in the menu, even when the machine's advertisement does not name it.
@@ -129,6 +157,8 @@ export function ComposerModelPicker({
           // "your model change was not sent" notice about a change nobody made.
           if (next === (sent.current ?? current)) return;
           sent.current = next;
+          if (sentTimer.current !== undefined) clearTimeout(sentTimer.current);
+          sentTimer.current = setTimeout(forgetSent, SWITCH_PENDING_MS);
           controller.setModel(sessionId, next);
         }}
       >
