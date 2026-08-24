@@ -101,6 +101,33 @@ var addedAfterBaseline = map[string]string{
 	"MachineRolePolicy": "migration 00007; per-machine permission for each workspace role",
 }
 
+// columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
+// reference already had.
+//
+// The check this suppresses is a valuable one -- its own message says an invented column is usually
+// a mis-spelled one -- so an entry here has to say why the column is not that. Keyed
+// `Table.column`.
+var columnsAddedAfterBaseline = map[string]string{
+	// Migration 00008. The workspace a checkout's project belongs to, denormalised onto the checkout
+	// so a unique index can be keyed on `("daemonProjectId", "workspaceId")` -- Postgres cannot build
+	// one across the `projectId -> WorkspaceProject` join. It cannot drift from its source: the
+	// composite foreign key below makes the pair itself what Postgres checks.
+	"ProjectCheckout.workspaceId": "migration 00008; the workspace this checkout's project is in, " +
+		"so the uniqueness of a folder can be scoped to one workspace",
+}
+
+// constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
+// careful with: the message it suppresses says a constraint the reference lacks "refuses rows
+// production accepts", which is a real class of outage.
+var constraintsAddedAfterBaseline = map[string]string{
+	// Migration 00008. Refuses exactly one thing, and it is a thing no correct writer does: a
+	// checkout whose denormalised `workspaceId` is not its project's workspace. Every insert derives
+	// the value from the project it is filing under (`CreateCheckout`, and `dbtest.SeedCheckout`), so
+	// this cannot refuse a row any caller can construct -- it exists so the column cannot rot.
+	"ProjectCheckout.ProjectCheckout_projectId_workspaceId_fkey": "migration 00008; makes the " +
+		"denormalised workspaceId unable to disagree with its project",
+}
+
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration
 // puts on a table the reference *does* have.
 //
@@ -114,10 +141,16 @@ var addedAfterBaseline = map[string]string{
 // says which migration adds it and what it enforces, and an index here that no migration creates
 // fails too.
 var indexesAddedAfterBaseline = map[string]string{
-	// Migration 00006. Prisma gave `ProjectCheckout` a primary key and two non-unique indexes, so
-	// one folder could be filed under two projects; this makes the rule an invariant (#368).
-	"ProjectCheckout.ProjectCheckout_daemonProjectId_key": "migration 00006; one checkout per " +
-		"daemon project, which is one project per folder per machine (#368)",
+	// Migration 00008, narrowing 00006. Prisma gave `ProjectCheckout` a primary key and two
+	// non-unique indexes, so one folder could be filed under two projects; 00006 made the rule an
+	// invariant (#368) and 00008 scoped it to a workspace, so one directory can serve two workspaces
+	// while still belonging to one project inside each.
+	"ProjectCheckout.ProjectCheckout_daemonProjectId_workspaceId_key": "migration 00008; one " +
+		"checkout per daemon project per workspace (#368, narrowed)",
+	// Exists only so 00008's composite foreign key has a unique key to reference; `id` is already
+	// the primary key, so it constrains nothing new.
+	"WorkspaceProject.WorkspaceProject_id_workspaceId_key": "migration 00008; the referenced pair " +
+		"for ProjectCheckout's composite foreign key",
 }
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
@@ -383,6 +416,10 @@ func compareColumns(t *testing.T, reference, baseline publicCatalog) {
 		if _, tableExists := reference.tables[got.table]; !tableExists {
 			continue // already reported as an extra table
 		}
+		if why, added := columnsAddedAfterBaseline[key]; added {
+			t.Logf("note: public.%q.%q is newer than the reference (%s).", got.table, got.column, why)
+			continue
+		}
 		t.Errorf(`public."%s"."%s": the baseline creates this column and the reference does not `+
 			"have it (%s). An invented column is usually a mis-spelled one, and the correctly "+
 			"spelled original is then missing above.", got.table, got.column, got.summary())
@@ -483,6 +520,10 @@ func compareConstraints(t *testing.T, reference, baseline publicCatalog) {
 			continue
 		}
 		if _, tableExists := reference.tables[got.table]; !tableExists {
+			continue
+		}
+		if why, added := constraintsAddedAfterBaseline[key]; added {
+			t.Logf("note: public.%q %s %q is newer than the reference (%s).", got.table, got.kind(), got.name, why)
 			continue
 		}
 		t.Errorf(`public."%s": %s "%s" is in the baseline and not in the reference.`+

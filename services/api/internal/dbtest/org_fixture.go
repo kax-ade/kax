@@ -22,9 +22,18 @@ import (
 // a checkout looks like before the daemon has reported the project it mapped it onto.
 func SeedCheckout(t *testing.T, dsn, id, projectID, machineID, path, daemonProjectID string) {
 	t.Helper()
+	/*
+		`workspaceId` is *derived from the project*, not passed in, which keeps every caller of this
+		helper unchanged and -- more usefully -- makes it impossible for a fixture to seed the
+		disagreement the composite foreign key exists to forbid (00008). A test that wants that
+		disagreement has to write the INSERT itself, which is the right amount of friction for
+		something the schema says cannot happen.
+	*/
 	execFixture(t, dsn,
-		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId")
-		 VALUES ($1, $2, $3, $4, $5)`,
+		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId", "workspaceId")
+		 SELECT $1, $2, $3, $4, $5, p."workspaceId"
+		   FROM public."WorkspaceProject" p
+		  WHERE p."id" = $2`,
 		"seed a checkout", id, projectID, machineID, path, nullable(daemonProjectID))
 }
 

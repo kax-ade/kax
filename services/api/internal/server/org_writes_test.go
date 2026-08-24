@@ -292,15 +292,21 @@ func TestCreatingASecondCheckoutOfOneFolderAnswers409NamingTheHolder(t *testing.
 	}
 }
 
-// The same collision seen from a workspace with no claim on the holder: still refused, and the
-// holder still not named.
-//
-// Reachable because a machine can move: `m1` files a folder while it is in `w1`, moves to `w2`, and
-// `w2`'s owner then asks for the same folder under a project of their own. Containment passes -- the
-// machine really is in `p2`'s workspace now -- so the conflict is what refuses it, and the project
-// holding it is one the caller has no membership of.
-func TestAHolderInAnotherWorkspaceIsRefusedWithoutBeingNamed(t *testing.T) {
-	h := newOrgHarness(t, "org_checkout_held_elsewhere", orgHarnessOptions{})
+/*
+	The same folder, filed in a second workspace, is allowed -- and this is the route that proves it.
+
+	Reachable because a machine can move: `m1` files a folder while it is in `w1`, moves to `w2`, and
+	`w2`'s owner then asks for the same folder under a project of their own. Under 00006's global
+	index this was a 409 that could not name its holder, because naming a project in another
+	workspace is the enumeration §C-8 exists to prevent -- so a machine that moved could not re-file
+	its own directories, and was told why in terms it could not act on.
+
+	00008 scopes the index to a workspace. Both checkouts stand, each in its own workspace, and the
+	confidentiality question disappears with the refusal that raised it. Nothing here grants access:
+	the role lattice decides that at the machine layer, which is terminal.
+*/
+func TestAFolderMayBeFiledInASecondWorkspace(t *testing.T) {
+	h := newOrgHarness(t, "org_checkout_second_workspace", orgHarnessOptions{})
 
 	first := h.request(t, http.MethodPost, "/projects/p1/checkouts", h.token(t, "u_member"),
 		map[string]string{"machineId": "m1", "path": "/srv/web", "daemonProjectId": "dp-1"})
@@ -311,14 +317,17 @@ func TestAHolderInAnotherWorkspaceIsRefusedWithoutBeingNamed(t *testing.T) {
 
 	second := h.request(t, http.MethodPost, "/projects/p2/checkouts", h.token(t, "u_stranger"),
 		map[string]string{"machineId": "m1", "path": "/srv/web", "daemonProjectId": "dp-1"})
-	if second.Code != http.StatusConflict {
-		t.Fatalf("answered %d, want 409: %s", second.Code, second.Body.String())
+	if second.Code != http.StatusOK {
+		t.Fatalf("answered %d, want 200: %s", second.Code, second.Body.String())
 	}
+	// The reply describes the row the caller asked for, under *their* project -- not the one in w1.
 	raw := second.Body.String()
-	for _, leaked := range []string{"p1", "Project One", "w1"} {
+	if !strings.Contains(raw, `"projectId":"p2"`) {
+		t.Errorf("the created checkout is not filed under p2: %s", raw)
+	}
+	for _, leaked := range []string{"Project One", "w1"} {
 		if strings.Contains(raw, leaked) {
-			t.Errorf("the refusal names %q, which is in a workspace this caller has no membership "+
-				"of: %s", leaked, raw)
+			t.Errorf("the reply names %q, which belongs to a workspace this caller is not in: %s", leaked, raw)
 		}
 	}
 }

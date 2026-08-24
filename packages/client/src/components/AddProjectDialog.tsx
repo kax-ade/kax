@@ -175,6 +175,8 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
   // passed rather than hard-coded so this call site holds no assumption about which context it is in.
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const org = useSessionState((s) => s.org);
+  // Scopes the claim check: a folder held by a *different* workspace is not a conflict (00008).
+  const workspaceId = useSessionState((s) => s.active.workspaceId);
   const [path, setPath] = useState("");
   const [browseOpen, setBrowseOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -251,7 +253,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
     try {
       const outcome = await addFolder(
         { machineId: selected!.id, path: requested },
-        { projects, org },
+        { projects, org, workspaceId },
         controller,
         confirmMove,
       );
