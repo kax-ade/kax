@@ -476,3 +476,47 @@
   > * {
   background: var(--card);
 }
+
+/* ---------------------------------------------------------------------------
+   `PathPicker`'s VS Code tree, dressed in this app's palette.
+
+   The widget is `AsyncDataTree` out of `@codingame/monaco-vscode-api` (see
+   `components/pathTree.ts`), and its stylesheets colour themselves entirely from
+   `--vscode-*` custom properties. Those are published by the workbench's theme
+   service, so outside the workbench they are simply **undefined** - measured: the
+   tree renders with correct structure, twisties and indent guides, and no
+   selection highlight at all.
+
+   Defining the handful the tree reads, from the tokens this app already has, is
+   better than waiting for the workbench: the picker opens from machine settings
+   and from the project dropdown, neither of which can promise the workbench has
+   booted, and a dialog that matched VS Code's theme rather than the dialog it is
+   sitting in would look like a transplant. Scoped to the host element so nothing
+   here can leak into the real workbench, which must keep its own theme.
+   --------------------------------------------------------------------------- */
+.cadre-path-tree {
+  /* Layout only. The widget's *colours* are handed to `tree.style()` in `pathTree.ts`,
+     because the list generates its own rules at runtime and reads no CSS variable for
+     them -- see the comment there. */
+  color: var(--foreground);
+}
+
+.cadre-path-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  font-size: 0.8125rem;
+}
+
+.cadre-path-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A file while the picker is choosing a directory: shown, because hiding it would
+   make a populated folder look empty, but plainly not a candidate. */
+.cadre-path-row--inert {
+  opacity: 0.45;
+}
