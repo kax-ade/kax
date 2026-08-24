@@ -224,6 +224,27 @@ describe("NewLocalProjectDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  /*
+    The same silent no-op machine settings had, by the other door.
+
+    `ProjectRegistry::add` registers a folder's repository root, so a subfolder of a repo that is
+    already registered comes back as the project that holds it -- nothing registered, nothing
+    changed. Closing on that is a success report for a request that did nothing, and this dialog
+    closed on every non-cancelled outcome, so it said nothing at all.
+  */
+  it("stays open and says which repository swallowed the folder", async () => {
+    const { controller, onClose } = mount({ projects: [project("p-1", "repo", "/repo")] });
+    controller.addDaemonProject.mockResolvedValueOnce({ projectId: "p-1", path: "/repo" });
+
+    typePath("/repo/packages/client");
+    fireEvent.click(add());
+
+    expect((await screen.findByLabelText("add project notice")).textContent).toMatch(
+      /\/repo\/packages\/client belongs to repo \(\/repo\), which is already registered\./,
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("keeps the dialog open and names the failure when the add is refused", async () => {
     const { controller, onClose } = mount();
     controller.addDaemonProject.mockRejectedValueOnce(new Error("project.add timeout: /repo"));

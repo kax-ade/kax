@@ -122,7 +122,28 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
       inFlight.add(key);
       setBusy([...inFlight]);
       try {
-        await addFolder({ machineId, path }, { projects: allProjects, org }, controller, confirmMove(path));
+        const outcome = await addFolder({ machineId, path }, { projects: allProjects, org }, controller, confirmMove(path));
+        /*
+          The answer, reported rather than discarded.
+
+          `ProjectRegistry::add` registers a folder's **repository root**, so the folder that ends up
+          registered is often not the one that was picked -- and when that root is already registered
+          the daemon answers with the project holding it, same `projectId`, which the store writes
+          over itself. Nothing in the list moves. Discarding the outcome here is what made that a
+          closed dialog and total silence; comparing the two paths is the only way to tell the reader
+          which of the two things happened.
+
+          `registered` is the pre-click snapshot from this render, which is exactly what "was it
+          already there" needs to ask about.
+        */
+        if (outcome.kind === "added" && normalizePath(outcome.path) !== normalizePath(path)) {
+          const held = registered.find((project) => project.projectId === outcome.projectId);
+          setNotice(
+            held
+              ? t("machine.folders.belongsToRegistered", { path, name: held.name, root: held.path })
+              : t("machine.folders.registeredRoot", { path, name: folderName(outcome.path), root: outcome.path }),
+          );
+        }
       } catch (err) {
         setNotice(t("machine.folders.addFailed", { path, message: err instanceof Error ? err.message : String(err) }));
       } finally {

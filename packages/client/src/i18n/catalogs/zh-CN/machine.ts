@@ -30,6 +30,9 @@ export const machine: Catalog["machine"] = {
     browseHint: "登记这台机器上的任意文件夹，无论里面是否有会话在跑。",
     alreadyRegistered: "{{path}} 已经登记在这里了。",
     addFailed: "{{path}} 未能登记：{{message}}",
+    // daemon 登记的是仓库根目录，而不是传给它的那个文件夹，所以选中一个已登记仓库的子目录其实什么都不会变。
+    belongsToRegistered: "{{path}} 属于 {{name}}（{{root}}），它已经登记过了。",
+    registeredRoot: "已登记 {{name}}（{{root}}），也就是包含 {{path}} 的那个仓库。",
   },
 
   models: {

@@ -26,8 +26,17 @@ export interface AddFolderRequest {
 }
 
 export type AddFolderOutcome =
-  /** Registered. `checkoutId` is present exactly when an org project was named. */
-  | { kind: "added"; projectId: string; checkoutId?: string }
+  /**
+   * Registered. `checkoutId` is present exactly when an org project was named.
+   *
+   * **`path` is the folder that was actually registered, which is not always the one requested.**
+   * `ProjectRegistry::add` stores `detect.root` -- the canonical repo root -- so an add of
+   * `<repo>/packages/client` comes back as `<repo>`, and if `<repo>` was already registered it comes
+   * back as the project that held it, same `projectId` and all. A caller that assumes it got what it
+   * asked for cannot tell that apart from a fresh registration, and reports neither: that is exactly
+   * the silent no-op this field exists to let callers describe.
+   */
+  | { kind: "added"; projectId: string; path: string; checkoutId?: string }
   /** Already filed exactly where the caller asked. Nothing was sent. */
   | { kind: "already"; projectId: string }
   /** A move was needed and the user declined it. Nothing was sent. */
@@ -41,6 +50,14 @@ export interface AddFolderController {
     body: { machineId: string; path: string; daemonProjectId?: string },
   ): Promise<{ checkoutId: string }>;
   deleteCheckout(checkoutId: string): Promise<void>;
+}
+
+/** Where the machine says a daemon project lives, or `undefined` if this client has no record of it. */
+function daemonProjectPath(sources: ClaimSources, projectId: string): string | undefined {
+  for (const project of sources.projects) {
+    if (project.projectId === projectId) return project.path;
+  }
+  return undefined;
 }
 
 /**
@@ -78,31 +95,52 @@ export async function addFolder(
       return { kind: "already", projectId: claim.checkout.daemonProjectId };
     }
     const registered = await controller.addDaemonProject(machineId, path);
-    return { kind: "added", projectId: registered.projectId, checkoutId: claim.checkout.checkoutId };
+    return {
+      kind: "added",
+      projectId: registered.projectId,
+      path: registered.path,
+      checkoutId: claim.checkout.checkoutId,
+    };
   }
   if (claim.kind === "daemon" && orgProject === undefined) {
     return { kind: "already", projectId: claim.project.projectId };
   }
 
   // A real collision: another org project holds this folder. Nothing is sent until the user agrees.
-  let reuseDaemonProjectId: string | undefined;
+  let reuse: { projectId: string; path: string } | undefined;
   if (claim.kind === "org") {
     if (!(await confirmMove(claim))) return { kind: "cancelled" };
-    reuseDaemonProjectId = claim.checkout.daemonProjectId ?? undefined;
+    /*
+      The daemon project's **own** path, looked up by id, not `claim.checkout.path`.
+
+      A checkout's path is relay metadata -- what somebody asked for -- while the daemon stores the
+      root it resolved to, so the two disagree in exactly the case the outcome's `path` exists to
+      report. The checkout's own record is the fallback for a daemon project this client has not
+      been told about, which is the best available answer and still better than inventing one.
+    */
+    reuse = claim.checkout.daemonProjectId === null
+      ? undefined
+      : {
+          projectId: claim.checkout.daemonProjectId,
+          path: daemonProjectPath(sources, claim.checkout.daemonProjectId) ?? claim.checkout.path,
+        };
     await controller.deleteCheckout(claim.checkout.checkoutId);
   } else if (claim.kind === "daemon") {
     // Held only by the machine, with no org record naming it. Adding it to an org project is filing
     // something that was unfiled, not taking it from anyone, so there is nothing to confirm.
-    reuseDaemonProjectId = claim.project.projectId;
+    reuse = { projectId: claim.project.projectId, path: claim.project.path };
   }
 
-  const projectId = reuseDaemonProjectId ?? (await controller.addDaemonProject(machineId, path)).projectId;
-  if (orgProject === undefined) return { kind: "added", projectId };
+  // The reused record's own path when nothing was sent, and the daemon's answer when it was. Either
+  // way this is the folder that ended up registered rather than the folder that was asked for.
+  const registered = reuse ?? (await controller.addDaemonProject(machineId, path));
+  const projectId = registered.projectId;
+  if (orgProject === undefined) return { kind: "added", projectId, path: registered.path };
 
   const checkout = await controller.createCheckout(orgProject.projectId, {
     machineId,
     path,
     daemonProjectId: projectId,
   });
-  return { kind: "added", projectId, checkoutId: checkout.checkoutId };
+  return { kind: "added", projectId, path: registered.path, checkoutId: checkout.checkoutId };
 }
