@@ -20,6 +20,7 @@ import type {
   WorkspaceRole,
 } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
+import type { KeyAccessFailure } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 /**
@@ -415,6 +416,89 @@ export const ORG_RETRY_MAX_MS = 5_000;
 /** What the user is told when the workspace list could not be fetched. */
 export const ORG_TREE_UNAVAILABLE = "The workspace list could not be loaded";
 
+/**
+ * What the user is told when a machine's keys are refused outright.
+ *
+ * Phrased as the thing to do about it, because it is not a fault and nothing here can fix it: the
+ * relay admits a workspace member to a machine's room while releasing its keys only to the owner or
+ * an explicit sharee, so this exact state is reachable by design - connected, online, and unable to
+ * decrypt a single frame. Before this it was reachable *silently*.
+ *
+ * **Named per machine, and that is load-bearing rather than cosmetic.** A workbench problem is keyed
+ * by this string, so one headline shared by every machine in a fan-out would mean the recovery of
+ * any one of them took down the notice belonging to all the others - and over a fan-out the machine
+ * that refused is the whole of the message anyway.
+ */
+export function machineKeysRefused(machine: string): string {
+  return `${machine} has not been shared with you`;
+}
+/** The same fetch failing for a reason that may pass. Separate headline: waiting is the response. */
+export function machineKeysUnavailable(machine: string): string {
+  return `${machine}'s keys could not be loaded`;
+}
+
+/**
+ * The key-grant seam both relay paths hand to the transport.
+ *
+ * Two headlines rather than one, keyed separately, because the two failures ask opposite things of
+ * the reader: a refusal is an enrolment answer to take to the machine's owner, while an outage is
+ * something to wait out. Keying them apart also stops a passing 5xx from replacing a standing
+ * refusal that is still true.
+ *
+ * `nameOf` turns the id the transport knows into the name the user gave the machine, falling back to
+ * the id when the roster has not got there yet - an unrecognisable cuid is still better than "a
+ * machine" when several are connected.
+ *
+ * At module scope, and exported, so it can be tested on its own: reaching it through a controller
+ * would mean a live relay socket, since the transport only fetches grants once `machine.join` has
+ * been acknowledged - and jsdom has no relay to acknowledge it.
+ */
+export function keyAccessHandlers(
+  report: (what: string, detail: string) => void,
+  resolve: (what: string) => void,
+  nameOf: (machineId: string) => string,
+): {
+  onKeyAccessFailure: (failure: KeyAccessFailure) => void;
+  onKeyAccessRestored: (machineId: string) => void;
+} {
+  /*
+   * What was actually said about each machine, because a problem is keyed by its *headline* and the
+   * headline is built from a name that moves.
+   *
+   * A refusal reported during `connect` is keyed by the machine's id - the `/machines` snapshot has
+   * not landed yet - and the recovery that follows would be keyed by the name that has since
+   * arrived, leaving the id-keyed notice up for the rest of the session. Renaming a machine
+   * mid-outage does the same thing. So the recovery resolves what was *said*, not what would be
+   * said now.
+   */
+  const said = new Map<string, Set<string>>();
+  return {
+    onKeyAccessFailure: (failure) => {
+      const machine = nameOf(failure.machineId);
+      const what = failure.permanent ? machineKeysRefused(machine) : machineKeysUnavailable(machine);
+      const seen = said.get(failure.machineId) ?? new Set<string>();
+      seen.add(what);
+      said.set(failure.machineId, seen);
+      report(what, `${failure.machineId}: ${failure.reason}`);
+    },
+    // Everything said about **this machine**, and nothing said about any other: a refusal that was
+    // replaced by an outage (or the other way round) leaves the older one standing otherwise, since
+    // each is keyed separately and nothing on that surface expires by itself.
+    onKeyAccessRestored: (machineId) => {
+      const machine = nameOf(machineId);
+      // The pair under the current name as well, so a notice left by something that did not report
+      // through this closure still comes down rather than sticking around unanswerable.
+      const stale = new Set<string>([
+        ...(said.get(machineId) ?? []),
+        machineKeysRefused(machine),
+        machineKeysUnavailable(machine),
+      ]);
+      said.delete(machineId);
+      for (const what of stale) resolve(what);
+    },
+  };
+}
+
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
   // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
@@ -668,6 +752,25 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      */
     store.setState({ sendFailures: kept });
   }
+
+  /**
+   * The machine's own name for a message about it, or its id when the roster has not arrived.
+   *
+   * Read at report time rather than captured, because a key refusal can be reported before the
+   * `/machines` snapshot lands - the transport fetches grants during `connect`, which is earlier.
+   */
+  function machineName(machineId: string): string {
+    return store.getState().machines.get(machineId)?.name ?? machineId;
+  }
+
+  /**
+   * One set of key-grant handlers for this controller, deliberately not one per connect.
+   *
+   * The refusal that matters most is the one reported *during* `connect`: it fails that connection,
+   * so the client that saw it is discarded and a fresh one announces the recovery. Handlers built
+   * per client would have no memory of what the previous one said.
+   */
+  const keyAccess = keyAccessHandlers(reportProblem, resolveProblem, machineName);
 
   /** Say a failure that belongs to no session out loud. See {@link ControllerOptions.onProblem}. */
   function reportProblem(what: string, detail: string): void {
@@ -1746,6 +1849,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        ...keyAccess,
       }));
       if (!isCurrent()) return;
       connectSucceeded(() => connectRelayMachine(machineId));
@@ -1776,6 +1880,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        ...keyAccess,
       });
       fanoutTransport = pool;
       await engine.connectWith(pool);

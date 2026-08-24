@@ -13,6 +13,12 @@ export interface MultiMachineTransportOptions {
   socketFactory?: RelayTransportClientOptions["socketFactory"];
   dataPathRetry?: RelayTransportClientOptions["dataPathRetry"];
   log?: RelayTransportClientOptions["log"];
+  /**
+   * Forwarded to every pooled client, and the reason it carries `machineId`: over a fan-out the
+   * same refusal can come from any of several machines, and "which one" is the whole of the message.
+   */
+  onKeyAccessFailure?: RelayTransportClientOptions["onKeyAccessFailure"];
+  onKeyAccessRestored?: RelayTransportClientOptions["onKeyAccessRestored"];
   clientHello?: { userId: string; name: string };
   clientFactory?: (machineId: string) => SessionTransport;
   /** Redial policy for a machine whose dial failed. Test hook; see {@link DIAL_BASE_MS}. */
@@ -409,6 +415,8 @@ export class MultiMachineTransport implements SessionTransport {
       socketFactory: this.options.socketFactory,
       dataPathRetry: this.options.dataPathRetry,
       log: this.options.log,
+      onKeyAccessFailure: this.options.onKeyAccessFailure,
+      onKeyAccessRestored: this.options.onKeyAccessRestored,
     });
   }
 
