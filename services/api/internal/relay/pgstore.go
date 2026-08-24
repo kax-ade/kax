@@ -317,6 +317,36 @@ func (s *PostgresStore) ListShares(ctx context.Context, machineID string) ([]Sha
 	return shares, nil
 }
 
+// MachineRoleGrid reads a machine's stored role grid.
+//
+// No rows is an empty map and a nil error, not ErrNotFound: most machines have never had a grid
+// written, and `rolelattice.GridPermission` is what turns an absent entry into the default. Both
+// columns are scanned as free text and converted nowhere -- the CHECK constraints on the table make
+// a bad value unreachable through this database, and the readers stay total anyway for the one this
+// process did not write.
+func (s *PostgresStore) MachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error) {
+	rows, err := s.reader.query(ctx,
+		`SELECT "workspaceRole", "permission" FROM public."MachineRolePolicy" WHERE "machineId" = $1`,
+		machineID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: reading the role grid of machine %q: %w", machineID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	grid := map[string]string{}
+	for rows.Next() {
+		var role, permission string
+		if err := rows.Scan(&role, &permission); err != nil {
+			return nil, fmt.Errorf("relay: reading a role grid entry of machine %q: %w", machineID, err)
+		}
+		grid[role] = permission
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: reading the role grid of machine %q: %w", machineID, err)
+	}
+	return grid, nil
+}
+
 // ListWorkspaceMembers reads a workspace's membership rows.
 //
 // Ordered by `createdAt` to match `listWorkspaceMembers` (`store-prisma.ts:1802`) and org's own

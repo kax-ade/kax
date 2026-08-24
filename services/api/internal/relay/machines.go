@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaCapybara/gear-cadre/services/api/internal/jsonx"
 )
 
 // The machine control plane: the last ten HTTP routes the TypeScript relay served alone.
@@ -22,8 +21,10 @@ import (
 //	GET    /machines/{id}/owner                 the owner's public key, for a daemon to box to
 //	GET    /machines/{id}/fence                 F1's writer lease, operator-visible
 //	GET    /machines/{id}/shares                the derived "who may talk to this machine"
-//	POST   /machines/{id}/shares                grant an explicit share
-//	DELETE /machines/{id}/shares/{userId}       withdraw one
+//	GET    /machines/{id}/permissions           the role grid, the people list, and the resolved answer
+//	PUT    /machines/{id}/permissions/roles     replace the whole role grid
+//	PUT    /machines/{id}/permissions/users/{userId}
+//	                                            set or clear one person's grant
 //	GET    /ice-servers                         STUN/TURN, with a TURN credential bound to the caller
 //
 // They are on this binary rather than `cadre-api` because spec §3 partitions the path space by
@@ -83,10 +84,12 @@ type sessionReader interface {
 	ListSessions(ctx context.Context, machineID string) ([]RegistrySession, error)
 }
 
-// shareWriter is the write half of `public."Share"`.
+// shareWriter is the write half of `public."Share"` and `public."MachineRolePolicy"` -- the two
+// tables the permissions pane writes between them.
 type shareWriter interface {
 	UpsertShare(ctx context.Context, machineID, userID string, role ShareRole) error
 	DeleteShare(ctx context.Context, machineID, userID string) (bool, error)
+	ReplaceMachineRoleGrid(ctx context.Context, machineID string, grid map[Role]Permission) error
 	UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error
 }
 
@@ -206,8 +209,9 @@ func (m *MachineRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /machines/{id}/owner", bearer(m.readOwner))
 	mux.Handle("GET /machines/{id}/fence", bearer(m.readFence))
 	mux.Handle("GET /machines/{id}/shares", bearer(m.readShares))
-	mux.Handle("POST /machines/{id}/shares", user(m.createShare))
-	mux.Handle("DELETE /machines/{id}/shares/{userId}", user(m.deleteShare))
+	mux.Handle("GET /machines/{id}/permissions", user(m.readPermissions))
+	mux.Handle("PUT /machines/{id}/permissions/roles", user(m.writeRoleGrid))
+	mux.Handle("PUT /machines/{id}/permissions/users/{userId}", user(m.writeUserPermission))
 	mux.Handle("GET /ice-servers", bearer(m.readIceServers))
 }
 
@@ -679,133 +683,6 @@ func (m *MachineRoutes) readShares(w http.ResponseWriter, r *http.Request, princ
 		return
 	}
 	writeJSON(w, http.StatusOK, shares)
-}
-
-// ---- POST /machines/{id}/shares ----
-
-type shareResponse struct {
-	MachineID string `json:"machineId"`
-	UserID    string `json:"userId"`
-	Role      string `json:"role"`
-}
-
-// createShare grants an explicit machine share.
-//
-// # Machine-owner-only, and a workspace admin is not sufficient
-//
-// The only owner-scoped write on the whole surface. It is scoped to the *machine's* owner rather
-// than a workspace role because a share is what lets somebody run commands on a host, and a
-// workspace admin who wants that can grant themselves a workspace-derived role instead.
-//
-// # The four 400s
-//
-// The target must exist, must have a public key, and **must not be the machine's owner** -- a
-// self-share would put a `Share` row on the owner, and the lattice consults shares *before*
-// ownership, so it would silently downgrade them on their own machine. The fourth is the body
-// itself, and `role` is bounded by ParseShareRole: `owner` is not a ShareRole and cannot become one.
-//
-// Note the order: authorization first, body second. A non-owner sending a malformed body gets the
-// concealed 401, not a 400 that would confirm the machine exists.
-func (m *MachineRoutes) createShare(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
-	ctx := r.Context()
-	machine, ok := m.ownerOnly(w, r, principal)
-	if !ok {
-		return
-	}
-	raw, ok := readMachineBody(w, r)
-	if !ok {
-		return
-	}
-	members, err := jsonx.Object(raw)
-	if err != nil {
-		refuseBody(w)
-		return
-	}
-	userID, ok := jsonx.RequiredString(members, "userId", 1)
-	if !ok {
-		refuseBody(w)
-		return
-	}
-	roleName, ok := jsonx.RequiredString(members, "role", 1)
-	if !ok {
-		refuseBody(w)
-		return
-	}
-	role, ok := ParseShareRole(roleName)
-	if !ok {
-		refuseBody(w)
-		return
-	}
-	sharee, err := m.deps.Store.FindUser(ctx, userID)
-	if errors.Is(err, ErrNotFound) {
-		refuseBody(w)
-		return
-	}
-	if err != nil {
-		m.storeFailure(w, err, "the identity behind a new share")
-		return
-	}
-	if len(sharee.Devices) == 0 || sharee.ID == machine.OwnerUserID {
-		refuseBody(w)
-		return
-	}
-	if err := m.deps.Writes.UpsertShare(ctx, machine.ID, sharee.ID, role); err != nil {
-		m.storeFailure(w, err, "writing a share")
-		return
-	}
-	// Announced verbatim rather than re-derived: an explicit share is the most specific layer there
-	// is, so what was just written *is* the answer, and re-deriving would be a second read that
-	// could only return the same thing or something raced.
-	m.announce(machineShareEvent, MachineShareInfo{
-		MachineID: machine.ID, UserID: sharee.ID, Role: string(role),
-		PublicKey: sharee.PublicKey(), Devices: sharee.Devices, DisplayName: sharee.DisplayName,
-	}, machine.ID)
-	writeJSON(w, http.StatusOK, shareResponse{MachineID: machine.ID, UserID: sharee.ID, Role: string(role)})
-}
-
-// ---- DELETE /machines/{id}/shares/{userId} ----
-
-// deleteShare withdraws an explicit share.
-//
-// # Why "no such share" is 401 rather than 404
-//
-// Same reason as every other refusal here, and one more: a 404 would let a machine's owner... who
-// already knows the machine exists... learn nothing, but a caller *probing* would learn whether an
-// id is a machine at all from the difference between the two answers. One answer for all four
-// refusals -- unknown machine, somebody else's machine, no such share, machine principal -- keeps
-// this route out of that game.
-//
-// # The revocation is derived, not assumed
-//
-// Removing a `Share` row is **not** necessarily a revocation: the sharee may be a member of the
-// machine's workspace, whose role the share was overriding, and telling the daemon `share.revoked`
-// would strip an entitlement they still hold. So the announcement re-derives through the same ladder
-// the daemon's next reconnect would walk. See announceDerivedRole.
-func (m *MachineRoutes) deleteShare(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
-	ctx := r.Context()
-	machine, ok := m.ownerOnly(w, r, principal)
-	if !ok {
-		return
-	}
-	userID := r.PathValue("userId")
-	removed, err := m.deps.Writes.DeleteShare(ctx, machine.ID, userID)
-	if err != nil {
-		m.storeFailure(w, err, "deleting a share")
-		return
-	}
-	if !removed {
-		conceal(w)
-		return
-	}
-	if err := m.announceDerivedRole(ctx, machine, userID); err != nil {
-		// The row is gone and the daemon was not told. Reported rather than failed: the write
-		// committed, so a 500 would invite a retry that finds no share and answers 401. The share
-		// sweep is what makes this late rather than never.
-		m.deps.Logger.Warn("relay: a share was withdrawn but its daemon could not be told; the "+
-			"share sweep will correct it on its next tick",
-			"machine", machine.ID, "error", err)
-	}
-	writeJSON(w, http.StatusOK, machineOK)
 }
 
 // ---- GET /ice-servers ----

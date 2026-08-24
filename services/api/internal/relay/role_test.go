@@ -58,13 +58,46 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			userID: "u-1", scope: RoleScope{ProjectID: "p-1"}, want: RoleMember,
 		},
 		{
-			name: "prefers machine share over workspace membership",
+			// The union, in the direction that used to be a downgrade. An `observer` grant on a
+			// workspace admin **no longer demotes them**: the two layers add, and a maximum can
+			// only raise. Demoting one person is what `denied` is for -- the case below.
+			name: "a grant unions with workspace membership instead of replacing it",
 			fixture: Fixture{
 				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
 				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleAdmin}},
 				Shares:           []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareObserver}},
 			},
+			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleAdmin,
+		},
+		{
+			name: "a denied grant beats the workspace role outright",
+			fixture: Fixture{
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleAdmin}},
+				Shares:           []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareDenied}},
+			},
+			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleNone,
+		},
+		{
+			// The grid's default, and the one place it differs from the mapping it replaces: a
+			// plain workspace `member` used to hold write access on every machine in the
+			// workspace. `viewer` is read, which `CanWrite` refuses.
+			name: "the default grid makes a workspace member a viewer on a machine",
+			fixture: Fixture{
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleMember}},
+			},
 			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleViewer,
+		},
+		{
+			// ...and a grant is how that member gets write back, which is the pane's whole point.
+			name: "a collaborator grant raises a member the grid left at read",
+			fixture: Fixture{
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleMember}},
+				Shares:           []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareCollaborator}},
+			},
+			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleMember,
 		},
 		{
 			name:    "returns owner for the machine owner",
@@ -82,16 +115,26 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 
 		// --- corners neither suite covers -------------------------------------------------
 		{
-			// The share layer returns *unconditionally*, so it shadows the owner check below
-			// it. Reads like a bug; it is the shipped behaviour, and a Go relay that "fixed"
-			// it would grant more than the TypeScript one in the only case the two would be
-			// compared.
-			name: "a share shadows the machine owner, downgrading them",
+			// This used to resolve to `viewer`: the share layer returned unconditionally and so
+			// shadowed the owner check below it. Ownership is now read **first**, which is what
+			// makes the next case survivable.
+			name: "a share can no longer shadow the machine owner",
 			fixture: Fixture{
 				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
 				Shares:   []FixtureShare{{MachineID: "m-1", UserID: "u-owner", Role: ShareObserver}},
 			},
-			userID: "u-owner", scope: RoleScope{MachineID: "m-1"}, want: RoleViewer,
+			userID: "u-owner", scope: RoleScope{MachineID: "m-1"}, want: RoleOwner,
+		},
+		{
+			// No route can write this row -- both writes refuse an owner-targeted grant -- but
+			// the column is reachable by other means, and resolving it before ownership would
+			// lock an owner out of their own host with nothing able to let them back in.
+			name: "a denied grant on the owner does not lock them out",
+			fixture: Fixture{
+				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+				Shares:   []FixtureShare{{MachineID: "m-1", UserID: "u-owner", Role: ShareDenied}},
+			},
+			userID: "u-owner", scope: RoleScope{MachineID: "m-1"}, want: RoleOwner,
 		},
 		{
 			// `Share.role` is free text in the schema. Everything that is not `collaborator`
@@ -200,8 +243,11 @@ func (s failingStore) FindShare(context.Context, string, string) (ShareRole, err
 func TestEffectiveRoleReportsAStoreFailureRatherThanDenyingQuietly(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("the database is on fire")
+	// The machine row has to be present, or the layer short-circuits on corner 4 and the share read
+	// this test is about never happens.
+	present := Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}}}
 	role, err := EffectiveRole(context.Background(),
-		failingStore{Store: NewFixtureStore(Fixture{}), err: boom}, "u-1", RoleScope{MachineID: "m-1"})
+		failingStore{Store: NewFixtureStore(present), err: boom}, "u-1", RoleScope{MachineID: "m-1"})
 	if !errors.Is(err, boom) {
 		t.Fatalf("EffectiveRole error = %v, want it to wrap the store failure", err)
 	}

@@ -69,6 +69,9 @@ type RoleScope struct {
 type RoleReader interface {
 	FindShare(ctx context.Context, machineID, userID string) (ShareRole, error)
 	FindMachine(ctx context.Context, machineID string) (Machine, error)
+	// FindMachineRoleGrid reads one machine's stored role grid, keyed by workspace role. An
+	// absent grid is an empty map and a nil error -- see rolelattice.Reader.MachineRoleGrid.
+	FindMachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error)
 	FindProjectMember(ctx context.Context, projectID, userID string) (Role, error)
 	FindWorkspaceProject(ctx context.Context, projectID string) (Project, error)
 	FindWorkspaceMember(ctx context.Context, workspaceID, userID string) (Role, error)
@@ -123,6 +126,12 @@ func (l latticeReader) Machine(ctx context.Context, machineID string) (string, s
 		workspaceID = machine.WorkspaceID.String
 	}
 	return machine.OwnerUserID, workspaceID, true, nil
+}
+
+// MachineRoleGrid has no absent-row arm: a grid is a set of rows, so "no grid" is an empty map and
+// GridPermission reads that as the default for every role.
+func (l latticeReader) MachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error) {
+	return l.reader.FindMachineRoleGrid(ctx, machineID)
 }
 
 func (l latticeReader) ProjectMember(ctx context.Context, projectID, userID string) (string, bool, error) {
@@ -235,6 +244,46 @@ func (s *Session) FindShare(ctx context.Context, machineID, userID string) (Shar
 	return scanShare(s.tx.QueryRowContext(ctx,
 		`SELECT "role" FROM public."Share" WHERE "machineId" = $1 AND "userId" = $2`,
 		machineID, userID))
+}
+
+const machineRoleGridQuery = `SELECT "workspaceRole", "permission" ` +
+	`FROM public."MachineRolePolicy" WHERE "machineId" = $1`
+
+// FindMachineRoleGrid reads a machine's stored role grid through the read pool.
+func (r *Repository) FindMachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error) {
+	return scanRoleGrid(r.reader.QueryContext(ctx, machineRoleGridQuery, machineID))
+}
+
+// FindMachineRoleGrid reads a machine's stored role grid on the write transaction, for FindShare's
+// reason: the member routes resolve a role and then write from it, and the grid they reasoned about
+// has to be the grid the write sees.
+func (s *Session) FindMachineRoleGrid(ctx context.Context, machineID string) (map[string]string, error) {
+	return scanRoleGrid(s.tx.QueryContext(ctx, machineRoleGridQuery, machineID))
+}
+
+// scanRoleGrid collects the rows into a map.
+//
+// **No rows is an empty map and a nil error**, never ErrNotFound. A grid is a set of rows rather
+// than one row, so "this machine has no stored grid" -- which is true of most machines -- is
+// emptiness, and `rolelattice.GridPermission` is what turns an absent entry into the default. An
+// ErrNotFound here would make the commonest case an error.
+func scanRoleGrid(rows *sql.Rows, err error) (map[string]string, error) {
+	if err != nil {
+		return nil, fmt.Errorf("org: reading a machine's role grid: %w", err)
+	}
+	grid := map[string]string{}
+	for rows.Next() {
+		var role, permission string
+		if err := rows.Scan(&role, &permission); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("org: reading a role grid entry: %w", err)
+		}
+		grid[role] = permission
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("org: reading a machine's role grid: %w", err)
+	}
+	return grid, nil
 }
 
 func scanShare(row interface{ Scan(...any) error }) (ShareRole, error) {

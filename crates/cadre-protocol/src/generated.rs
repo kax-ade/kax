@@ -2564,6 +2564,62 @@ pub struct MachineOwnerResponse {
     pub user_id: UserId,
 }
 
+/// `#/$defs/MachinePermission`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum MachinePermission {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+}
+
+/// `#/$defs/MachinePermissionSetting`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum MachinePermissionSetting {
+    #[serde(rename = "inherit")]
+    Inherit,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+}
+
+/// `#/$defs/MachinePermissionsResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachinePermissionsResponse {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub roles: MachineRoleGrid,
+    pub users: Vec<MachineUserPermission>,
+    #[serde(rename = "workspaceId", deserialize_with = "crate::serde_support::required_nullable")]
+    pub workspace_id: Option<String>,
+}
+
+/// `#/$defs/MachineRoleGrid`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineRoleGrid {
+    pub admin: MachinePermission,
+    pub member: MachinePermission,
+    pub owner: MachinePermission,
+    pub viewer: MachinePermission,
+}
+
+/// `#/$defs/MachineRoleGridWriteRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineRoleGridWriteRequest {
+    pub roles: MachineRoleGrid,
+}
+
 /// `#/$defs/MachineShareInfo`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -2591,6 +2647,30 @@ pub struct MachineShareRevoked {
     pub machine_id: MachineId,
     #[serde(rename = "userId")]
     pub user_id: UserId,
+}
+
+/// `#/$defs/MachineUserPermission`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineUserPermission {
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    pub effective: MachinePermission,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub grant: Option<MachinePermission>,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+    #[serde(rename = "workspaceRole", deserialize_with = "crate::serde_support::required_nullable")]
+    pub workspace_role: Option<WorkspaceRole>,
+}
+
+/// `#/$defs/MachineUserPermissionWriteRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineUserPermissionWriteRequest {
+    pub permission: MachinePermissionSetting,
 }
 
 /// `#/$defs/McpServerConfig`
@@ -4748,16 +4828,6 @@ pub struct SessionTakeover {
 impl SessionTakeover {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.takeover";
-}
-
-/// `#/$defs/ShareCreateRequest`
-///
-/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ShareCreateRequest {
-    pub role: ShareRole,
-    #[serde(rename = "userId")]
-    pub user_id: UserId,
 }
 
 /// `#/$defs/ShareRole`

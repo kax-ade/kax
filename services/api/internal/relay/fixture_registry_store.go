@@ -40,6 +40,10 @@ type FixtureRegistryStore struct {
 	// write it and the lattice reads it, and two copies would let a route test pass while a client
 	// kept seeing the pre-write role.
 	shares map[shareKey]ShareRole
+	// grids is `public."MachineRolePolicy"`, keyed by machine. An absent machine is a machine with
+	// no stored grid, which reads as `rolelattice.DefaultGrid` -- so this map is empty for almost
+	// every fixture, exactly as the table is empty for almost every machine.
+	grids map[string]map[Role]Permission
 }
 
 // shareKey is `Share`'s primary key.
@@ -272,6 +276,34 @@ func (s *FixtureRegistryStore) listKeyGrants(machineID, granteeUserID string) []
 		return grants[i].Session() < grants[j].Session()
 	})
 	return grants
+}
+
+// ReplaceMachineRoleGrid rewrites one machine's grid, copying the map so a caller that reuses its
+// own cannot mutate what the fixture reports back.
+func (s *FixtureRegistryStore) ReplaceMachineRoleGrid(_ context.Context, machineID string, grid map[Role]Permission) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grids == nil {
+		s.grids = map[string]map[Role]Permission{}
+	}
+	stored := make(map[Role]Permission, len(grid))
+	for role, permission := range grid {
+		stored[role] = permission
+	}
+	s.grids[machineID] = stored
+	return nil
+}
+
+// machineRoleGrid is the read half, as the plain-string map the resolver takes. Empty for a machine
+// with no grid, never an error: see rolelattice.Reader.MachineRoleGrid.
+func (s *FixtureRegistryStore) machineRoleGrid(machineID string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grid := map[string]string{}
+	for role, permission := range s.grids[machineID] {
+		grid[string(role)] = string(permission)
+	}
+	return grid
 }
 
 // UpsertShare and DeleteShare are the write half of `public."Share"`.

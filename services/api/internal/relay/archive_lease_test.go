@@ -297,6 +297,12 @@ func (brokenStore) FindSession(context.Context, string) (Session, error) {
 func (brokenStore) FindShare(context.Context, string, string) (ShareRole, error) {
 	return "", errors.New("postgres is unreachable")
 }
+func (brokenStore) MachineRoleGrid(context.Context, string) (map[string]string, error) {
+	// An error and not an empty grid. An empty grid is a *legitimate* answer meaning "use the
+	// defaults", so a broken store that returned one would be indistinguishable from a healthy one
+	// and would grant access on the strength of a failed read.
+	return nil, errors.New("postgres is unreachable")
+}
 func (brokenStore) FindWorkspaceMember(context.Context, string, string) (Role, error) {
 	return RoleNone, errors.New("postgres is unreachable")
 }

@@ -836,7 +836,7 @@ func (h *orgWriteHandlers) addWorkspaceMember(w http.ResponseWriter, r *http.Req
 	body, parseErr := decodeBody(r, decodeWorkspaceMemberRequest)
 
 	var response memberInfoResponse
-	var fanout []MachineShare
+	var fanout memberFanout
 	h.write(w, r, func(ctx context.Context, session *org.Session) error {
 		if parseErr != nil || !body.valid() || body.Role == string(org.RoleOwner) {
 			return errOrgBadRequest
@@ -864,7 +864,7 @@ func (h *orgWriteHandlers) setWorkspaceMemberRole(w http.ResponseWriter, r *http
 	body, parseErr := decodeBody(r, decodeRoleOnlyRequest)
 
 	var response memberInfoResponse
-	var fanout []MachineShare
+	var fanout memberFanout
 	h.write(w, r, func(ctx context.Context, session *org.Session) error {
 		if parseErr != nil || !body.valid() || body.Role == string(org.RoleOwner) {
 			return errOrgBadRequest
@@ -986,65 +986,107 @@ func (h *orgWriteHandlers) removeWorkspaceMember(w http.ResponseWriter, r *http.
 
 // setWorkspaceMember is the shared tail of POST: gate, target checks, write.
 func (h *orgWriteHandlers) setWorkspaceMember(ctx context.Context, session *org.Session,
-	callerID, workspaceID, targetID string, role org.Role) (memberInfoResponse, []MachineShare, error) {
+	callerID, workspaceID, targetID string, role org.Role) (memberInfoResponse, memberFanout, error) {
 	if _, err := requireManage(ctx, session, callerID, org.RoleScope{WorkspaceID: workspaceID}); err != nil {
-		return memberInfoResponse{}, nil, err
+		return memberInfoResponse{}, memberFanout{}, err
 	}
 	if _, err := session.FindUserByID(ctx, targetID); errors.Is(err, org.ErrNotFound) {
-		return memberInfoResponse{}, nil, errOrgBadRequest
+		return memberInfoResponse{}, memberFanout{}, errOrgBadRequest
 	} else if err != nil {
-		return memberInfoResponse{}, nil, err
+		return memberInfoResponse{}, memberFanout{}, err
 	}
 	existing, err := session.FindWorkspaceMember(ctx, workspaceID, targetID)
 	switch {
 	case err == nil && existing == org.RoleOwner:
-		return memberInfoResponse{}, nil, errOrgOwnerTarget
+		return memberInfoResponse{}, memberFanout{}, errOrgOwnerTarget
 	case err != nil && !errors.Is(err, org.ErrNotFound):
-		return memberInfoResponse{}, nil, err
+		return memberInfoResponse{}, memberFanout{}, err
 	}
 	return h.writeWorkspaceMember(ctx, session, workspaceID, targetID, role)
 }
 
-// writeWorkspaceMember performs the upsert and computes the `share` fan-out.
+// memberFanout is what a membership write has to tell the daemons: some machines grant this person
+// a role and some do not.
+//
+// Both halves are needed because a machine's owner can set their grid to `none` for a role. Before
+// the grid existed every machine in the workspace granted *something* -- `toDaemonShareRole`'s
+// default is `collaborator` and it has no way to say "nothing" -- so one slice was enough.
+type memberFanout struct {
+	shares  []MachineShare
+	revoked []string
+}
+
+// writeWorkspaceMember performs the upsert and computes the fan-out.
 //
 // The target is re-read after the write rather than before, because the display name and public key
 // the daemons are told must be the ones committed alongside the role.
+//
+// # The role is derived per machine, not mapped once
+//
+// `ToDaemonShareRole(member.Role)` was one mapping applied to every machine in the workspace, which
+// is exactly the hardcoding the per-machine role grid replaces: a member added after an owner set
+// `member: none` would otherwise be announced to that machine as a `collaborator`. So this walks the
+// same ladder the removal path walks, on the same transaction, and splits the result -- which also
+// picks up any explicit grant or denial the person already holds on a particular machine.
 func (h *orgWriteHandlers) writeWorkspaceMember(ctx context.Context, session *org.Session,
-	workspaceID, targetID string, role org.Role) (memberInfoResponse, []MachineShare, error) {
+	workspaceID, targetID string, role org.Role) (memberInfoResponse, memberFanout, error) {
 	member, err := session.UpsertWorkspaceMember(ctx, workspaceID, targetID, role)
 	if err != nil {
-		return memberInfoResponse{}, nil, err
+		return memberInfoResponse{}, memberFanout{}, err
 	}
 	target, err := session.FindUserByID(ctx, targetID)
 	if err != nil {
-		return memberInfoResponse{}, nil, err
+		return memberInfoResponse{}, memberFanout{}, err
 	}
-	var shares []MachineShare
-	if len(target.Devices) > 0 {
-		// No live device, no fan-out: a daemon cannot be told about somebody it has no way to talk
-		// to, and the relay skips the emit entirely for the same reason.
-		machines, err := session.ListMachinesInWorkspace(ctx, workspaceID)
+	var fanout memberFanout
+	machines, err := session.ListMachinesInWorkspace(ctx, workspaceID)
+	if err != nil {
+		return memberInfoResponse{}, memberFanout{}, err
+	}
+	for _, machine := range machines {
+		if machine.OwnerUserID == targetID {
+			// A machine's owner keeps it whatever their workspace role becomes, so its daemon has
+			// nothing to be told.
+			continue
+		}
+		derived, err := org.EffectiveRole(ctx, session, targetID, org.RoleScope{MachineID: machine.ID})
 		if err != nil {
-			return memberInfoResponse{}, nil, err
+			return memberInfoResponse{}, memberFanout{}, err
 		}
-		for _, machine := range machines {
-			shares = append(shares, MachineShare{
-				MachineID:   machine.ID,
-				UserID:      member.UserID,
-				Role:        string(org.ToDaemonShareRole(member.Role)),
-				PublicKey:   target.PublicKey(),
-				Devices:     target.Devices,
-				DisplayName: target.DisplayName,
-			})
+		// The two "nothing to send" cases are **not** the same thing, and collapsing them would
+		// turn a promotion into a revocation.
+		//
+		// No access is a revocation: the person may be holding a role this daemon was told about
+		// earlier, and a revocation carries no key so it can always be sent. No *device* is
+		// silence: a daemon cannot be told about somebody it has no way to box a key for, and the
+		// role it is being told about here is one they are gaining. Guarding both with one
+		// condition emits `share.revoked` when a keyless member is promoted.
+		if !org.CanRead(derived) {
+			fanout.revoked = append(fanout.revoked, machine.ID)
+			continue
 		}
+		if len(target.Devices) == 0 {
+			continue
+		}
+		fanout.shares = append(fanout.shares, MachineShare{
+			MachineID:   machine.ID,
+			UserID:      member.UserID,
+			Role:        string(org.ToDaemonShareRole(derived)),
+			PublicKey:   target.PublicKey(),
+			Devices:     target.Devices,
+			DisplayName: target.DisplayName,
+		})
 	}
-	return toWorkspaceMemberInfo(member, target.DisplayName), shares, nil
+	return toWorkspaceMemberInfo(member, target.DisplayName), fanout, nil
 }
 
 // emitMemberChange is POST's and PATCH's fan-out order: the shares, then `member.changed`.
-func (h *orgWriteHandlers) emitMemberChange(ctx context.Context, workspaceID, userID string, shares []MachineShare) {
-	for _, share := range shares {
+func (h *orgWriteHandlers) emitMemberChange(ctx context.Context, workspaceID, userID string, fanout memberFanout) {
+	for _, share := range fanout.shares {
 		h.events().Share(ctx, share)
+	}
+	for _, machineID := range fanout.revoked {
+		h.events().ShareRevoked(ctx, machineID, userID)
 	}
 	h.events().Org(ctx, OrgEvent{Change: orgMemberChanged, WorkspaceID: workspaceID}, []string{userID})
 }
