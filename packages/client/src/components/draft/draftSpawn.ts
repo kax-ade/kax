@@ -339,11 +339,25 @@ export function machineFolderGroups(input: {
   machines: readonly FolderMachine[];
   /** The draft's machine, which sorts first. */
   machineId: string;
+  /**
+   * Machines to leave out of the menu entirely, folders and all.
+   *
+   * The caller's business, not this function's: what it exists for is the synthesized `local` row in a
+   * **relay** context, where the same physical box is already listed under its relay id and daemon
+   * projects carry `local` as well. Two groups holding the same directories, one of them named after
+   * a bare id, and picking from the wrong one moves the draft to a machine the workspace cannot name.
+   *
+   * The draft's own machine is never omitted, however insistently it is named: a draft with no legal
+   * folder to point at is a pane whose Send can never be satisfied.
+   */
+  omit?: readonly string[];
 }): MachineFolderGroup[] {
   const groups = new Map<string, MachineFolderGroup>();
   const seen = new Map<string, Set<string>>();
+  const omitted = new Set((input.omit ?? []).filter((id) => id !== input.machineId));
 
-  function ensure(machineId: string, name: string, online: boolean): MachineFolderGroup {
+  function ensure(machineId: string, name: string, online: boolean): MachineFolderGroup | undefined {
+    if (omitted.has(machineId)) return undefined;
     const existing = groups.get(machineId);
     if (existing !== undefined) return existing;
     const created: MachineFolderGroup = { machineId, name, online, folders: [] };
@@ -368,6 +382,7 @@ export function machineFolderGroups(input: {
     // listed under it would name a spawn target nothing can confirm. See `PENDING_LOCAL_MACHINE_ID`.
     if (host.pending) continue;
     const group = ensure(host.machineId, host.name, host.online);
+    if (group === undefined) continue;
     group.name = host.name;
     group.online = host.online;
     for (const option of host.paths) push(group, option);
@@ -375,7 +390,9 @@ export function machineFolderGroups(input: {
   for (const project of input.projects) {
     // A machine the roster has not named yet still holds the folder, and dropping it would make a
     // registered directory disappear from the one menu that lists them.
-    push(ensure(project.machineId, project.machineId, false), { path: project.path, project });
+    const group = ensure(project.machineId, project.machineId, false);
+    if (group === undefined) continue;
+    push(group, { path: project.path, project });
   }
 
   return [...groups.values()]

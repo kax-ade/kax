@@ -4,6 +4,7 @@ import { selectActiveServer } from "../../store/context.js";
 import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
 import { Button } from "../ui/button.js";
 import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
+import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 
 /**
  * The machine roster for the **active** server, and per-machine sharing.
@@ -32,6 +33,7 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const hasAnyServer = useSessionState((s) => s.servers.length > 0);
   const controller = useController();
   const enrolment = useEnrolThisMachine({ label: "This machine" });
+  const thisMachineId = useThisMachineId();
   const [sharingMachineId, setSharingMachineId] = useState<string>();
 
   if (!server) {
@@ -88,6 +90,7 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   className={`h-2 w-2 rounded-full ${machine.online ? "bg-ok" : "bg-muted-foreground"}`}
                 />
                 <span>{machine.name}</span>
+                {machine.machineId === thisMachineId ? <ThisMachineBadge /> : null}
               </div>
               {/* Opens machine settings on its Permissions page rather than expanding a panel
                   here. There is one place a machine's permissions are set, and a second copy of

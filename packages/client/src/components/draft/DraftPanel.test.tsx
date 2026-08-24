@@ -82,10 +82,17 @@ function setup(options: { projects?: ProjectInfo[]; controller?: Controller } = 
   return { store, controller };
 }
 
-/** Pick an option out of a Radix select by its visible text. */
+/**
+ * Pick an option out of a Radix select.
+ *
+ * Scoped to `role="option"` rather than to any matching text, because the trigger displays the
+ * current value: now that a draft opens *already in a folder*, `findByText` matched both the trigger
+ * and the menu entry and every one of these calls became ambiguous. Asking for the option is also
+ * what the reader does.
+ */
 async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp, option: string | RegExp) {
   await user.click(screen.getByLabelText(control));
-  await user.click(await screen.findByText(option));
+  await user.click(await screen.findByRole("option", { name: option }));
 }
 
 const send = () => screen.getByLabelText("start chat") as HTMLButtonElement;
@@ -94,12 +101,68 @@ const message = () => screen.getByLabelText("message") as HTMLTextAreaElement;
 beforeEach(() => localStorage.clear());
 
 describe("the strip gates Send", () => {
-  it("creates the machine's draft on mount, with nothing chosen and Send dead", () => {
+  /*
+    The draft arrives **already in a folder**, and Send is still dead.
+
+    It used to arrive pointing nowhere, which made every new chat begin by opening a menu -- including
+    for the one folder the machine has. Choosing is still required for provider, model and text, so
+    the gate this file is about is untouched; what changed is that the question with an obvious answer
+    is answered.
+  */
+  it("creates the machine's draft on mount, already in a folder, with Send dead", () => {
     const { store } = setup();
 
+    // The *draft* is still empty -- a default is not an answer, and writing one would make every
+    // untouched pane durable (see `fallbackPath`). What changed is what it resolves to.
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
+    expect(screen.getByLabelText(/folder/i).textContent).toContain(PROJECT.path);
     expect(send().disabled).toBe(true);
+    // The folder is no longer what is missing, so the reason names the next thing that is.
+    expect(screen.queryByText("Choose a folder to work in.")).toBeNull();
+  });
+
+  it("leaves the draft pointing nowhere when the machine has no folder to offer", () => {
+    const { store } = setup({ projects: [] });
+
+    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
     expect(screen.getByText("Choose a folder to work in.")).toBeDefined();
+  });
+
+  /*
+    The remembered folder wins over "the first one in the list", which is the entire point: the list
+    is ordered by what the machine holds, and the reader's own last choice is the better guess.
+  */
+  it("opens in the folder this machine's chats were last pointed at", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([STUDIO]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT, NOTES] });
+    store.getState().setDraft("m-1", { path: NOTES.path });
+    store.getState().discardDraft("m-1");
+
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByLabelText(/folder/i).textContent).toContain(NOTES.path);
+  });
+
+  /** A folder the machine no longer registers cannot be resolved, so it must not be applied. */
+  it("falls back to the folder list when the remembered folder is gone", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([STUDIO]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
+    store.getState().setDraft("m-1", { path: "C:/work/unregistered-since" });
+    store.getState().discardDraft("m-1");
+
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByLabelText(/folder/i).textContent).toContain(PROJECT.path);
   });
 
   /**
@@ -384,12 +447,13 @@ describe("a folder on another machine", () => {
   /** Same shape as {@link NOTES}, on the other machine. Its path is unique, so `choose` stays exact. */
   const LAPTOP_NOTES: ProjectInfo = { ...NOTES, projectId: "p-3", machineId: "m-2", path: "D:/laptop/notes" };
 
-  function twoMachines(over: { target?: Partial<Record<string, unknown>> } = {}) {
+  function twoMachines(over: { target?: Partial<Record<string, unknown>>; text?: string } = {}) {
     const store = createSessionStore();
     store.getState().setMachines([STUDIO, LAPTOP]);
     store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT, LAPTOP_NOTES] });
     store.getState().setDraft("m-1", {
-      path: PROJECT.path, vendor: "codex", model: "gpt-5", runIn: "worktree.existing:w-9", text: "carry me over",
+      path: PROJECT.path, vendor: "codex", model: "gpt-5", runIn: "worktree.existing:w-9",
+      ...(over.text === undefined ? { text: "carry me over" } : over.text === "" ? {} : { text: over.text }),
     });
     if (over.target !== undefined) store.getState().setDraft("m-2", over.target);
     const controller = stubController();
@@ -444,6 +508,42 @@ describe("a folder on another machine", () => {
 
     expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
     expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /*
+    **The dialog is for a collision, and a collision needs writing on both sides.**
+
+    It used to fire whenever the target held *content*, and `hasContent` counted a folder or a model
+    as content -- so switching from a draft you had not typed into, onto a machine whose draft merely
+    had a folder chosen, asked permission to destroy nothing. A confirm that appears when there is
+    nothing to lose is one people learn to click through, which is what makes the one that matters
+    ineffective.
+  */
+  it("does not ask when this draft has no writing, and leaves the target's writing alone", async () => {
+    const user = userEvent.setup();
+    const { store } = twoMachines({
+      text: "",
+      target: { machineId: "m-2", text: "somebody else's half-written thought" },
+    });
+
+    await choose(user, /folder/i, "D:/laptop/notes");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The folder was applied, and the writing that was already there survived it: nothing was lost on
+    // either side, which is what makes the missing dialog honest rather than merely quieter.
+    expect(store.getState().drafts["m-2"]).toMatchObject({
+      path: "D:/laptop/notes", text: "somebody else's half-written thought",
+    });
+  });
+
+  it("does not ask when the target holds only a folder, which is not writing", async () => {
+    const user = userEvent.setup();
+    const { store } = twoMachines({ target: { machineId: "m-2", path: "D:/laptop/notes", model: "gpt-5" } });
+
+    await choose(user, /folder/i, "D:/laptop/notes");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
   });
 
   /** An empty draft on the target is not writing, so there is nothing to warn about. */
