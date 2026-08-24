@@ -214,6 +214,46 @@ export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
   (Object.keys(VENDOR_MODES) as Vendor[]).filter((vendor) => vendorCanRunMode(vendor, "pty"));
 
 /**
+ * Whether a vendor can be told to use a different model **without restarting the agent process** —
+ * the product half of the question `session.setModel` asks, exactly as {@link VENDOR_MODES} is for
+ * modes.
+ *
+ * This mirrors the `can_set_model` flag each adapter is registered with in
+ * `crates/cadred/src/adapters.rs`, and it is a *registration-site* boolean there rather than a
+ * per-session capability on the wire — deliberately, for the reason
+ * `crates/cadre-adapter/src/contract.rs` argues at length: a capability gate that can disagree with
+ * the running process fails silently, whereas a stale model list only produces the vendor error the
+ * user would have got anyway. So there is nothing on the wire to read, and a client that wants to
+ * offer a model picker has to know this the same way it knows {@link TERMINAL_CAPABLE_VENDORS}.
+ *
+ * **Declared, not derived from {@link VENDOR_MODES}.** In-place model change is a different axis
+ * from which modes exist: `codex` runs in `sdk` just as `claude` does and still cannot do it,
+ * because its app-server protocol has no equivalent of Claude's `set_model` control request.
+ *
+ * The cost of getting this wrong is not a broken switch but a **silent restart**: the daemon
+ * computes the real rebind tier and a vendor that cannot change in place needs `T1`, which kills and
+ * resumes the agent. `session.setModel` sends `acceptTier: "T0"`, so such a switch is *refused*
+ * rather than performed — the daemon protects the user either way, and this table is what lets the
+ * UI say so before the click instead of after it.
+ */
+const VENDOR_SETS_MODEL: Record<Vendor, boolean> = {
+  claude: true,
+  codex: false,
+  gemini: false,
+};
+
+/**
+ * Can this vendor's model be changed on a live conversation, no restart? See
+ * {@link VENDOR_SETS_MODEL}.
+ *
+ * `undefined` answers `false`: a summary with no vendor is a session this build cannot reason
+ * about, and offering an in-place switch for it would be a guess about a process it cannot name.
+ */
+export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
+  return vendor === undefined ? false : VENDOR_SETS_MODEL[vendor];
+}
+
+/**
  * Why a mode could not be executed, for a caller that has to **branch** rather than read English.
  *
  * An {@link openEnum} rather than a `z.enum` on the wire: a reason added later must not make an

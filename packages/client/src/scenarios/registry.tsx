@@ -822,6 +822,40 @@ function ScenarioComposerAttachment({ sessionId }: { sessionId: string }) {
  * The `data-scenario-loading` sentinel keeps the shot honest: without it the screenshot is taken
  * before the click lands, of a board that is still one line.
  */
+/**
+ * Opens the composer's model menu and leaves it open for the shot.
+ *
+ * Scoped by the trigger's own testid rather than by "the first closed disclosure":
+ * the pane holds several, and {@link ScenarioOpenBoard} is next to this one for exactly that
+ * reason. Polling rather than a single click because the trigger mounts after the transcript.
+ */
+function ScenarioOpenModelPicker({ sessionId }: { sessionId: string }) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const trigger = document.querySelector<HTMLButtonElement>("button[data-testid='composer-model']");
+      if (trigger?.getAttribute("aria-expanded") === "true") {
+        setOpened(true);
+        return;
+      }
+      if (trigger && !trigger.disabled) trigger.click();
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the model menu to open" hidden />}
+      <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
 function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
   const [opened, setOpened] = useState(false);
   useEffect(() => {
@@ -3743,6 +3777,58 @@ export const SCENARIOS: Scenario[] = [
         what: "Your message was not sent",
         draft: "rebase onto main and rerun the transport tests",
       });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The switch itself: the composer's own footer, naming the model the daemon says is running
+     * rather than the one last clicked. Opened on mount because a Radix menu is a portal and a
+     * still screenshot of a closed trigger says nothing about what it offers.
+     */
+    id: "session-model-picker",
+    title: "Session - choosing the model for the next message",
+    description:
+      "`session.setModel` is the one rebind that is never a restart, so the pick applies where it "
+      + "is made - not held until send, where a daemon refusal would land after the prompt had "
+      + "already gone out on the old model.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
+        { active: true },
+      );
+      return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * Only Claude can change model without restarting the agent (`adapters.rs`'s `can_set_model`),
+     * and the liveness design's §7 says a per-vendor difference is reported rather than hidden - so
+     * the control stays and carries its reason, instead of vanishing for two of the three vendors.
+     */
+    id: "session-model-vendor-refused",
+    title: "Session - a vendor that cannot switch in place",
+    description:
+      "Codex has no equivalent of Claude's `set_model` control request, so switching it would mean "
+      + "restarting the agent. The picker is offered disabled with that sentence rather than "
+      + "omitted, which is how a reader learns the boundary before the click rather than after it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", {
+          machineId: "machine-studio",
+          lastSeq: 4,
+          vendor: "codex",
+          model: "gpt-5.6-sol",
+        }),
+        { active: true },
+      );
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
