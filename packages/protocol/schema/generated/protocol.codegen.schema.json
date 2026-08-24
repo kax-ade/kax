@@ -3094,18 +3094,6 @@
       ],
       "additionalProperties": false
     },
-    "MachineRoleGridWriteRequest": {
-      "type": "object",
-      "properties": {
-        "roles": {
-          "$ref": "#/$defs/MachineRoleGrid"
-        }
-      },
-      "required": [
-        "roles"
-      ],
-      "additionalProperties": false
-    },
     "MachineShareInfo": {
       "type": "object",
       "properties": {

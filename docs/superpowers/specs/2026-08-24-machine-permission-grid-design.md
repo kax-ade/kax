@@ -217,10 +217,18 @@ no workspace, `workspaceId` is `null` and `users` is the `Share` holders alone.
 
 ### `PUT /machines/{id}/permissions/roles`
 
-Body `{ "roles": { "owner": …, "admin": …, "member": …, "viewer": … } }` — a whole-grid replace,
-matching the whole-list replace `MachineModelsWriteCmd` already uses. All four keys required: a
-partial route would need a merge rule for a four-row table that fits in one request. Values equal to
-the default are stored anyway, so the pane shows what the owner chose rather than what it inferred.
+Body is the grid itself, flat: `{ "owner": …, "admin": …, "member": …, "viewer": … }`. A whole-grid
+replace, matching the whole-list replace `MachineModelsWriteCmd` already uses; all four keys
+required, because a partial route would need a merge rule for a four-row table that fits in one
+request. Values equal to the default are stored anyway, so the pane shows what the owner chose
+rather than what it inferred.
+
+**Flat rather than wrapped in `{ roles }`** — settled during implementation. The relay decodes these
+bodies through `internal/jsonx` by exact member name rather than through struct tags, because
+`encoding/json` matches names case-insensitively and would read
+`{"role":"observer","ROLE":"collaborator"}` differently from the TypeScript that wrote it (issue
+#105), and on these routes that difference is a privilege level. `jsonx` reads strings, not nested
+objects, so an envelope would have bought nothing and cost a decoder.
 
 ### `PUT /machines/{id}/permissions/users/{userId}`
 
@@ -315,16 +323,29 @@ Both the owner row (in the people list) and the machine owner's identity render 
 disabled control**, which is the treatment `MembersSection.tsx:143-146` argues for: a control that
 can never change is more misleading than the word itself.
 
-**Gating.** `useMachineOwnership(machineId, enabled)` gets its first production caller — it is
-currently referenced only by its own test. `own` renders the sections, `pending` renders a loading
-line, `other` renders the not-owner message. The relay's 401 (`NotOwnerError`) is the authoritative
-answer and renders the same message, so a stale ownership cache degrades to the truth rather than to
-a form that cannot submit.
+**Gating.** The design originally gave `useMachineOwnership` its first production caller. **Dropped
+during implementation**, and the reason is worth recording rather than quietly leaving the hook
+unused: `GET /machines/{id}/permissions` is owner-only, so a non-owner's read already fails with the
+relay's uniform 401 and `NotOwnerError` *is* the verdict. Probing `/machines/{id}/owner` first would
+be a second round trip to learn something the first one reports, and would need a rule for what to
+do when the two disagreed. The hook stays unused, which is a smaller problem than two sources of
+truth about who owns a machine.
 
-**Surfaces retired.** `SharePanel.tsx`, `ShareDialog.tsx`, the per-machine "share" toggle in
-`workspace/MachinesSection.tsx:92-114`, and the "Share <machine>…" item in `ProjectActions.tsx` /
-`ProjectSwitcher.tsx`. `relay/shares.ts` loses `createShare` and its `ShareInfo`; `listUsers` stays
-(`MembersSection` uses it).
+The pane therefore has four states: no relay at all (a machine reached over the local socket has one
+user, and it says so), the 401, a failed read, and the sections.
+
+**Surfaces retired.** `SharePanel.tsx` and `ShareDialog.tsx` are deleted, and `relay/shares.ts`
+loses `listShares`, `createShare` and `ShareInfo`; `listUsers` stays, because `MembersSection` uses
+it. `GET /machines/{id}/shares` is deliberately left unwrapped — it serves a *daemon* its roster,
+and the pane wants the resolved answer instead.
+
+Their two entry points are **rewired rather than removed**, which the design did not say and should
+have: deleting the only affordance in Workspace settings → Machines would have left that surface
+listing machines it could no longer manage. The per-machine button there and the "Share <machine>…"
+item in `ProjectActions` / `ProjectSwitcher` now both open `MachineSettingsModal` with
+`initialSection="permissions"`, so there is one place a machine's permissions are set and two ways
+to reach it. `MachineSettingsModal` gains an optional `fetchImpl`, forwarded to this one section, so
+`MachinesSection` keeps the test seam it already had.
 
 ## 9. Error handling
 

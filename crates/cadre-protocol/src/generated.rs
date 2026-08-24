@@ -2612,14 +2612,6 @@ pub struct MachineRoleGrid {
     pub viewer: MachinePermission,
 }
 
-/// `#/$defs/MachineRoleGridWriteRequest`
-///
-/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct MachineRoleGridWriteRequest {
-    pub roles: MachineRoleGrid,
-}
-
 /// `#/$defs/MachineShareInfo`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
