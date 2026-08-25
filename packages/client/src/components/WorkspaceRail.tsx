@@ -157,9 +157,14 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
  *
  * `org.workspaces` is the answer whenever the context is connected. Until then there is no roster
  * to read, and a rail that showed nothing would be indistinguishable from a server with no
- * workspaces - so a disconnected server falls back to its pins, named by id because the names live
- * in the roster we do not have. Same fallback, and the same reasoning, as `WorkspaceDialog` used
- * for its relay list.
+ * workspaces - so a disconnected server falls back to its pins. Same fallback, and the same
+ * reasoning, as `WorkspaceDialog` used for its relay list.
+ *
+ * The pin carries the name the roster last reported (`PinnedWorkspace.name`), which it did not
+ * always: naming a pin by its id put a cuid through `initials()`, and since every relay id begins
+ * `cm` a disconnected rail drew one identical "CM" bubble per workspace - three of them on the
+ * install that prompted this. The id survives only for a pin no roster has ever covered, where
+ * there is genuinely no name to show.
  */
 function workspacesOn(
   contexts: Map<string, RelayContext>,
@@ -170,7 +175,7 @@ function workspacesOn(
   if (org) return org.workspaces.map((w) => ({ workspaceId: w.workspaceId, name: w.name }));
   return pinnedWorkspaces
     .filter((pin) => pin.serverId === contextId)
-    .map((pin) => ({ workspaceId: pin.workspaceId, name: pin.workspaceId }));
+    .map((pin) => ({ workspaceId: pin.workspaceId, name: pin.name ?? pin.workspaceId }));
 }
 
 function RailButton({

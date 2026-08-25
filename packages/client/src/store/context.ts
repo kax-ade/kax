@@ -175,6 +175,20 @@ export interface JoinedServer {
 export interface PinnedWorkspace {
   serverId: string;
   workspaceId: string;
+  /**
+   * The workspace's name, as the roster last reported it.
+   *
+   * The pin is the *offline* fallback, so the id alone made it a fallback that could not do the one
+   * job it exists for: `WorkspaceRail` renders `initials(name)`, every relay id is a cuid, and every
+   * cuid begins `cm` - so a disconnected rail drew a column of identical "CM" bubbles, one per
+   * workspace, titled with the id. Carrying the last-known name is what lets a rail nobody is
+   * connected to still say which workspace is which.
+   *
+   * Optional because a pin written before this existed has no name, and because a workspace pinned
+   * on a server this client has never had a roster from has no name to carry. Both fall back to the
+   * id, which is where every pin used to be.
+   */
+  name?: string;
 }
 
 /**

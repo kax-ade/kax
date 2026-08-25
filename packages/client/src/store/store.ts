@@ -530,7 +530,20 @@ type StoredActiveProjectKey = { activeProjectKey?: unknown };
  * `loadSettings` upgrades all of them on the way in.
  */
 type StoredServer = Omit<JoinedServer, "serverId"> & { serverId?: string; accountId?: string };
-type StoredPin = { workspaceId: string; serverId?: string; accountId?: string; relayUrl?: string };
+type StoredPin = { workspaceId: string; serverId?: string; accountId?: string; relayUrl?: string; name?: string };
+
+/**
+ * The `name` half of a stored pin, or nothing.
+ *
+ * Spread rather than assigned so that an absent name stays absent under
+ * `exactOptionalPropertyTypes`, and validated rather than trusted because `settings.json` is a file
+ * on disk that a person can edit: a non-string here would reach `initials()`, which calls `.trim()`.
+ * An empty name is dropped for the same reason it would be useless - the rail falls back to the id,
+ * which at least identifies the workspace.
+ */
+function namePart(pin: StoredPin): { name?: string } {
+  return typeof pin.name === "string" && pin.name.trim() !== "" ? { name: pin.name } : {};
+}
 
 function isRelayUser(value: unknown): value is RelayUser {
   if (!value || typeof value !== "object") return false;
@@ -710,12 +723,12 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       const keyed = pin.serverId ?? pin.accountId;
       if (keyed !== undefined) {
         if (pin.serverId === undefined) upgraded = true;
-        pinnedWorkspaces.push({ serverId: keyed, workspaceId: pin.workspaceId });
+        pinnedWorkspaces.push({ serverId: keyed, workspaceId: pin.workspaceId, ...namePart(pin) });
         continue;
       }
       upgraded = true;
       const serverId = pin.relayUrl === undefined ? undefined : serverIdForRelay(pin.relayUrl);
-      if (serverId !== undefined) pinnedWorkspaces.push({ serverId, workspaceId: pin.workspaceId });
+      if (serverId !== undefined) pinnedWorkspaces.push({ serverId, workspaceId: pin.workspaceId, ...namePart(pin) });
     }
 
     /*
@@ -1606,10 +1619,40 @@ export function createSessionStore(options: {
       contexts.set(server.serverId, context);
       reproject(set, contexts, current.active);
     },
+    /*
+      An upsert, not an insert-if-absent. The old spelling returned early on a pin it already held,
+      which was harmless while a pin was two ids and became a bug the moment it carried a name: a
+      workspace pinned before this version, or renamed since, would keep whatever name it was first
+      written with - and the pins that actually exist on disk today have no name at all, so an
+      insert-only reducer would never repair them.
+    */
     pinWorkspace: (pin) => {
-      if (!get().pinnedWorkspaces.some((existing) => existing.serverId === pin.serverId && existing.workspaceId === pin.workspaceId)) {
-        set((s) => ({ pinnedWorkspaces: [...s.pinnedWorkspaces, pin] }));
-      }
+      const samePin = (existing: PinnedWorkspace) =>
+        existing.serverId === pin.serverId && existing.workspaceId === pin.workspaceId;
+      const held = get().pinnedWorkspaces.find(samePin);
+      /*
+        A caller with no name gets the roster's, when the roster is already here.
+
+        Without this the name is only captured when the caller remembers to pass one, which makes a
+        legible rail depend on call order: `registry.tsx` pins *after* `setOrgTree`, so the pin took
+        no name and the repair pass had already run. One nameless pin plus a disconnect is the cuid
+        rail all over again. The caller still wins where it has one - `WorkspaceDialog` pins a
+        workspace it created a microsecond ago, which the roster has not heard of yet.
+      */
+      const known = pin.name
+        ?? get().contexts.get(pin.serverId)?.org?.workspaces
+          .find((workspace) => workspace.workspaceId === pin.workspaceId)?.name;
+      const resolved: PinnedWorkspace = known === undefined ? pin : { ...pin, name: known };
+      // Re-pinning what is already pinned, unchanged, is not an event. The old spelling published
+      // nothing in that case because it could not - a pin was two ids and there was nothing to
+      // merge - and an upsert that always rebuilt the array would have notified every subscriber
+      // and rewritten settings.json for a no-op.
+      if (held && held.name === (resolved.name ?? held.name)) return;
+      set((s) => ({
+        pinnedWorkspaces: held
+          ? s.pinnedWorkspaces.map((existing) => (samePin(existing) ? { ...existing, ...resolved } : existing))
+          : [...s.pinnedWorkspaces, resolved],
+      }));
       saveSettings(currentSettings(get));
     },
     unpinWorkspace: (pin) => {
@@ -1910,9 +1953,38 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     setOrgTree: (org, contextId) => {
-      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+      const target = contextId ?? get().active.contextId;
+      get().patchContext(target, (ctx) => {
         ctx.org = org;
       });
+      /*
+        Teach the pins the names, because a roster is the only place they exist.
+
+        A pin is the rail's offline fallback, and until this line it fell back to an id: three
+        workspaces on one relay all rendered as "CM", every cuid's first two letters. Writing the
+        name down whenever a roster arrives is what makes the *next* disconnected boot legible, and
+        it is also the only repair path for the nameless pins already on disk - nothing else in the
+        client ever revisits a pin it has.
+
+        Names only, never membership: a workspace missing from the roster keeps its pin and its last
+        name. Leaving the relay is `forgetServer`'s job and a transient empty tree is not that, so a
+        tree that arrives short must not quietly unpin anything.
+      */
+      if (org === undefined) return;
+      const named = new Map(org.workspaces.map((workspace) => [workspace.workspaceId, workspace.name]));
+      let changed = false;
+      const pinnedWorkspaces = get().pinnedWorkspaces.map((pin) => {
+        if (pin.serverId !== target) return pin;
+        const name = named.get(pin.workspaceId);
+        if (name === undefined || name === pin.name) return pin;
+        changed = true;
+        return { ...pin, name };
+      });
+      // Guarded because this runs on every org refresh, and an unconditional `set` would publish
+      // the whole store - and rewrite settings.json - once per poll for no change at all.
+      if (!changed) return;
+      set({ pinnedWorkspaces });
+      saveSettings(currentSettings(get));
     },
     setMachineAccess: (access, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {

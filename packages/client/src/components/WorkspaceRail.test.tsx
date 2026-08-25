@@ -121,8 +121,9 @@ describe("WorkspaceRail", () => {
 
   /**
    * No roster to read while the connection is down, and an empty rail would be indistinguishable
-   * from a server with no workspaces - so the pins stand in, named by id because the names live in
-   * the roster we do not have. This is the *only* thing pins are for now.
+   * from a server with no workspaces - so the pins stand in. This is the *only* thing pins are for
+   * now. The id is the name of last resort, for a pin no roster has ever covered; see the case
+   * below for the one that has.
    */
   it("falls back to the active server's pins while it is disconnected", () => {
     const store = createSessionStore();
@@ -139,6 +140,34 @@ describe("WorkspaceRail", () => {
     // The other server's pin is not borrowed, which is what a rail keyed by relay url rather than
     // by membership would have done to two identities on one host (#194).
     expect(screen.queryByRole("button", { name: "w-b" })).toBeNull();
+  });
+
+  /**
+   * A disconnected rail still says which workspace is which.
+   *
+   * Naming a pin by its id made this rail unreadable rather than merely terse: `initials()` takes
+   * the first two letters, every relay id is a cuid, and every cuid begins `cm` - so three
+   * workspaces on one relay drew three identical "CM" circles, all titled with an id. The pin
+   * carries the name the roster last reported precisely so that this case does not arise.
+   */
+  it("names a disconnected server's workspaces from the pins rather than by id", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA);
+    store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "cmt8d1g15", name: "test2" });
+    store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "cmszip71p", name: "Alpha Team" });
+    store.getState().setActiveScope({ contextId: ALPHA.serverId });
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    // One initial per word, so a one-word name is one letter - `initials` is unchanged here and the
+    // accessible name carries the rest.
+    expect(screen.getByRole("button", { name: "test2" }).textContent).toBe("T");
+    expect(screen.getByRole("button", { name: "Alpha Team" }).textContent).toBe("AT");
+    // The ids they would otherwise have been called, and the collision that made two of them one
+    // glyph pair.
+    expect(screen.queryByRole("button", { name: "cmt8d1g15" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "cmszip71p" })).toBeNull();
   });
 
   /**
