@@ -416,6 +416,11 @@ pub(crate) struct State {
     /// synchronously whenever a summary is built, which is the only shape that works here: a summary
     /// is built under this lock (`register_deferred_mirror`), and nothing under this lock may await.
     ///
+    /// It is also where "this session still exists" is recorded, by
+    /// [`Self::apply_session_meta`]: the set's order is its eviction queue, and a registration moves
+    /// the row to the back, so the cap discards rows for sessions nothing can find rather than rows
+    /// written longest ago (issue #369).
+    ///
     /// It is a *cache of the table plus the live edits*, so the two can disagree in exactly one way,
     /// deliberately: when the cap evicts a record, the row that is already on the roster keeps its
     /// name and flag and loses only its durability. Clearing the summary too would silently un-file
@@ -815,18 +820,39 @@ impl State {
     /// somebody set one — after which the derivation would overwrite what the user just chose, on the
     /// very next broadcast.
     ///
+    /// It runs in **both directions**, which is why it takes `&mut self`: the stored row is stamped
+    /// onto the summary, and the row is told that the session it describes still exists. See the
+    /// comment on the `touch` call below.
+    ///
     /// **A stored name beats whatever the caller supplied**, and that ordering is the fix rather than
     /// an implementation detail. [`discovered_summary`] hardcodes `basename(cwd)` and
     /// [`spawned_summary`] takes a spawn-supplied name; both are guesses made before anybody said
     /// otherwise, and a rename is the more recent statement of intent. An *absent* stored name leaves
     /// the guess standing, which is why the record's `name` is an `Option` rather than an empty
     /// string.
-    pub fn apply_session_meta(&self, summary: &mut SessionSummary) {
+    pub fn apply_session_meta(&mut self, summary: &mut SessionSummary) {
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
         if let Some(name) = record.and_then(|record| record.name.clone()) {
             summary.name = name;
         }
+        // **And the other direction: this session still exists.** Issue #369 — nothing deletes a row
+        // whose session is gone, so the cap is the table's only pressure, and ordering it by age of
+        // *write* is backwards: a name typed months ago on a session still in use was evicted by 512
+        // newer rows while rows for long-deleted transcripts survived in front of it. Every call to
+        // this method is a session entering [`Self::summaries`] — discovery re-registering a
+        // transcript that is still on disk, a spawn, an awakening — which is the daemon's best
+        // evidence that the row describes something real, so it refreshes the row's place in the
+        // eviction queue.
+        //
+        // It belongs *here* rather than at the three call sites for the reason the read does: this is
+        // the one seam every registration goes through, and a second one would be a second answer to
+        // "has this session been seen".
+        //
+        // Nothing is ever *deleted* for want of a touch. Discovery adopts only transcripts modified
+        // in the last 24 hours and lists at most 200, so "not seen" is a weak signal — strong enough
+        // to order a queue by, nowhere near strong enough to drop a name a person typed.
+        self.session_meta.touch(&summary.session_id);
     }
 
     pub fn publishable_all(&mut self) -> Vec<SessionSummary> {

@@ -23,6 +23,27 @@
 //! (`register_deferred_mirror` runs under the daemon's state lock, where nothing may await), which a
 //! database read cannot be. Loading the whole thing at boot is what keeps every `await` out of that
 //! lock. The store is consulted again only to *write*, always after the guard has dropped.
+//!
+//! # Why "last seen" needs no column of its own
+//!
+//! [`SessionMetaSet::touch`] refreshes a row's place when the daemon registers the session it
+//! describes, which is what makes the cap prune the rows for sessions that are gone rather than the
+//! rows written longest ago (issue #369). The obvious implementation is a `last_seen_at` column and
+//! a write on every registration; this one adds **no column and no write at all**, because the row
+//! order already *is* the queue and the store reads rows back in the order `save` wrote them.
+//!
+//! What makes that sufficient rather than merely cheap is that the two events cannot separate:
+//! records are added only by [`SessionMetaSet::update`], so the cap can only be exceeded by a
+//! `session.rename` or a `session.setDone` — and each of those persists the whole set immediately
+//! after. Eviction therefore always runs against the refreshed in-memory order and always publishes
+//! the result. A boot that sees no gesture writes nothing and loses nothing: `save` never writes more
+//! than `cap` rows, so the hydrating [`SessionMetaSet::from_records`] evicts nothing either, and the
+//! next boot's registrations refresh the order again from scratch.
+//!
+//! The consequence worth stating: on disk the order is as fresh as the last gesture, not as fresh as
+//! the last sweep. The one case that can read is a cap *lowered* between boots, where hydration
+//! trims by the stored order before anything has been seen. Nothing lowers it in production —
+//! [`DEFAULT_SESSION_META_CAP`] is a constant, and only an embedder or a test sets another.
 
 use std::path::{Path, PathBuf};
 
@@ -35,9 +56,26 @@ use std::path::{Path, PathBuf};
 /// SQLite changes none of those three facts, so the bound survives the move.
 ///
 /// 512 is chosen the way the client caps `selectionMemory`: far more than a human will name or file
-/// by hand, and small enough to be a real bound. Eviction is **least-recently-changed first**,
-/// because the row somebody touched longest ago is the one they are least likely to still be looking
-/// at.
+/// by hand, and small enough to be a real bound.
+///
+/// # What the cap takes, and why that is the whole of issue #369
+///
+/// Eviction is **least-recently-seen-or-changed first**: [`SessionMetaSet::update`] moves a row a
+/// person changed to the back, and [`SessionMetaSet::touch`] moves a row whose session the daemon
+/// has just registered. So the front of the queue is the row that has gone longest without either a
+/// person touching it *or* the daemon finding the session it describes.
+///
+/// It used to be least-recently-*written* alone, and that ordering is backwards. Nothing deletes a
+/// row whose session is gone, so the cap is the table's only pressure — and by write age a name
+/// typed months ago on a session still in use is evicted by 512 newer rows while rows for
+/// long-deleted transcripts survive in front of it. Refreshing on registration inverts exactly that:
+/// a session the daemon can still find keeps its place, and the rows that reach the front are the
+/// ones nothing has been able to find.
+///
+/// **Absence still deletes nothing.** Mirror discovery adopts only transcripts modified in the last
+/// 24 hours and lists at most 200, so "not seen this boot" is a weak signal — strong enough to order
+/// a queue by, nowhere near strong enough to drop a name somebody typed. An unseen row loses its
+/// place and nothing else, and only when a 513th row needs the slot.
 pub const DEFAULT_SESSION_META_CAP: usize = 512;
 
 /// The key [`fold_legacy_done_file`] records against, so the one-time read happens exactly once.
@@ -75,7 +113,9 @@ impl From<crate::conversation::store::ConversationError> for SessionMetaStoreErr
 ///
 /// `updated_at` records when either field last changed and is **not** what orders the set: the store
 /// reads rows back in the order `save` wrote them (see `SessionMetaStore::load`), because a wall clock
-/// that goes backwards would otherwise re-order the eviction queue across a restart.
+/// that goes backwards would otherwise re-order the eviction queue across a restart. It is also not
+/// touched by [`SessionMetaSet::touch`] — the daemon noticing that a session still exists moves the
+/// row's *place*, and saying a person changed something they did not would be a lie a UI could show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionMetaRecord {
     pub session_id: String,
@@ -113,7 +153,8 @@ impl SessionMetaRecord {
 /// review.)
 #[async_trait::async_trait]
 pub trait SessionMetaStore: Send + Sync {
-    /// Every row, **least-recently-changed first**. A store with no rows yet is an empty list.
+    /// Every row in the order `save` wrote them, which is the eviction queue front-first. A store
+    /// with no rows yet is an empty list.
     ///
     /// # Errors
     ///
@@ -139,7 +180,7 @@ pub trait SessionMetaStore: Send + Sync {
 /// and a lookup happens once per summary built rather than once per event.
 #[derive(Clone, Debug)]
 pub struct SessionMetaSet {
-    /// Least-recently-changed first, so the front is what eviction takes.
+    /// Least-recently-seen-or-changed first, so the front is what eviction takes.
     order: Vec<SessionMetaRecord>,
     cap: usize,
 }
@@ -269,7 +310,7 @@ impl SessionMetaSet {
         true
     }
 
-    /// The records as they should be written: least-recently-changed first.
+    /// The records as they should be written: least-recently-seen-or-changed first.
     #[must_use]
     pub fn records(&self) -> &[SessionMetaRecord] {
         &self.order

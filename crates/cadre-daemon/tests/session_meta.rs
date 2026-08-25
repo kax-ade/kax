@@ -15,7 +15,10 @@
 //!   `status` — but never refused in the un-doing direction (D4). Rename has no such gate: filing a
 //!   running session hides work in progress, naming one describes it;
 //! * both ride the `SessionSummary` `emit_lifecycle` already broadcasts, so there is no new event;
-//! * and both **survive a restart**, which is the whole reason there is a table.
+//! * both **survive a restart**, which is the whole reason there is a table;
+//! * and the table's cap discards the row for a session **nobody can find** ahead of one the daemon
+//!   has just registered (issue #369) — the row for a session that still exists but has not been
+//!   seen yet loses its place in the queue and nothing else.
 //!
 //! The axis of D4 is worth stating here because it is the one thing a reader is likely to get wrong.
 //! `status` says whether the *conversation* is ongoing and stays `running` while nothing at all is
@@ -739,9 +742,9 @@ async fn a_stalled_write_cannot_overwrite_a_newer_one() {
 
 /// The cap: ids are minted without bound over a daemon's life, so the table has one.
 ///
-/// Eviction is least-recently-changed first and costs **durability only** — the evicted session keeps
-/// its in-memory metadata, because clearing it would un-file a session in front of the user as a side
-/// effect of somebody else filing theirs.
+/// Eviction is least-recently-seen-or-changed first (see the neighbouring case for the "seen" half)
+/// and costs **durability only** — the evicted session keeps its in-memory metadata, because clearing
+/// it would un-file a session in front of the user as a side effect of somebody else filing theirs.
 #[tokio::test]
 async fn the_cap_evicts_the_oldest_flag_from_the_table_but_not_from_the_roster() {
     let (_, store) = temp_store("cap");
@@ -764,6 +767,65 @@ async fn the_cap_evicts_the_oldest_flag_from_the_table_but_not_from_the_roster()
     assert_eq!(summary_of(&h, "s-1").done, Some(true), "the evicted row is not un-filed live");
     assert_eq!(summary_of(&h, "s-2").done, Some(true));
     store.close().await.expect("close");
+}
+
+/// **Issue #369: the cap prunes by "nobody has seen this session", not by age of write.**
+///
+/// Nothing deletes a row whose session is gone, so the cap is the only pressure on the table — and
+/// ordering it by write age is backwards: a name typed months ago on a session still in use was
+/// evicted by 512 newer rows while rows for long-deleted transcripts survived in front of it.
+///
+/// The shape below is the one a real boot has. Two rows come back from the table, the *live* one
+/// written first so write order alone would take it next; discovery re-registers the transcript
+/// that still exists and never registers the one whose file was deleted while the daemon was off.
+/// A third session then gets a name, which is what pushes the table over its cap.
+///
+/// **Nothing here deletes a row for a session merely because it has not been seen.** The unseen row
+/// keeps its place until something has to go, which is what makes "not adopted today" safe to act
+/// on: discovery lists at most 200 transcripts and only those modified in the last 24 hours, so
+/// absence is a weak signal and is used only to *order* the queue, never to empty it.
+#[tokio::test]
+async fn the_cap_evicts_a_session_nobody_has_seen_before_one_that_is_still_here() {
+    let (_, store) = temp_store("cap-unseen");
+    meta(&store)
+        .save(&[
+            stored_name("mirror-live", "the deploy one"),
+            stored_name("mirror-gone", "the deleted one"),
+        ])
+        .await
+        .expect("save");
+
+    let h = Harness::build(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        session_meta_cap: Some(2),
+        ..HarnessOptions::default()
+    });
+    h.manager.hydrate_session_meta().await;
+    register_mirror(&h, "mirror-live", "/repos/x");
+
+    h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager.handle(rename("s-1", "a third session"), &quiet_ctx("c-a", Some(ALICE))).await;
+
+    assert_eq!(
+        stored_ids(&store).await,
+        vec!["mirror-live".to_string(), "s-1".to_string()],
+        "the row for the transcript that is gone is what the cap took"
+    );
+    assert_eq!(
+        summary_of(&h, "mirror-live").name,
+        "the deploy one",
+        "and the name on the session that is still here survived"
+    );
+    store.close().await.expect("close");
+}
+
+fn stored_name(session_id: &str, name: &str) -> SessionMetaRecord {
+    SessionMetaRecord {
+        session_id: session_id.to_string(),
+        name: Some(name.to_string()),
+        done: false,
+        updated_at: "2026-08-22T00:00:00.000Z".to_string(),
+    }
 }
 
 // ------------------------------------------------------------ session.rename
