@@ -5,6 +5,7 @@ import type {
   FileStatusEntry,
   MachineInfo,
   MachineModel,
+  MachinePermission,
   OrgEvent,
   OrgTree,
   PresenceViewer,
@@ -242,6 +243,8 @@ export interface SessionState {
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineRow>;
+  /** See {@link RelayContext.machineAccess} - what this caller may do on each machine. */
+  machineAccess: Map<string, MachinePermission>;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
@@ -458,6 +461,12 @@ export interface SessionState {
   setActiveDraft(machineId: string | undefined): void;
   setActiveProjectKey(key: string | undefined): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
+  /**
+   * Record `GET /machines/access`. A whole-map replace, because the route answers with the whole
+   * list and a merge would leave a machine the user just lost access to wearing its old badge
+   * forever. See {@link RelayContext.machineAccess}.
+   */
+  setMachineAccess(access: Map<string, MachinePermission>, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
 
@@ -1874,6 +1883,11 @@ export function createSessionStore(options: {
     setOrgTree: (org, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.org = org;
+      });
+    },
+    setMachineAccess: (access, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        ctx.machineAccess = access;
       });
     },
     applyOrgEvent: (event, contextId) => {

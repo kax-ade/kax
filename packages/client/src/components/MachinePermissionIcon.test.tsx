@@ -1,0 +1,76 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { AppProvider } from "../react/context.js";
+import type { Controller } from "../store/controller.js";
+import { createSessionStore } from "../store/store.js";
+import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
+
+/**
+ * The badge under a machine's name: what this caller may do on that box.
+ *
+ * The failure this guards is not a broken render, it is a *confident wrong sentence*. The three
+ * things worth pinning are that each permission gets its own words, that those words reach
+ * assistive tech (an icon with no visible text is otherwise silent), and that "we have not asked
+ * the relay yet" renders nothing rather than being painted as a refusal.
+ */
+
+const RELAY_URL = "http://relay.test";
+const SERVER_ID = `${RELAY_URL}#u-1`;
+
+const RELAY_USER = {
+  serverId: SERVER_ID,
+  relayUrl: RELAY_URL,
+  userId: "u-1",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Tester",
+  relayOnly: true,
+};
+
+function mount(access?: Map<string, "none" | "read" | "write">) {
+  const store = createSessionStore();
+  store.getState().addServer(RELAY_USER);
+  store.getState().ensureContextForServer(RELAY_USER);
+  store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+  if (access !== undefined) store.getState().setMachineAccess(access, SERVER_ID);
+  render(
+    <AppProvider value={{ store, controller: {} as Controller }}>
+      <MachinePermissionIcon machineId="m-1" />
+    </AppProvider>,
+  );
+}
+
+describe("MachinePermissionIcon", () => {
+  // `getByRole("img", {name})` rather than a test id: the assertion is that the glyph is *exposed*
+  // as an image with a name, which is the whole accessibility contract for an icon with no text
+  // beside it. A bare `span` carrying an `aria-label` would satisfy a test id and fail this.
+  it.each([
+    ["write", "You can run and type here"],
+    ["read", "You can watch here, but not type"],
+    ["none", "You have no access to this machine"],
+  ] as const)("says in words what %s means", (permission, sentence) => {
+    mount(new Map([["m-1", permission]]));
+    expect(screen.getByRole("img", { name: sentence })).toBeTruthy();
+  });
+
+  it("also puts the sentence in `title`, for a reader who is looking rather than listening", () => {
+    mount(new Map([["m-1", "read"]]));
+    expect(screen.getByRole("img").getAttribute("title")).toBe("You can watch here, but not type");
+  });
+
+  /*
+   * The important one. An empty map is "the access fetch has not landed", not "the relay refused
+   * you" -- and the two look identical to anyone who has only the glyph to go on. Painting `Ban`
+   * here would be the badge inventing a refusal, which is the same class of lie as the workbench
+   * notice this replaced.
+   */
+  it("renders nothing at all while the answer is unknown", () => {
+    mount();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("renders nothing for a machine the answer does not cover", () => {
+    mount(new Map([["m-other", "write"]]));
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+});

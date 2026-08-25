@@ -4,6 +4,7 @@ import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import { MachinePermissionIcon, useMachinePermission } from "./MachinePermissionIcon.js";
 import { MachineSettingsButton } from "./MachineSettingsButton.js";
 import { ThisMachineBadge, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
@@ -38,6 +39,7 @@ export function MachineSection({
   const { collapsed, toggle } = useMachineCollapse(host.machineId);
   const count = host.sessions.length;
   const thisMachineId = useThisMachineId();
+  const permission = useMachinePermission(host.machineId);
 
   return (
     <div className="mb-1">
@@ -97,6 +99,17 @@ export function MachineSection({
         <MachineSettingsButton machineId={host.machineId} name={host.name} />
         {addSlot}
       </h3>
+      {/* A second line rather than another chip in the header row: that row is already six things
+          wide and truncates the name first, so anything appended to it competes with the one thing
+          the reader came for. Indented to sit under the name rather than under the chevron.
+
+          Omitted entirely, padding and all, when there is no answer yet -- see the icon's own note
+          on why "not asked yet" must not be painted as a refusal. */}
+      {permission === undefined ? null : (
+        <div className="-mt-0.5 pb-0.5 pl-9">
+          <MachinePermissionIcon machineId={host.machineId} />
+        </div>
+      )}
       {/* Unmounted rather than hidden while collapsed: these rows carry per-session subscriptions and
           a hidden list that still re-renders on every transcript event is the cost a fold exists to
           avoid. */}

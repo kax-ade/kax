@@ -601,6 +601,47 @@ export const MachineUserPermission = z.object({
 });
 export type MachineUserPermission = z.infer<typeof MachineUserPermission>;
 
+/**
+ * One row of `GET /machines/access`: what the **caller** may do on one machine.
+ *
+ * # Why this is a route of its own rather than a field on {@link MachineInfo}
+ *
+ * `MachineInfo` is also the payload of the `registry.machine.online` / `offline` broadcasts, which
+ * reach every viewer of a room in one frame. A per-caller field there is either wrong for everyone
+ * but the first recipient or a fan-out of one frame per viewer, and neither is a trade worth making
+ * for a badge. `/org` was the other candidate and carries no machines at all.
+ *
+ * # It is the same answer the relay enforces, not a second opinion
+ *
+ * The relay derives this from `EffectiveRole` through the same two predicates that gate the daemon's
+ * writes and the `/sessions` and `/keys` reads. That is the whole point of the route: the desktop
+ * draws an icon from it, and an icon that says `read` while the pane stays blank is worse than no
+ * icon. Do **not** compute it client-side from the grid — that is a second derivation of one answer,
+ * which is issue #164.
+ *
+ * The one caller this does not describe is a **machine** principal, which gets a single `write` row
+ * for itself. A host is not a person and holds no role anywhere, so the lattice has no answer to
+ * give about it; `/keys` meanwhile refuses machine principals outright, itself included, because a
+ * key grant is a person's copy of a session key. Nothing draws this badge for a machine, so the row
+ * exists to keep the route total rather than to be believed.
+ *
+ * Distinct from {@link MachinePermissionsResponse}, which is the owner-only *editor* for the same
+ * machine: that one says what everybody may do and is a control, this one says what you may do and
+ * is a readout.
+ */
+export const MachineAccess = z.object({
+  machineId: MachineId,
+  permission: MachinePermission,
+});
+export type MachineAccess = z.infer<typeof MachineAccess>;
+
+/**
+ * `GET /machines/access` — one row per machine, scoped exactly as `GET /machines` is, so the two can
+ * be joined by id without a machine appearing in one and missing from the other.
+ */
+export const MachineAccessResponse = z.array(MachineAccess);
+export type MachineAccessResponse = z.infer<typeof MachineAccessResponse>;
+
 /** `GET /machines/:id/permissions` — owner-only; the inputs and the resolved answer together. */
 export const MachinePermissionsResponse = z.object({
   machineId: MachineId,

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// The ten machine routes, driven over real HTTP.
+// The eleven machine routes, driven over real HTTP.
 //
 // # What these cases are for, and what they are not
 //
@@ -401,13 +401,116 @@ func TestAMachinePrincipalSeesOnlyItself(t *testing.T) {
 	}
 }
 
+// ---- GET /machines/access ---------------------------------------------------------------------
+
+// The icons the desktop draws under each machine name are this route's answer, so what it must
+// guarantee is *agreement with enforcement*, not any particular string. Each row below therefore
+// asserts the permission **and** the route that enforces it.
+func TestMachineAccessAgreesWithWhatTheCallerCanActuallyDo(t *testing.T) {
+	harness := newMachineHarness(t)
+	ctx := context.Background()
+
+	// `u-keyless` is a plain workspace member, which the default grid reads as `read`. Shutting the
+	// member row off is how the owner denies a role outright.
+	if err := harness.registry.ReplaceMachineRoleGrid(ctx, testMachine, map[Role]Permission{
+		RoleOwner: PermissionWrite, RoleAdmin: PermissionWrite,
+		RoleMember: PermissionNone, RoleViewer: PermissionRead,
+	}); err != nil {
+		t.Fatalf("seeding the grid: %v", err)
+	}
+
+	read := func(caller string) map[string]Permission {
+		answer := harness.call(t, http.MethodGet, "/machines/access", caller, nil)
+		if answer.Status != http.StatusOK {
+			t.Fatalf("%s was refused the access list with %d", caller, answer.Status)
+		}
+		var rows []MachineAccess
+		answer.json(t, &rows)
+		byID := map[string]Permission{}
+		for _, row := range rows {
+			byID[row.MachineID] = row.Permission
+		}
+		return byID
+	}
+
+	for _, testCase := range []struct {
+		caller string
+		want   Permission
+	}{
+		{testOwner, PermissionWrite},
+		{testAdmin, PermissionWrite},
+		{"u-viewer", PermissionRead},
+	} {
+		got := read(testCase.caller)[testMachine]
+		if got != testCase.want {
+			t.Fatalf("%s reads %q on %s, want %q", testCase.caller, got, testMachine, testCase.want)
+		}
+		// The claim is only worth anything if the enforcement path agrees.
+		keys := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", testCase.caller, nil)
+		if keys.Status != http.StatusOK {
+			t.Fatalf("%s was told %q and refused the keys with %d", testCase.caller, got, keys.Status)
+		}
+	}
+
+	// A role the grid denies is absent from the list entirely rather than present as `none`: the
+	// row set is `ListMachinesForUser`, whose disjunction is about *relationships*, and the same
+	// omission is what `GET /machines` does. The client draws nothing for a machine it never hears
+	// about, which is the correct picture -- there is no machine there as far as this user goes.
+	if _, listed := read("u-keyless")[testMachine]; listed {
+		if got := read("u-keyless")[testMachine]; got != PermissionNone {
+			t.Fatalf("a denied member reads %q, want %q or absence", got, PermissionNone)
+		}
+	}
+
+	// A stranger holds no relationship at all and sees an empty list.
+	if rows := read(testStranger); len(rows) != 0 {
+		t.Fatalf("a stranger sees %v", rows)
+	}
+}
+
+// A machine principal is narrowed to itself here exactly as it is on `GET /machines`, and an
+// unenrolled token gets an empty list rather than a refusal.
+func TestMachineAccessNarrowsAMachineToItself(t *testing.T) {
+	harness := newMachineHarness(t)
+
+	own := harness.call(t, http.MethodGet, "/machines/access", "machine:"+testMachine, nil)
+	if own.Status != http.StatusOK {
+		t.Fatalf("a machine was refused its own access row with %d", own.Status)
+	}
+	var rows []MachineAccess
+	own.json(t, &rows)
+	if len(rows) != 1 || rows[0].MachineID != testMachine || rows[0].Permission != PermissionWrite {
+		t.Fatalf("a machine's own access row is %v", rows)
+	}
+
+	gone := harness.call(t, http.MethodGet, "/machines/access", "machine:m-nope", nil)
+	if gone.Status != http.StatusOK || gone.Body != "[]" {
+		t.Fatalf("an unenrolled machine token got %d %q, want 200 []", gone.Status, gone.Body)
+	}
+}
+
+// The literal id `access` cannot shadow the route, because `GET /machines/{id}` is not registered.
+// This is cheap insurance against somebody adding it later.
+func TestTheAccessRouteIsNotShadowedByAMachineId(t *testing.T) {
+	harness := newMachineHarness(t)
+	anonymous := harness.call(t, http.MethodGet, "/machines/access", "", nil)
+	if anonymous.Status != http.StatusUnauthorized {
+		t.Fatalf("an anonymous caller reached the access list with %d", anonymous.Status)
+	}
+}
+
 // ---- GET /machines/{id}/sessions --------------------------------------------------------------
 
-// The `/sessions` ladder is **wider** than `/keys`, and the difference is deliberate (issue #104
-// item 4): a workspace admin who is neither owner nor sharee is admitted here and refused there.
-// This case pins the pair, because an implementation that reused one predicate for both would look
-// tidier and would either leak key grants or break the session list.
-func TestTheSessionLadderIsWiderThanTheKeyLadder(t *testing.T) {
+// `/sessions` and `/keys` answer the **same** ladder, and this case pins them together.
+//
+// It used to pin them apart: issue #104 item 4 held that a grant is addressed to a person and cannot
+// be inherited from a role, so a workspace admin who was neither owner nor sharee got 200 here and
+// 401 there. That asymmetry is what the reported bug was made of -- the session list rendered and
+// every pane behind it stayed blank, because the ids arrived and the key to decrypt them did not.
+// #391 made the grid machine-owner-controlled, which removed the thing #104 was protecting against,
+// so the two ladders were merged. Inverting this assertion rather than deleting the case keeps the
+// pair under test in the direction that now matters: they must not drift apart again.
+func TestTheSessionAndKeyLaddersAgree(t *testing.T) {
 	harness := newMachineHarness(t)
 
 	sessions := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/sessions", testAdmin, nil)
@@ -421,9 +524,18 @@ func TestTheSessionLadderIsWiderThanTheKeyLadder(t *testing.T) {
 	}
 
 	keys := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", testAdmin, nil)
-	if keys.Status != http.StatusUnauthorized {
-		t.Fatalf("a workspace admin reached the key grants with %d; a grant is addressed to a "+
-			"person and cannot be inherited from a role", keys.Status)
+	if keys.Status != http.StatusOK {
+		t.Fatalf("a workspace admin got the session list and was refused the keys to read it: %d",
+			keys.Status)
+	}
+
+	// A stranger is refused by both, which is what keeps "they agree" from being satisfiable by
+	// admitting everyone.
+	for _, route := range []string{"/sessions", "/keys"} {
+		answer := harness.call(t, http.MethodGet, "/machines/"+testMachine+route, testStranger, nil)
+		if answer.Status != http.StatusUnauthorized {
+			t.Fatalf("a stranger reached %s with %d", route, answer.Status)
+		}
 	}
 }
 
@@ -468,6 +580,59 @@ func TestKeyGrantsAdmitTheOwnerAndASharee(t *testing.T) {
 	owner := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", testOwner, nil)
 	if owner.Status != http.StatusOK {
 		t.Fatalf("the owner was refused with %d", owner.Status)
+	}
+}
+
+// The grid is the machine owner's own decision, so a role it grants reaches the keys.
+//
+// This is the case that used to be 401: `u-viewer` and `testAdmin` hold no `Share` row at all, and
+// the hand-rolled owner-or-sharee ladder this route once used could not see the grid. The default
+// grid gives `admin: write` and `viewer: read`, both of which are `CanRead`, so both are admitted
+// now -- the same answer `/sessions` has always given them.
+func TestKeyGrantsAdmitARoleTheGridGrants(t *testing.T) {
+	harness := newMachineHarness(t)
+	for _, caller := range []string{testAdmin, "u-viewer"} {
+		answer := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", caller, nil)
+		if answer.Status != http.StatusOK {
+			t.Fatalf("%s was refused keys the grid grants them: %d", caller, answer.Status)
+		}
+	}
+}
+
+// ...and a role the grid does *not* grant still gets nothing, by either of the two ways to say so.
+func TestKeyGrantsRefuseWhatTheGridAndAnOverrideDeny(t *testing.T) {
+	harness := newMachineHarness(t)
+	ctx := context.Background()
+
+	// (a) the grid itself. `u-keyless` is a plain workspace member, which the default grid reads as
+	// `read`; setting the row to `none` is how an owner shuts a role out.
+	grid := map[Role]Permission{
+		RoleOwner: PermissionWrite, RoleAdmin: PermissionWrite,
+		RoleMember: PermissionNone, RoleViewer: PermissionRead,
+	}
+	if err := harness.registry.ReplaceMachineRoleGrid(ctx, testMachine, grid); err != nil {
+		t.Fatalf("seeding the grid: %v", err)
+	}
+	byGrid := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", "u-keyless", nil)
+	if byGrid.Status != http.StatusUnauthorized {
+		t.Fatalf("a member the grid denies read keys with %d", byGrid.Status)
+	}
+
+	// (b) the per-user override, which beats a grid that would otherwise grant. `testAdmin` is
+	// `write` in the grid above.
+	if err := harness.registry.UpsertShare(ctx, testMachine, testAdmin, ShareDenied); err != nil {
+		t.Fatalf("seeding the denial: %v", err)
+	}
+	byOverride := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", testAdmin, nil)
+	if byOverride.Status != http.StatusUnauthorized {
+		t.Fatalf("a denied admin read keys with %d", byOverride.Status)
+	}
+
+	// A stranger holds no layer at all and is refused the same way, which is what keeps the change
+	// from being "everybody on the relay".
+	stranger := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/keys", testStranger, nil)
+	if stranger.Status != http.StatusUnauthorized {
+		t.Fatalf("a stranger read keys with %d", stranger.Status)
 	}
 }
 

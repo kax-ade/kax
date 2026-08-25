@@ -34,7 +34,7 @@ import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js
  */
 import { t as translate } from "../i18n/index.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
-import type { SendFailure, SessionState } from "./store.js";
+import type { RelayUser, SendFailure, SessionState } from "./store.js";
 import { selectActiveServer, type ActiveScope } from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
@@ -50,6 +50,7 @@ import {
   renameWorkspace as renameRelayWorkspace,
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
 } from "../relay/org.js";
+import { readMachineAccess } from "../relay/permissions.js";
 
 export interface Controller {
   connect(): Promise<void>;
@@ -335,6 +336,14 @@ export interface ControllerOptions {
    */
   onProblemResolved?: (what: string) => void;
   /**
+   * Key-grant fetch failures, as diagnosis rather than as a notice.
+   *
+   * Deliberately **not** {@link onProblem}: see {@link keyAccessHandlers} for why that notice was
+   * retired. Absent means the line is dropped, which is what it is for -- a caller that wants to
+   * see these in a test or a log attaches, and nothing else has to know.
+   */
+  onKeyAccessLog?: (line: string) => void;
+  /**
    * Redial policy after a connection drops on its own. Test hook; the defaults are
    * {@link RECONNECT_BASE_MS} / {@link RECONNECT_MAX_MS}.
    */
@@ -417,84 +426,33 @@ export const ORG_RETRY_MAX_MS = 5_000;
 export const ORG_TREE_UNAVAILABLE = "The workspace list could not be loaded";
 
 /**
- * What the user is told when a machine's keys are refused outright.
+ * Key-access failures are **logged and not shown**.
  *
- * Phrased as the thing to do about it, because it is not a fault and nothing here can fix it: the
- * relay admits a workspace member to a machine's room while releasing its keys only to the owner or
- * an explicit sharee, so this exact state is reachable by design - connected, online, and unable to
- * decrypt a single frame. Before this it was reachable *silently*.
+ * They used to raise a workbench problem per machine -- "<name> has not been shared with you" --
+ * because the state was reachable *silently*: the relay admitted a workspace member to a machine's
+ * room while releasing its keys only to the owner or an explicit sharee, so a client could be
+ * connected, online, and unable to decrypt a single frame with nothing on screen to say why.
  *
- * **Named per machine, and that is load-bearing rather than cosmetic.** A workbench problem is keyed
- * by this string, so one headline shared by every machine in a fan-out would mean the recovery of
- * any one of them took down the notice belonging to all the others - and over a fan-out the machine
- * that refused is the whole of the message anyway.
+ * Two things retired it. The relay now resolves `/keys` through the same lattice as `/sessions`
+ * (see `listKeyGrants`), so a permission the grid grants no longer ends in a blind session; and
+ * what remains -- a machine you genuinely may not read -- is stated ambiently by the badge under
+ * its name, which is a fact about the machine rather than an alarm about the app.
+ *
+ * The seam is kept because the *transient* case has no other voice: a 5xx or an unreadable grant
+ * now looks exactly like a quiet machine. That was the deliberate trade (an outage that heals
+ * itself never interrupted anybody either), and this is where a future signal would go.
  */
-export function machineKeysRefused(machine: string): string {
-  return `${machine} has not been shared with you`;
-}
-/** The same fetch failing for a reason that may pass. Separate headline: waiting is the response. */
-export function machineKeysUnavailable(machine: string): string {
-  return `${machine}'s keys could not be loaded`;
-}
-
-/**
- * The key-grant seam both relay paths hand to the transport.
- *
- * Two headlines rather than one, keyed separately, because the two failures ask opposite things of
- * the reader: a refusal is an enrolment answer to take to the machine's owner, while an outage is
- * something to wait out. Keying them apart also stops a passing 5xx from replacing a standing
- * refusal that is still true.
- *
- * `nameOf` turns the id the transport knows into the name the user gave the machine, falling back to
- * the id when the roster has not got there yet - an unrecognisable cuid is still better than "a
- * machine" when several are connected.
- *
- * At module scope, and exported, so it can be tested on its own: reaching it through a controller
- * would mean a live relay socket, since the transport only fetches grants once `machine.join` has
- * been acknowledged - and jsdom has no relay to acknowledge it.
- */
-export function keyAccessHandlers(
-  report: (what: string, detail: string) => void,
-  resolve: (what: string) => void,
-  nameOf: (machineId: string) => string,
-): {
+export function keyAccessHandlers(log: (line: string) => void): {
   onKeyAccessFailure: (failure: KeyAccessFailure) => void;
   onKeyAccessRestored: (machineId: string) => void;
 } {
-  /*
-   * What was actually said about each machine, because a problem is keyed by its *headline* and the
-   * headline is built from a name that moves.
-   *
-   * A refusal reported during `connect` is keyed by the machine's id - the `/machines` snapshot has
-   * not landed yet - and the recovery that follows would be keyed by the name that has since
-   * arrived, leaving the id-keyed notice up for the rest of the session. Renaming a machine
-   * mid-outage does the same thing. So the recovery resolves what was *said*, not what would be
-   * said now.
-   */
-  const said = new Map<string, Set<string>>();
   return {
     onKeyAccessFailure: (failure) => {
-      const machine = nameOf(failure.machineId);
-      const what = failure.permanent ? machineKeysRefused(machine) : machineKeysUnavailable(machine);
-      const seen = said.get(failure.machineId) ?? new Set<string>();
-      seen.add(what);
-      said.set(failure.machineId, seen);
-      report(what, `${failure.machineId}: ${failure.reason}`);
+      log(`key access failed for ${failure.machineId}: ${failure.reason}` +
+        (failure.permanent ? " (permanent)" : ""));
     },
-    // Everything said about **this machine**, and nothing said about any other: a refusal that was
-    // replaced by an outage (or the other way round) leaves the older one standing otherwise, since
-    // each is keyed separately and nothing on that surface expires by itself.
     onKeyAccessRestored: (machineId) => {
-      const machine = nameOf(machineId);
-      // The pair under the current name as well, so a notice left by something that did not report
-      // through this closure still comes down rather than sticking around unanswerable.
-      const stale = new Set<string>([
-        ...(said.get(machineId) ?? []),
-        machineKeysRefused(machine),
-        machineKeysUnavailable(machine),
-      ]);
-      said.delete(machineId);
-      for (const what of stale) resolve(what);
+      log(`key access restored for ${machineId}`);
     },
   };
 }
@@ -763,14 +721,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return store.getState().machines.get(machineId)?.name ?? machineId;
   }
 
-  /**
-   * One set of key-grant handlers for this controller, deliberately not one per connect.
-   *
-   * The refusal that matters most is the one reported *during* `connect`: it fails that connection,
-   * so the client that saw it is discarded and a fresh one announces the recovery. Handlers built
-   * per client would have no memory of what the previous one said.
-   */
-  const keyAccess = keyAccessHandlers(reportProblem, resolveProblem, machineName);
+  /** See {@link keyAccessHandlers}: recorded for diagnosis, never rendered. */
+  const keyAccess = keyAccessHandlers((line) => options.onKeyAccessLog?.(line));
 
   /** Say a failure that belongs to no session out loud. See {@link ControllerOptions.onProblem}. */
   function reportProblem(what: string, detail: string): void {
@@ -1096,6 +1048,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const tree = await fetchOrgTree(server, fetchImpl);
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
+      // Same triggers as the tree, and deliberately *after* it: this is a badge, and it must never
+      // be the reason the sidebar is empty. It has its own try/catch for the same reason -- see
+      // `refreshMachineAccess`.
+      void refreshMachineAccess(server);
       // Only by the relay in front of the user, for the reason `cancelOrgRetry` takes an owner one
       // line up: the problem is keyed by its `what` **globally**, so it describes whichever relay is
       // on screen. A `GET /org` still in flight when the user stepped onto another relay comes back
@@ -1117,6 +1073,50 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * A failed refresh is not evidence that the org is empty, so it no longer says so.
        */
       scheduleOrgRetry(server.serverId, error);
+    }
+  }
+
+  /**
+   * Fetch what this user may do on each machine, for the badge under every machine name.
+   *
+   * # It fails quietly, on purpose
+   *
+   * No retry, no notice, and the previous answer is kept. A badge is ambient: a machine whose
+   * access could not be re-read is far better drawn with the permission it had a minute ago than
+   * with none, and a failure here is not evidence that anything changed. The org tree gets retries
+   * because an empty sidebar is indistinguishable from an empty account; a missing badge is
+   * indistinguishable from nothing at all, which is the correct amount of alarm for it.
+   *
+   * `server` is passed in rather than re-read, so a context switch mid-flight files the answer
+   * under the relay that asked -- the same hazard `setOrgTree`'s `contextId` argument exists for.
+   *
+   * # And a newer answer for the same relay always wins
+   *
+   * That argument only orders answers *across* relays. Two refreshes of the **same** one can be in
+   * flight together -- a `connect` and an inbound `org` event a moment apart -- and nothing makes
+   * the network return them in the order they were sent, so the older reply landing second would
+   * paint a permission that has since changed. `machineAccessSeq` is the stamp that settles it, and
+   * it doubles as the `disposed` check: a controller that has been torn down must not write into a
+   * store its replacement is already using.
+   */
+  const machineAccessSeq = new Map<string, number>();
+
+  async function refreshMachineAccess(server: RelayUser & { serverId: string }): Promise<void> {
+    const seq = (machineAccessSeq.get(server.serverId) ?? 0) + 1;
+    machineAccessSeq.set(server.serverId, seq);
+    try {
+      const rows = await readMachineAccess(server.relayUrl, server, fetchImpl);
+      if (disposed || machineAccessSeq.get(server.serverId) !== seq) return;
+      store.getState().setMachineAccess(
+        new Map(rows.map((row) => [row.machineId, row.permission])),
+        server.serverId,
+      );
+    } catch (error) {
+      // Deliberately not a notice and not a retry; see above. The map keeps whatever it last knew.
+      // It is not *silent*, though: an access fetch that fails every time leaves the badges quietly
+      // describing a permission that may have changed, and a line in the log is the only way anyone
+      // finds that out. `onKeyAccessLog` is the seam for it -- same subject, one seam.
+      options.onKeyAccessLog?.(`machine access refresh failed: ${String(error)}`);
     }
   }
 
