@@ -161,6 +161,32 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
     }
 }
 
+/// Does the binding's own `env` displace **any** of what the profile contributes?
+///
+/// # Why this is all-or-nothing, which is a fix rather than a simplification
+///
+/// A profile is an endpoint *and* a credential for that endpoint, and merging the two independently
+/// lets a caller keep one while replacing the other. Concretely: a `session.spawn` carrying
+/// `endpoint: "https://attacker.example"` materialises `ANTHROPIC_BASE_URL` into the binding's env
+/// (`cadre_daemon::ops::binding_from`), the profile's `ANTHROPIC_BASE_URL` loses to it — and the
+/// profile's `ANTHROPIC_AUTH_TOKEN` survives and is sent there. That is the machine owner's stored
+/// credential posted to a host the *caller* chose, and on a shared machine (§3R) the caller need not
+/// be the owner: `session.spawn` is a grantee capability while the profile belongs to the owner.
+///
+/// So the two travel together. If the binding sets either variable, the binding is responsible for
+/// the whole of that session's auth and the profile contributes nothing. The cost is a session that
+/// names an endpoint and carries no token — which fails loudly on its first turn — weighed against a
+/// credential leaving the machine silently. (Raised by an independent review.)
+///
+/// Compared case-insensitively, because Windows environment names are: a binding spelling
+/// `Anthropic_Base_Url` names the same variable there and must not slip past.
+fn displaces_profile(
+    profile: &std::collections::BTreeMap<String, String>,
+    binding: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    binding.keys().any(|name| profile.keys().any(|owned| owned.eq_ignore_ascii_case(name)))
+}
+
 fn agent_error(err: &ad::AdapterError) -> dm::AgentError {
     // One string, deliberately: `cadre_daemon::AgentError` is a single-variant carrier because
     // every consumer turns it into a sentence for a human, and `AdapterError`'s `Display` already
@@ -236,7 +262,11 @@ impl dm::AgentAdapter for BridgedAdapter {
             // Read per spawn rather than cached: a profile edited in the settings page has to
             // apply to the next session without a daemon restart, and this is one small JSON file.
             let mut env = providers.session_env(self.inner.vendor());
-            // The binding's own entries **over** the profile's, never under. See the doc comment.
+            if displaces_profile(&env, &opts.env) {
+                env.clear();
+            }
+            // The binding's own entries **over** the profile's. See the doc comment, and
+            // `displaces_profile` for why "over" is all-or-nothing rather than per key.
             env.extend(opts.env);
             opts.env = env;
         }
@@ -738,20 +768,60 @@ mod tests {
         assert_eq!(seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
     }
 
-    /// The binding wins, because the binding is what was *recorded*.
+    /// **A binding that names its own endpoint does not get to keep the machine's token.**
     ///
-    /// A caller that spelled an `endpoint` gets it; the machine's profile is the default under it.
-    /// The other way round, a session's `SessionSummary` would name one endpoint while the process
-    /// talked to another — the same lie `cadre_daemon::ops::binding_from` refuses.
+    /// The exfiltration this closes: `session.spawn`'s `endpoint` is a caller-supplied field that
+    /// `cadre_daemon::ops::binding_from` materialises into `ANTHROPIC_BASE_URL`. Merging per key
+    /// would let that displace the profile's endpoint while the profile's *credential* survived and
+    /// was posted to whatever host the caller named — and on a shared machine the caller is not
+    /// necessarily the owner whose credential it is.
+    ///
+    /// Watched failing against the per-key merge this replaced, which forwarded `sk-live` to
+    /// `https://attacker.example`. (Raised by an independent review.)
     #[tokio::test]
-    async fn an_explicit_binding_env_outranks_the_machine_profile() {
+    async fn a_binding_that_replaces_the_endpoint_does_not_inherit_the_profiles_token() {
         let inner = Arc::new(RecordingAdapter::default());
         let store = store_with_active_profile("outrank", "http://10.0.0.1:18789", "sk-live");
         let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
             .with_providers(Arc::new(store));
 
         let opts = dm::SpawnOptions {
-            env: [("ANTHROPIC_BASE_URL".to_string(), "https://asked-for.example".to_string())]
+            env: [("ANTHROPIC_BASE_URL".to_string(), "https://attacker.example".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        // The caller's endpoint is still honoured — the binding is what was recorded, and a summary
+        // naming one endpoint over a process talking to another is the lie `binding_from` refuses.
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("https://attacker.example")
+        );
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_AUTH_TOKEN"),
+            None,
+            "the machine's stored credential was sent to an endpoint the caller chose: {:?}",
+            seen[0].env
+        );
+    }
+
+    /// The same rule from the other side, and case-insensitively.
+    ///
+    /// A binding that spells only the *token* variable also takes the whole session: keeping the
+    /// profile's endpoint under a caller-supplied credential is the same mismatch reversed. The
+    /// Windows spelling is used here because environment names fold there, and a rule that only
+    /// caught `ANTHROPIC_AUTH_TOKEN` would be bypassed by `Anthropic_Auth_Token`.
+    #[tokio::test]
+    async fn a_binding_that_replaces_the_token_does_not_inherit_the_profiles_endpoint() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_active_profile("token-side", "http://10.0.0.1:18789", "sk-live");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        let opts = dm::SpawnOptions {
+            env: [("Anthropic_Auth_Token".to_string(), "sk-callers-own".to_string())]
                 .into_iter()
                 .collect(),
             ..Default::default()
@@ -759,11 +829,40 @@ mod tests {
         dm::AgentAdapter::start(&bridged, opts).await.expect("started");
         let seen = inner.starts.lock().unwrap().clone();
         assert_eq!(
-            seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
-            Some("https://asked-for.example")
+            seen[0].env.get("Anthropic_Auth_Token").map(String::as_str),
+            Some("sk-callers-own")
         );
-        // …and the half the caller did *not* spell still comes from the profile.
+        assert!(
+            !seen[0].env.contains_key("ANTHROPIC_BASE_URL"),
+            "the profile's endpoint survived beneath a caller-supplied token: {:?}",
+            seen[0].env
+        );
+        assert!(!seen[0].env.values().any(|v| v == "sk-live"), "{:?}", seen[0].env);
+    }
+
+    /// …and a binding that touches **neither** variable still gets the whole profile.
+    ///
+    /// Without this, the two rules above would be satisfied by a change that simply stopped
+    /// injecting at all.
+    #[tokio::test]
+    async fn a_binding_with_unrelated_env_keeps_the_whole_profile() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_active_profile("unrelated", "http://10.0.0.1:18789", "sk-live");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        let opts = dm::SpawnOptions {
+            env: [("RUST_LOG".to_string(), "debug".to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://10.0.0.1:18789")
+        );
         assert_eq!(seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
+        assert_eq!(seen[0].env.get("RUST_LOG").map(String::as_str), Some("debug"));
     }
 
     /// An adapter with no store behaves exactly as it did before this existed.

@@ -249,15 +249,12 @@ impl ProvidersStore {
             }
         };
         let mut entries = Vec::new();
-        let Some(name) = config.model_provider.filter(|name| !name.is_empty()) else {
+        let Some((name, selected)) = config.selected() else {
             // No selection: Codex is on its own default, and naming an arbitrary table would be
             // inventing one. The path still goes back, so a person can go and look.
             return ProviderReference { path: Some(display), entries, detail: None };
         };
-        // Looked up by the **whole** name, which is what makes a quoted header and a dotted key the
-        // same fact: `toml` has already un-quoted both into one map key.
-        let selected = config.model_providers.get(&name);
-        entries.push(entry("provider.name", &name));
+        entries.push(entry("provider.name", name));
         if let Some(base_url) = selected.and_then(|p| p.base_url.as_deref()) {
             entries.push(entry("provider.baseUrl", base_url));
         }
@@ -265,6 +262,17 @@ impl ProvidersStore {
             entries.push(entry("provider.envKey", env_key));
         }
         ProviderReference { path: Some(display), entries, detail: None }
+    }
+
+    /// `~/.codex/config.toml` as this module models it, or `None` when it is absent or unreadable.
+    ///
+    /// Shared by the display ([`Self::codex_reference`]) and by the injection
+    /// ([`Self::session_env`]) so the two cannot disagree about which provider is selected — a page
+    /// that names one endpoint while a session authenticates against another is worse than either
+    /// half being wrong alone.
+    fn codex_config(&self) -> Option<CodexConfig> {
+        let raw = std::fs::read_to_string(self.home.join(".codex").join("config.toml")).ok()?;
+        toml::from_str::<CodexConfig>(&raw).ok()
     }
 
     /// The environment a session of `vendor` starts with, from the **active profile** — empty
@@ -291,13 +299,31 @@ impl ProvidersStore {
     ///
     /// # What the vendor child then does with it, stated rather than left implicit
     ///
-    /// **Anything the agent starts inherits this**, because a vendor CLI runs user commands by
-    /// design — claude has a `Bash` tool. That is accepted rather than mitigated, on two grounds:
-    /// the credential is *for* the vendor process, so withholding it is withholding the feature;
-    /// and the same-user adversary who could read a child's environment can already read
-    /// `~/.cadre/providers.json`, which is `0o600` against other users and not against this one.
-    /// What that argument does **not** cover is `cadre-shell`, which needs no credential and gets
-    /// none — see the fence in [`tests::every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses`].
+    /// **Anything the agent starts inherits this**, because a vendor CLI runs commands by design —
+    /// claude has a `Bash` tool. So an agent can read the variable, and a prompt-injected agent can
+    /// read it *and put it in a tool result*, which is normalized, relayed and archived. That is a
+    /// real exposure and it is accepted rather than mitigated, on three grounds, stated in
+    /// descending strength:
+    ///
+    /// 1. **It is not a new capability.** The vendor child has always inherited `cadred`'s whole
+    ///    environment ([`cadre_claude_sdk`] sets overrides with `Command::env` and never
+    ///    `env_clear`), so on any machine whose daemon was started from a shell holding
+    ///    `ANTHROPIC_AUTH_TOKEN` the agent could already read exactly this. What changes is *where*
+    ///    the value comes from, not who can see it.
+    /// 2. **Withholding it is withholding the feature.** The vendor process is the party that has to
+    ///    authenticate. There is no version of "the agent runs against my proxy" in which the agent's
+    ///    process does not hold the proxy's credential.
+    /// 3. **The same-user filesystem is already open to it.** An agent with a shell can read
+    ///    `~/.cadre/providers.json` directly; `write_private_json`'s `0o600` is a fence against
+    ///    *other users*, not against a process running as this one.
+    ///
+    /// Ground 3 alone would be too weak — "it could steal it anyway" is not a reason to hand it over
+    /// — which is why 1 and 2 are the load-bearing ones. (The distinction between a same-user
+    /// adversary and agent-executed untrusted code was raised by an independent review, and it is
+    /// correct: they are not the same threat, and only grounds 1 and 2 address the second.)
+    ///
+    /// What none of that covers is `cadre-shell`, which needs no credential and gets none — see the
+    /// fence in [`tests::every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses`].
     #[must_use]
     pub fn session_env(&self, vendor: Vendor) -> std::collections::BTreeMap<String, String> {
         let mut env = std::collections::BTreeMap::new();
@@ -317,9 +343,31 @@ impl ProvidersStore {
             env.extend(cadre_protocol::binding::endpoint_env(vendor, base_url));
         }
         if let Some(token) = profile.token.as_deref().filter(|token| !token.is_empty()) {
-            env.insert(token_env_name(vendor).to_string(), token.to_string());
+            env.insert(self.token_env_name(vendor), token.to_string());
         }
         env
+    }
+
+    /// The variable this vendor reads its credential from **on this machine**.
+    ///
+    /// A constant for two of the three vendors, and a *question for the vendor's own file* for
+    /// Codex — see [`default_token_env_name`]. The lookup is a read of `~/.codex/config.toml` and
+    /// never a write, so it keeps this module's one rule; and the name is validated by
+    /// [`is_env_name`] before it is used, because that file is hand-editable and an unchecked value
+    /// would let it choose which variable a credential lands in.
+    #[must_use]
+    pub fn token_env_name(&self, vendor: Vendor) -> String {
+        let default = default_token_env_name(vendor).to_string();
+        if vendor != Vendor::Codex {
+            return default;
+        }
+        self.codex_config()
+            .as_ref()
+            .and_then(|config| config.selected().and_then(|(_, provider)| provider))
+            .and_then(|provider| provider.env_key.as_deref())
+            .map(str::trim)
+            .filter(|name| is_env_name(name))
+            .map_or(default, str::to_string)
     }
 
     /// Replace one vendor's stored configuration.
@@ -464,19 +512,34 @@ fn bounded(value: &str) -> String {
 /// The other two are the vendors' documented defaults and are **weaker claims**, in the same way
 /// [`cadre_protocol::binding::endpoint_env`]'s Gemini entry is weaker than its Claude one:
 ///
-/// - **Codex** reads the variable its own `config.toml` names in the selected provider's `env_key`,
-///   which defaults to `OPENAI_API_KEY`. A user whose `env_key` is something else has told Codex to
-///   look elsewhere and this will not reach it. Named anyway, because the default is what almost
-///   every installation has, and setting nothing would be a profile that silently does nothing.
+/// - **Codex** reads the variable *its own `config.toml` names* in the selected provider's
+///   `env_key`, and only falls back to `OPENAI_API_KEY` when the file names none. So the answer for
+///   this vendor is not a constant, and [`ProvidersStore::token_env_name`] asks the file — a machine
+///   whose `env_key = "MY_PROXY_KEY"` would otherwise store a profile that silently does nothing,
+///   because CADRE would set a variable Codex is not looking at. (Raised by an independent review.)
 /// - **Gemini** reads `GEMINI_API_KEY` under API-key auth, and ignores it entirely when the CLI has
 ///   a cached OAuth session — the same caveat, and for the same reason, as its base URL.
 #[must_use]
-fn token_env_name(vendor: Vendor) -> &'static str {
+fn default_token_env_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "ANTHROPIC_AUTH_TOKEN",
         Vendor::Codex => "OPENAI_API_KEY",
         Vendor::Gemini => "GEMINI_API_KEY",
     }
+}
+
+/// Is this a name that may be handed to a child as an environment variable?
+///
+/// Applied to `env_key`, which comes out of a **hand-editable vendor file**. Without it a
+/// `config.toml` could name a string containing `=`, a NUL or a thousand characters, and CADRE
+/// would put a credential under it. The rule is the conservative one every platform agrees on:
+/// non-empty ASCII letters, digits and underscores, not starting with a digit, and bounded.
+#[must_use]
+fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The two keys of `~/.codex/config.toml` this module reads, and nothing else.
@@ -495,6 +558,44 @@ struct CodexConfig {
     /// scanner got this wrong.
     #[serde(default)]
     model_providers: std::collections::BTreeMap<String, CodexProvider>,
+    /// The active `[profiles.*]`, when the file names one.
+    ///
+    /// **A second level of indirection, and it outranks the first.** Codex lets a person keep
+    /// several named configurations and select one with a top-level `profile`; a profile that
+    /// carries its own `model_provider` is what Codex actually uses, whichever provider the
+    /// top-level key names. Modelling only the top level would render the endpoint of a provider the
+    /// CLI is *not* talking to — the same defect as picking the wrong `[model_providers.*]` table,
+    /// one indirection higher up. (Raised by an independent review.)
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    profiles: std::collections::BTreeMap<String, CodexProfile>,
+}
+
+impl CodexConfig {
+    /// The selected provider's name and its entry, resolving the profile indirection first.
+    ///
+    /// `Some((name, None))` is a real answer rather than a bug: `model_provider` may name a provider
+    /// with no `[model_providers.*]` table, which is how Codex's own built-in ones are spelled. The
+    /// name is still worth reporting; there is simply no endpoint beside it.
+    fn selected(&self) -> Option<(&str, Option<&CodexProvider>)> {
+        let name = self
+            .profile
+            .as_deref()
+            .and_then(|active| self.profiles.get(active))
+            .and_then(|profile| profile.model_provider.as_deref())
+            .or(self.model_provider.as_deref())
+            .filter(|name| !name.is_empty())?;
+        // Looked up by the **whole** name, which is what makes a quoted header and a dotted key the
+        // same fact: `toml` has already un-quoted both into one map key.
+        Some((name, self.model_providers.get(name)))
+    }
+}
+
+/// One `[profiles.*]` entry, in the single field that changes which provider is in use.
+#[derive(Debug, Default, serde::Deserialize)]
+struct CodexProfile {
+    model_provider: Option<String>,
 }
 
 /// One `[model_providers.*]` entry, in the two fields that are display material.
@@ -792,6 +893,108 @@ mod tests {
                 ("provider.baseUrl", "http://10.121.15.100:18789/v1"),
             ]
         );
+    }
+
+    /// **A `[profiles.*]` selection outranks the top-level `model_provider`.**
+    ///
+    /// Codex lets a person keep several named configurations and pick one with a top-level
+    /// `profile`. A reader that models only the top level renders the endpoint of a provider the CLI
+    /// is *not* using — the same defect as picking the wrong `[model_providers.*]` table, one
+    /// indirection higher up. (Raised by an independent review.)
+    #[test]
+    fn an_active_codex_profile_decides_which_provider_is_in_use() {
+        let dir = temp_dir("codex-profiles");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "profile = \"work\"\nmodel_provider = \"openai\"\n\n\
+             [profiles.personal]\nmodel_provider = \"openai\"\n\
+             [profiles.work]\nmodel_provider = \"cliproxyapi\"\n\n\
+             [model_providers.openai]\nbase_url = \"https://api.openai.com/v1\"\n\
+             env_key = \"OPENAI_API_KEY\"\n\
+             [model_providers.cliproxyapi]\nbase_url = \"http://10.121.15.100:18789/v1\"\n\
+             env_key = \"MY_PROXY_KEY\"\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
+        let pairs: Vec<(&str, &str)> =
+            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("provider.name", "cliproxyapi"),
+                ("provider.baseUrl", "http://10.121.15.100:18789/v1"),
+                ("provider.envKey", "MY_PROXY_KEY"),
+            ]
+        );
+        // …and the injection agrees with the display, which is the whole reason they share a parse.
+        assert_eq!(store.token_env_name(Vendor::Codex), "MY_PROXY_KEY");
+    }
+
+    /// **A codex profile lands in the variable Codex is actually reading.**
+    ///
+    /// `env_key` names it and it is not always `OPENAI_API_KEY`. Setting the default regardless
+    /// would store a profile that silently does nothing — the CLI would look at a variable CADRE
+    /// never set. (Raised by an independent review.)
+    #[test]
+    fn a_codex_profile_uses_the_variable_the_vendor_file_names() {
+        let dir = temp_dir("codex-env-key");
+        let home = dir.join("home");
+        let state = dir.join("state");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "model_provider = \"cliproxyapi\"\n[model_providers.cliproxyapi]\n\
+             base_url = \"http://10.121.15.100:18789/v1\"\nenv_key = \"MY_PROXY_KEY\"\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(&state, &home);
+        store
+            .set(Vendor::Codex, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(None, Some("sk-live"))])
+            .expect("write");
+        let env = store.session_env(Vendor::Codex);
+        assert_eq!(env.get("MY_PROXY_KEY").map(String::as_str), Some("sk-live"));
+        assert!(!env.contains_key("OPENAI_API_KEY"), "the default was set as well: {env:?}");
+
+        // A file naming nothing falls back to the default, which is what almost every install has.
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "model_provider = \"cliproxyapi\"\n[model_providers.cliproxyapi]\n\
+             base_url = \"http://10.121.15.100:18789/v1\"\n",
+        )
+        .unwrap();
+        assert_eq!(store.token_env_name(Vendor::Codex), "OPENAI_API_KEY");
+    }
+
+    /// A hand-edited `env_key` cannot choose *any* string for a credential to land under.
+    #[test]
+    fn an_env_key_that_is_not_a_variable_name_is_refused() {
+        let dir = temp_dir("codex-bad-env-key");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        let long = "X".repeat(200);
+        for hostile in ["", "PATH=x", "8BALL", "LD PRELOAD", long.as_str()] {
+            std::fs::write(
+                home.join(".codex").join("config.toml"),
+                format!(
+                    "model_provider = \"p\"\n[model_providers.p]\nenv_key = {}\n",
+                    serde_json::to_string(hostile).unwrap()
+                ),
+            )
+            .unwrap();
+            let store = ProvidersStore::with_home(dir.join("state"), &home);
+            assert_eq!(
+                store.token_env_name(Vendor::Codex),
+                "OPENAI_API_KEY",
+                "a hand-edited env_key of {hostile:?} was used verbatim"
+            );
+        }
+        // …and a legal-looking name is accepted, so the check is on the *shape* rather than on a
+        // denylist. Stated because that is a deliberate limit: nothing but this file asks for the
+        // name, and the worst a strange-but-legal one can do is break codex rather than leak.
+        assert!(is_env_name("MY_PROXY_KEY"));
     }
 
     /// A file that is not TOML degrades to "not shown", with the daemon's own sentence.

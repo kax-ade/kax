@@ -68,12 +68,17 @@ use cadred::adapters::BridgedAdapter;
 use cadred::providers::ProvidersStore;
 use futures::StreamExt as _;
 
-/// The model this proxy is known to serve, and the vendor's own endpoint is known not to.
+/// A model this proxy is known to serve.
 ///
 /// Measured 2026-08-25 against the proxy this was developed on: `claude-fable-5` completes a turn,
 /// while `claude-opus-4-8` and `sonnet` are both refused as "may not exist or you may not have
 /// access". Overridable because the next proxy will serve something else, and a hard-coded id
 /// would make this file untestable anywhere but one machine.
+///
+/// **No claim is made about the vendor's own endpoint.** An earlier draft said this id was refused
+/// there and used that as case 4's control; measured 2026-08-26, the vendor endpoint served it
+/// perfectly well under the machine's own login. So the model has to be one *both* can run, and the
+/// cases below discriminate on the credential and the endpoint rather than on the model id.
 fn model() -> String {
     std::env::var("CADRE_LIVE_PROVIDER_MODEL").unwrap_or_else(|_| "claude-fable-5".to_string())
 }
@@ -387,14 +392,21 @@ fn codex_api_key() -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
-/// The hygiene claim, as a test rather than as a sentence in the header.
+/// **Within the state directory**, `providers.json` is the only file a token reaches.
 ///
-/// Credential-free, so it runs in CI: it writes a token to a temporary state directory and asserts
-/// that the *only* file underneath it that contains one is `providers.json`. The failure it guards
-/// against is a future change that logs, caches or mirrors a profile somewhere else — which is
-/// invisible in a diff and permanent on disk.
+/// Credential-free, so it runs in CI. It writes a token, then reads it back the way a spawn does,
+/// then walks the whole state directory: the failure it guards against is a future change that
+/// caches or mirrors a profile into a second file under `~/.cadre` — invisible in a diff and
+/// permanent on disk.
+///
+/// **Its name says "under the state dir" because that is all it can see.** It does not and cannot
+/// prove the token stays out of a log, an event payload, a relay frame or another directory; those
+/// are covered elsewhere and by construction — `providers::tests::a_stored_token_never_reaches_the_answer`
+/// serialises the result frame and greps it, and the injection happens below `cadre-daemon`, which
+/// is the crate that builds every summary and archive entry. Claiming more here than the walk
+/// establishes was itself a review finding.
 #[test]
-fn a_stored_token_lands_in_providers_json_and_nowhere_else() {
+fn a_stored_token_reaches_no_second_file_under_the_state_dir() {
     let root = std::env::temp_dir().join(format!("cadred-live-provider-hygiene-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let secret = "sk-cadre-hygiene-probe";
