@@ -235,5 +235,9 @@ export const session = {
     modelBusyWhy: "请等待当前回合结束后再更改模型。",
     modelVendorWhy: "{{vendor}} 无法在不重启代理的情况下更改模型。",
     modelUnavailableWhy: "无法从这里向此会话写入。",
+    longContextLabel: "100 万上下文",
+    longContextDefaultWhy: "「默认」由代理自行选择模型，上下文窗口也由它决定。",
+    longContextUnsupportedWhy: "{{model}} 没有 100 万上下文选项。",
+    longContextLockedWhy: "{{model}} 本身就是 100 万上下文模型，无法关闭。",
   },
 };
