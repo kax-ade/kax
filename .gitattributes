@@ -68,3 +68,15 @@ services/api/migrations/testdata/*.sql text eol=lf
 # indistinguishable from the vendor having moved -- the one thing this fixture exists to
 # tell you.
 crates/cadre-adapter/tests/fixtures/codex-schema/*.json text eol=lf
+
+# A test fixture whose field separator is a literal NUL, which makes git's binary heuristic
+# fire on an ordinary TypeScript file -- and a binary file is one git does not normalise, so
+# this one kept CRLF in the blob while every sibling under `transcript/` was LF. Nothing
+# failed, which is why it went unnoticed: it only meant the next edit rewrote all 1,114 lines
+# and buried a three-test change in a whole-file diff nobody could read.
+#
+# `text` overrides the heuristic rather than the heuristic being wrong about the bytes. It is
+# safe here because the conversion only ever touches CRLF pairs; the NULs pass through, and
+# the test that depends on them (`nextAnnouncement`, around line 1089) compares strings it
+# built itself.
+packages/client/src/components/transcript/Transcript.test.tsx text eol=lf

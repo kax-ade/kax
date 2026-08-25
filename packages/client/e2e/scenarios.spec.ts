@@ -775,19 +775,30 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   const statusBox = (await status.boundingBox())!;
   expect(statusBox.x + statusBox.width / 2).toBeCloseTo(centre, 0);
 
-  // The turn's three thinking statuses are one collapsed row, and the reasoning is behind it. A
-  // regression here is not subtle: it is three status lines shoved between two turns, which is the
-  // wall of text the block exists to remove.
-  const thinking = viewport.locator("details").filter({ hasText: "Thinking process" });
-  await expect(thinking).toHaveCount(1);
-  await expect(thinking.getByText(/Thinking process · 3 steps/)).toBeVisible();
-  await expect(viewport.getByText(/keep a pending window/)).toBeHidden();
-
-  // …and it is reachable: the reader who wants the reasoning gets all of it, in order.
-  await thinking.locator("summary").click();
+  // The turn's three thinking statuses are one block with one header, and the reasoning reads as
+  // quiet grey text under it rather than sitting behind an arrow. A regression here is not subtle:
+  // it is three status lines shoved between two turns, which is the wall this bounds.
+  const thinkingHeader = viewport.locator("[aria-expanded]").filter({ hasText: "Thinking" });
+  await expect(thinkingHeader).toHaveCount(1);
+  await expect(thinkingHeader.getByText("3 steps")).toBeVisible();
+  // The first line is on screen, which is the whole point of dropping the arrow.
   await expect(viewport.getByText(/keep a pending window/)).toBeVisible();
+
+  // Bounded, though - measured rather than asserted from the class name, because a clamp that a
+  // stylesheet change stopped applying keeps the class and stops clipping. `scrollHeight` past
+  // `clientHeight` is the direct statement that content is being withheld.
+  const thinkingBody = viewport.locator("[aria-expanded] + div");
+  const clamped = (await thinkingBody.boundingBox())!;
+  const withheld = await thinkingBody.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(withheld).toBeGreaterThan(0);
+
+  // …and reachable: the reader who wants the rest clicks once and gets all of it, in order.
+  await thinkingHeader.click();
   await expect(viewport.getByText(/hold the frame until the peer/)).toBeVisible();
-  await thinking.locator("summary").click();
+  const expanded = (await thinkingBody.boundingBox())!;
+  expect(expanded.height).toBeGreaterThan(clamped.height);
+  expect(await thinkingBody.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+  await thinkingHeader.click();
 
   // Nothing runs off the side of its own box. The fixture's tool output ends in an unbroken
   // 80-character path, which is exactly what a part that lost `break-words` when the viewport

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { useT, type MessageKey } from "../../i18n/index.js";
@@ -16,16 +15,31 @@ import { sessionActivity, type ActivityVerb, type SessionActivity } from "./acti
  *
  * Three decisions worth stating, because each had a tempting alternative:
  *
- * - **A CSS spinner, not braille frames.** The chosen mock spun `⠋⠙⠹…`, which needs an 80 ms timer
- *   and a re-render per frame for the whole time an agent is working. `Loader2` + `animate-spin` is
- *   the precedent already in `AddThisMachine` and `DaemonControls`, costs nothing, and gets
- *   `motion-reduce:animate-none` for free. Flagging the substitution rather than making it quietly.
+ * - **One CSS-animated glyph, not braille frames.** The chosen mock spun `⠋⠙⠹…`, which needs an
+ *   80 ms timer and a re-render per frame for the whole time an agent is working. A `✻` that pulses
+ *   via `animate-pulse` says the same thing, costs nothing, and gets `motion-reduce:animate-none`
+ *   for free. Flagging the substitution rather than making it quietly.
  * - **The seconds are outside the live region.** They tick once a second, and a live region that
  *   contains them makes a screen reader announce a number every second — which is not a status
  *   update, it is a denial of service on the reader. The region carries the verb and the target.
  * - **A visible `Stop` button, not just the Esc binding.** A keyboard-only interrupt is an
  *   affordance no pointer user can discover and no screen reader announces. Esc is the accelerator;
  *   the button is the control.
+ *
+ * **No fill, and the model's own words on it.** This was a `bg-accent` pill reading `Thinking…`,
+ * which is a widget where Claude Code puts a quiet grey line, and which said nothing the spinner
+ * beside it had not already said. So: no background, and `activity.thought` - the newest line of the
+ * reasoning, already collapsed and clipped by `activity.ts` - shown *in place of* the translated verb
+ * whenever there is one. That is model output on a line of chrome, hence `truncate` beside `min-w-0`:
+ * without the second the first does nothing, and a long thought pushes `Stop` off the right edge
+ * instead of ending in an ellipsis.
+ *
+ * **The thought is shown, not announced**, which is the second decision above applied to a faster
+ * signal than the clock. A streamed thought changes on every chunk, so a live region carrying it
+ * would read half-words aloud several times a second and drown out everything else the reader was
+ * doing. So the region keeps announcing the *verb* - `Thinking…`, said once - and the visible line
+ * is a separate `aria-hidden` span. Nothing is lost to a reader who wants the words: the same run
+ * lands in the transcript above as a `Thinking` block they can read at their own pace.
  *
  * Renders `null` when the session is idle, so a pane with nothing happening is byte-identical to
  * what it was before this existed.
@@ -49,23 +63,38 @@ export function ActivityLine({
 
   if (activity.kind === "idle") return null;
   const phrase = activity.kind === "requires_action" ? t("session.agent.waiting") : describe(t, activity);
+  const thought = activity.kind === "running" ? activity.thought : undefined;
 
   return (
     <div
       data-testid="agent-activity"
-      className="mx-2 mb-1 flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-xs text-muted-foreground"
+      className="mx-2 mb-1 flex min-w-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
     >
       {activity.kind === "running" ? (
-        <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
+        <span aria-hidden className="shrink-0 animate-pulse leading-none motion-reduce:animate-none">
+          {"✻"}
+        </span>
       ) : null}
       {/*
         The live region is this span and nothing else. `aria-live="polite"` rather than `assertive`:
         a verb changing from Reading to Editing is worth knowing and never worth cutting off the
-        sentence a reader is in the middle of.
+        sentence a reader is in the middle of. It carries the verb even when a thought is on screen -
+        see the header - and goes `sr-only` rather than away, because a region removed from the tree
+        is a region that announces nothing when the verb next changes.
       */}
-      <span role="status" aria-live="polite" aria-label={t("session.agent.activityAria")} className="truncate">
+      <span
+        role="status"
+        aria-live="polite"
+        aria-label={t("session.agent.activityAria")}
+        className={thought === undefined ? "truncate" : "sr-only"}
+      >
         {phrase}
       </span>
+      {thought === undefined ? null : (
+        <span aria-hidden className="truncate">
+          {thought}
+        </span>
+      )}
       <span aria-hidden className="ml-auto shrink-0 tabular-nums">
         {elapsed}
       </span>
@@ -106,6 +135,7 @@ const VERB_KEYS = {
   working: { with: "session.agent.working", bare: "session.agent.working" },
 } as const satisfies Record<ActivityVerb, { with: MessageKey; bare: MessageKey }>;
 
+/** The translated verb, and only that: the thought is rendered beside it, never through here. */
 function describe(t: TFunction, activity: SessionActivity): string {
   if (activity.kind !== "running") return "";
   const keys = VERB_KEYS[activity.verb];

@@ -1116,3 +1116,37 @@ describe("createMessageMemo", () => {
     expect(other).toEqual(eventsToMessages(events, "s-2"));
   });
 });
+
+/**
+ * The end-of-turn `result` status, which was a copy of the answer above it.
+ *
+ * `crates/cadre-adapter/src/claude/normalize.rs` puts claude's final text into
+ * `status { phase: "result", detail }`, and the `assistant_text` events just above it already
+ * carried that same text — so every reply was followed by a collapsed row repeating it verbatim.
+ * Dropped at render only: the event stays on the wire, in the daemon, and in archives.
+ */
+describe("eventsToMessages - the end-of-turn result status", () => {
+  it("draws nothing for a result status, whose detail duplicates the answer", () => {
+    const messages = eventsToMessages(
+      [evt(0, "assistant_text", { text: "the answer" }), evt(1, "status", { phase: "result", detail: "the answer" })],
+      SESSION,
+    );
+    // The parts array, not just its head: a status folded on as a *second* part of the same
+    // assistant message would satisfy both a length check on `messages` and a look at `firstPart`.
+    expect(messages).toHaveLength(1);
+    expect(parts(messages[0]!)).toEqual([{ type: "text", text: "the answer" }]);
+  });
+
+  it("still draws a degradation notice that happens to arrive on this phase", () => {
+    // Same carve-out `thinkingPiece` makes: `structured` present means defect #93's notice, and a
+    // version-skewed emitter hanging one on `result` must not have it silently swallowed.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "result", structured: false, reason: "no transcript path" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: { phase: "result", structured: false, reason: "no transcript path" },
+    });
+  });
+});
