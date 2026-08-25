@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -975,7 +975,8 @@ export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;
  * `models` is **required and may be empty**, unlike the same-named field on
  * `daemon.info.result`. The difference is not an inconsistency: there, absence means "this daemon
  * does not advertise models"; here, the daemon has just been asked directly, so an empty array is a
- * real answer — no vendor list harvested yet and no custom id configured.
+ * real answer — and since the built-in floor landed it is a *narrow* one, meaning this machine can
+ * launch no vendor at all rather than merely that it has run no session.
  *
  * A write is answered with the state *after* the write, so a client never has to re-read to find
  * out what it now has, and two clients editing the same machine converge on what the daemon holds
@@ -986,6 +987,16 @@ export const MachineModelsResult = z.object({
   /** Echoed from the command, so a client can settle the promise it made. */
   requestId: RequestId.optional(),
   models: z.array(MachineModel),
+  /**
+   * What became of each vendor's **last** harvest attempt on this machine.
+   *
+   * This is what makes "the harvest ran and failed" readable as something other than "nothing
+   * harvested yet" — the lie `models: []` told on its own, and told for as long as the daemon ran.
+   * Optional so an older daemon still parses; see {@link MachineModelHarvestField} for what the
+   * two levels of absence mean and why this message carries the field rather than the three
+   * advertisement messages.
+   */
+  harvest: MachineModelHarvestField,
 });
 export type MachineModelsResultMsg = z.infer<typeof MachineModelsResult>;
 

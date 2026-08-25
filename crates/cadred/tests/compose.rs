@@ -390,15 +390,21 @@ async fn an_anonymous_caller_is_refused_a_terminal_rather_than_ignored() {
 // The model advertisement, over a real socket (2026-08-21 design, section 5).
 // ---------------------------------------------------------------------------------------------
 
-/// **A daemon that has launched nothing sends no `models` key at all**, and that omission is the
-/// compatibility contract rather than tidiness.
+/// **A daemon that has launched nothing still offers a model for every vendor it can launch**, and
+/// offers no key at all when it can launch none.
 ///
-/// A model list is harvested from a real session's handshake, never probed for, so this is the state
-/// of *every* freshly started daemon. `Some([])` would tell a client that no model can be run here,
-/// which would empty the picker on every restart; absent means "unknown", and the client falls back
-/// to the vendor's own `default` id.
+/// This test used to assert the opposite half of that sentence alone -- a fresh daemon sent no
+/// `models` key, because the list is harvested from a real session's handshake and never probed for.
+/// That was true and it was a bad experience: CADRE runs with no relay at all, so the very first
+/// thing a local-only user saw was a picker with one guessed entry in it. The built-in floor
+/// (`cadre_protocol::builtin_models`) is what changed, and it changed *only* the fresh case -- the
+/// floor is merged last, so a harvest or a custom id still wins any id it names.
+///
+/// **Both branches are asserted, because CI cannot be assumed to have a vendor installed.** Where
+/// nothing is launchable the old contract stands untouched and is the more important half to keep:
+/// `Some([])` would tell a client that no model can be run here, and absent means "unknown".
 #[tokio::test]
-async fn a_fresh_daemon_omits_the_models_key_entirely() {
+async fn a_fresh_daemon_offers_the_builtin_floor_and_nothing_more() {
     let state_dir = temp_state_dir("models-absent");
     let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
     let info = ask(
@@ -413,11 +419,37 @@ async fn a_fresh_daemon_omits_the_models_key_entirely() {
     )
     .await
     .expect("daemon.info.result");
-    assert!(info.models.is_none(), "a fresh daemon advertised {:?}", info.models);
-    // And it reaches the wire as a *missing key*, not as `null` -- the two are the same to serde
-    // here but not to every reader on the far side.
-    let encoded = serde_json::to_value(&info).expect("serialisable");
-    assert!(encoded.get("models").is_none(), "{encoded}");
+
+    if info.capabilities.is_empty() {
+        assert!(info.models.is_none(), "a machine that can launch nothing advertised {:?}", info.models);
+        // And it reaches the wire as a *missing key*, not as `null` -- the two are the same to
+        // serde here but not to every reader on the far side.
+        let encoded = serde_json::to_value(&info).expect("serialisable");
+        assert!(encoded.get("models").is_none(), "{encoded}");
+        daemon.stop().await;
+        return;
+    }
+
+    let models = info.models.clone().expect("a launchable vendor must be offered a floor");
+    for vendor in &info.capabilities {
+        let expected = cadre_protocol::builtin_models::builtin_models(*vendor);
+        for wanted in expected {
+            assert!(
+                models.iter().any(|m| m.vendor == wanted.vendor && m.id == wanted.id),
+                "the floor for {vendor:?} is missing {}: {models:?}",
+                wanted.id
+            );
+        }
+    }
+    // Nothing for a vendor this machine cannot launch -- the floor obeys the same rule the custom
+    // ids do, so no row leads to the spawn failure `unavailable` exists to pre-empt.
+    for model in &models {
+        assert!(
+            info.capabilities.contains(&model.vendor),
+            "offered {} for a vendor this machine cannot launch: {model:?}",
+            model.id
+        );
+    }
     daemon.stop().await;
 }
 
@@ -447,7 +479,17 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
     .await
     .expect("machine.models.result");
     assert_eq!(before.request_id.as_deref(), Some("r-1"), "the correlation must come back");
-    assert!(before.models.is_empty(), "nothing is configured yet: {:?}", before.models);
+    // Nothing *configured* yet -- which since the built-in floor landed is no longer the same
+    // statement as "no models at all", and asserting the latter would fail on any machine with a
+    // vendor installed. What the read must not contain is a custom id, because none was written.
+    assert!(
+        !before.models.iter().any(|m| m.source == cadre_protocol::generated::ModelSource::Custom),
+        "nothing is configured yet: {:?}",
+        before.models
+    );
+    // The harvest field is present-and-possibly-empty rather than absent: this daemon *does* report
+    // harvest state, and a client must be able to tell that from an older one that cannot.
+    assert!(before.harvest.is_some(), "a current daemon must report its harvest state");
 
     let after = ask(
         daemon.port,
@@ -490,14 +532,18 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
     .expect("machine.models.result");
     let info = daemon.info();
     if info.capabilities.contains(&cadre_protocol::generated::Vendor::Claude) {
-        let ids: Vec<String> = read_back.models.iter().map(|m| m.id.clone()).collect();
-        assert_eq!(ids, vec!["claude-opus-5[1m]".to_string()]);
-        assert_eq!(read_back.models[0].source, cadre_protocol::generated::ModelSource::Custom);
+        let written: Vec<&cadre_protocol::generated::MachineModel> = read_back
+            .models
+            .iter()
+            .filter(|m| m.source == cadre_protocol::generated::ModelSource::Custom)
+            .collect();
+        assert_eq!(written.len(), 1, "{:?}", read_back.models);
+        assert_eq!(written[0].id, "claude-opus-5[1m]");
         // The two channels must agree: `daemon.info` and the command read one advertisement.
         assert_eq!(info.models.as_deref(), Some(read_back.models.as_slice()));
     } else {
         assert!(
-            read_back.models.is_empty(),
+            !read_back.models.iter().any(|m| m.id == "claude-opus-5[1m]"),
             "a custom id for a vendor this machine cannot launch must not be offered: {:?}",
             read_back.models
         );

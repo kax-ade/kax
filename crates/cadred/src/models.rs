@@ -138,6 +138,58 @@ impl ModelsStore {
     }
 }
 
+/// Add the built-in floor to an advertisement, filling only what nothing else has claimed.
+///
+/// **Called last, after the vendor harvests and after [`ModelsStore::merge_into`]**, and the
+/// ordering is the whole design rather than an implementation detail. It gives the floor the
+/// *lowest* precedence of the three sources, which is what makes it safe:
+///
+/// - a **harvested** entry wins, because it carries the vendor's own label and describes the binary
+///   actually installed — replacing a measurement with a shipped guess is the one thing a floor must
+///   never do;
+/// - a **custom** entry wins too, because a user who wrote an id into `config.json` asked for it by
+///   name, and silently substituting our row for theirs would take a decision away from them.
+///
+/// So the floor is only ever the answer to "nobody else has anything to say about this id".
+///
+/// **Only launchable vendors contribute**, by the same rule `merge_into` applies and for the same
+/// reason: a picker row for a vendor with no executable produces exactly the spawn failure
+/// `unavailable` exists to pre-empt. A machine with an empty `capabilities` therefore still
+/// advertises no models, which stays consistent — it can launch nothing.
+pub fn merge_builtin_floor(advertisement: &mut AdapterAdvertisement) {
+    for vendor in advertisement.capabilities.clone() {
+        // **A vendor that has answered gets no floor at all**, not merely no duplicate rows.
+        //
+        // Skipping only exact-id collisions was the first version of this and it was wrong, which an
+        // independent review caught: it leaves every builtin id the vendor *omitted* standing, so an
+        // id the vendor retired keeps its row for as long as CADRE ships the table. Claude's own
+        // list is short aliases (`default`, `sonnet`), so the union was five hardcoded rows glued
+        // permanently beside whatever the vendor really said — a floor that never lifts is not a
+        // floor, it is a second, unaccountable catalogue.
+        //
+        // `Ok` is the only outcome that means "the vendor has spoken and what it said is the list".
+        // A timeout, an error, an empty answer, a vendor this build cannot read, or an outcome
+        // invented by a newer peer all leave the machine with nothing better than the table — which
+        // is the situation the table exists for — so every one of them keeps the floor.
+        if advertisement.harvest.iter().any(|entry| {
+            entry.vendor == vendor
+                && entry.outcome == cadre_protocol::generated::ModelHarvestOutcome::Ok
+        }) {
+            continue;
+        }
+        for model in cadre_protocol::builtin_models::builtin_models(vendor) {
+            if advertisement
+                .models
+                .iter()
+                .any(|seen| seen.vendor == model.vendor && seen.id == model.id)
+            {
+                continue;
+            }
+            advertisement.models.push(model);
+        }
+    }
+}
+
 /// A vendor wire name back to its enum. `None` for anything the protocol does not name.
 fn vendor_from_wire(name: &str) -> Option<Vendor> {
     [Vendor::Claude, Vendor::Codex, Vendor::Gemini]
@@ -158,7 +210,7 @@ fn vendor_from_wire(name: &str) -> Option<Vendor> {
 #[must_use]
 pub fn answer(
     store: &ModelsStore,
-    advertised: &dyn Fn() -> Vec<MachineModel>,
+    advertised: &dyn Fn() -> AdapterAdvertisement,
     may_write: bool,
     now: &dyn Fn() -> String,
     command: &ClientCommand,
@@ -189,10 +241,23 @@ pub fn answer(
     }
 }
 
-fn result(models: Vec<MachineModel>, request_id: Option<String>) -> DaemonEvent {
+/// The reply, built from **one** reading of the advertisement.
+///
+/// `models` and `harvest` describe the same instant or they are worse than useless: a list read
+/// before a harvest landed, beside an outcome read after it, would say "the last attempt succeeded"
+/// over a list that predates the success. Taking the whole advertisement rather than two closures is
+/// what makes that impossible to write.
+///
+/// **`harvest` is `Some` even when empty, and never `None`.** Absent means *this daemon does not
+/// report harvest state* — a statement only an older build gets to make. A current daemon that has
+/// attempted nothing says so with an empty list, which is a different and much more useful fact;
+/// collapsing the two would put this daemon back in the bucket whose whole problem is that it cannot
+/// speak.
+fn result(advertised: AdapterAdvertisement, request_id: Option<String>) -> DaemonEvent {
     DaemonEvent::MachineModelsResult(MachineModelsResult {
         r#type: MachineModelsResult::TYPE.to_string(),
-        models,
+        models: advertised.models,
+        harvest: Some(advertised.harvest),
         request_id,
     })
 }
@@ -220,8 +285,13 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
     })
 }
 
-/// What a `machine.models.read` should report — the whole advertisement, vendor harvests included.
-pub type AdvertisedModels = Arc<dyn Fn() -> Vec<MachineModel> + Send + Sync>;
+/// What a `machine.models.read` should report — **the whole advertisement**, not just its models.
+///
+/// It used to be `Fn() -> Vec<MachineModel>`, and widening it is what lets `models` and `harvest`
+/// come from one reading. Two closures would be two readings, and a reply that paired last minute's
+/// list with this minute's outcome is exactly the kind of quiet disagreement this module's header
+/// argues against elsewhere.
+pub type AdvertisedModels = Arc<dyn Fn() -> AdapterAdvertisement + Send + Sync>;
 
 /// Answers the `machine.models.*` pair for one relay binding, and passes everything else through.
 ///
@@ -366,6 +436,7 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadre_protocol::generated::{MachineModelHarvest, ModelHarvestOutcome};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cadred-models-{name}-{}", std::process::id()));
@@ -384,6 +455,7 @@ mod tests {
             adapters: Vec::new(),
             unavailable: Vec::new(),
             models,
+            harvest: Vec::new(),
         }
     }
 
@@ -561,7 +633,7 @@ mod tests {
     fn a_read_answers_with_the_advertised_list_and_echoes_the_request_id() {
         let dir = temp_dir("read-cmd");
         let store = ModelsStore::new(&dir);
-        let advertised = || vec![vendor_model(Vendor::Claude, "opus")];
+        let advertised = || advertisement(vec![Vendor::Claude], vec![vendor_model(Vendor::Claude, "opus")]);
         let command = ClientCommand::MachineModelsReadCmd(
             cadre_protocol::generated::MachineModelsReadCmd {
                 r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
@@ -595,7 +667,7 @@ mod tests {
         let advertised = || {
             let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
             ModelsStore::new(&dir).merge_into(&mut ad);
-            ad.models
+            ad
         };
         let answer =
             answer(&store, &advertised, true, &now, &write_command(&["opus"])).expect("an answer");
@@ -610,7 +682,7 @@ mod tests {
         // command, and the client would sit on its deadline.
         let dir = temp_dir("refused");
         let store = ModelsStore::new(&dir);
-        let advertised = Vec::new;
+        let advertised = AdapterAdvertisement::default;
         let answer = answer(&store, &advertised, false, &now, &write_command(&["opus"]))
             .expect("a refusal");
         let DaemonEvent::SessionEvent(event) = answer else { panic!("{answer:?}") };
@@ -625,7 +697,7 @@ mod tests {
         let dir = temp_dir("failed");
         std::fs::write(crate::paths::config_path(&dir), "{ not json").expect("write");
         let store = ModelsStore::new(&dir);
-        let advertised = Vec::new;
+        let advertised = AdapterAdvertisement::default;
         let answer =
             answer(&store, &advertised, true, &now, &write_command(&["opus"])).expect("a failure");
         let DaemonEvent::SessionEvent(event) = answer else {
@@ -636,10 +708,171 @@ mod tests {
     }
 
     #[test]
+    fn the_builtin_floor_fills_a_vendor_nothing_has_harvested() {
+        // The user-visible defect: a freshly installed CADRE with no relay and no session yet had
+        // an empty picker. The floor is what a machine can always offer.
+        let mut ad = advertisement(vec![Vendor::Claude, Vendor::Codex], Vec::new());
+        merge_builtin_floor(&mut ad);
+        assert!(ad.models.iter().any(|m| m.vendor == Vendor::Claude && m.id == "default"));
+        assert!(ad.models.iter().any(|m| m.vendor == Vendor::Codex));
+        assert_eq!(ad.models.iter().filter(|m| m.vendor == Vendor::Gemini).count(), 0);
+    }
+
+    #[test]
+    fn a_harvested_model_is_never_shadowed_by_the_floor() {
+        // The property the whole ordering exists to protect. The vendor's own entry carries its
+        // real label and describes the binary actually installed; a builtin row of the same id
+        // winning would replace a measurement with a guess.
+        let mut ad = advertisement(
+            vec![Vendor::Claude],
+            vec![vendor_model(Vendor::Claude, "claude-opus-4-8")],
+        );
+        merge_builtin_floor(&mut ad);
+        let rows: Vec<&MachineModel> =
+            ad.models.iter().filter(|m| m.id == "claude-opus-4-8").collect();
+        assert_eq!(rows.len(), 1, "the floor duplicated a harvested id");
+        assert_eq!(rows[0].label, "claude-opus-4-8 (vendor)", "the floor shadowed the harvest");
+    }
+
+    #[test]
+    fn a_custom_id_is_never_shadowed_by_the_floor_either() {
+        // The floor is applied *after* the custom merge, so a user who wrote an id the table also
+        // names keeps their own row rather than silently losing it to a shipped default.
+        let dir = temp_dir("floor-vs-custom");
+        let store = ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()]).expect("write");
+        let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
+        store.merge_into(&mut ad);
+        merge_builtin_floor(&mut ad);
+        let rows: Vec<&MachineModel> =
+            ad.models.iter().filter(|m| m.id == "claude-haiku-4-5").collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source, ModelSource::Custom, "the floor shadowed a user's own id");
+    }
+
+    /// **A successful harvest retires the whole floor for that vendor, not just the ids it repeats.**
+    ///
+    /// Raised by an independent review, and it is the difference between a floor and a permanent
+    /// union. Skipping only exact-id collisions leaves every builtin id the vendor *omitted*
+    /// standing -- so a model the vendor retired keeps its row for as long as CADRE ships the table,
+    /// and the claim that one session replaces the guess with the truth is only true of the ids both
+    /// happen to name. Claude's own list is short aliases (`default`, `sonnet`), so in practice the
+    /// union was five hardcoded rows glued permanently to whatever the vendor really said.
+    #[test]
+    fn a_successful_harvest_retires_the_floor_for_that_vendor() {
+        let mut ad = advertisement(
+            vec![Vendor::Claude, Vendor::Codex],
+            vec![vendor_model(Vendor::Claude, "sonnet")],
+        );
+        ad.harvest.push(MachineModelHarvest {
+            vendor: Vendor::Claude,
+            outcome: ModelHarvestOutcome::Ok,
+            detail: None,
+        });
+        merge_builtin_floor(&mut ad);
+
+        let claude: Vec<&str> =
+            ad.models.iter().filter(|m| m.vendor == Vendor::Claude).map(|m| m.id.as_str()).collect();
+        assert_eq!(claude, vec!["sonnet"], "the floor outlived the harvest that superseded it");
+        // Codex has attempted nothing, so its floor still stands -- the suppression is per vendor.
+        assert!(ad.models.iter().any(|m| m.vendor == Vendor::Codex && m.id == "gpt-5.6-sol"));
+    }
+
+    /// A harvest that **failed** leaves the floor in place, and that asymmetry is the point.
+    ///
+    /// `Ok` is the only outcome that means "the vendor has spoken, and what it said is the list".
+    /// A timeout, an error, an empty answer or a vendor CADRE cannot read at all leave the machine
+    /// with nothing better than the table -- which is exactly the situation the table is for.
+    #[test]
+    fn a_failed_harvest_leaves_the_floor_standing() {
+        for outcome in [
+            ModelHarvestOutcome::TimedOut,
+            ModelHarvestOutcome::VendorError,
+            ModelHarvestOutcome::Empty,
+            ModelHarvestOutcome::Unsupported,
+            // An outcome from a build newer than this one: unknown is not `Ok`, so the floor stays.
+            // Erring the other way would empty a picker on a word this build cannot read.
+            ModelHarvestOutcome::from("invented-later".to_string()),
+        ] {
+            let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
+            ad.harvest.push(MachineModelHarvest {
+                vendor: Vendor::Claude,
+                outcome: outcome.clone(),
+                detail: None,
+            });
+            merge_builtin_floor(&mut ad);
+            assert!(
+                ad.models.iter().any(|m| m.id == "default"),
+                "{outcome:?} removed the floor"
+            );
+        }
+    }
+
+    #[test]
+    fn the_floor_offers_nothing_for_a_vendor_this_machine_cannot_launch() {
+        // Same rule the custom ids get, and for the same reason: a picker row whose every use ends
+        // in the spawn failure `unavailable` exists to pre-empt is worse than no row.
+        let mut ad = advertisement(Vec::new(), Vec::new());
+        merge_builtin_floor(&mut ad);
+        assert!(ad.models.is_empty(), "{:?}", ad.models);
+    }
+
+    #[test]
+    fn a_read_carries_the_harvest_beside_the_list() {
+        // Without this the reply is the same lie it always was: a short list with no way to tell a
+        // machine that has not looked from one that looked and failed.
+        let dir = temp_dir("read-harvest");
+        let store = ModelsStore::new(&dir);
+        let advertised = || {
+            let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
+            ad.harvest.push(MachineModelHarvest {
+                vendor: Vendor::Claude,
+                outcome: ModelHarvestOutcome::TimedOut,
+                detail: Some("no initialize inside 30s".to_string()),
+            });
+            ad
+        };
+        let command = ClientCommand::MachineModelsReadCmd(
+            cadre_protocol::generated::MachineModelsReadCmd {
+                r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("r-1".to_string()),
+            },
+        );
+        let answer = answer(&store, &advertised, true, &now, &command).expect("an answer");
+        let DaemonEvent::MachineModelsResult(result) = answer else { panic!("{answer:?}") };
+        let harvest = result.harvest.expect("the harvest must reach the client");
+        assert_eq!(harvest.len(), 1);
+        assert_eq!(harvest[0].outcome, ModelHarvestOutcome::TimedOut);
+        assert_eq!(harvest[0].detail.as_deref(), Some("no initialize inside 30s"));
+    }
+
+    #[test]
+    fn a_machine_that_has_attempted_nothing_sends_an_empty_harvest_rather_than_omitting_it() {
+        // Present-and-empty is the statement "I report harvest state, and nothing has been
+        // attempted"; *absent* would mean "this daemon does not report harvest state at all", which
+        // is a claim only an older build gets to make. Conflating them puts a current daemon back
+        // in the bucket whose whole problem is that it cannot say anything.
+        let dir = temp_dir("read-no-harvest");
+        let store = ModelsStore::new(&dir);
+        let advertised = || advertisement(vec![Vendor::Claude], Vec::new());
+        let command = ClientCommand::MachineModelsReadCmd(
+            cadre_protocol::generated::MachineModelsReadCmd {
+                r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            },
+        );
+        let answer = answer(&store, &advertised, true, &now, &command).expect("an answer");
+        let DaemonEvent::MachineModelsResult(result) = answer else { panic!("{answer:?}") };
+        assert_eq!(result.harvest, Some(Vec::new()));
+    }
+
+    #[test]
     fn any_other_command_is_not_this_modules_business() {
         let dir = temp_dir("passthrough");
         let store = ModelsStore::new(&dir);
-        let advertised = Vec::new;
+        let advertised = AdapterAdvertisement::default;
         let command =
             ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
                 r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),

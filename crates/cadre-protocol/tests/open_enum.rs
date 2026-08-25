@@ -169,6 +169,7 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     assert!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.contains(&"ToolKind"));
     // 7 at #231, plus `SessionActivityState` and `StopReason` from §3b's lifecycle, plus
     // `PermissionWithdrawalCause`, opened when `cancelled` made it the fourth member of a list
-    // authored as three.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 10);
+    // authored as three, plus `ModelHarvestOutcome` — authored open from the start, because a sixth
+    // way for a model harvest to fail is a certainty and an older peer must not choke on it.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 11);
 }

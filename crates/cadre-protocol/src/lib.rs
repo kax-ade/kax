@@ -60,6 +60,7 @@
 
 pub mod acp;
 pub mod binding;
+pub mod builtin_models;
 pub mod codegen;
 pub mod generated;
 pub mod legacy;
@@ -78,6 +79,15 @@ pub const PERMISSIVE_ARTIFACT: &str = "protocol.schema.json";
 /// real traffic against it rejects legitimate messages — and, specifically, rejects every
 /// legacy row the [`legacy`] transform exists to migrate.
 pub const CODEGEN_ARTIFACT: &str = "protocol.codegen.schema.json";
+
+/// The built-in model floor, emitted verbatim from `packages/protocol/src/binding.ts`.
+///
+/// **Not a JSON Schema**, and it sits beside the two that are because it is emitted by the same
+/// writer and read by the same fence: `tests/builtin_models_fresh.rs` compares
+/// [`builtin_models::BUILTIN_MODELS`] against these bytes. A data table cannot ride the
+/// zod → JSON Schema → Rust pipeline, so this is what stops the two hand-maintained copies
+/// drifting apart.
+pub const BUILTIN_MODELS_ARTIFACT: &str = "builtin-models.json";
 
 /// `daemon.info.result`'s `nodeVersion` when the daemon spawns no Node at all.
 ///

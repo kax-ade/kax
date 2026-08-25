@@ -475,7 +475,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_models(Arc::clone(&models), {
             let registry = Arc::clone(&registry);
             let models = Arc::clone(&models);
-            Arc::new(move || advertisement_with_custom(&registry, &models).models)
+            Arc::new(move || advertisement_with_custom(&registry, &models))
         })
         // Cloned rather than moved: the relay uplinks get the same manager below, and an
         // `FsManager` clone shares one pending-write table -- so a chunked `fs.writeFile` that
@@ -759,12 +759,21 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 /// The registry contributes what the vendors reported; the store contributes what the user added and
 /// drops anything for a vendor this machine cannot launch. See
 /// [`crate::models::ModelsStore::merge_into`].
+///
+/// **Three sources, and the order is the contract.** The registry's harvest goes in first, the
+/// user's `config.json` ids second, and the built-in floor
+/// ([`crate::models::merge_builtin_floor`]) last — so the floor has the lowest precedence of the
+/// three and can only ever fill a gap. Reordering these lines would let a shipped default shadow a
+/// measurement from the installed binary or an id a user asked for by name, which is the one thing
+/// a floor must not do; the ordering is asserted in `crate::models`'s tests rather than left to this
+/// comment.
 pub(crate) fn advertisement_with_custom(
     registry: &cadre_daemon::AdapterRegistry,
     models: &crate::models::ModelsStore,
 ) -> cadre_daemon::registry::AdapterAdvertisement {
     let mut advertisement = registry.advertisement();
     models.merge_into(&mut advertisement);
+    crate::models::merge_builtin_floor(&mut advertisement);
     advertisement
 }
 
@@ -812,7 +821,7 @@ pub(crate) fn binding_host(
         {
             let registry = Arc::clone(&registry);
             let advertising = Arc::clone(&advertising_store);
-            Arc::new(move || advertisement_with_custom(&registry, &advertising).models)
+            Arc::new(move || advertisement_with_custom(&registry, &advertising))
         },
         crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),
@@ -1168,5 +1177,77 @@ mod tests {
             replies.lock().expect("replies")
         );
         assert_eq!(added[0].request_id.as_deref(), Some("req-chain"), "the client's correlation");
+    }
+
+    /// **The built-in floor is applied last, and this pins it at the call site.**
+    ///
+    /// `crate::models` asserts the precedence rule against a hand-composed advertisement, which is
+    /// necessary and not sufficient: the rule lives in the *order of three lines* in
+    /// [`advertisement_with_custom`], and swapping two of them leaves every one of those tests
+    /// green while a shipped default starts shadowing ids the user and the vendor named. This is
+    /// the same class of gap `binding_host` is extracted for.
+    ///
+    /// Both collisions are exercised, because they fail differently: a harvested id losing replaces
+    /// the vendor's own label and description with ours, and a custom id losing changes a row's
+    /// `source` from `custom` to `vendor`, which is what a settings surface renders an id's
+    /// provenance from.
+    #[test]
+    fn the_builtin_floor_never_outranks_a_harvest_or_a_custom_id() {
+        use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
+        use cadre_protocol::generated::{MachineModel, ModelSource, Vendor};
+
+        // `claude-sonnet-5` is in the floor and is what the "vendor" reports, with its own label.
+        let harvested: Arc<std::sync::Mutex<Vec<MachineModel>>> =
+            Arc::new(std::sync::Mutex::new(vec![MachineModel {
+                vendor: Vendor::Claude,
+                id: "claude-sonnet-5".to_string(),
+                label: "Sonnet 5 (from the running claude)".to_string(),
+                description: None,
+                source: ModelSource::Vendor,
+            }]));
+        let adapter = FakeAdapter::new(FakeAdapterOptions {
+            id: "claude".to_string(),
+            vendor: Some(Vendor::Claude),
+            // `None` is "known good" — the registry treats an adapter that cannot probe as
+            // available, which is what puts claude in `capabilities` without one installed here.
+            probe: None,
+            models: Arc::clone(&harvested),
+            ..FakeAdapterOptions::default()
+        });
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(adapter);
+
+        // `claude-haiku-4-5` is also in the floor, and the user asked for it by name.
+        let dir = std::env::temp_dir()
+            .join(format!("cadred-floor-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = crate::models::ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()]).expect("write");
+
+        let advertised = advertisement_with_custom(&registry, &store);
+        let by_id = |id: &str| {
+            advertised
+                .models
+                .iter()
+                .filter(|m| m.id == id)
+                .cloned()
+                .collect::<Vec<MachineModel>>()
+        };
+
+        let sonnet = by_id("claude-sonnet-5");
+        assert_eq!(sonnet.len(), 1, "the floor duplicated a harvested id: {sonnet:?}");
+        assert_eq!(
+            sonnet[0].label, "Sonnet 5 (from the running claude)",
+            "the floor outranked the harvest"
+        );
+
+        let haiku = by_id("claude-haiku-4-5");
+        assert_eq!(haiku.len(), 1, "the floor duplicated a custom id: {haiku:?}");
+        assert_eq!(haiku[0].source, ModelSource::Custom, "the floor outranked a user's own id");
+
+        // And it still *fills*: an id neither source named comes from the table.
+        assert_eq!(by_id("claude-opus-4-8").len(), 1, "{:?}", advertised.models);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
