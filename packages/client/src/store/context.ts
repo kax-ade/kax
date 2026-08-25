@@ -409,9 +409,11 @@ export interface ActiveWorkspace {
  * When the tree has not arrived there is no role, which reads as "cannot manage" - the safe answer,
  * and the one the relay's concealed 401 would give anyway.
  *
- * Falls back to the pins for a known-but-disconnected server, named by id, for the reason
- * `workspacesOn` in `WorkspaceRail` gives: a blank title is indistinguishable from a server with no
- * workspaces at all.
+ * Falls back to the pins for a known-but-disconnected server, for the reason `workspacesOn` in
+ * `WorkspaceRail` gives: a blank title is indistinguishable from a server with no workspaces at all.
+ * It reads `PinnedWorkspace.name` for the same reason that one does, and this is the site where
+ * naming a pin by its id hurt most - `ProjectSwitcher` puts this name in the window's title, so a
+ * relay that has not answered yet titled the whole window with a cuid.
  */
 export function selectActiveWorkspace(state: {
   active: ActiveScope;
@@ -439,7 +441,7 @@ export function selectActiveWorkspace(state: {
       (candidate) =>
         candidate.serverId === state.active.contextId && candidate.workspaceId === state.active.workspaceId,
     ) ?? state.pinnedWorkspaces.find((candidate) => candidate.serverId === state.active.contextId);
-  if (pin) return { workspaceId: pin.workspaceId, name: pin.workspaceId, local: false };
+  if (pin) return { workspaceId: pin.workspaceId, name: pin.name ?? pin.workspaceId, local: false };
   return { name: "No workspace", local: false };
 }
 

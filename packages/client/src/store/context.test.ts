@@ -7,6 +7,7 @@ import {
   selectActiveEndpoint,
   selectActiveRelayUrl,
   selectRailServer,
+  selectActiveWorkspace,
   selectRequiresRelayAuth,
   selectScopeForServer,
   type ContextId,
@@ -405,5 +406,51 @@ describe("selectScopeForServer", () => {
 
   it("resolves nothing for an server that is not persisted", () => {
     expect(selectScopeForServer({ servers: [], pinnedWorkspaces: [] }, relayServer.serverId)).toBeUndefined();
+  });
+});
+
+describe("selectActiveWorkspace", () => {
+  const server = relayServer;
+  const pinned = (name?: string): Parameters<typeof selectActiveWorkspace>[0] => {
+    const context = relayContextFor(server);
+    return {
+      active: { contextId: server.serverId, workspaceId: "cmt8d1g150001hrlxkvx7wxqa" },
+      contexts: new Map([[server.serverId, context]]),
+      pinnedWorkspaces: [
+        {
+          serverId: server.serverId,
+          workspaceId: "cmt8d1g150001hrlxkvx7wxqa",
+          ...(name === undefined ? {} : { name }),
+        },
+      ],
+    };
+  };
+
+  it("names a disconnected workspace from its pin, not by id", () => {
+    // `ProjectSwitcher` renders this as the window's title, so the id leaking through titled the
+    // window "cmt8d1g150001hrlxkvx7wxqa" for a relay that had simply not answered yet.
+    expect(selectActiveWorkspace(pinned("test2")).name).toBe("test2");
+  });
+
+  it("still falls back to the id for a pin no roster has ever named", () => {
+    expect(selectActiveWorkspace(pinned()).name).toBe("cmt8d1g150001hrlxkvx7wxqa");
+  });
+
+  it("prefers the tree over the pin once it arrives", () => {
+    // The pin is the *offline* fallback: a stale name must never outrank the roster's.
+    const state = pinned("the name it was pinned under");
+    const context = state.contexts.get(server.serverId)!;
+    context.org = {
+      workspaces: [
+        {
+          workspaceId: "cmt8d1g150001hrlxkvx7wxqa",
+          name: "test2 renamed",
+          role: "owner",
+          createdAt: "2026-08-25T00:00:00.000Z",
+          projects: [],
+        },
+      ],
+    } as unknown as OrgTree;
+    expect(selectActiveWorkspace(state).name).toBe("test2 renamed");
   });
 });
