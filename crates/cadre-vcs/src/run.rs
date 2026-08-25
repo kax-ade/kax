@@ -156,6 +156,21 @@ impl GitRunner for RealGitRunner {
         // from the daemon's own stdin, which in a service context is either a hang or a
         // stolen keystroke.
         command.stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            /*
+                CREATE_NO_WINDOW. Without it a GUI-launched daemon flashes a console window per
+                spawn, and this is the spawn that runs most: detection, the health probe, the
+                default ref, every worktree list and every status poll. A daemon restart with one
+                project registered is a burst of them, which is how it was reported.
+
+                `tokio::process::Command` has its own inherent `creation_flags` on Windows, so the
+                `CommandExt` import a `std::process::Command` needs is not merely unnecessary here
+                -- it warns as unused. Same flag and same reason as `cadre-claude-sdk`'s session
+                spawn, which already carried it.
+            */
+            command.creation_flags(0x0800_0000);
+        }
         // Deliberately **not** `kill_on_drop(true)`. Dropping this future — a cancelled request,
         // a timed-out caller — then leaves `git` running to completion, which is exactly what
         // the TypeScript's uncancellable `execFile` promise does, so the port introduces no new

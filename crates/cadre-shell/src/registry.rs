@@ -150,8 +150,14 @@ pub fn default_booted_at() -> i64 {
         // `wmic` is deprecated and absent on recent Windows 11 images, so the uptime comes from
         // the same place the OS reports it to a user: `net statistics workstation` prints
         // "Statistics since <local time>", which is the boot time of the Workstation service.
+        // CREATE_NO_WINDOW: without it this flashes a console, and it runs once per recorded
+        // shell at startup -- so a daemon restart shows a burst of them. See `cadre-vcs`'s git
+        // runner for the same flag; `std::process::Command` needs the `CommandExt` import that
+        // `tokio`'s does not.
+        use std::os::windows::process::CommandExt;
         if let Ok(out) = std::process::Command::new("net")
             .args(["statistics", "workstation"])
+            .creation_flags(0x0800_0000)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()

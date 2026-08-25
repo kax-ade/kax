@@ -635,6 +635,12 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     );
 
     let mut command = tokio::process::Command::new(&resolved.command);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console per spawn without it, and this
+        // one starts a long-lived child. See `cadre-vcs`'s git runner.
+        command.creation_flags(0x0800_0000);
+    }
     command
         .arg("app-server")
         .current_dir(&opts.cwd)
