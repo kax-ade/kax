@@ -96,12 +96,44 @@ export const project = {
     settingsTitle: "Settings",
   },
 
+  /**
+   * Per-project settings: the `Project settings…` item in the switcher's menu.
+   *
+   * Its own subject under `project` rather than keys on `projectSwitcher`, because the switcher is
+   * the *door* and this is the room: the modal is a page of its own with a rail built to take a
+   * second section, and lumping its strings in with a dropdown's would make the two indistinguishable
+   * the moment either grows.
+   *
+   * `unnamed` is the one sentence here that is not about a control. A folder no workspace project
+   * claims is named after its directory, so there is nothing to write -- and a disabled field with no
+   * explanation beside it reads as a bug rather than as an answer.
+   */
+  settings: {
+    title: "Project settings",
+    navAria: "project settings sections",
+    closeAria: "close project settings",
+    general: "General",
+    nameLabel: "Name",
+    nameAria: "project name",
+    renameCta: "Rename",
+    renameAria: "rename project",
+    renameErrorAria: "rename project error",
+    renamed: "Renamed.",
+    // The relay's gate is wider than a workspace role (a project manager may rename too), so this
+    // says both halves rather than only the one the org tree can see.
+    cannotRename: "Only this workspace's owner and admins, or a manager of the project, can rename it.",
+    unnamedAria: "project settings unnamed",
+    unnamed: "{{name}} is a folder on a machine rather than a project in this workspace, so it is named after its directory. Add it to the workspace to give it a name of its own.",
+  },
+
   projectSwitcher: {
     triggerAria: "active project",
     noProject: "No project",
     nothingRunning: "Nothing running yet",
     notConnected: "Not connected",
     workspaceAria: "active workspace",
+    projectSettingsAria: "project settings",
+    projectSettings: "Project settings…",
     workspaceSettingsAria: "workspace settings",
     invitePeopleAria: "invite people",
     selectProjectAria: "select project {{name}}",

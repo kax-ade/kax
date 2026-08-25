@@ -8,6 +8,7 @@ import {
   createOrgWorkspace,
   deleteCheckout,
   fetchOrgTree,
+  renameOrgProject,
 } from "./org.js";
 
 const relayUser: RelayUser = (() => {
@@ -133,6 +134,43 @@ describe("relay org REST", () => {
       name: "App",
       createdAt: "2026-06-25T00:00:00.000Z",
       checkouts: [],
+    });
+  });
+
+  /*
+    The rename, whose two easy mistakes are both in the request rather than in the response: `POST`
+    (which is "create a project under this workspace" and would 405 here) and an unencoded id in the
+    path. Asserted on the URL as well as the method for that second reason -- a project id is minted
+    by the relay, but the *route* must be built the same way `deleteCheckout` builds its own.
+  */
+  it("renames an org project with PATCH, an encoded id and a bearer token", async () => {
+    let request: { url?: string; auth?: string; method?: string; body?: unknown } = {};
+    const renamed = {
+      projectId: "p/1",
+      workspaceId: "w-1",
+      name: "Ledger",
+      createdAt: "2026-06-25T00:00:00.000Z",
+    };
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      request = {
+        url,
+        auth: authHeader(init),
+        method: init?.method,
+        body: JSON.parse(init!.body as string),
+      };
+      return { ok: true, status: 200, json: async () => renamed };
+    }) as unknown as typeof fetch;
+
+    await expect(renameOrgProject(relayUser, "p/1", "Ledger", fetchImpl)).resolves.toEqual(renamed);
+    expect(request).toEqual({
+      url: "http://relay.test/projects/p%2F1",
+      auth: "Bearer tok-1",
+      method: "PATCH",
+      body: { name: "Ledger" },
     });
   });
 

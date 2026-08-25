@@ -208,6 +208,7 @@ func registerOrgWrites(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("PATCH /workspaces/{id}/members/{userId}", handlers.setWorkspaceMemberRole)
 	guarded("DELETE /workspaces/{id}/members/{userId}", handlers.removeWorkspaceMember)
 	guarded("POST /workspaces/{id}/projects", handlers.createProject)
+	guarded("PATCH /projects/{id}", handlers.renameProject)
 	guarded("DELETE /projects/{id}", handlers.deleteProject)
 	guarded("POST /projects/{id}/members", handlers.addProjectMember)
 	guarded("PATCH /projects/{id}/members/{userId}", handlers.setProjectMemberRole)
@@ -232,6 +233,7 @@ var orgWritePatterns = []string{
 	"PATCH /workspaces/{id}/members/{userId}",
 	"DELETE /workspaces/{id}/members/{userId}",
 	"POST /workspaces/{id}/projects",
+	"PATCH /projects/{id}",
 	"DELETE /projects/{id}",
 	"POST /projects/{id}/members",
 	"PATCH /projects/{id}/members/{userId}",
@@ -336,7 +338,15 @@ type nameRequest struct {
 }
 
 // decodeNameRequest is `WorkspaceCreateRequest`, `WorkspaceUpdateRequest` and
-// `OrgProjectCreateRequest` -- three schemas that are the same `z.object({ name: z.string().min(1) })`.
+// `OrgProjectCreateRequest` -- three schemas that are the same `z.object({ name: z.string().min(1) })`
+// -- and the project *rename* body, which is that same shape and has no zod twin because
+// `PATCH /projects/{id}` had no relay predecessor.
+//
+// `min(1)` and **no trim**: `"   "` is a valid name to the three routes that have a zod twin. That
+// is zod's behaviour rather than an oversight here, and it is left alone deliberately -- trimming in
+// `valid()` would silently change what `POST /workspaces`, `PATCH /workspaces/{id}` and
+// `POST /workspaces/{id}/projects` accept, which is behaviour `org.routes.test.ts` pins on the relay.
+// renameProject adds the trim **at its own site** for exactly that reason; see it.
 func decodeNameRequest(raw []byte) (nameRequest, error) {
 	return decodeObject(raw, func(r reader) nameRequest {
 		return nameRequest{Name: r.str("name")}
@@ -1157,6 +1167,62 @@ func (h *orgWriteHandlers) createProject(w http.ResponseWriter, r *http.Request)
 		}, audience)
 		writeJSON(w, http.StatusOK, response)
 	})
+}
+
+// renameProject serves `PATCH /projects/{id}`: `canManageProject`.
+//
+// **New surface, with no relay predecessor** -- the TypeScript relay never had this route, so there
+// is no `app.ts` line to cite and the three decisions below are this port's own. Each is taken from
+// the nearest existing rule rather than invented:
+//
+//   - **The gate is DELETE's, not POST's.** Creating a project is `canWrite` (a `member` may), and
+//     renaming one is not the same act: the name is what every other member sees the project as, so
+//     it belongs with the verbs that act *on* an existing project. `requireProjectManager` is
+//     therefore the whole gate, and -- as on DELETE -- the workspace it evaluates against is the
+//     fetched row's, never a path parameter, because this path has no workspace in it.
+//   - **The body is parsed before the role is resolved**, exactly as on `PATCH /workspaces/{id}`, so
+//     a malformed body is a 400 to a manager and to a stranger alike. Ordering it the other way
+//     would make the 400/401 split an existence oracle for project ids.
+//   - **The name is trimmed, and a whitespace-only one is a 400** -- which its three name-shaped
+//     siblings are *not*. `decodeNameRequest.valid()` is `Name != ""` because that is
+//     `z.string().min(1)`, and the three routes that have a zod twin are pinned to it; this one has
+//     none, so it is free to refuse a name that renders as nothing at all and to store the trimmed
+//     form rather than `"  Ledger  "`. The rule is here rather than in the shared decoder precisely
+//     so that freedom does not leak into the pinned three. It is not the client's job either: the
+//     GUI trims before sending, but the CLI and any direct caller reach this route too, and a
+//     client-side check is not a contract.
+//   - **No org event.** `renameWorkspace` emits none either, and the two are the same act at two
+//     scopes; the client that performed the rename refreshes its own tree. The consequence is that
+//     a colleague's switcher keeps the old name until their next `GET /org`, which is exactly the
+//     existing behaviour for a workspace rename and is not made worse here. Emitting one would mean
+//     a new `OrgEvent.change` member, i.e. a protocol change, for a gap that is not this route's.
+func (h *orgWriteHandlers) renameProject(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	projectID := r.PathValue("id")
+	body, parseErr := decodeBody(r, decodeNameRequest)
+
+	var response projectInfoResponse
+	h.write(w, r, func(ctx context.Context, session *org.Session) error {
+		name := strings.TrimSpace(body.Name)
+		if parseErr != nil || !body.valid() || name == "" {
+			return errOrgBadRequest
+		}
+		if _, err := h.requireProjectManager(ctx, session, principal.ID, projectID); err != nil {
+			return err
+		}
+		project, err := session.RenameWorkspaceProject(ctx, projectID, name)
+		if errors.Is(err, org.ErrNotFound) {
+			// Unreachable behind the read `requireProjectManager` just did on this transaction, and
+			// answered anyway -- as the same concealed 401, so a project deleted in the gap cannot
+			// be told apart from one this caller may not manage.
+			return errOrgConceal
+		}
+		if err != nil {
+			return err
+		}
+		response = toProjectInfo(project)
+		return nil
+	}, func() { writeJSON(w, http.StatusOK, response) })
 }
 
 // deleteProject reproduces `DELETE /projects/{id}` (app.ts:1148): `canManageProject`.
