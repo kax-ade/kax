@@ -285,6 +285,38 @@ mod tests {
         assert_eq!(built.get("OPENAI_BASE_URL").map(String::as_str), Some("http://binding"));
     }
 
+    /// **One override must not cost the child its environment.**
+    ///
+    /// The hazard is in the *caller*, not here: [`super::super::codex_app_server::spawn_app_server`]
+    /// answers a `Some` by calling `env_clear().envs(env)`, so the moment anything supplies a single
+    /// override the child stops inheriting and receives exactly this map. A caller that passed a
+    /// *fragment* as `env` would therefore hand `codex` an environment with no `PATH` and no `HOME`
+    /// — and it would look like the override "breaking codex" rather than like the environment
+    /// being replaced. The spawn site passes `std::env::vars()` and this pins the consequence:
+    /// everything that was there is still there, plus the override.
+    ///
+    /// Newly load-bearing because `cadred::providers` now supplies an override for every
+    /// profile-authenticated session, where before only an explicit binding endpoint did.
+    #[test]
+    fn an_override_carries_the_whole_environment_with_it_rather_than_replacing_it() {
+        let env: BTreeMap<String, String> = [
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ("HOME".to_string(), "/home/ada".to_string()),
+            ("LANG".to_string(), "en_GB.UTF-8".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let overrides: BTreeMap<String, String> =
+            [("OPENAI_API_KEY".to_string(), "sk-from-a-profile".to_string())].into_iter().collect();
+        let built = codex_app_server_env(&[], &env, Platform::Posix, &overrides)
+            .expect("an override forces an environment to be built");
+        assert_eq!(built.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+        assert_eq!(built.get("HOME").map(String::as_str), Some("/home/ada"));
+        assert_eq!(built.get("LANG").map(String::as_str), Some("en_GB.UTF-8"));
+        assert_eq!(built.get("OPENAI_API_KEY").map(String::as_str), Some("sk-from-a-profile"));
+        assert_eq!(built.len(), env.len() + overrides.len());
+    }
+
     #[test]
     fn sidecars_are_prepended_and_windows_case_variant_path_keys_are_collapsed() {
         // An environment block can carry several case-variant PATH keys; process creation uses one,

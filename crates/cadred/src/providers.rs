@@ -23,14 +23,25 @@
 //! endpoint is known to serve. Its own file rather than a section of `config.json` because that
 //! file's writer documents itself as holding no key material; see [`crate::paths::providers_path`].
 //!
-//! # What is deliberately *not* here yet
+//! # How a profile reaches a session, and the place it deliberately does not
 //!
-//! **Nothing injects a profile into a spawned session.** Storing the choice and acting on it are
-//! separate changes, and the second one needs a narrow, deliberate exception to
-//! `cadre_shell::env`'s allowlist — which does not forward `ANTHROPIC_API_KEY` to child processes,
-//! on purpose. Widening that allowlist to make a settings page work would trade a real containment
-//! property for a convenience. The client says so on the page rather than implying the setting is
-//! already live.
+//! [`ProvidersStore::session_env`] turns the active profile into a base URL and a credential;
+//! [`crate::adapters::BridgedAdapter::start`] merges that **under** the binding's own `env`, into
+//! the environment of the **vendor child** — `claude`, `codex`, `gemini`.
+//!
+//! **Not into `cadre_shell`'s terminals, and the earlier note here that this would require
+//! widening `cadre_shell::env`'s allowlist was wrong.** That allowlist governs a shell a human or
+//! an agent types arbitrary commands into; it refuses every `*_TOKEN` and `*_KEY` by construction,
+//! and it is applied to the *daemon's own* environment (`cadre_adapter::pty::spawn_shell` builds
+//! the block from `std::env::vars()`, and `spawn_pty` calls `env_clear` before setting it). So the
+//! only way a profile could have leaked into a shell was via `cadred`'s own process environment —
+//! which is why nothing here calls `std::env::set_var`. The list is untouched, and
+//! [`tests::every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses`] is the fence that
+//! says so about the *names*, across both files at once.
+//!
+//! A vendor agent's own children do inherit the credential, because a vendor CLI runs user
+//! commands by design. That is accepted rather than mitigated; the argument is on
+//! [`ProvidersStore::session_env`].
 
 use std::path::PathBuf;
 
@@ -256,6 +267,61 @@ impl ProvidersStore {
         ProviderReference { path: Some(display), entries, detail: None }
     }
 
+    /// The environment a session of `vendor` starts with, from the **active profile** — empty
+    /// whenever there is not one.
+    ///
+    /// # Where this is applied, and why not one layer lower
+    ///
+    /// [`crate::adapters::BridgedAdapter::start`] merges this **under** the binding's own `env`,
+    /// which puts it in the environment of the vendor child and nowhere else. Three consequences,
+    /// each deliberate:
+    ///
+    /// - **It is not in `cadred`'s own environment.** Nothing here calls `std::env::set_var`. A
+    ///   credential in the daemon's process environment would be inherited by everything the daemon
+    ///   starts, which includes [`cadre_shell`]'s terminals — and their allowlist would have to be
+    ///   the only thing standing between a token and a shell. It is not asked to be.
+    /// - **It is not in the recorded binding.** `cadre_daemon::ops::binding_from` builds the env a
+    ///   session's `SessionSummary` and its `binding_changed` archive entry are derived from; this
+    ///   is added *below* that crate, so a token cannot reach a summary, a relay frame or an
+    ///   archive by construction rather than by redaction.
+    /// - **The binding wins.** A caller that spelled `endpoint` or an explicit `env` entry is making
+    ///   a per-session choice; this is the machine's default. Losing to the explicit one keeps the
+    ///   recorded binding true of the process that is running, which is the property
+    ///   `cadre_daemon::ops::binding_from` exists to keep.
+    ///
+    /// # What the vendor child then does with it, stated rather than left implicit
+    ///
+    /// **Anything the agent starts inherits this**, because a vendor CLI runs user commands by
+    /// design — claude has a `Bash` tool. That is accepted rather than mitigated, on two grounds:
+    /// the credential is *for* the vendor process, so withholding it is withholding the feature;
+    /// and the same-user adversary who could read a child's environment can already read
+    /// `~/.cadre/providers.json`, which is `0o600` against other users and not against this one.
+    /// What that argument does **not** cover is `cadre-shell`, which needs no credential and gets
+    /// none — see the fence in [`tests::every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses`].
+    #[must_use]
+    pub fn session_env(&self, vendor: Vendor) -> std::collections::BTreeMap<String, String> {
+        let mut env = std::collections::BTreeMap::new();
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        let Some(entry) = stored.get(vendor_wire_name(vendor)) else { return env };
+        // `mode` decides, not the presence of a profile. `cli` and `settings-file` are statements
+        // that the vendor resolves its own credentials, and a machine that had once configured a
+        // profile and then switched back must not keep authenticating through it.
+        if entry.mode.as_deref() != Some(ProviderAuthMode::Profile.to_string().as_str()) {
+            return env;
+        }
+        let Some(active) = entry.active_profile_id.as_deref() else { return env };
+        let Some(profile) = entry.profiles.iter().find(|profile| profile.id == active) else {
+            return env;
+        };
+        if let Some(base_url) = profile.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+            env.extend(cadre_protocol::binding::endpoint_env(vendor, base_url));
+        }
+        if let Some(token) = profile.token.as_deref().filter(|token| !token.is_empty()) {
+            env.insert(token_env_name(vendor).to_string(), token.to_string());
+        }
+        env
+    }
+
     /// Replace one vendor's stored configuration.
     ///
     /// **A profile whose input carries no `token` keeps the stored one.** That is what lets a
@@ -379,6 +445,37 @@ fn bounded(value: &str) -> String {
     match clean.char_indices().nth(MAX_FIELD_CHARS) {
         None => clean,
         Some((cut, _)) => clean[..cut].to_string(),
+    }
+}
+
+/// The environment variable a vendor reads its **credential** from.
+///
+/// The companion to [`cadre_protocol::binding::endpoint_env`], which names the base-URL variable,
+/// and kept here rather than beside it for one reason: the protocol package is compiled into a
+/// browser client, and a table of credential variable names is only ever consulted by the process
+/// that is about to hand one to a child. Nothing on the wire needs it.
+///
+/// **`ANTHROPIC_AUTH_TOKEN` rather than `ANTHROPIC_API_KEY`, and that is a measurement.** The two
+/// are not synonyms in Claude Code: the first is sent as `Authorization: Bearer`, the second as
+/// `x-api-key`. A profile exists to point CADRE at *someone else's* endpoint, and a gateway in front
+/// of the Anthropic API is overwhelmingly a bearer-token one. Verified on 2026-08-25 against the
+/// proxy this was developed on: `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL` completes a turn.
+///
+/// The other two are the vendors' documented defaults and are **weaker claims**, in the same way
+/// [`cadre_protocol::binding::endpoint_env`]'s Gemini entry is weaker than its Claude one:
+///
+/// - **Codex** reads the variable its own `config.toml` names in the selected provider's `env_key`,
+///   which defaults to `OPENAI_API_KEY`. A user whose `env_key` is something else has told Codex to
+///   look elsewhere and this will not reach it. Named anyway, because the default is what almost
+///   every installation has, and setting nothing would be a profile that silently does nothing.
+/// - **Gemini** reads `GEMINI_API_KEY` under API-key auth, and ignores it entirely when the CLI has
+///   a cached OAuth session — the same caveat, and for the same reason, as its base URL.
+#[must_use]
+fn token_env_name(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude => "ANTHROPIC_AUTH_TOKEN",
+        Vendor::Codex => "OPENAI_API_KEY",
+        Vendor::Gemini => "GEMINI_API_KEY",
     }
 }
 
@@ -792,6 +889,157 @@ mod tests {
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("gone"), &[]).expect("write");
         assert!(provider_for(&store.providers(), Vendor::Claude).active_profile_id.is_none());
+    }
+
+    // ------------------------------------------------------- the injection half
+
+    fn profile_with(base_url: Option<&str>, token: Option<&str>) -> ProviderProfileInput {
+        ProviderProfileInput {
+            id: "p1".to_string(),
+            name: "Proxy".to_string(),
+            base_url: base_url.map(str::to_string),
+            token: token.map(str::to_string),
+            models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_active_profile_becomes_the_endpoint_and_credential_a_session_starts_with() {
+        let dir = temp_dir("session-env");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile_with(Some("http://10.0.0.1:18789"), Some("sk-live"))],
+            )
+            .expect("write");
+
+        let env = store.session_env(Vendor::Claude);
+        assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://10.0.0.1:18789"));
+        // The **bearer** variable, not `ANTHROPIC_API_KEY` -- see `token_env_name`.
+        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
+        assert_eq!(env.len(), 2, "nothing else is injected: {:?}", env.keys().collect::<Vec<_>>());
+
+        // The other vendors are untouched by claude's profile.
+        assert!(store.session_env(Vendor::Codex).is_empty());
+    }
+
+    #[test]
+    fn each_vendor_gets_the_pair_of_variables_its_own_cli_reads() {
+        let dir = temp_dir("session-env-vendors");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        for vendor in VENDORS {
+            store
+                .set(
+                    vendor,
+                    &ProviderAuthMode::Profile,
+                    Some("p1"),
+                    &[profile_with(Some("https://proxy.example/v1"), Some("sk-live"))],
+                )
+                .expect("write");
+        }
+        let names = |vendor| {
+            let mut names: Vec<String> = store.session_env(vendor).into_keys().collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(Vendor::Claude), ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]);
+        assert_eq!(names(Vendor::Codex), ["OPENAI_API_KEY", "OPENAI_BASE_URL"]);
+        assert_eq!(names(Vendor::Gemini), ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]);
+    }
+
+    #[test]
+    fn nothing_is_injected_unless_a_profile_is_both_selected_and_complete() {
+        let dir = temp_dir("session-env-off");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+
+        // Nothing stored at all: the ordinary machine, and the one that must not change.
+        assert!(store.session_env(Vendor::Claude).is_empty());
+
+        // Stored, but the mode says the vendor's own CLI resolves its own credentials. Injecting
+        // here would silently override a login the user chose.
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Cli,
+                Some("p1"),
+                &[profile_with(Some("http://proxy"), Some("sk-live"))],
+            )
+            .expect("write");
+        assert!(store.session_env(Vendor::Claude).is_empty(), "cli mode must resolve its own auth");
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::SettingsFile,
+                Some("p1"),
+                &[profile_with(Some("http://proxy"), Some("sk-live"))],
+            )
+            .expect("write");
+        assert!(store.session_env(Vendor::Claude).is_empty(), "settings-file mode too");
+
+        // Profile mode, but the selection is dropped by `set` because nothing survives it.
+        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[]).expect("write");
+        assert!(store.session_env(Vendor::Claude).is_empty(), "no profile is selected");
+
+        // Profile mode with a profile that carries a URL and no token: the URL still applies,
+        // because "point at my proxy and let the CLI's own login authenticate" is a real
+        // configuration and half of one is not a reason to ignore the other half.
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(Some("http://proxy"), Some(""))])
+            .expect("write");
+        let env = store.session_env(Vendor::Claude);
+        assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://proxy"));
+        assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"), "a cleared token must not become an empty one");
+    }
+
+    /// **The containment property, asserted across the seam it protects.**
+    ///
+    /// A profile's credential belongs to the *vendor agent* and to nothing else. `cadre-shell` is a
+    /// terminal a human (or an agent) types arbitrary commands into, and its environment is an
+    /// allowlist for exactly that reason. This asserts that every variable this module injects is
+    /// one that allowlist refuses — so the day somebody adds a vendor whose variable is named, say,
+    /// `VENDOR_ENDPOINT_AUTH`, this test says whether it would have leaked into a shell.
+    ///
+    /// It is a fence on *two* files at once, which is why it lives here rather than in either: the
+    /// names are chosen here and the refusal is enforced there.
+    #[test]
+    fn every_variable_a_profile_injects_is_one_the_shell_allowlist_refuses() {
+        let dir = temp_dir("session-env-shell");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        for vendor in VENDORS {
+            store
+                .set(
+                    vendor,
+                    &ProviderAuthMode::Profile,
+                    Some("p1"),
+                    &[profile_with(Some("https://proxy.example/v1"), Some("sk-live"))],
+                )
+                .expect("write");
+        }
+        for vendor in VENDORS {
+            for name in store.session_env(vendor).keys() {
+                // The **token** variables must be refused by name. The base-URL ones are a
+                // different case and are checked below: they carry no credential, and the shell
+                // allowlist declines them by simply not naming them.
+                if name.contains("TOKEN") || name.contains("KEY") {
+                    assert_eq!(
+                        cadre_shell::allowlist_violations(&[name.as_str()]).len(),
+                        1,
+                        "{name} would be forwarded to a shell"
+                    );
+                }
+                assert!(
+                    !cadre_shell::shell_env_allowlist().contains(&name.as_str()),
+                    "{name} is on the shell allowlist"
+                );
+            }
+        }
     }
 
     #[test]

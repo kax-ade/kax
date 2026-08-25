@@ -243,12 +243,18 @@ export const machine = {
       nameRequired: "A profile needs a name.",
 
       /**
-       * **The honest sentence about what this page does not do yet.** The profiles are stored and
-       * nothing hands them to a session, because doing that needs a deliberate exception to the
-       * environment allowlist that keeps `ANTHROPIC_API_KEY` out of child processes. Saying so is
-       * the alternative to a setting that silently achieves nothing.
+       * **What actually happens with a stored profile, said where somebody has stored one.**
+       *
+       * This used to be the opposite sentence — "stored, but not yet in use" — because #408 shipped
+       * the storage without the injection. It is now live, and the two facts worth stating are the
+       * ones a person cannot see from the form: only the *selected* profile is used, and only when
+       * the mode above is set to use one; and it is the vendor's own process that receives the
+       * credential, not this machine's terminals, which never get it.
+       *
+       * The third fact — that a change applies to the *next* session — is the one that otherwise
+       * reads as the setting not working.
        */
-      notInjected: "Stored, but not yet in use: CADRE does not hand these credentials to a session yet, so sessions still authenticate the way {{vendor}}'s own CLI does.",
+      inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile. The credential goes to {{vendor}}'s own process and never to a terminal; sessions already running keep the one they started with.",
       saveFailed: "That change was not saved: {{message}}",
     },
 

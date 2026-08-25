@@ -86,6 +86,11 @@ pub struct BridgedAdapter {
     inner: Arc<dyn ad::AgentAdapter>,
     /// See the module docs: the capability the adapter trait cannot be asked for.
     can_set_model: bool,
+    /// Where a machine's active provider profile comes from, when one is configured.
+    ///
+    /// `None` in every test-side registry and in every construction that has no state directory,
+    /// which is the pre-existing behaviour exactly: no store, no injection.
+    providers: Option<Arc<crate::providers::ProvidersStore>>,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -102,7 +107,24 @@ impl BridgedAdapter {
     /// the adapter trait cannot express — see the module docs before passing `true`.
     #[must_use]
     pub fn new(inner: Arc<dyn ad::AgentAdapter>, can_set_model: bool) -> Self {
-        Self { inner, can_set_model }
+        Self { inner, can_set_model, providers: None }
+    }
+
+    /// Give this adapter the machine's provider store, so a `profile`-mode vendor authenticates
+    /// through it. See [`crate::providers::ProvidersStore::session_env`] for what is injected and
+    /// why the injection lives here rather than one layer up or one layer down.
+    #[must_use]
+    pub fn with_providers(mut self, providers: Arc<crate::providers::ProvidersStore>) -> Self {
+        self.providers = Some(providers);
+        self
+    }
+
+    /// Whether a store was wired in. Exposed for the same reason [`Self::claims_in_place_model_change`]
+    /// is: a registration table that cannot be inspected has no fence but the reader's attention,
+    /// and "one adapter got the store and the others did not" is a silent, vendor-specific failure.
+    #[must_use]
+    pub fn has_providers(&self) -> bool {
+        self.providers.is_some()
     }
 
     /// What every session of this adapter will report for `can_set_model`.
@@ -191,9 +213,35 @@ impl dm::AgentAdapter for BridgedAdapter {
         self.inner.harvest()
     }
 
+    /// Start a session, **with the machine's active provider profile under the binding's own env**.
+    ///
+    /// This is the whole of the credential injection #408 deferred, and it is three lines because
+    /// the placement is doing the work. Everything above this method belongs to `cadre-daemon`,
+    /// which records the binding a session is summarised, relayed and archived from; everything
+    /// below it is the vendor child's own environment. Adding the token here rather than there is
+    /// what makes "a token cannot reach a summary" a structural fact instead of a redaction rule.
+    ///
+    /// **Not in `cadre-shell`, and not by way of `cadred`'s own environment.** A terminal is a
+    /// place a human or an agent types arbitrary commands, so its environment is an allowlist that
+    /// refuses every `*_TOKEN` and `*_KEY` by construction; that allowlist is applied to the
+    /// *daemon's* environment (`cadre_adapter::pty::spawn_shell` builds the block from
+    /// `std::env::vars()` and `spawn_pty` `env_clear`s before setting it), so putting a credential
+    /// in this process's environment would have made the allowlist the only thing between a token
+    /// and a shell. Nothing here does. See
+    /// [`crate::providers::ProvidersStore::session_env`] for the rest of the reasoning, including
+    /// what the vendor agent's own children inherit and why that is accepted.
     async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
+        let mut opts = to_adapter_options(opts);
+        if let Some(providers) = &self.providers {
+            // Read per spawn rather than cached: a profile edited in the settings page has to
+            // apply to the next session without a daemon restart, and this is one small JSON file.
+            let mut env = providers.session_env(self.inner.vendor());
+            // The binding's own entries **over** the profile's, never under. See the doc comment.
+            env.extend(opts.env);
+            opts.env = env;
+        }
         let (session, events) =
-            self.inner.start(to_adapter_options(opts)).await.map_err(|e| agent_error(&e))?;
+            self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
                 inner: Arc::from(session),
@@ -383,14 +431,43 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
+    create_adapter_registry_with(None)
+}
+
+/// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
+///
+/// Split from [`create_adapter_registry`] rather than adding a parameter to it, because the great
+/// majority of callers are tests with no state directory and nothing to inject — and a `None` they
+/// all have to spell is a `None` that reads as an oversight at each of them. The one caller that
+/// passes a store is `daemon::start_daemon`, which is the only place a state directory exists.
+///
+/// The scripted fake gets the store too. It ignores the environment entirely, but withholding it
+/// would make the fake's spawn options differ from a real driver's in a way a harness could not
+/// see, and the gate on the fake is elsewhere ([`fake_adapter_registration`]).
+#[must_use]
+pub fn create_adapter_registry_with(
+    providers: Option<Arc<crate::providers::ProvidersStore>>,
+) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
-    for adapter in registrations() {
+    for adapter in registrations_with(providers.clone()) {
         registry.register(Arc::new(adapter));
     }
     if let Some(fake) = fake_adapter_registration() {
-        registry.register(Arc::new(fake));
+        registry.register(Arc::new(with_providers(fake, providers)));
     }
     registry
+}
+
+/// `adapter.with_providers(store)` when there is a store, and the adapter untouched when there is
+/// not — the one-line join `Option::map` cannot express without moving twice.
+fn with_providers(
+    adapter: BridgedAdapter,
+    providers: Option<Arc<crate::providers::ProvidersStore>>,
+) -> BridgedAdapter {
+    match providers {
+        Some(store) => adapter.with_providers(store),
+        None => adapter,
+    }
 }
 
 /// Whether this build will honour `CADRE_FAKE_ADAPTER` at all.
@@ -527,6 +604,25 @@ pub fn fake_adapter_registration() -> Option<BridgedAdapter> {
 /// only fence is the reader's attention.
 #[must_use]
 pub fn registrations() -> Vec<BridgedAdapter> {
+    registrations_with(None)
+}
+
+/// The same table, with the machine's provider store on every entry.
+///
+/// Separate from [`registrations`] so `every_registered_adapter_carries_the_providers_store` can
+/// read the flag back off it: `create_adapter_registry_with` erases these into
+/// `Arc<dyn AgentAdapter>` immediately, after which "did this one get the store?" is unanswerable.
+#[must_use]
+pub fn registrations_with(
+    providers: Option<Arc<crate::providers::ProvidersStore>>,
+) -> Vec<BridgedAdapter> {
+    bare_registrations()
+        .into_iter()
+        .map(|adapter| with_providers(adapter, providers.clone()))
+        .collect()
+}
+
+fn bare_registrations() -> Vec<BridgedAdapter> {
     vec![
         // `true` here and nowhere else — see the module docs.
         BridgedAdapter::new(Arc::new(ad::claude::ClaudeAdapter::new()), true),
@@ -568,6 +664,137 @@ pub fn tail_adapter(
 mod tests {
     use super::*;
     use cadre_protocol::generated::{SessionMode, Vendor};
+
+    /// An adapter that starts nothing and remembers what it was asked to start with.
+    #[derive(Debug, Default)]
+    struct RecordingAdapter {
+        starts: Mutex<Vec<ad::SpawnOptions>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ad::AgentAdapter for RecordingAdapter {
+        fn id(&self) -> &'static str {
+            "recording"
+        }
+
+        fn vendor(&self) -> Vendor {
+            Vendor::Claude
+        }
+
+        fn capabilities(&self) -> ad::types::AdapterCapabilities {
+            ad::types::AdapterCapabilities { interactive_approvals: false, mode: None }
+        }
+
+        async fn start(
+            &self,
+            opts: ad::SpawnOptions,
+        ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
+            self.starts.lock().unwrap().push(opts);
+            let (_sink, events) = ad::queue::channel();
+            Ok((Box::new(RecordingSession::default()), events))
+        }
+    }
+
+    fn store_with_active_profile(name: &str, base_url: &str, token: &str) -> crate::providers::ProvidersStore {
+        let dir = std::env::temp_dir()
+            .join(format!("cadred-adapters-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = crate::providers::ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        store
+            .set(
+                Vendor::Claude,
+                &cadre_protocol::generated::ProviderAuthMode::Profile,
+                Some("p1"),
+                &[cadre_protocol::generated::ProviderProfileInput {
+                    id: "p1".to_string(),
+                    name: "Proxy".to_string(),
+                    base_url: Some(base_url.to_string()),
+                    token: Some(token.to_string()),
+                    models: Vec::new(),
+                }],
+            )
+            .expect("write");
+        store
+    }
+
+    /// **The gap #408 left: storing a profile and acting on it are two things.**
+    ///
+    /// The credential reaches the vendor child's environment and nothing else. Asserted at this
+    /// seam because this is where it is added — one layer below `cadre-daemon`, so the daemon's
+    /// recorded binding (and therefore every summary, relay frame and archive entry derived from
+    /// it) never sees it.
+    #[tokio::test]
+    async fn a_profile_reaches_the_vendor_childs_environment() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_active_profile("inject", "http://10.0.0.1:18789", "sk-live");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://10.0.0.1:18789"));
+        assert_eq!(seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
+    }
+
+    /// The binding wins, because the binding is what was *recorded*.
+    ///
+    /// A caller that spelled an `endpoint` gets it; the machine's profile is the default under it.
+    /// The other way round, a session's `SessionSummary` would name one endpoint while the process
+    /// talked to another — the same lie `cadre_daemon::ops::binding_from` refuses.
+    #[tokio::test]
+    async fn an_explicit_binding_env_outranks_the_machine_profile() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_active_profile("outrank", "http://10.0.0.1:18789", "sk-live");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        let opts = dm::SpawnOptions {
+            env: [("ANTHROPIC_BASE_URL".to_string(), "https://asked-for.example".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(
+            seen[0].env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("https://asked-for.example")
+        );
+        // …and the half the caller did *not* spell still comes from the profile.
+        assert_eq!(seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("sk-live"));
+    }
+
+    /// An adapter with no store behaves exactly as it did before this existed.
+    #[tokio::test]
+    async fn an_adapter_with_no_providers_store_injects_nothing() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false);
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        assert!(inner.starts.lock().unwrap()[0].env.is_empty());
+    }
+
+    /// Every adapter the daemon registers is wired to the store, not just the first.
+    ///
+    /// The failure this prevents is silent and asymmetric: a registry where `claude` injects and
+    /// `codex` does not looks like a working feature to whoever tested it with Claude.
+    #[test]
+    fn every_registered_adapter_carries_the_providers_store() {
+        let store = Arc::new(crate::providers::ProvidersStore::new(std::env::temp_dir().join("cadred-registry-store")));
+        let wired = registrations_with(Some(Arc::clone(&store)));
+        assert!(!wired.is_empty());
+        for adapter in &wired {
+            assert!(
+                adapter.has_providers(),
+                "{} was registered without the providers store",
+                dm::AgentAdapter::id(adapter)
+            );
+        }
+        // …and the default construction still wires none, which is what every test-side caller of
+        // `create_adapter_registry` depends on.
+        assert!(registrations().iter().all(|a| !a.has_providers()));
+    }
 
     #[test]
     fn clamping_a_terminal_size_never_produces_zero() {
