@@ -677,6 +677,55 @@ func (s *PostgresArchiveStore) ListUnconfirmedChunksOlderThan(ctx context.Contex
 	return chunks, nil
 }
 
+// EachReferencedObjectKey visits every object key a chunk row names. The row half of
+// AuditArchiveOrphans; archive_orphans.go has what the other half is and why the two run in that
+// order.
+//
+// # Read-only, on the read-only handle
+//
+// The one query in this file that goes through `reader` rather than `writer`, and deliberately: the
+// audit never writes, and a read-only session is the cheapest way to say so in a form the server
+// enforces rather than the reviewer. `public.` is written out for the reason the file header gives
+// -- neither pool's `search_path` contains it.
+//
+// # One statement, streamed, and no cursor of our own
+//
+// A keyset walk was the first shape and is unsound here, for the reason on ArchiveOrphanStore: each
+// page is its own snapshot, so a row committed between two of them can be missed, and a row whose
+// key sorts behind the cursor is missed permanently. Either miss makes a live object look
+// unreferenced.
+//
+// So: one `SELECT`, read through `rows.Next()`, which streams one result set from one snapshot. No
+// `ORDER BY` -- the caller builds a set and does not care -- which also lets the planner answer the
+// `DISTINCT` by hash aggregate rather than by sorting the table. `DISTINCT` rather than de-duping in
+// Go so the wire carries each key once; two rows naming one key is rare but not impossible.
+//
+// The unbounded row *count* is the deliberate cost, and it is bounded in the only place that
+// matters: nothing is accumulated here, the visitor decides. There is no index on `"objectKey"` and
+// none is added -- an index maintained on every chunk write to speed up a hand-run audit would be
+// paid on the hot path to save on the cold one.
+func (s *PostgresArchiveStore) EachReferencedObjectKey(ctx context.Context, visit func(key string)) error {
+	rows, err := s.reader.query(ctx, `SELECT DISTINCT "objectKey" FROM public."ArchiveChunk"`)
+	if err != nil {
+		return fmt.Errorf("relay: reading the object keys chunk rows name: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return fmt.Errorf("relay: reading the object keys chunk rows name: %w", err)
+		}
+		visit(key)
+	}
+	// Checked rather than assumed: a connection dropped mid-stream ends the loop exactly like the
+	// last row does, and a partial answer here reports referenced objects as orphans.
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("relay: reading the object keys chunk rows name: %w", err)
+	}
+	return nil
+}
+
 // DeleteUnconfirmedArchiveChunk deletes one abandoned slot, and only if it is still that slot.
 //
 // # Why the predicate carries `confirmed` and `objectKey`
