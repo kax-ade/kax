@@ -41,9 +41,13 @@
 //! next boot's registrations refresh the order again from scratch.
 //!
 //! The consequence worth stating: on disk the order is as fresh as the last gesture, not as fresh as
-//! the last sweep. The one case that can read is a cap *lowered* between boots, where hydration
-//! trims by the stored order before anything has been seen. Nothing lowers it in production —
-//! [`DEFAULT_SESSION_META_CAP`] is a constant, and only an embedder or a test sets another.
+//! the last sweep. The one case where that can bite is a table that hydration finds **over** the
+//! cap — a cap lowered between boots, a database written by an embedder with a larger one, or a
+//! hand-edited file — because [`SessionMetaSet::from_records`] then trims before anything has been
+//! seen. Nothing in production can produce it: [`DEFAULT_SESSION_META_CAP`] is a constant and `save`
+//! never writes more rows than it. Nor is there a better answer available at that moment even in
+//! principle — at hydration *nothing* has been seen yet, so the stored order is the only information
+//! there is. (Raised by an independent review.)
 
 use std::path::{Path, PathBuf};
 
@@ -76,6 +80,18 @@ use std::path::{Path, PathBuf};
 /// 24 hours and lists at most 200, so "not seen this boot" is a weak signal — strong enough to order
 /// a queue by, nowhere near strong enough to drop a name somebody typed. An unseen row loses its
 /// place and nothing else, and only when a 513th row needs the slot.
+///
+/// The residual, said out loud: a session that **still exists but falls outside that window** is
+/// ordered exactly like one whose transcript was deleted, so at the cap it can still lose. That is
+/// not a gap left by accident — it is the price of refusing to guess. The daemon has no evidence
+/// about a transcript it has not looked at, and the two candidate sources of stronger evidence are
+/// both worse: the `artifact` table holds a row only for conversations a binding of *ours* executed
+/// and keys them by the **native** id (a Codex spawn's `session_id` is a CADRE uuid that appears in
+/// no artifact row, and a never-awakened mirror has no row at all), so pruning against it would
+/// delete names for most of this table's population; and "the transcript file is gone" is not "the
+/// session is gone" either, because vendors sweep transcripts on retention and
+/// `DurabilityOps::restore_transcript` exists precisely to put one back. Losing queue position is
+/// recoverable the moment the session is seen again. Losing the name is not.
 pub const DEFAULT_SESSION_META_CAP: usize = 512;
 
 /// The key [`fold_legacy_done_file`] records against, so the one-time read happens exactly once.

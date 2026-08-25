@@ -819,6 +819,57 @@ async fn the_cap_evicts_a_session_nobody_has_seen_before_one_that_is_still_here(
     store.close().await.expect("close");
 }
 
+/// **The failure mode the fix must not have**: a row for a session that still exists but has not
+/// been registered yet is not deleted, and a boot that registers nothing writes nothing.
+///
+/// "Seen" is a weak signal by construction — discovery lists at most 200 transcripts and only those
+/// modified in the last 24 hours — so acting on its absence in any way other than queue position
+/// would lose names for sessions that are perfectly alive. Below the cap that means: everything
+/// survives, the unseen row keeps its name, and the only visible effect of the touch is where the
+/// seen row sits in the queue. (Prompted by an independent review, which asked what protects a
+/// session nobody has registered yet.)
+#[tokio::test]
+async fn a_row_for_a_session_nobody_has_registered_is_kept_and_not_rewritten() {
+    let (_, store) = temp_store("unseen-kept");
+    meta(&store)
+        .save(&[
+            stored_name("mirror-seen", "the deploy one"),
+            stored_name("mirror-unseen", "the other one"),
+        ])
+        .await
+        .expect("save");
+
+    let h = Harness::build(HarnessOptions {
+        session_meta_store: Some(meta(&store)),
+        ..HarnessOptions::default()
+    });
+    h.manager.hydrate_session_meta().await;
+    register_mirror(&h, "mirror-seen", "/repos/x");
+    assert_eq!(
+        stored_ids(&store).await,
+        vec!["mirror-seen".to_string(), "mirror-unseen".to_string()],
+        "reading the table and registering a session writes nothing at all"
+    );
+
+    // Now something does write. Every row survives -- the cap is nowhere near -- and the only change
+    // is that the session the daemon found has moved behind the one it did not.
+    h.spawn(&quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager.handle(rename("s-1", "a third session"), &quiet_ctx("c-a", Some(ALICE))).await;
+
+    let rows = meta(&store).load().await.expect("load");
+    assert_eq!(
+        rows.iter().map(|r| r.session_id.clone()).collect::<Vec<_>>(),
+        vec!["mirror-unseen".to_string(), "mirror-seen".to_string(), "s-1".to_string()],
+        "the unseen row is only ahead in the queue, never gone"
+    );
+    assert_eq!(
+        rows[0].name.as_deref(),
+        Some("the other one"),
+        "and it still carries the name a person typed"
+    );
+    store.close().await.expect("close");
+}
+
 fn stored_name(session_id: &str, name: &str) -> SessionMetaRecord {
     SessionMetaRecord {
         session_id: session_id.to_string(),
