@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import type {
   DataMessagePartComponent,
   TextMessagePartComponent,
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
+import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { useViewer } from "./viewer.js";
@@ -601,38 +602,83 @@ const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => {
 };
 
 /**
- * What the collapsed row says about the reasoning behind it.
+ * How much reasoning this is, said beside the header rather than instead of it.
  *
- * Deliberately three facts and no preview of the text: the row exists so that a turn's reasoning
- * stops burying the conversation, and a first line of it lifted into the summary would put a slice
- * of the wall straight back. The step count is what says how much is behind the arrow, and the
- * elapsed seconds are the span over which the run arrived - omitted below a second rather than
- * rendered as `0s`, since a run that arrived in one batch has no duration to report.
+ * The step count and the elapsed seconds and nothing else. This used to lead with the words
+ * "Thinking process" and deliberately show no preview of the text; the text is now on screen under
+ * it, so the header is a translated word (`session.transcript.thinking`) and this is only the scale
+ * of what is under it. Seconds are omitted below one rather than rendered as `0s`, since a run that
+ * arrived in one batch has no duration to report - and a span that comes out negative, which an
+ * out-of-order insert can produce, is dropped for the same reason rather than printed.
  */
-function thinkingSummary({ segments, startedAt, endedAt }: CadreThinkingData): string {
-  const bits = ["Thinking process"];
+function thinkingMeta({ segments, startedAt, endedAt }: CadreThinkingData): string | undefined {
+  const bits: string[] = [];
   if (segments.length > 1) bits.push(`${segments.length} steps`);
   const seconds = Math.round((Date.parse(endedAt) - Date.parse(startedAt)) / 1000);
   if (Number.isFinite(seconds) && seconds >= 1) bits.push(`${seconds}s`);
-  return bits.join(" · ");
+  return bits.length === 0 ? undefined : bits.join(" · ");
 }
 
 /**
- * A run of a model's thinking, behind one arrow.
+ * A run of a model's thinking, as three lines of quiet grey text.
  *
- * The converter gathers contiguous `status { phase: "thinking" }` events into a single message
- * (see `CadreThinkingData`) because assistant-ui renders per message; this draws it as the quiet
- * one-line aside that a dozen `[status] thinking …` rows used to be.
+ * The converter gathers contiguous `status { phase: "thinking" }` events and `agent_thought_chunk`
+ * fragments into a single message (see `CadreThinkingData`) because assistant-ui renders per
+ * message; this draws that run the way Claude Code does - a `✻ Thinking` header, and the reasoning
+ * itself underneath in muted text.
  *
- * Closed, always, and with no `open` prop at all - see `Disclosure`. A reader who opens the block
- * while the agent is still going keeps it open as further segments land, and one who does not is
- * never handed the wall of text back.
+ * **The bound is three lines now, not an arrow.** This was a `<details>` showing a step count and no
+ * preview at all, on the argument that a slice of the wall is still wall. That argument was wrong
+ * about which wall: a dozen `[status] thinking …` rows is the thing worth preventing, and
+ * `line-clamp-3` prevents it just as completely while letting the reader see what the model was
+ * actually working on. The cost is stated rather than hidden: a long run now occupies three lines
+ * where it occupied one, and reaching the rest is a click either way.
+ *
+ * **In the agent's column, not the centred one.** Every other quiet row goes through `Meta`, which
+ * centres a narrow column between the turns - and that is right for `[status] session started`,
+ * which is an aside *about* the session. Reasoning is not an aside: it is the agent's own turn, one
+ * beat before the answer, and Claude Code puts it flush left where the answer will appear. Centred,
+ * it read as a caption floating in the middle of an otherwise left-aligned transcript. So this
+ * borrows the tool block's geometry instead - `ml-2` under the bubble, `INDENTED_MEASURE` so it
+ * cannot outdent the speech it belongs to - and skips the fill, because thought is not machinery.
+ *
+ * Collapsed by default, and `useState` rather than an `open` computed from the content, for the
+ * reason `Disclosure` documents: a run that is still growing would otherwise snap shut under a
+ * reader who had opened it, at whatever token crossed the threshold.
  */
-const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => (
-  <Meta justify="left">
-    <Disclosure summary={<span className="italic">{thinkingSummary(data)}</span>} body={data.segments.join("\n\n")} />
-  </Meta>
-);
+const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const meta = thinkingMeta(data);
+  // `aria-expanded` on a button that controls nothing nameable is half a statement: the clamp is
+  // visual only, so the body is in the tree either way and a reader hearing "collapsed" needs to be
+  // able to find what that refers to. `useId` rather than the message id, which this part is not given.
+  const bodyId = useId();
+  return (
+    <div
+      className={cn(
+        INDENTED_MEASURE,
+        // The declarations `Meta` used to supply, now that this no longer goes through it.
+        "ml-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground",
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        className="flex w-full items-center gap-1.5 text-left hover:opacity-80"
+        onClick={() => setOpen((was) => !was)}
+      >
+        <span aria-hidden>{"✻"}</span>
+        <span className="font-medium">{t("session.transcript.thinking")}</span>
+        {meta === undefined ? null : <span className="opacity-70">{meta}</span>}
+      </button>
+      {/* `line-clamp-3` is what bounds it, and it has to come off when the reader expands, or the
+          clamp keeps winning over the taller content. */}
+      <div id={bodyId} className={cn("mt-0.5", open ? undefined : "line-clamp-3")}>{data.segments.join("\n\n")}</div>
+    </div>
+  );
+};
 
 const ErrorPart: DataMessagePartComponent<CadreErrorData> = ({ data }) => (
   <Meta className="font-medium text-destructive">{`[error] ${data.message}`}</Meta>

@@ -214,6 +214,7 @@ export const session = {
   },
 
   transcript: {
+    thinking: "思考过程",
     agentSpeaker: "代理",
     unnamedSpeaker: "某人",
     you: "你",

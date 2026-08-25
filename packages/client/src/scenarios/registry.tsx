@@ -100,6 +100,7 @@ import {
   seedTurn,
   transcriptSample,
   agentActivityTranscript,
+  agentThinkingTranscript,
   type SeedTranscriptEvent,
 } from "./seed.js";
 
@@ -3677,6 +3678,24 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", agentActivityTranscript());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The other half of the strip, and the one no other scenario can reach: with nothing
+     * outstanding, the line carries the model's own newest sentence rather than the word
+     * `Thinking`. Also the shot to look at for the chrome -- grey text on the left, no fill, one
+     * line however long the thought is, `Stop` still on the right.
+     */
+    id: "session-agent-thinking",
+    title: "Session - the agent is thinking",
+    description:
+      "A turn between tool calls. The strip quotes the newest line of reasoning, truncated to one "
+      + "line so it cannot push the stop button off the edge.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", agentThinkingTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
