@@ -808,15 +808,21 @@ function AuthGroup({
       </form>
 
       {/*
-        The honest sentence about what is stored but not yet acted on -- shown exactly where it is
-        true of something. On a vendor left at `cli` with no profiles, nothing has been stored for a
-        session to ignore, so the note would be a disclaimer about a feature nobody has used.
+        What a stored profile now *does* -- shown only when one is actually selected, which is the
+        only state the sentence is true of. It used to be the opposite note ("stored, but not yet in
+        use") on a wider condition, because #408 shipped the storage without the injection; the
+        daemon now merges the active profile's base URL and token into the vendor child's
+        environment (`cadred::adapters::BridgedAdapter::start`), so the disclaimer would be a lie.
+
+        The narrower condition is deliberate. On `cli` or `settings-file` the daemon injects
+        nothing, and a note saying credentials are in use beside a mode that does not use them is
+        worse than no note at all.
       */}
-      {profiles.length === 0 && mode === "cli" ? null : (
+      {mode === "profile" && activeProfileId !== undefined ? (
         <p role="note" className="text-[10px] text-muted-foreground">
-          {t("machine.providers.auth.notInjected", { vendor: label })}
+          {t("machine.providers.auth.inUse", { vendor: label })}
         </p>
-      )}
+      ) : null}
     </section>
   );
 }

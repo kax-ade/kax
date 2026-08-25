@@ -145,7 +145,7 @@ export const machine: Catalog["machine"] = {
       duplicate: "{{vendor}} 已经有一个叫 {{name}} 的配置档了。",
       nameRequired: "配置档需要一个名称。",
 
-      notInjected: "已保存，但尚未生效：CADRE 还不会把这些凭据交给会话使用，所以会话仍然按 {{vendor}} 自己的 CLI 方式认证。",
+      inUse: "已生效：此后启动的 {{vendor}} 会话都会使用选中的配置档认证。凭据只交给 {{vendor}} 自己的进程，终端永远拿不到；已在运行的会话仍沿用启动时的凭据。",
       saveFailed: "这项更改未能保存：{{message}}",
     },
 
