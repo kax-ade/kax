@@ -430,6 +430,29 @@ impl SessionHost for DaemonHost {
                 // No store attached: fall through rather than reply. A daemon built without one
                 // cannot answer, and a silent success would be worse than the caller's own timeout.
             }
+            // The Providers page's own pair, gated the same way and for the same reason: the local
+            // socket is the person at the keyboard, so the write permit is unconditional here and
+            // the relay path applies the machine share role instead.
+            //
+            // The store is derived from the models store's state directory rather than injected,
+            // because it *is* the same directory -- a second constructor argument would only be a
+            // second chance for the two to name different ones.
+            ClientCommand::MachineProvidersReadCmd(_) | ClientCommand::MachineProvidersWriteCmd(_) => {
+                if let Some(store) = &self.models {
+                    let advertised = Arc::clone(&self.advertised_models);
+                    let providers = crate::providers::ProvidersStore::new(store.state_dir());
+                    if let Some(event) = crate::providers::answer(
+                        &providers,
+                        &move || advertised(),
+                        true,
+                        &*self.now,
+                        &command,
+                    ) {
+                        ctx.reply(&event);
+                        return;
+                    }
+                }
+            }
             ClientCommand::DaemonShutdownCmd(_) => {
                 // Ack **before** requesting the shutdown, so the frame is on the wire before
                 // anything starts closing sockets (§7.5).
