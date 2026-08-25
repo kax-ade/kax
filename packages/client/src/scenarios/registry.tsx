@@ -6118,6 +6118,40 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * The rail with nothing to connect to, which is where the pins earn their keep.
+     *
+     * There was no scenario for this and it is exactly the state that broke: with no roster the rail
+     * falls back to pins, those pins were two ids each, and `initials()` of a cuid is its first two
+     * letters - so every workspace on a relay drew the same "CM" circle, titled with an id. The pin
+     * carries the name the roster last reported, so this shoots as three distinguishable bubbles.
+     */
+    id: "workspace-rail-offline",
+    title: "Workspace Rail - server unreachable",
+    description: "No roster to read, so the rail names its workspaces from the pins rather than by id.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const server: JoinedServer = {
+        serverId: "https://relay.test#u-1",
+        relayUrl: "https://relay.test",
+        userId: "u-1",
+        publicKey: "pub-1",
+        secretKey: "sec-1",
+        displayName: "Ada Lovelace",
+        deviceId: "d1",
+      };
+      store.getState().addServer(server);
+      store.getState().ensureContextForServer(server);
+      // Named pins and no `setOrgTree`: a window reopened while the relay is down, which is the
+      // only state in which the rail reads a pin at all.
+      store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "cmszip71p00040l9qizxxab82", name: "Acme Corp" });
+      store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "cmszn9jwn000akzv2xlytdvv5", name: "Side Project" });
+      store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "cmt8d1g150001hrlxkvx7wxqa", name: "test2" });
+      store.getState().setActiveScope({ contextId: server.serverId, workspaceId: "cmt8d1g150001hrlxkvx7wxqa" });
+      return renderComponent(store, controller, <div className="flex h-full"><WorkspaceRail onOpenSettings={() => {}} /></div>);
+    },
+  },
+  {
     id: "workbench-shell",
     title: "Workbench - shell",
     description: "The real workbench: rail, project switcher, sidebar part with both CADRE panes and the file explorer, and a session tab in the editor part.",
