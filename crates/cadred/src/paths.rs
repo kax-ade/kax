@@ -348,6 +348,105 @@ pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::R
     })
 }
 
+/// The user-added ids stored for one vendor, **read the way the writer sees them**.
+///
+/// Deliberately *not* [`read_models_config`], and the difference is the whole point of the
+/// function. That reader is typed, so one bad entry anywhere in the section — `{"codex": [7]}` —
+/// fails the parse of the whole document and reports *every* vendor as empty. This walks the same
+/// document as a `serde_json::Value` and skips what is not a string, which is exactly what
+/// [`set_custom_models`]'s in-place check sees. The two must agree byte for byte, because a
+/// disagreement between them is a version token that never matches and a setting nobody can save.
+///
+/// Normalised — trimmed, non-empty, de-duplicated, order preserved — by the same rule
+/// [`set_custom_models`] normalises what it stores, so a value written here reads back unchanged
+/// and its token does not move on a round trip that changed nothing.
+#[must_use]
+pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(config_path(state_dir)) else { return Vec::new() };
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else { return Vec::new() };
+    let Some(custom) =
+        document.get("models").and_then(|models| models.get("custom")).and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    custom_ids_in(custom, vendor)
+}
+
+/// The normalised ids under one vendor key of a `models.custom` object.
+///
+/// The one implementation both sides of the version check use — [`read_custom_models`] on the read
+/// and [`set_custom_models`] inside the write.
+fn custom_ids_in(custom: &serde_json::Map<String, serde_json::Value>, vendor: &str) -> Vec<String> {
+    let Some(entries) = custom.get(vendor).and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    normalise_custom_ids(entries.iter().filter_map(serde_json::Value::as_str))
+}
+
+/// Trim, drop the empties, de-duplicate, keep the order.
+///
+/// Not sorted: this is a picker's order and the person who typed it chose it.
+fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !unique.iter().any(|seen| seen == trimmed) {
+            unique.push(trimmed.to_string());
+        }
+    }
+    unique
+}
+
+/// The opaque token that describes one vendor's stored list. See `MachineModelVersion`.
+///
+/// **A digest of the list rather than a counter**, because there is no place to keep a counter that
+/// survives what this file has to tolerate: `config.json` is hand-editable, CADRE is not its only
+/// writer, and the daemon that answers a write may not be the process that answered the read. A
+/// digest is a statement about the bytes on disk right now, which is the only thing all three of
+/// those leave true.
+///
+/// Length-prefixed per id so `["ab", "c"]` and `["a", "bc"]` are different lists rather than one
+/// concatenation, and `u64` rather than `usize` so the token does not depend on the pointer width of
+/// the daemon that computed it. Truncated to 16 hex characters, as
+/// [`cadre_daemon_support`]-adjacent [`account_id_for`] truncates its own: this is a
+/// compared-for-equality token, not a security boundary.
+#[must_use]
+pub fn custom_models_version(ids: &[String]) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    for id in ids {
+        hasher.update((id.len() as u64).to_le_bytes());
+        hasher.update(id.as_bytes());
+    }
+    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// The error payload [`set_custom_models`] refuses a stale conditional write with.
+///
+/// A payload on the `io::Error` rather than an `ErrorKind`, because every kind that reads as
+/// "somebody got there first" is one the filesystem itself can produce on this path — and a
+/// conflict that a full disk could impersonate is a conflict a caller cannot act on.
+#[derive(Debug)]
+pub struct StaleModelList;
+
+impl std::fmt::Display for StaleModelList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the stored list is not the one this write was computed from")
+    }
+}
+
+impl std::error::Error for StaleModelList {}
+
+/// Is this the refusal [`set_custom_models`] makes when its `expected` token no longer holds?
+#[must_use]
+pub fn is_stale_model_list(err: &std::io::Error) -> bool {
+    err.get_ref().is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StaleModelList>)
+}
+
 /// Replace the user-added ids for one vendor in `config.json`'s `models.custom`.
 ///
 /// The write half of [`read_models_config`], and the only supported way to change the setting other
@@ -355,6 +454,23 @@ pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::R
 /// re-serialise, absence rather than a written empty, refuse an unparseable file — through the same
 /// [`patch_config`], so there is one implementation of "publish a config change safely" rather than
 /// two that can drift.
+///
+/// # `expected`, and the two properties it does not cost
+///
+/// `Some(token)` makes the replace **conditional**: the stored list must still be the one
+/// [`custom_models_version`] gave that token for, or nothing is written and [`StaleModelList`] comes
+/// back. `None` writes unconditionally, which is what every caller did before #370 and what an
+/// older client still asks for.
+///
+/// The check runs **inside** `patch_config`'s read-modify-write, under the lock that serialises
+/// every writer of this file, so there is no window between reading the list and replacing it.
+///
+/// - **Idempotence across a relay retry survives.** A stale token whose write would change nothing
+///   — the stored list already *is* `ids` — is accepted rather than refused, so the second delivery
+///   of a retried frame answers success instead of inventing a conflict with itself.
+/// - **A hand-edited file is still tolerated.** The comparison is against the bytes on disk, not
+///   against anything CADRE remembers writing, so an edit made in an editor moves the token exactly
+///   as a CADRE write does and is refused for the same reason: somebody else changed this.
 ///
 /// **An empty `ids` removes the vendor's key**, and removes `models.custom` and `models` with it
 /// once they are empty. Absence is the spelling that means "no custom models", the same reasoning
@@ -374,16 +490,12 @@ pub fn set_custom_models(
     state_dir: &Path,
     vendor: &str,
     ids: &[String],
+    expected: Option<&str>,
 ) -> std::io::Result<PathBuf> {
-    let mut unique: Vec<String> = Vec::new();
-    for id in ids {
-        let trimmed = id.trim();
-        if !trimmed.is_empty() && !unique.iter().any(|seen| seen == trimmed) {
-            unique.push(trimmed.to_string());
-        }
-    }
+    let unique = normalise_custom_ids(ids.iter().map(String::as_str));
     let path = config_path(state_dir);
     let vendor = vendor.to_string();
+    let expected = expected.map(str::to_string);
     patch_config(state_dir, "models", move |section| {
         let custom = section
             .entry("custom")
@@ -397,6 +509,15 @@ pub fn set_custom_models(
                 ),
             )
         })?;
+        if let Some(expected) = expected {
+            let current = custom_ids_in(custom, &vendor);
+            // The second half of the condition is what keeps a retried frame idempotent: a write
+            // that would change nothing is not a conflict with anybody, least of all with its own
+            // first delivery.
+            if custom_models_version(&current) != expected && current != unique {
+                return Err(std::io::Error::new(std::io::ErrorKind::Other, StaleModelList));
+            }
+        }
         if unique.is_empty() {
             custom.remove(&vendor);
         } else {
@@ -436,6 +557,25 @@ fn patch_config(
     section_name: &str,
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
+    /*
+      **Read-modify-write, held under one lock for the whole daemon** — the mechanism
+      `crate::providers::ProvidersStore::set` already applies to `providers.json`, applied here to
+      `config.json`. Every call below reads the document, edits one section and renames a whole new
+      document over the old one, so two of them interleaved lose the earlier one *entirely*: the
+      loser is not one vendor's ids but every key the winner read before the loser wrote.
+
+      Placed in `patch_config` rather than in each caller because this file has more than one writer
+      — `set_mirror_enabled` and `set_custom_models`, editing different sections — and a lock in one
+      of them would leave the other free to run through the middle of it. One lock per file, at the
+      one point every writer of that file passes through, is also what keeps this from becoming a
+      second mechanism arguing with the providers one: they guard different files and never nest.
+
+      `unwrap_or_else` on the poison rather than a propagate, for the reason the providers lock
+      gives: the guarded section holds no invariant across a panic, since it re-reads the file every
+      time, so refusing every later write because one panicked would be the worse outcome.
+    */
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = config_path(state_dir);
     let invalid = |what: &str| {
         std::io::Error::new(

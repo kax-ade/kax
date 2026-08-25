@@ -109,6 +109,12 @@ impl ProvidersStore {
         Self { state_dir: state_dir.into(), home: home.into() }
     }
 
+    /// Where `providers.json` and `config.json` live for this store.
+    #[must_use]
+    pub fn state_dir(&self) -> &std::path::Path {
+        &self.state_dir
+    }
+
     /// Every vendor's provider configuration: what is stored, plus what the vendor's CLI has.
     ///
     /// One entry per vendor whether or not anybody has configured it, because "nobody has
@@ -833,6 +839,11 @@ fn result(
         // `Some` even when empty, for the reason `crate::models::result` gives: absent means *this
         // daemon does not report harvest state*, which is a claim only an older build may make.
         harvest: Some(advertised.harvest),
+        // **The Providers page reads through this command and writes models through the other one**,
+        // so this frame has to carry the token that write will be checked against. Omitting it here
+        // would leave the page permanently unable to send one — which reads to a user as the #370
+        // lost update it was meant to stop.
+        model_versions: Some(crate::models::ModelsStore::new(store.state_dir()).versions()),
         request_id,
     })
 }
