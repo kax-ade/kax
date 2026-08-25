@@ -133,6 +133,16 @@ impl AgentAdapter for CodexAppServerAdapter {
         self.catalog().for_vendor(Vendor::Codex)
     }
 
+    /// What became of the last harvest, so an empty [`Self::models`] can be read for what it is.
+    ///
+    /// Codex had the worst of the three swallows: a timeout became `Vec::new()` through
+    /// `unwrap_or_default`, an RPC error broke the pagination loop and discarded the pages, and both
+    /// then reached `ModelCatalog::record`, which drops an empty list on purpose. Three separate
+    /// failures, one indistinguishable silence.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        self.catalog().harvest_of(Vendor::Codex)
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
@@ -244,13 +254,30 @@ impl AgentAdapter for CodexAppServerAdapter {
                 // the client and its transport -- alive for as long as the child stayed up, long
                 // after the session it belongs to was dropped. `MODEL_LIST_PAGES` bounds the number
                 // of pages, not the wait for one. (Raised by an independent review.)
-                let models = tokio::time::timeout(
-                    MODEL_HARVEST_TIMEOUT,
-                    harvest_codex_models(&client),
-                )
-                .await
-                .unwrap_or_default();
-                catalog.record(Vendor::Codex, &executable, stamp, models);
+                //
+                // **`unwrap_or_default` used to eat the timeout here**, turning it into an empty
+                // `Vec` that `record` then dropped on the floor — two swallows in one line, and the
+                // result was a client told "nothing harvested yet" about a codex that had been
+                // asked and had not answered. The three arms below are the same control flow with
+                // its outcome named. Nothing waits on any of them.
+                match tokio::time::timeout(MODEL_HARVEST_TIMEOUT, harvest_codex_models(&client))
+                    .await
+                {
+                    Ok(Ok(models)) => catalog.record(Vendor::Codex, &executable, stamp, models),
+                    Ok(Err(reason)) => catalog.record_outcome(
+                        Vendor::Codex,
+                        cadre_protocol::generated::ModelHarvestOutcome::VendorError,
+                        Some(reason),
+                    ),
+                    Err(_) => catalog.record_outcome(
+                        Vendor::Codex,
+                        cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
+                        Some(format!(
+                            "codex did not answer model/list within {}s",
+                            MODEL_HARVEST_TIMEOUT.as_secs()
+                        )),
+                    ),
+                }
             });
         }
 
@@ -277,11 +304,11 @@ const MODEL_HARVEST_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 
 /// Ask `model/list`, following `nextCursor` up to [`MODEL_LIST_PAGES`] times.
 ///
-/// **Every failure is an empty list, never an error, and a *partial* answer is a failure.** A build
-/// that does not know the method answers a JSON-RPC error, and a session must not be worse off for
-/// having asked: `ModelCatalog::record` treats empty as "learned nothing" and leaves the previous
-/// answer standing, so an older codex simply advertises no models rather than emptying a list a
-/// newer one had filed.
+/// **Every failure loses the list and keeps its reason, and a *partial* answer is a failure.** A
+/// build that does not know the method answers a JSON-RPC error, and a session must not be worse
+/// off for having asked: the caller files the reason as an outcome and leaves whatever list a
+/// previous session recorded standing, so an older codex advertises no *new* models rather than
+/// emptying a list a newer one had filed.
 ///
 /// Counting a half-read pagination as a *success* would defeat exactly that rule -- page one
 /// succeeding and page two failing would replace a complete list with a shorter one that looks
@@ -292,9 +319,14 @@ const MODEL_HARVEST_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// Running out of [`MODEL_LIST_PAGES`] is likewise not a completion: it means the vendor has more to
 /// say than this function will read, and a truncated menu presented as the whole one is the same
 /// defect a page failure would be.
+///
+/// **`Err` rather than an empty `Vec`, which is the change.** Discarding the pages was always
+/// right; discarding *why* was not — `let Ok(answer) = … else { break }` threw the RPC error away,
+/// and every one of these three failures then arrived at the catalog as an indistinguishable empty
+/// list. The `String` is for a person; the caller decides what outcome it maps to.
 async fn harvest_codex_models(
     client: &JsonRpcClient,
-) -> Vec<cadre_protocol::generated::MachineModel> {
+) -> Result<Vec<cadre_protocol::generated::MachineModel>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut complete = false;
@@ -308,7 +340,13 @@ async fn harvest_codex_models(
             // list is a picker.
             None => json!({}),
         };
-        let Ok(answer) = client.request("model/list", params).await else { break };
+        // The error is *carried out*, not swallowed. A build that does not know `model/list`
+        // answers a JSON-RPC error, and that answer is the most useful thing anyone asking "why is
+        // my codex model list empty?" could be told.
+        let answer = client
+            .request("model/list", params)
+            .await
+            .map_err(|e| format!("codex answered model/list with an error: {e}"))?;
         out.extend(crate::models::codex_models_from_list(&answer));
         // **The cap is on the aggregate, not on the page.** `codex_models_from_list` allows
         // `MAX_MODELS_PER_VENDOR` per call, so four pages of it would be four times the bound this
@@ -329,9 +367,12 @@ async fn harvest_codex_models(
         }
     }
     if complete {
-        out
+        Ok(out)
     } else {
-        Vec::new()
+        Err(format!(
+            "codex's model/list still had more pages after {MODEL_LIST_PAGES}; a truncated menu \
+             presented as the whole one is worse than none"
+        ))
     }
 }
 
@@ -982,6 +1023,32 @@ mod tests {
         driver.await.unwrap();
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
         assert!(adapter.models().is_empty(), "a refusal must not become a model");
+
+        // **And it must not become a silence either**, which is what it used to be: the error broke
+        // the pagination loop, the pages were discarded, and the empty `Vec` that reached the
+        // catalog was indistinguishable from a codex nobody had ever asked. The list stays empty;
+        // the *reason* is now readable.
+        let harvest = spin_for(|| adapter.harvest()).await.expect("the refusal must be reported");
+        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
+        assert!(
+            harvest.detail.as_deref().is_some_and(|d| d.contains("model/list")),
+            "the reason must name what was asked: {:?}",
+            harvest.detail
+        );
+    }
+
+    /// Poll a detached task's effect into view, or give up.
+    ///
+    /// The harvest runs in a `tokio::spawn` that nothing awaits — by design, since §5.1 forbids
+    /// putting a vendor round trip on the spawn path — so a test that read once would be racing it.
+    async fn spin_for<T>(read: impl Fn() -> Option<T>) -> Option<T> {
+        for _ in 0..200 {
+            if let Some(value) = read() {
+                return Some(value);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        read()
     }
 
     /// A pagination that does not finish is a **failure**, so it cannot replace a complete list
@@ -1041,6 +1108,12 @@ mod tests {
             models[0].id, "already-known",
             "a half-read pagination replaced a complete list"
         );
+
+        // The good list surviving is only half the answer. Without the other half, a client sees a
+        // one-entry menu and no hint that the machine just tried and failed to refresh it -- so it
+        // says "start a session to fill this in", which is exactly what did just happen.
+        let harvest = spin_for(|| adapter.harvest()).await.expect("the failure must be reported");
+        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
     }
 
     #[tokio::test]

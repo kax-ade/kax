@@ -155,9 +155,14 @@ pub struct DaemonHost {
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
     /// A closure over the same `AdapterRegistry` and `ModelsStore` `daemon.info` reads, so the two
-    /// answers cannot disagree. `Vec::new` by default rather than a panic: a host built without it
-    /// answers "no models", which is what a daemon with no registry attached honestly has.
-    advertised_models: Arc<dyn Fn() -> Vec<cadre_protocol::generated::MachineModel> + Send + Sync>,
+    /// answers cannot disagree. An empty advertisement by default rather than a panic: a host built
+    /// without it answers "no models, nothing attempted", which is what a daemon with no registry
+    /// attached honestly has.
+    ///
+    /// **The whole advertisement rather than its `models`**, because the reply also carries the
+    /// harvest outcomes and the two have to be one reading of one moment — see
+    /// [`crate::models::AdvertisedModels`].
+    advertised_models: crate::models::AdvertisedModels,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -196,7 +201,7 @@ impl DaemonHost {
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             default_binding: DefaultBinding::unset(),
             models: None,
-            advertised_models: Arc::new(Vec::new),
+            advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
         }
     }
 
@@ -210,7 +215,7 @@ impl DaemonHost {
     pub fn with_models(
         mut self,
         store: Arc<crate::models::ModelsStore>,
-        advertised: Arc<dyn Fn() -> Vec<cadre_protocol::generated::MachineModel> + Send + Sync>,
+        advertised: crate::models::AdvertisedModels,
     ) -> Self {
         self.models = Some(store);
         self.advertised_models = advertised;

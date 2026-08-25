@@ -111,6 +111,7 @@ export const OPEN_ENUM_EXPORTS = [
   "FsDenialReason",
   "InjectedSpanKind",
   "ModeRefusalReason",
+  "ModelHarvestOutcome",
   "PermissionWithdrawalCause",
   "PlanEntryPriority",
   "PlanEntryStatus",

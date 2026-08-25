@@ -2930,6 +2930,38 @@
       ],
       "additionalProperties": true
     },
+    "MachineModelHarvest": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ModelHarvestOutcome"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "vendor",
+        "outcome"
+      ],
+      "additionalProperties": true
+    },
+    "MachineModelHarvestField": {
+      "anyOf": [
+        {
+          "not": {}
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineModelHarvest"
+          }
+        }
+      ]
+    },
     "MachineModelsField": {
       "anyOf": [
         {
@@ -2978,6 +3010,9 @@
           "items": {
             "$ref": "#/$defs/MachineModel"
           }
+        },
+        "harvest": {
+          "$ref": "#/$defs/MachineModelHarvestField"
         }
       },
       "required": [
@@ -3288,6 +3323,17 @@
         "vendor-has-no-adapter",
         "not-registered-here",
         "takeover-not-supported"
+      ]
+    },
+    "ModelHarvestOutcome": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "ok",
+        "empty",
+        "timed-out",
+        "vendor-error",
+        "unsupported"
       ]
     },
     "ModelSource": {

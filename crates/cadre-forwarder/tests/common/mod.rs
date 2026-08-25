@@ -664,12 +664,7 @@ impl TestHost {
         Arc::new(Self {
             sessions: Mutex::new(sessions),
             presence: Mutex::new(Vec::new()),
-            advertisement: Mutex::new(AdapterAdvertisement {
-                capabilities: Vec::new(),
-                adapters: Vec::new(),
-                unavailable: Vec::new(),
-                models: Vec::new(),
-            }),
+            advertisement: Mutex::new(AdapterAdvertisement::default()),
             log: Mutex::new(HostLog::default()),
             binary: true,
             echo: Mutex::new(None),

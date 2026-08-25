@@ -438,6 +438,25 @@ pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
     fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
         Vec::new()
     }
+
+    /// What became of this adapter's **last** model harvest, or `None` when none has been attempted.
+    ///
+    /// The companion to [`Self::models`], and the reason it exists is that an empty list answered
+    /// two different questions. Before this, "the harvest has not run" and "the harvest ran and
+    /// failed" were the same observation, so a client could only ever say *"nothing harvested yet"*
+    /// — true on a fresh daemon, and a lie on one whose vendor timed out an hour ago.
+    ///
+    /// The default is `None`, which is the honest answer for an adapter that harvests nothing: an
+    /// attempt that never happens has no outcome. **An adapter that *cannot* harvest should
+    /// override with [`cadre_protocol::generated::ModelHarvestOutcome::Unsupported`] instead**,
+    /// because "this build cannot read this vendor's list" is a different fact from "nothing has
+    /// tried yet" and only one of them is worth waiting for.
+    ///
+    /// A memo read, exactly like [`Self::models`], and on the same two paths — nothing here may
+    /// start a process.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        None
+    }
 }
 
 #[cfg(test)]

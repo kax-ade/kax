@@ -172,6 +172,16 @@ impl AgentAdapter for ClaudeAdapter {
         self.catalog().for_vendor(Vendor::Claude)
     }
 
+    /// What became of the last harvest, so an empty [`Self::models`] can be read for what it is.
+    ///
+    /// The failure this reports used to be **completely silent**: `start` awaited
+    /// `initialize_result_within(MODEL_HARVEST_TIMEOUT)` and, on `None`, recorded nothing and said
+    /// nothing. A claude that never answered its own handshake was therefore indistinguishable from
+    /// a claude that had never been launched — for the life of the daemon.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        self.catalog().harvest_of(Vendor::Claude)
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
@@ -241,15 +251,26 @@ impl AgentAdapter for ClaudeAdapter {
             // independent review.)
             let stamp = catalog.stamp_of(&executable);
             tokio::spawn(async move {
-                if let Some(response) =
-                    session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await
-                {
-                    catalog.record(
+                // **The `None` arm is the fix.** It used to be an empty `if let`, so a handshake
+                // that never answered left the catalog exactly as a machine that had never launched
+                // claude leaves it — and the client said "nothing harvested yet" over a harvest that
+                // had run and timed out. Nothing about the *session* changes: the task is still
+                // detached, still bounded, still unable to fail a spawn. It just says what happened.
+                match session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await {
+                    Some(response) => catalog.record(
                         Vendor::Claude,
                         &executable,
                         stamp,
                         crate::models::claude_models_from_initialize(&response),
-                    );
+                    ),
+                    None => catalog.record_outcome(
+                        Vendor::Claude,
+                        cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
+                        Some(format!(
+                            "claude did not answer control_request/initialize within {}s",
+                            MODEL_HARVEST_TIMEOUT.as_secs()
+                        )),
+                    ),
                 }
             });
         }
@@ -451,6 +472,43 @@ impl AgentSession for ClaudeSdkSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
+    /// into something a client can read.
+    ///
+    /// **Not** the timeout itself: reaching that arm needs a `claude` that accepts a session and
+    /// then never answers `control_request/initialize`, and this adapter has no scripted transport
+    /// to fake one with (the codex driver does, which is why its two failure paths *are* covered end
+    /// to end here). What that arm does once reached — file an outcome without disturbing the list —
+    /// is `crate::models`'s
+    /// `a_failure_is_recorded_without_touching_the_list_it_could_not_replace`.
+    #[test]
+    fn the_adapter_reports_whatever_the_catalog_last_recorded() {
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = ClaudeAdapter::with_executable("/usr/bin/claude")
+            .with_models(Arc::clone(&catalog));
+        assert!(adapter.harvest().is_none(), "nothing attempted is nothing to report");
+
+        catalog.record_outcome(
+            Vendor::Claude,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
+            Some("no initialize inside 30s".to_string()),
+        );
+        let harvest = adapter.harvest().expect("a filed outcome must reach the advertisement");
+        assert_eq!(harvest.vendor, Vendor::Claude);
+        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::TimedOut);
+
+        // And it does not bleed across vendors: one catalog serves both, keyed by vendor.
+        catalog.record_outcome(
+            Vendor::Codex,
+            cadre_protocol::generated::ModelHarvestOutcome::Ok,
+            None,
+        );
+        assert_eq!(
+            adapter.harvest().expect("still claude's").outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut
+        );
+    }
 
     #[tokio::test]
     async fn a_missing_executable_is_reported_as_unavailable_with_the_resolvers_message() {

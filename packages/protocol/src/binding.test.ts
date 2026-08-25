@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  BindingChangedData, MODE_REFUSAL_REASONS, MachineCapability, McpServerConfig,
-  ModeRefusalReason, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
+  BindingChangedData, MODEL_HARVEST_OUTCOMES, MODE_REFUSAL_REASONS, MachineCapability,
+  MachineModel, MachineModelHarvest, McpServerConfig, ModelHarvestOutcome,
+  ModeRefusalReason, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS, builtinModels,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
   vendorCanSetModel,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
@@ -456,5 +457,87 @@ describe("takeoverRefusal", () => {
     expect(MODE_REFUSAL_REASONS).toContain("takeover-not-supported");
     expect(ModeRefusalReason.parse("takeover-not-supported")).toBe("takeover-not-supported");
     expect(ModeRefusalReason.parse("invented-later")).toBe("invented-later");
+  });
+});
+
+describe("the built-in model floor", () => {
+  it("offers a list for every vendor, so no picker is empty without a daemon harvest", () => {
+    // The reason the table is local rather than server-supplied: CADRE runs with no relay at all,
+    // and a desktop app that cannot name a model offline is broken in its simplest configuration.
+    for (const vendor of ["claude", "codex", "gemini"] as const) {
+      expect(builtinModels(vendor).length, vendor).toBeGreaterThan(0);
+    }
+  });
+
+  it("labels every entry `vendor`, so no older peer meets a ModelSource it cannot parse", () => {
+    // The deliberate decision: `ModelSource` is a closed `z.enum` on both sides of a wire that
+    // three messages carry, so a third variant would make a newer daemon's advertisement
+    // unparseable to an older client — the whole message, not one row.
+    for (const model of builtinModels("claude")) {
+      expect(MachineModel.parse(model).source).toBe("vendor");
+    }
+  });
+
+  it("stamps the vendor it was asked for and nothing else", () => {
+    expect(builtinModels("codex").every((m) => m.vendor === "codex")).toBe(true);
+    expect(builtinModels("claude").some((m) => m.vendor === "codex")).toBe(false);
+  });
+
+  it("leads every vendor with `default`, which is the sentinel for sending no model at all", () => {
+    // Not a vendor id: a draft whose model is `default` sends no `model` key, so this row is "let
+    // the agent use whatever it is configured for" — the most common spawn there is. An earlier
+    // draft gave the row to claude alone (whose `initialize` really does list it) and thereby took
+    // away every codex user's ability to spawn without pinning a model. It is also the one entry
+    // that is spawnable however stale the rest of the table has become.
+    for (const vendor of ["claude", "codex", "gemini"] as const) {
+      expect(builtinModels(vendor)[0]?.id, vendor).toBe("default");
+    }
+  });
+
+  it("names no id twice within a vendor", () => {
+    for (const vendor of ["claude", "codex", "gemini"] as const) {
+      const ids = builtinModels(vendor).map((m) => m.id);
+      expect(new Set(ids).size, vendor).toBe(ids.length);
+    }
+  });
+
+  it("is wire-safe: every entry parses as a MachineModel", () => {
+    // The daemon copies this onto `daemon.info.result` and `uplink.hello`; an entry that failed the
+    // schema would be a message every client rejects on connect.
+    for (const vendor of ["claude", "codex", "gemini"] as const) {
+      for (const model of builtinModels(vendor)) expect(() => MachineModel.parse(model)).not.toThrow();
+    }
+  });
+
+  it("hands out a fresh array, so a caller cannot mutate the table", () => {
+    const first = builtinModels("claude");
+    first.pop();
+    expect(builtinModels("claude").length).toBe(first.length + 1);
+  });
+});
+
+describe("MachineModelHarvest", () => {
+  it("separates a harvest that ran and failed from one that never ran", () => {
+    // The defect this exists for: three call sites swallowed failure, so the client rendered
+    // "Nothing harvested yet" forever — a lie whenever the harvest really ran and failed.
+    // Absence from the list is "never attempted"; presence with a non-`ok` outcome is a failure.
+    expect(MachineModelHarvest.parse({ vendor: "codex", outcome: "timed-out" }).outcome).toBe("timed-out");
+    expect(MachineModelHarvest.parse({ vendor: "claude", outcome: "ok" }).outcome).toBe("ok");
+  });
+
+  it("carries a detail a person can read, and does not require one", () => {
+    expect(MachineModelHarvest.parse({ vendor: "codex", outcome: "vendor-error", detail: "boom" }).detail).toBe("boom");
+    expect(MachineModelHarvest.parse({ vendor: "codex", outcome: "ok" }).detail).toBeUndefined();
+  });
+
+  it("is an open enum, so an outcome added later does not break an older peer's parse", () => {
+    expect(MODEL_HARVEST_OUTCOMES).toEqual(["ok", "empty", "timed-out", "vendor-error", "unsupported"]);
+    expect(ModelHarvestOutcome.parse("invented-later")).toBe("invented-later");
+  });
+
+  it("names `unsupported`, which is a property of the build rather than of the machine", () => {
+    // Gemini: `agent-client-protocol` 2.0.0 dropped `availableModels`, so CADRE can never harvest
+    // it. "Nothing harvested yet" promises a list that will never arrive.
+    expect(MODEL_HARVEST_OUTCOMES).toContain("unsupported");
   });
 });

@@ -70,7 +70,11 @@ fn sort_capabilities(mut entries: Vec<MachineCapability>) -> Vec<MachineCapabili
 ///
 /// The three fields are one statement, not three: `capabilities` and `unavailable` partition the
 /// supported vendors, and `adapters` refines `capabilities` by mode.
-#[derive(Clone, Debug, PartialEq)]
+/// `Default` is "this machine advertises nothing", which is a **statement a caller may need to
+/// make**: a host built with no registry attached has genuinely learned nothing, and the honest
+/// answer is an empty advertisement rather than a panic. Derived rather than hand-written so a sixth
+/// field cannot be forgotten here while every other construction site is updated.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AdapterAdvertisement {
     /// Vendors with a registered adapter *and* a program this machine can launch.
     pub capabilities: Vec<Vendor>,
@@ -94,6 +98,20 @@ pub struct AdapterAdvertisement {
     /// Empty is meaningful and must reach the wire as *absent*: see the two send sites, which omit
     /// the field rather than send `[]`.
     pub models: Vec<cadre_protocol::generated::MachineModel>,
+    /// What became of each launchable vendor's **last** harvest attempt — the field that makes
+    /// `models` readable.
+    ///
+    /// **A fifth field rather than a shape on `models`**, because it answers a question about the
+    /// *attempt* and `models` answers one about the machine. An empty `models` used to be two
+    /// statements wearing one shape ("nothing has been asked" and "something was asked and it
+    /// failed"), and a client with no way to tell them apart could only ever offer the first, which
+    /// is a lie half the time.
+    ///
+    /// **A vendor absent from this list has had no harvest attempted.** That is the "not yet" case,
+    /// and keeping it as *absence* rather than as an explicit outcome is what stops a reader
+    /// treating a fresh daemon as a broken one. Only launchable vendors contribute, for the same
+    /// reason `models` restricts itself to them.
+    pub harvest: Vec<cadre_protocol::generated::MachineModelHarvest>,
 }
 
 /// Registration order is preserved, and it is not cosmetic: [`AdapterRegistry::resolve_for_mode`]
@@ -152,6 +170,13 @@ impl AdapterRegistry {
         // diffing machine records must not see a change because an adapter was registered earlier.
         let mut models: BTreeMap<(String, String), cadre_protocol::generated::MachineModel> =
             BTreeMap::new();
+        // Keyed by vendor and ordered by it, like `models`: two adapters for one vendor describe
+        // one machine's one harvest, and a client diffing records must not see a change because a
+        // map iterated differently. Last registration wins where both answer, which is the same
+        // arbitrary-but-stable rule `ModelCatalog` applies — and in practice they read the same
+        // process-wide catalog, so there is nothing to disagree about.
+        let mut harvest: BTreeMap<String, cadre_protocol::generated::MachineModelHarvest> =
+            BTreeMap::new();
         for (_, adapter) in &self.by_id {
             let availability = adapter.probe().unwrap_or(AdapterAvailability::Available);
             let vendor = adapter.vendor();
@@ -178,6 +203,13 @@ impl AdapterRegistry {
                             (vendor_str(model.vendor).to_string(), model.id.clone()),
                             model,
                         );
+                    }
+                    // In the `Available` arm for the same reason the models are: an uninstalled
+                    // vendor's leftover harvest state describes a machine that can no longer run it,
+                    // and reporting a stale failure for a vendor nothing can spawn is noise a reader
+                    // cannot act on.
+                    if let Some(entry) = adapter.harvest() {
+                        harvest.insert(vendor_str(entry.vendor).to_string(), entry);
                     }
                 }
                 AdapterAvailability::Unavailable(reason) => {
@@ -210,6 +242,7 @@ impl AdapterRegistry {
             adapters: sort_capabilities(modes.into_values().collect()),
             unavailable,
             models: models.into_values().collect(),
+            harvest: harvest.into_values().collect(),
         }
     }
 

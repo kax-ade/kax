@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
 use cadre_daemon::{AdapterAvailability, AdapterRegistry};
-use cadre_protocol::generated::{MachineCapability, MachineModel, ModelSource, SessionMode, Vendor};
+use cadre_protocol::generated::{
+    MachineCapability, MachineModel, MachineModelHarvest, ModelHarvestOutcome, ModelSource,
+    SessionMode, Vendor,
+};
 
 fn adapter(
     id: &str,
@@ -356,4 +359,96 @@ fn the_same_model_id_under_two_vendors_is_two_entries() {
     *codex_harvest.lock().unwrap() = vec![model(Vendor::Codex, "shared")];
     let advertised = registry(vec![claude, codex]).advertisement().models;
     assert_eq!(advertised.len(), 2, "{advertised:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The harvest outcome: "ran and failed" versus "never ran".
+// ---------------------------------------------------------------------------------------------
+
+fn adapter_with_harvest(
+    id: &str,
+    vendor: Vendor,
+    probe: Option<AdapterAvailability>,
+) -> (Arc<FakeAdapter>, Arc<std::sync::Mutex<Option<MachineModelHarvest>>>) {
+    let harvest: Arc<std::sync::Mutex<Option<MachineModelHarvest>>> = Arc::default();
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: id.to_string(),
+        vendor: Some(vendor),
+        probe,
+        harvest: Arc::clone(&harvest),
+        ..FakeAdapterOptions::default()
+    });
+    (adapter, harvest)
+}
+
+/// **A vendor nothing has tried stays absent, and a vendor that tried and failed appears.**
+///
+/// This is the distinction the whole field exists for. Before it, both states were an empty
+/// `models` list, and a client with no way to separate them could only ever say "nothing harvested
+/// yet" -- advice that pays off in one case and wastes the user's time in the other.
+#[test]
+fn a_failed_harvest_is_advertised_and_an_unattempted_one_is_not() {
+    let (adapter, outcome) = adapter_with_harvest("claude", Vendor::Claude, None);
+    let r = registry(vec![adapter]);
+
+    assert!(
+        r.advertisement().harvest.is_empty(),
+        "a registry that has never harvested must claim no outcome: {:?}",
+        r.advertisement().harvest
+    );
+
+    *outcome.lock().unwrap() = Some(MachineModelHarvest {
+        vendor: Vendor::Claude,
+        outcome: ModelHarvestOutcome::TimedOut,
+        detail: Some("no initialize inside 30s".to_string()),
+    });
+    let advertised = r.advertisement().harvest;
+    assert_eq!(advertised.len(), 1, "{advertised:?}");
+    assert_eq!(advertised[0].vendor, Vendor::Claude);
+    assert_eq!(advertised[0].outcome, ModelHarvestOutcome::TimedOut);
+    assert_eq!(advertised[0].detail.as_deref(), Some("no initialize inside 30s"));
+}
+
+/// An uninstalled vendor's leftover outcome is **not** advertised.
+///
+/// The same rule the models follow, and for the same reason: a stale failure for a vendor nothing
+/// can spawn is noise the reader cannot act on, and it would arrive beside a `capabilities` that
+/// had already stopped claiming the vendor.
+#[test]
+fn an_unavailable_vendor_contributes_no_harvest_outcome() {
+    let (adapter, outcome) = adapter_with_harvest(
+        "codex",
+        Vendor::Codex,
+        Some(AdapterAvailability::Unavailable("no codex on PATH".to_string())),
+    );
+    *outcome.lock().unwrap() = Some(MachineModelHarvest {
+        vendor: Vendor::Codex,
+        outcome: ModelHarvestOutcome::VendorError,
+        detail: None,
+    });
+    let advertised = registry(vec![adapter]).advertisement();
+    assert!(advertised.harvest.is_empty(), "{:?}", advertised.harvest);
+    assert!(advertised.models.is_empty());
+}
+
+/// Two adapters for one vendor describe **one** machine's one harvest, and the order is stable.
+///
+/// Ordered for the reason `models` is: this is copied onto a message a client may diff against the
+/// last one it saw, and a map's iteration order would show it a change nothing caused.
+#[test]
+fn harvest_outcomes_are_one_per_vendor_and_ordered() {
+    let (claude, claude_outcome) = adapter_with_harvest("claude", Vendor::Claude, None);
+    let (claude_pty, pty_outcome) = adapter_with_harvest("claude-pty", Vendor::Claude, None);
+    let (codex, codex_outcome) = adapter_with_harvest("codex", Vendor::Codex, None);
+    let ok = |vendor| {
+        Some(MachineModelHarvest { vendor, outcome: ModelHarvestOutcome::Ok, detail: None })
+    };
+    *claude_outcome.lock().unwrap() = ok(Vendor::Claude);
+    *pty_outcome.lock().unwrap() = ok(Vendor::Claude);
+    *codex_outcome.lock().unwrap() = ok(Vendor::Codex);
+
+    // Registered codex-first so the ordering cannot come from the input.
+    let advertised = registry(vec![codex, claude, claude_pty]).advertisement().harvest;
+    let vendors: Vec<Vendor> = advertised.iter().map(|h| h.vendor).collect();
+    assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex]);
 }

@@ -1,4 +1,5 @@
 import { ZodSchema } from "zod";
+import { BUILTIN_MODELS } from "../src/binding.js";
 import { collectSchemas, emit, type Artifact, type Variant } from "./emit.js";
 import { canonicalAliases, hoistDeepRefs } from "./hoist.js";
 
@@ -36,3 +37,24 @@ export const buildArtifact = async (
 
 /** The exact bytes a committed artifact must hold: 2-space indent, trailing newline. */
 export const serialise = (artifact: Artifact): string => `${JSON.stringify(artifact, null, 2)}\n`;
+
+/**
+ * The built-in model floor, as a third committed artifact.
+ *
+ * **Not a JSON Schema, and it is here for a reason the two above do not share.** `BUILTIN_MODELS`
+ * is a *data table*, so the zod → JSON Schema → Rust pipeline cannot carry it — a schema describes
+ * shapes, not rows. The daemon is what merges the floor into an advertisement, so Rust needs the
+ * rows, and a hand-written second copy in `crates/cadre-protocol/src/builtin_models.rs` would
+ * drift the first time somebody retires a model on one side only. Emitting the authored table as
+ * bytes gives the Rust copy something to be compared against
+ * (`crates/cadre-protocol/tests/builtin_models_fresh.rs`), which is the same trick
+ * `generated_fresh.rs` plays on `generated.rs`.
+ *
+ * Deliberately **not** added to {@link VARIANTS}: everything that iterates that list treats its
+ * entries as JSON Schema documents, and this is not one.
+ */
+export const MODELS_ARTIFACT = "builtin-models.json";
+
+/** The committed bytes of {@link MODELS_ARTIFACT}. */
+export const serialiseModels = (): string =>
+  `${JSON.stringify({ builtinModels: BUILTIN_MODELS }, null, 2)}\n`;
