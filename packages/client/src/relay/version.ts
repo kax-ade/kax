@@ -41,8 +41,17 @@ export type RelayProbe =
   | { kind: "not-cadre" }
   | { kind: "incompatible"; minClientVersion: string };
 
+import { RELAY_REQUEST_TIMEOUT_MS, withRequestTimeout } from "./timeout.js";
+
 export interface ProbeOptions {
   fetchImpl?: typeof fetch;
+  /**
+   * How long to wait for the relay to begin answering. Defaults to {@link RELAY_REQUEST_TIMEOUT_MS}.
+   *
+   * A parameter so the tests can assert the deadline without waiting fifteen seconds for it, which
+   * is the only reason it is not simply the constant.
+   */
+  timeoutMs?: number;
   /** This build's version. `"dev"` — or anything unparseable — always passes. */
   clientVersion?: string;
   /**
@@ -139,7 +148,10 @@ interface VersionBody {
 }
 
 export async function probeRelay(raw: string, options: ProbeOptions = {}): Promise<RelayProbe> {
-  const doFetch = options.fetchImpl ?? fetch;
+  // Deadlined for the reason `withRequestTimeout` gives: without it a relay that accepts the
+  // connection and goes quiet leaves this promise pending forever, so the `unreachable` result
+  // below - which is exactly the answer the user needs - is never reached and the form just spins.
+  const doFetch = withRequestTimeout(options.fetchImpl ?? fetch, options.timeoutMs);
   const clientVersion = options.clientVersion ?? "dev";
   const allowUpgrade = options.allowUpgrade ?? true;
   const allowInsecure = options.allowInsecure ?? false;

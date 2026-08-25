@@ -1868,7 +1868,19 @@ describe("store notifications per inbound event", () => {
         await vi.advanceTimersByTimeAsync(1_000);
 
         expect(calls).toBe(3);
-        expect(vi.getTimerCount()).toBe(0);
+        /*
+          One timer, and it is the in-flight request's own deadline rather than a re-arm.
+
+          `withRequestTimeout` arms a `setTimeout` per request and clears it when the response
+          starts, so a dial that never answers legitimately holds one - which is what this whole
+          case is about, from the other side. The assertion that carries the intent is the second
+          one: crossing the retry window produces no fourth dial. It stops short of the request
+          deadline deliberately, because firing *that* would fail the hung dial and schedule a
+          retry, which is correct behaviour and a different test.
+        */
+        expect(vi.getTimerCount()).toBe(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(calls).toBe(3);
 
         controller.dispose?.();
       } finally {
