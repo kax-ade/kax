@@ -23,6 +23,31 @@
 //! (`register_deferred_mirror` runs under the daemon's state lock, where nothing may await), which a
 //! database read cannot be. Loading the whole thing at boot is what keeps every `await` out of that
 //! lock. The store is consulted again only to *write*, always after the guard has dropped.
+//!
+//! # Why "last seen" needs no column of its own
+//!
+//! [`SessionMetaSet::touch`] refreshes a row's place when the daemon registers the session it
+//! describes, which is what makes the cap prune the rows for sessions that are gone rather than the
+//! rows written longest ago (issue #369). The obvious implementation is a `last_seen_at` column and
+//! a write on every registration; this one adds **no column and no write at all**, because the row
+//! order already *is* the queue and the store reads rows back in the order `save` wrote them.
+//!
+//! What makes that sufficient rather than merely cheap is that the two events cannot separate:
+//! records are added only by [`SessionMetaSet::update`], so the cap can only be exceeded by a
+//! `session.rename` or a `session.setDone` — and each of those persists the whole set immediately
+//! after. Eviction therefore always runs against the refreshed in-memory order and always publishes
+//! the result. A boot that sees no gesture writes nothing and loses nothing: `save` never writes more
+//! than `cap` rows, so the hydrating [`SessionMetaSet::from_records`] evicts nothing either, and the
+//! next boot's registrations refresh the order again from scratch.
+//!
+//! The consequence worth stating: on disk the order is as fresh as the last gesture, not as fresh as
+//! the last sweep. The one case where that can bite is a table that hydration finds **over** the
+//! cap — a cap lowered between boots, a database written by an embedder with a larger one, or a
+//! hand-edited file — because [`SessionMetaSet::from_records`] then trims before anything has been
+//! seen. Nothing in production can produce it: [`DEFAULT_SESSION_META_CAP`] is a constant and `save`
+//! never writes more rows than it. Nor is there a better answer available at that moment even in
+//! principle — at hydration *nothing* has been seen yet, so the stored order is the only information
+//! there is. (Raised by an independent review.)
 
 use std::path::{Path, PathBuf};
 
@@ -35,9 +60,38 @@ use std::path::{Path, PathBuf};
 /// SQLite changes none of those three facts, so the bound survives the move.
 ///
 /// 512 is chosen the way the client caps `selectionMemory`: far more than a human will name or file
-/// by hand, and small enough to be a real bound. Eviction is **least-recently-changed first**,
-/// because the row somebody touched longest ago is the one they are least likely to still be looking
-/// at.
+/// by hand, and small enough to be a real bound.
+///
+/// # What the cap takes, and why that is the whole of issue #369
+///
+/// Eviction is **least-recently-seen-or-changed first**: [`SessionMetaSet::update`] moves a row a
+/// person changed to the back, and [`SessionMetaSet::touch`] moves a row whose session the daemon
+/// has just registered. So the front of the queue is the row that has gone longest without either a
+/// person touching it *or* the daemon finding the session it describes.
+///
+/// It used to be least-recently-*written* alone, and that ordering is backwards. Nothing deletes a
+/// row whose session is gone, so the cap is the table's only pressure — and by write age a name
+/// typed months ago on a session still in use is evicted by 512 newer rows while rows for
+/// long-deleted transcripts survive in front of it. Refreshing on registration inverts exactly that:
+/// a session the daemon can still find keeps its place, and the rows that reach the front are the
+/// ones nothing has been able to find.
+///
+/// **Absence still deletes nothing.** Mirror discovery adopts only transcripts modified in the last
+/// 24 hours and lists at most 200, so "not seen this boot" is a weak signal — strong enough to order
+/// a queue by, nowhere near strong enough to drop a name somebody typed. An unseen row loses its
+/// place and nothing else, and only when a 513th row needs the slot.
+///
+/// The residual, said out loud: a session that **still exists but falls outside that window** is
+/// ordered exactly like one whose transcript was deleted, so at the cap it can still lose. That is
+/// not a gap left by accident — it is the price of refusing to guess. The daemon has no evidence
+/// about a transcript it has not looked at, and the two candidate sources of stronger evidence are
+/// both worse: the `artifact` table holds a row only for conversations a binding of *ours* executed
+/// and keys them by the **native** id (a Codex spawn's `session_id` is a CADRE uuid that appears in
+/// no artifact row, and a never-awakened mirror has no row at all), so pruning against it would
+/// delete names for most of this table's population; and "the transcript file is gone" is not "the
+/// session is gone" either, because vendors sweep transcripts on retention and
+/// `DurabilityOps::restore_transcript` exists precisely to put one back. Losing queue position is
+/// recoverable the moment the session is seen again. Losing the name is not.
 pub const DEFAULT_SESSION_META_CAP: usize = 512;
 
 /// The key [`fold_legacy_done_file`] records against, so the one-time read happens exactly once.
@@ -75,7 +129,9 @@ impl From<crate::conversation::store::ConversationError> for SessionMetaStoreErr
 ///
 /// `updated_at` records when either field last changed and is **not** what orders the set: the store
 /// reads rows back in the order `save` wrote them (see `SessionMetaStore::load`), because a wall clock
-/// that goes backwards would otherwise re-order the eviction queue across a restart.
+/// that goes backwards would otherwise re-order the eviction queue across a restart. It is also not
+/// touched by [`SessionMetaSet::touch`] — the daemon noticing that a session still exists moves the
+/// row's *place*, and saying a person changed something they did not would be a lie a UI could show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionMetaRecord {
     pub session_id: String,
@@ -113,7 +169,8 @@ impl SessionMetaRecord {
 /// review.)
 #[async_trait::async_trait]
 pub trait SessionMetaStore: Send + Sync {
-    /// Every row, **least-recently-changed first**. A store with no rows yet is an empty list.
+    /// Every row in the order `save` wrote them, which is the eviction queue front-first. A store
+    /// with no rows yet is an empty list.
     ///
     /// # Errors
     ///
@@ -139,7 +196,7 @@ pub trait SessionMetaStore: Send + Sync {
 /// and a lookup happens once per summary built rather than once per event.
 #[derive(Clone, Debug)]
 pub struct SessionMetaSet {
-    /// Least-recently-changed first, so the front is what eviction takes.
+    /// Least-recently-seen-or-changed first, so the front is what eviction takes.
     order: Vec<SessionMetaRecord>,
     cap: usize,
 }
@@ -243,7 +300,33 @@ impl SessionMetaSet {
         })
     }
 
-    /// The records as they should be written: least-recently-changed first.
+    /// Say that this session **still exists**, and move its record to the back of the queue.
+    ///
+    /// This is what turns the cap from "forget whatever was written longest ago" into "forget
+    /// whatever nobody has seen for longest", which is the ordering the cap should always have had:
+    /// a name set months ago on a folder still in use was otherwise evicted by 512 newer rows while
+    /// rows for long-deleted transcripts survived in front of it.
+    ///
+    /// **It never creates a record**, so seeing a session nobody has named or filed costs no slot —
+    /// the cap is for what a *person* chose, and an empty row would spend a slot to say nothing.
+    /// Nor does it move `updated_at`: that field records when a person last changed something, and
+    /// the daemon noticing a transcript is not a person doing anything. The eviction order is the
+    /// row order, which the store reads back as it was written (see [`SessionMetaStore::load`]), so
+    /// the refreshed order needs no column of its own.
+    ///
+    /// Returns whether the set knew this session at all, which is what makes "touching an unknown
+    /// id creates nothing" testable rather than merely intended.
+    pub fn touch(&mut self, session_id: &str) -> bool {
+        let Some(index) = self.order.iter().position(|record| record.session_id == session_id)
+        else {
+            return false;
+        };
+        let record = self.order.remove(index);
+        self.order.push(record);
+        true
+    }
+
+    /// The records as they should be written: least-recently-seen-or-changed first.
     #[must_use]
     pub fn records(&self) -> &[SessionMetaRecord] {
         &self.order
@@ -529,6 +612,46 @@ mod tests {
         set.set_name("s-1", "still wanted", T);
         set.set_done("s-3", true, T);
         assert_eq!(ids(&set), ["s-1", "s-3"], "s-2 is now the least recently changed");
+    }
+
+    /// **The ordering issue #369 is about.** The cap prunes by age of write, which says nothing
+    /// about whether the session still exists — so a name set long ago on a session still in use
+    /// was evicted while rows for deleted transcripts survived in front of it. Seeing a session
+    /// refreshes its place, so what the cap takes is a row nobody has seen.
+    #[test]
+    fn a_seen_session_survives_the_cap_ahead_of_one_nobody_has_seen() {
+        let mut set = SessionMetaSet::with_cap(2);
+        set.set_name("s-live", "the deploy one", T);
+        // Written later, so on write order alone this row outranks the name above it.
+        set.set_done("s-gone", true, T);
+
+        assert!(set.touch("s-live"), "the set knows this session");
+        set.set_done("s-new", true, T);
+
+        assert_eq!(ids(&set), ["s-live", "s-new"], "the row nobody has seen is what went");
+        assert_eq!(set.name("s-live"), Some("the deploy one"));
+    }
+
+    /// Seeing a session nobody named or filed must not spend a cap slot on an empty row.
+    #[test]
+    fn touching_a_session_with_no_record_creates_nothing() {
+        let mut set = SessionMetaSet::default();
+        assert!(!set.touch("s-unknown"));
+        assert!(set.is_empty());
+    }
+
+    /// A touch is the daemon noticing a transcript, not a person changing anything: the fields and
+    /// the timestamp are left exactly as the person left them.
+    #[test]
+    fn touching_changes_nothing_a_person_chose() {
+        let mut set = SessionMetaSet::default();
+        set.set_name("s-1", "the deploy one", T);
+        set.set_done("s-1", true, T);
+        assert!(set.touch("s-1"));
+        let record = set.get("s-1").expect("record");
+        assert_eq!(record.name.as_deref(), Some("the deploy one"));
+        assert!(record.done);
+        assert_eq!(record.updated_at, T, "seeing a session is not a person changing it");
     }
 
     #[test]
