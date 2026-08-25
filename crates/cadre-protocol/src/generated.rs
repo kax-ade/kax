@@ -2536,6 +2536,18 @@ pub struct MachineModelHarvest {
 /// `#/$defs/MachineModelHarvestField`
 pub type MachineModelHarvestField = Vec<MachineModelHarvest>;
 
+/// `#/$defs/MachineModelVersion`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModelVersion {
+    pub vendor: Vendor,
+    pub version: String,
+}
+
+/// `#/$defs/MachineModelVersionsField`
+pub type MachineModelVersionsField = Vec<MachineModelVersion>;
+
 /// `#/$defs/MachineModelsField`
 pub type MachineModelsField = Vec<MachineModel>;
 
@@ -2563,6 +2575,8 @@ impl MachineModelsReadCmd {
 pub struct MachineModelsResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub harvest: Option<MachineModelHarvestField>,
+    #[serde(rename = "modelVersions", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_versions: Option<MachineModelVersionsField>,
     pub models: Vec<MachineModel>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
@@ -2579,6 +2593,8 @@ impl MachineModelsResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineModelsWriteCmd {
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
     pub ids: Vec<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -2684,6 +2700,8 @@ impl MachineProvidersReadCmd {
 pub struct MachineProvidersResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub harvest: Option<MachineModelHarvestField>,
+    #[serde(rename = "modelVersions", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_versions: Option<MachineModelVersionsField>,
     pub models: Vec<MachineModel>,
     pub providers: Vec<MachineProvider>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

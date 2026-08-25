@@ -373,6 +373,10 @@ export type MachineModelsReadCmdMsg = z.infer<typeof MachineModelsReadCmd>;
  *
  * Ids are **not validated against the vendor**, because nothing here can: claude accepts an unknown
  * model id and fails only when a turn runs. See {@link MachineModel} for why that is acceptable.
+ *
+ * **A replace on its own loses the other editor's addition**, which is what {@link
+ * MachineModelsWriteCmd.expectedVersion} is for (#370). It does not make the command incremental —
+ * the two properties above are unchanged — it makes the replace *conditional*.
  */
 export const MachineModelsWriteCmd = z.object({
   type: z.literal("machine.models.write"),
@@ -381,6 +385,22 @@ export const MachineModelsWriteCmd = z.object({
   vendor: Vendor,
   /** The complete set of user-added ids for `vendor`. An empty array removes them all. */
   ids: z.array(z.string().min(1)),
+  /**
+   * The `modelVersions` entry for `vendor` that came with the list this replace was computed from.
+   *
+   * Present: the daemon writes **only** if the stored list is still the one that token describes,
+   * and otherwise refuses and changes nothing. Absent: the daemon writes unconditionally, which is
+   * what shipped before this field and is what an older client will always send.
+   *
+   * **A retry is still safe.** The daemon accepts a stale token whose write is a no-op — i.e. when
+   * the stored list already *is* `ids` — so a relay that delivers the same frame twice gets a
+   * success both times rather than a spurious conflict on the second. That is the whole reason this
+   * is a token rather than an add/remove pair: idempotence across a retry was the property the
+   * whole-list replace was chosen for, and it is not being traded away for merge-safety.
+   *
+   * See {@link MachineModelVersion} for why the token is opaque and derived from the file.
+   */
+  expectedVersion: z.string().min(1).optional(),
   requestId: RequestId.optional(),
 });
 export type MachineModelsWriteCmdMsg = z.infer<typeof MachineModelsWriteCmd>;

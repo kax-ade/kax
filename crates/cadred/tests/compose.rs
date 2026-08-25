@@ -498,6 +498,7 @@ async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
             machine_id: "local".to_string(),
             vendor: cadre_protocol::generated::Vendor::Claude,
             ids: vec!["claude-opus-5[1m]".to_string()],
+            expected_version: None,
             request_id: Some("w-1".to_string()),
         }),
         |event| match event {
@@ -571,6 +572,7 @@ async fn a_write_against_an_unparseable_config_is_refused_and_says_so() {
             machine_id: "local".to_string(),
             vendor: cadre_protocol::generated::Vendor::Claude,
             ids: vec!["opus".to_string()],
+            expected_version: None,
             request_id: Some("w-9".to_string()),
         }),
         |event| match event {

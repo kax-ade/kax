@@ -109,6 +109,12 @@ impl ProvidersStore {
         Self { state_dir: state_dir.into(), home: home.into() }
     }
 
+    /// Where `providers.json` and `config.json` live for this store.
+    #[must_use]
+    pub fn state_dir(&self) -> &std::path::Path {
+        &self.state_dir
+    }
+
     /// Every vendor's provider configuration: what is stored, plus what the vendor's CLI has.
     ///
     /// One entry per vendor whether or not anybody has configured it, because "nobody has
@@ -796,7 +802,7 @@ pub fn answer(
 ) -> Option<DaemonEvent> {
     match command {
         ClientCommand::MachineProvidersReadCmd(cmd) => {
-            Some(result(store, advertised(), cmd.request_id.clone()))
+            Some(result(store, advertised, cmd.request_id.clone()))
         }
         ClientCommand::MachineProvidersWriteCmd(cmd) => {
             if !may_write {
@@ -807,7 +813,7 @@ pub fn answer(
                 ));
             }
             match store.set(cmd.vendor, &cmd.mode, cmd.active_profile_id.as_deref(), &cmd.profiles) {
-                Ok(_) => Some(result(store, advertised(), cmd.request_id.clone())),
+                Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
                 Err(err) => Some(error(
                     &format!("this machine's providers could not be saved: {err}"),
                     cmd.request_id.clone(),
@@ -821,11 +827,18 @@ pub fn answer(
 
 /// The reply, from **one** reading of the advertisement — the rule `crate::models::result` states:
 /// `models` and `harvest` describe the same instant or they are worse than useless.
+///
+/// And it takes `advertised` as a closure for the second half of that rule, which
+/// `crate::models::consistent_reading` states in full: the list and the version token beside it are
+/// two reads of `config.json`, and a write landing between them hands a client the old list with the
+/// new token — a licence to overwrite the edit that token exists to protect.
 fn result(
     store: &ProvidersStore,
-    advertised: cadre_daemon::registry::AdapterAdvertisement,
+    advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
     request_id: Option<String>,
 ) -> DaemonEvent {
+    let models = crate::models::ModelsStore::new(store.state_dir());
+    let (advertised, model_versions) = crate::models::consistent_reading(&models, advertised);
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
         r#type: MachineProvidersResult::TYPE.to_string(),
         providers: store.providers(),
@@ -833,6 +846,11 @@ fn result(
         // `Some` even when empty, for the reason `crate::models::result` gives: absent means *this
         // daemon does not report harvest state*, which is a claim only an older build may make.
         harvest: Some(advertised.harvest),
+        // **The Providers page reads through this command and writes models through the other one**,
+        // so this frame has to carry the token that write will be checked against. Omitting it here
+        // would leave the page permanently unable to send one — which reads to a user as the #370
+        // lost update it was meant to stop.
+        model_versions: Some(model_versions),
         request_id,
     })
 }
