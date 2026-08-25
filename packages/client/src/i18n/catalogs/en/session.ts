@@ -118,6 +118,19 @@ export const session = {
      * says what is actually true: it is there, and it is not yours to drive.
      */
     machineNoAccess: "no access to this machine",
+    /**
+     * Both facts, because one dot cannot carry them: red is spent on the refusal, so a machine that
+     * is *also* down would otherwise be indistinguishable from one that is running fine and simply
+     * not yours. A whole sentence rather than a fragment glued on, so a translation can order it.
+     */
+    machineNoAccessOffline: "no access to this machine, and it is offline",
+    /**
+     * Nobody has said, as opposed to somebody having said no.
+     *
+     * The row for a checkout on a machine the roster never supplied has no liveness to report -- and
+     * "offline" is a claim about a machine the relay knows, which this is not.
+     */
+    machineLivenessUnknown: "liveness unknown",
     collapseAria: "collapse {{machine}}",
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",

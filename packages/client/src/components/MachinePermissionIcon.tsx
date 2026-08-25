@@ -118,3 +118,18 @@ export function useMachineWritable(machineId: string): boolean {
   const permission = useMachinePermission(machineId);
   return permission !== "read" && permission !== "none";
 }
+
+/**
+ * Why a page is read-only, as the key of the sentence that says so. `undefined` when it is not.
+ *
+ * Two sentences rather than one, because `read` and `none` are two different refusals: telling
+ * somebody with no access that their access is "read-only" describes a permission the relay did not
+ * grant and contradicts the badge on that machine's own row. Here rather than at the call sites so
+ * the two settings pages cannot drift on which one they say. (Raised by an independent review.)
+ */
+export function useMachineReadOnlyReason(machineId: string): MessageKey | undefined {
+  const permission = useMachinePermission(machineId);
+  if (permission === "read") return "machine.settings.readOnly";
+  if (permission === "none") return "machine.settings.noAccess";
+  return undefined;
+}

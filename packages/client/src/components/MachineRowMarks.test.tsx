@@ -59,9 +59,45 @@ describe("MachineStatusDot", () => {
       const dot = screen.getByRole("img");
       expect(dot.className).toContain("bg-destructive");
       expect(dot.className).not.toContain("bg-ok");
-      expect(dot.getAttribute("aria-label")).toBe("no access to this machine");
       unmount();
     }
+  });
+
+  /*
+    ...but the liveness it displaces is still *said*, which is the half an independent review was
+    right about. One swatch cannot carry two facts, and the colour is spoken for; the sentence is
+    where the second one goes, so a machine that is both refused and down does not read as one that
+    is merely refused.
+  */
+  it("still says whether a refused machine is up", () => {
+    const { unmount } = mount(<MachineStatusDot machineId="m-1" online />, new Map([["m-1", "none"]]));
+    expect(screen.getByRole("img").getAttribute("aria-label")).toBe("no access to this machine");
+    unmount();
+
+    mount(<MachineStatusDot machineId="m-1" online={false} />, new Map([["m-1", "none"]]));
+    expect(screen.getByRole("img").getAttribute("aria-label")).toBe("no access to this machine, and it is offline");
+  });
+
+  /*
+    A row the roster never supplied cannot be called offline. "Offline" is a statement the relay
+    makes about a machine it knows; for a checkout on a machine with no roster row the client knows
+    only that nobody has said, and reporting the absence of an answer as a negative one is the same
+    class of lie as painting an unfetched permission red.
+  */
+  it("says nothing about liveness it was never told", () => {
+    mount(<MachineStatusDot machineId="m-elsewhere" online={false} unknown />);
+    const dot = screen.getByRole("img");
+    expect(dot.getAttribute("aria-label")).toBe("liveness unknown");
+    expect(dot.className).not.toContain("bg-muted-foreground");
+    expect(dot.className).toContain("border");
+  });
+
+  it("lets a refusal outrank unknown liveness, since one of the two is an answer", () => {
+    mount(<MachineStatusDot machineId="m-1" online={false} unknown />, new Map([["m-1", "none"]]));
+    const dot = screen.getByRole("img");
+    expect(dot.className).toContain("bg-destructive");
+    // Not "and it is offline": nothing said it was.
+    expect(dot.getAttribute("aria-label")).toBe("no access to this machine");
   });
 
   it("stays hollow for the row offering to enrol this box, which is neither", () => {

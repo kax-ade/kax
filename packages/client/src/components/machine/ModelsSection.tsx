@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
-import { useMachineWritable } from "../MachinePermissionIcon.js";
+import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 
@@ -83,6 +83,8 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
    * The relay's own `write`, never a rule this component derives -- see {@link useMachineWritable}.
    */
   const writable = useMachineWritable(machineId);
+  /** Which refusal it is, for the one sentence this page shows above its disabled controls. */
+  const readOnlyReason = useMachineReadOnlyReason(machineId);
   const online = useSessionState((s) => s.machines.get(machineId)?.online);
   /**
    * Offline only when the roster **says** offline.
@@ -207,7 +209,7 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
             it is a fact about the whole section rather than about any one agent. */}
         <p>{t("machine.models.customLead")}</p>
         {/* And once for the whole page when none of it can be changed, for the same reason. */}
-        {writable ? null : <p role="status">{t("machine.settings.readOnly")}</p>}
+        {readOnlyReason === undefined ? null : <p role="status">{t(readOnlyReason)}</p>}
       </div>
 
       {models === undefined ? (

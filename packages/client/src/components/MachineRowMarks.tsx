@@ -31,6 +31,7 @@ export function MachineStatusDot({
   machineId,
   online,
   pending,
+  unknown,
   className,
 }: {
   machineId: string;
@@ -41,6 +42,16 @@ export function MachineStatusDot({
    * heard of has no access answer to report.
    */
   pending?: boolean;
+  /**
+   * **Nobody has said whether this machine is up**, as opposed to somebody having said it is not.
+   *
+   * True for a row the roster never supplied -- a checkout on a machine with no roster entry, or the
+   * synthetic group a session invents. Those rows carry `online: false` because a `HostGroup` has to
+   * carry something, and reporting that absence as "offline" is a statement the client is in no
+   * position to make. Drawn like `pending`, because both mean "this is not a liveness answer", and
+   * told apart by the sentence. (Raised by an independent review.)
+   */
+  unknown?: boolean;
   className?: string;
 }) {
   const t = useT();
@@ -53,25 +64,34 @@ export function MachineStatusDot({
        whether the machine is reachable. `VendorIcon` and `MachinePermissionIcon` do it this way. */
     <span
       role="img"
-      /* Three sentences, not two with a colour bolted on. "Offline" says a box that belongs here is
-         unreachable; "not on this server yet" says it has never been added; "no access" says it is
-         running fine and is not yours to use. Reading any of the three as another is a mistake
-         somebody would act on. */
+      /* A sentence per state, not one with a colour bolted on. "Offline" says a box that belongs
+         here is unreachable; "not on this server yet" says it has never been added; "liveness
+         unknown" says nobody has told us either way; "no access" says it is not yours to use.
+         Reading any of them as another is a mistake somebody would act on.
+
+         The refusal carries the liveness *with* it, because the colour cannot: red is spoken for, so
+         a machine that is both refused and down would otherwise read as merely refused. Only when
+         the liveness is an answer at all -- an `unknown` row has nothing to append. */
       aria-label={t(
         pending
           ? "session.chatList.thisMachineNotAdded"
           : noAccess
-            ? "session.chatList.machineNoAccess"
-            : online
-              ? "session.chatList.machineOnline"
-              : "session.chatList.machineOffline",
+            ? (!unknown && !online
+              ? "session.chatList.machineNoAccessOffline"
+              : "session.chatList.machineNoAccess")
+            : unknown
+              ? "session.chatList.machineLivenessUnknown"
+              : online
+                ? "session.chatList.machineOnline"
+                : "session.chatList.machineOffline",
       )}
       className={cn(
         "h-1.5 w-1.5 shrink-0 rounded-full",
-        pending
-          /* Hollow rather than grey while pending. The label already said "not on this server yet",
-             but the dot was painted `bg-muted-foreground` - the *offline* swatch - so the row read as
-             an unreachable machine to anyone looking at it rather than listening to it. */
+        pending || (!noAccess && unknown)
+          /* Hollow rather than grey. The label already said "not on this server yet", but the dot was
+             painted `bg-muted-foreground` - the *offline* swatch - so the row read as an unreachable
+             machine to anyone looking at it rather than listening to it. An unknown liveness is the
+             same shape of claim and takes the same swatch: neither is a machine reported down. */
           ? "border border-muted-foreground"
           : noAccess
             ? "bg-destructive"

@@ -98,7 +98,20 @@ describe("machine settings, read-only", () => {
     expect(disabled("stop tracking C:/work/cadre")).toBe(true);
     expect(disabled("register D:/scratch/api")).toBe(true);
     expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeTruthy();
+  });
+
+  /*
+    And says which of the two it is. Telling somebody with *no* access that their access is
+    "read-only" is a smaller lie than the one this PR started from and the same kind: it contradicts
+    the badge on the machine's own row, and it describes a permission the relay did not grant.
+    (Raised by an independent review.)
+  */
+  it.each([
+    ["read", "Your access to this machine is read-only, so its settings cannot be changed here."],
+    ["none", "You have no access to this machine, so nothing here can be changed."],
+  ] as const)("names %s rather than calling both read-only", (permission, sentence) => {
+    mount("folders", permission);
+    expect(screen.getByText(sentence)).toBeTruthy();
   });
 
   /*

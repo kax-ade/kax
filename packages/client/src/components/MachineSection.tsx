@@ -62,7 +62,16 @@ export function MachineSection({
         {/* Liveness *and* access, in one swatch and one sentence - see `MachineRowMarks`. The three
             states were two here, so a machine the relay will refuse drew the same green dot as one
             you can drive. */}
-        <MachineStatusDot machineId={host.machineId} online={host.online} pending={host.pending} />
+        {/* `unknown` for any row the roster did not supply -- a synthetic group a session named, or a
+            checkout on a machine with no roster entry. Those carry `online: false` because the shape
+            demands a boolean, and saying "offline" on the strength of it is a claim about a machine
+            the relay has told us nothing about. */}
+        <MachineStatusDot
+          machineId={host.machineId}
+          online={host.online}
+          pending={host.pending}
+          unknown={!host.known && host.pending !== true}
+        />
         <span className="min-w-0 flex-1 truncate">{host.name}</span>
         {/* After the name, before the count: the badges qualify *which machine this is*, and a
             reader scanning names should meet them as a suffix rather than as something to read past.

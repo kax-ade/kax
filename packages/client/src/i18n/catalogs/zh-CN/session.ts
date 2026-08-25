@@ -84,6 +84,8 @@ export const session = {
     machineOnline: "机器在线",
     machineOffline: "机器离线",
     machineNoAccess: "无权访问此机器",
+    machineNoAccessOffline: "无权访问此机器，并且它已离线",
+    machineLivenessUnknown: "在线状态未知",
     collapseAria: "折叠 {{machine}}",
     expandAria: "展开 {{machine}}",
     sessionCountTitle: "{{count}} 个会话",

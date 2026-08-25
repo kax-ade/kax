@@ -22,6 +22,14 @@ export const machine = {
      * Permissions page is where that question is answered, and it is one click away in the rail.
      */
     readOnly: "Your access to this machine is read-only, so its settings cannot be changed here.",
+    /**
+     * And the other refusal, said as itself.
+     *
+     * Telling somebody with *no* access that their access is "read-only" describes a permission the
+     * relay did not grant, and contradicts the badge on the machine's own row. Two keys rather than
+     * one with a placeholder, because they are two sentences rather than one with a word swapped.
+     */
+    noAccess: "You have no access to this machine, so nothing here can be changed.",
   },
 
   /**
