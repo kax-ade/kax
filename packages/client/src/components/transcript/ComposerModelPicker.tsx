@@ -5,7 +5,9 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
-import { useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+import { LongContextToggle } from "../LongContextToggle.js";
+import { splitModifier } from "../modelIdentity.js";
+import { modelIdToSend, modelOptionsFor, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
 
 /**
  * How long one pick suppresses an identical one, when nothing has answered it.
@@ -111,6 +113,29 @@ export function ComposerModelPicker({
   useEffect(() => forgetSent, [forgetSent]);
 
   /*
+    Which advertised option the running model *is*, allowing for the modifier.
+
+    `sonnet[1m]` and `sonnet` are one model under two context windows (#408), and the menu holds one
+    row per model - so a session running the 1M form matches the `sonnet` row and the switch beside
+    the trigger carries the rest. Matching on the exact string alone would find nothing here and
+    prepend a second row spelled `sonnet[1m]`, which is the two-rows-for-one-model this fold exists
+    to remove.
+
+    **On the row's `longContextId`, not on the base id**, and an independent review was right to
+    press on the difference. Matching `sonnet[1m]` to `sonnet` because the strings share a stem is a
+    match on spelling; matching it to the row that would *send* it is a match on evidence. They come
+    apart when a later harvest keeps `sonnet` and drops its sibling: that row can no longer produce
+    the id this session is running, so claiming it as the row would draw the switch off and dead over
+    a conversation that is at 1M right now. Unmatched, the running id becomes its own row below -
+    on, locked, and true.
+  */
+  const selected = useMemo(() => {
+    if (current === undefined) return undefined;
+    return advertised.find((option) => option.id === current)
+      ?? advertised.find((option) => option.longContextId === current);
+  }, [advertised, current]);
+
+  /*
     The running model is always in the menu, even when the machine's advertisement does not name it.
 
     A vendor list is harvested from a real session's `initialize` reply rather than probed for, so a
@@ -118,11 +143,54 @@ export function ComposerModelPicker({
     something - and a trigger showing the `Model` placeholder *over a real model* is a lie of exactly
     the kind `DraftControls` avoids by resolving its value. Prepending the live id keeps the trigger
     truthful and costs one row nobody has to open the menu to see.
+
+    Built through `modelOptionsFor` rather than as a literal, so the fallback row learns the same
+    thing about `[1m]` every other row knows: a session running `claude-opus-5[1m]` on a machine that
+    has advertised nothing still shows its switch on and locked, rather than showing none at all.
   */
   const models = useMemo<readonly ModelOption[]>(() => {
-    if (current === undefined || advertised.some((option) => option.id === current)) return advertised;
-    return [{ id: current, label: current, source: "custom" as const }, ...advertised];
-  }, [advertised, current]);
+    if (current === undefined || selected !== undefined || vendor === undefined) return advertised;
+    const own = modelOptionsFor([{ vendor, id: current, label: current, source: "custom" }], vendor);
+    return [...own, ...advertised];
+  }, [advertised, current, selected, vendor]);
+  const option = selected ?? (current === undefined ? undefined : models[0]);
+
+  /*
+    Whether the *session* is running at 1M - the daemon's word, never the stored preference.
+
+    The preference is what a **new** chat starts from. Reading it here would draw a switch describing
+    what somebody wants rather than what this session is running, which is the same lie the trigger
+    above refuses to tell by never being optimistic.
+
+    **The window that leaves open, since a review found it.** Turn 1M off and pick another model
+    before the daemon has answered, and the pick carries 1M *on* - because `current` has not moved
+    yet. That is the same one-round-trip window the block above documents for the trigger, and it is
+    self-consistent with what is on screen: the switch is still drawn on, because the session is
+    still running the 1M model. Closing it would mean making this control optimistic on its own,
+    beside a picker that is not - a switch and a trigger disagreeing about the same id, which is
+    strictly worse than a window one further click corrects.
+  */
+  const longContext = current !== undefined && splitModifier(current).longContext;
+  const offersLongContext = models.some((entry) => entry.longContextId !== undefined);
+
+  /*
+    One command per decision, whichever control made it.
+
+    The switch and the picker both produce a whole model id, so they share the dedup window rather
+    than keeping one each: "turn 1M off" and "pick the plain sibling" are the same command, and two
+    windows would let one of them slip past the other inside a round trip.
+  */
+  const switchTo = useCallback((next: string) => {
+    // Guarded even though the daemon treats it as a no-op (`rebind_tier` answers `None` and it does
+    // nothing, silently). Radix re-fires on a re-select of the same item, and a command per click
+    // that provably changes nothing is still a command that can fail and raise a "your model change
+    // was not sent" notice about a change nobody made.
+    if (next === (sent.current ?? current)) return;
+    sent.current = next;
+    if (sentTimer.current !== undefined) clearTimeout(sentTimer.current);
+    sentTimer.current = setTimeout(forgetSent, SWITCH_PENDING_MS);
+    controller.setModel(sessionId, next);
+  }, [controller, current, forgetSent, sessionId]);
 
   /*
     Rendered for a vendor that can never switch, disabled, rather than omitted.
@@ -148,18 +216,15 @@ export function ComposerModelPicker({
   return (
     <>
       <Select
-        value={current ?? ""}
+        // The *option's* id rather than the running one, which differ by the modifier when the
+        // session is at 1M. See {@link selected}.
+        value={option?.id ?? ""}
         disabled={disabled}
         onValueChange={(next) => {
-          // Guarded even though the daemon treats it as a no-op (`rebind_tier` answers `None` and it
-          // does nothing, silently). Radix re-fires on a re-select of the same item, and a command
-          // per click that provably changes nothing is still a command that can fail and raise a
-          // "your model change was not sent" notice about a change nobody made.
-          if (next === (sent.current ?? current)) return;
-          sent.current = next;
-          if (sentTimer.current !== undefined) clearTimeout(sentTimer.current);
-          sentTimer.current = setTimeout(forgetSent, SWITCH_PENDING_MS);
-          controller.setModel(sessionId, next);
+          const picked = models.find((entry) => entry.id === next);
+          // The switch's state travels with the pick, because the two are halves of one id: leaving
+          // 1M behind when the model changes would be the composer altering a setting nobody touched.
+          switchTo(picked === undefined ? next : modelIdToSend(picked, longContext));
         }}
       >
         <SelectTrigger
@@ -190,6 +255,23 @@ export function ComposerModelPicker({
           ))}
         </SelectContent>
       </Select>
+      {/*
+        The modifier, beside the model it modifies, and dead in exactly the states the picker is: a
+        context window chosen for a session that cannot be typed into is a change with no message to
+        apply it to. See `LongContextToggle` for what it is allowed to send.
+      */}
+      {offersLongContext ? (
+        <LongContextToggle
+          option={option}
+          on={longContext}
+          disabled={disabled}
+          disabledWhy={why}
+          onChange={(next) => {
+            if (option?.longContextId === undefined) return;
+            switchTo(modelIdToSend(option, next));
+          }}
+        />
+      ) : null}
       {/*
         The refusal in the accessibility tree as well as in the tooltip. A disabled trigger is not
         focusable, so neither its name nor its description is ever announced *on it* - but the text is

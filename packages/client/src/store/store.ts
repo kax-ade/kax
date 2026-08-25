@@ -342,6 +342,20 @@ export interface SessionState {
    * drives i18next; nothing here reads a resolved value.
    */
   locale: LocaleSetting;
+  /**
+   * Whether a new chat starts with the **1M context window**, where the chosen model has one.
+   *
+   * `true` out of the box, and the default is the whole product decision: 1M is what somebody wants
+   * unless they say otherwise, and #408 took `[1m]` off the machine-settings list precisely so it
+   * could be a switch in the chat UI instead of a second row per model.
+   *
+   * **A preference, not a claim about any model.** It is read by the new-chat composer only, and
+   * what it selects between is two ids the machine *advertised* (see `ModelOption.longContextId`) -
+   * so it can never produce a suffix for a model that has no 1M variant, whatever it says. A live
+   * session's switch does not read this at all: there the running model is the daemon's word, and
+   * this store has no business overriding it.
+   */
+  longContext: boolean;
   /** Persisted like the theme, and read by `AppShell` to decide whether to enforce buddy mode. */
   layoutMode: LayoutMode;
   /**
@@ -463,6 +477,8 @@ export interface SessionState {
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
   setLocale(locale: LocaleSetting): void;
+  /** See {@link SessionState.longContext}. Persisted like the theme and the locale. */
+  setLongContext(on: boolean): void;
   setLayoutMode(mode: LayoutMode): void;
   /** Record one session's right group. See {@link SessionState.buddyReferences}. */
   rememberBuddyReferences(sessionId: string, memory: BuddyReferenceMemory): void;
@@ -504,6 +520,7 @@ interface PersistedSettings {
   themeId: string;
   themeMode: ThemeMode;
   locale: LocaleSetting;
+  longContext: boolean;
   layoutMode: LayoutMode;
   fonts: FontSelection;
   dockLayout?: unknown;
@@ -559,6 +576,8 @@ function defaultSettings(): PersistedSettings {
     themeId: "quiet-editorial",
     themeMode: "system",
     locale: "system",
+    // On out of the box. See {@link SessionState.longContext}.
+    longContext: true,
     layoutMode: DEFAULT_LAYOUT_MODE,
     fonts: DEFAULT_FONTS,
     servers: [],
@@ -806,6 +825,13 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // downgrade-written `"klingon"` would arrive typed as a `LocaleSetting` and be handed
       // straight to `changeLanguage`, which would then resolve nothing and render bare keys.
       locale: isLocaleSetting(persistedFields.locale) ? persistedFields.locale : fallback.locale,
+      // Same rule as the locale, and the same reason: `parsed` is a cast rather than a parse, so a
+      // hand-edited `"yes"` would arrive typed as a boolean and read as *on* wherever it is tested.
+      // Anything that is not a boolean - including the key being absent, which is every document
+      // written before this shipped - is the default.
+      longContext: typeof persistedFields.longContext === "boolean"
+        ? persistedFields.longContext
+        : fallback.longContext,
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -1169,6 +1195,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     themeId: s.themeId,
     themeMode: s.themeMode,
     locale: s.locale,
+    longContext: s.longContext,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -1384,6 +1411,7 @@ export function createSessionStore(options: {
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     locale: initial.locale,
+    longContext: initial.longContext,
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -1813,6 +1841,7 @@ export function createSessionStore(options: {
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setLocale: (locale) => { set({ locale }); saveSettings(currentSettings(get)); },
+    setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);

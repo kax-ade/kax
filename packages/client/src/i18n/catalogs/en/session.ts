@@ -337,5 +337,16 @@ export const session = {
     modelBusyWhy: "Wait for the current turn to finish before changing the model.",
     modelVendorWhy: "{{vendor}} cannot change model without restarting the agent.",
     modelUnavailableWhy: "This session cannot be written to from here.",
+    /**
+     * The 1M-context switch beside the picker, on **both** composers - the new-chat card reads these
+     * keys too, unlike the `model*` ones above, because the control is one component and a second
+     * copy of its three sentences would be two places to keep one product decision.
+     *
+     * `{{model}}` is the model's own label as the machine advertised it, never translated.
+     */
+    longContextLabel: "1M context",
+    longContextDefaultWhy: "Default lets the agent pick its own model, which sets its own context window.",
+    longContextUnsupportedWhy: "{{model}} has no 1M-context option.",
+    longContextLockedWhy: "{{model}} is a 1M-context model, so this cannot be turned off.",
   },
 };

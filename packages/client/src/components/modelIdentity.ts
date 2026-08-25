@@ -66,6 +66,91 @@ export const MODEL_ALIASES: Record<Vendor, Readonly<Record<string, string>>> = {
   gemini: {},
 };
 
+/**
+ * The models CADRE's **own floor** claims a 1M variant for — the fallback signal, and only the
+ * fallback.
+ *
+ * # Why a table is needed at all
+ *
+ * The sound signal is the vendor's: `[1m]` is a modifier the CLI either offers a sibling for or does
+ * not, so "this model has one" is a thing to be *read* rather than guessed. But `BUILTIN_MODELS` is a
+ * flat list of ids with no siblings in it — a machine whose harvest failed advertises
+ * `claude-sonnet-5` and nothing beside it — and on exactly those machines the switch would disappear
+ * for want of a sibling that only a successful harvest could have produced.
+ *
+ * # Why these two ids and no others
+ *
+ * Because these are the two the harvest corroborates. A live `claude 2.1.218` on 2026-08-25 offered
+ * `opus[1m]` and `sonnet[1m]` and **no** `haiku[1m]`, and {@link MODEL_ALIASES} points those aliases
+ * at `claude-opus-4-8` and `claude-sonnet-5` — so each entry here is a floor id the vendor has been
+ * observed to serve a 1M sibling for. `claude-fable-5` and `claude-sonnet-4-6` are absent because
+ * nothing has been observed about them, and an entry added on a hunch is precisely the invented id
+ * this feature exists to avoid.
+ *
+ * It inherits `BUILTIN_MODELS`' review cadence for the same reason {@link MODEL_ALIASES} does: when
+ * the floor is refreshed for a new generation, these move with it or they claim a variant of a model
+ * nobody ships any more. Costs one dead row in a menu, exactly as a retired floor id does.
+ *
+ * # What it cannot tell apart, stated rather than implied
+ *
+ * An independent review pressed on the one case this gets wrong: an advertised `claude-sonnet-5`
+ * with no sibling beside it is *usually* the floor showing through a harvest that failed, and could
+ * in principle be a **successful** harvest that named the complete id and declined to offer a 1M
+ * form - in which case the fallback contradicts the vendor. Nothing in the advertisement
+ * distinguishes them: `MachineModelHarvest` is the field that would, and it is deliberately absent
+ * from the three advertisement messages (see `MachineModelsField`), so reading it here would be a
+ * protocol and daemon change for a case nobody has observed - the measured harvest returns *aliases*
+ * (`sonnet`, `opus`), which is why the alias table exists at all.
+ *
+ * It is left as it is because the failure is bounded and already understood: a wrong id here
+ * degrades exactly as a stale floor id does - the spawn is accepted and the turn fails with the
+ * vendor's own "may not exist" - and the switch beside the picker turns it off in one click. That
+ * cost is what buys a 1M switch on every machine whose harvest has not succeeded, which is the
+ * common case and the one the floor exists for.
+ *
+ * **Deliberately not a field on `BuiltinModel`.** That table is emitted as
+ * `schema/generated/builtin-models.json` and byte-compared against a hand-mirrored Rust copy, so a
+ * new key would be a protocol artifact change and a `crates/` edit for a fact **only the GUI reads** —
+ * the daemon does not choose models. So the capability claim lives beside the alias table that has
+ * the same shape and the same review cadence, in the one module that knows `[1m]` exists.
+ */
+export const LONG_CONTEXT_FLOOR: Record<Vendor, readonly string[]> = {
+  claude: ["claude-opus-4-8", "claude-sonnet-5"],
+  codex: [],
+  gemini: [],
+};
+
+/**
+ * The id to send to run `id` with a 1M context window, or `undefined` when nothing says one exists.
+ *
+ * **The one place a `[1m]` suffix is ever produced.** Every surface that offers the switch asks this,
+ * so "which models can take the modifier" has a single answer that cannot drift between the composer
+ * that starts a chat and the one that switches a live session.
+ *
+ * Four rules, in the order they are applied:
+ *
+ * 1. **`default` is exempt.** It is CADRE's sentinel rather than a model — `draftSpawn.ts` drops the
+ *    `model` key entirely for it — so there is no id to modify and `default[1m]` means nothing.
+ * 2. **An id that already carries the modifier is its own answer.** `claude-opus-5[1m]` is what the
+ *    local CLI reports as a custom model; it *is* the 1M form, and appending anything to it would
+ *    invent a second one.
+ * 3. **The vendor's own sibling wins.** If `<id>[1m]` is among the strings the machine advertised,
+ *    that string is evidence, and it is what gets sent — verbatim, per #408's rule that a spawn sends
+ *    what the source advertised rather than what a client resolved it to.
+ * 4. **{@link LONG_CONTEXT_FLOOR} is the fallback, and only for its own ids.** It answers for a model
+ *    *only the floor knows*. It deliberately does not resolve aliases first: a vendor that advertised
+ *    `opus` without `opus[1m]` has said what siblings it has, and a table that overrode that answer
+ *    would send an id the vendor had just declined to offer.
+ */
+export function longContextIdFor(vendor: Vendor, id: string, advertised: readonly string[]): string | undefined {
+  if (id === DEFAULT_MODEL_ID) return undefined;
+  const parts = splitModifier(id);
+  if (parts.longContext) return id;
+  const sibling = `${id}${LONG_CONTEXT_SUFFIX}`;
+  if (advertised.includes(sibling)) return sibling;
+  return LONG_CONTEXT_FLOOR[vendor].includes(id) ? sibling : undefined;
+}
+
 /** An advertised id split into the model it names and whether it carried the 1M modifier. */
 export interface ModelIdParts {
   base: string;
