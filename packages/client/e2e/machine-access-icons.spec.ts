@@ -46,3 +46,68 @@ test.describe("per-machine access badges", () => {
     expect(iconBox!.y).toBeLessThan(labBox!.y);
   });
 });
+
+/**
+ * **The machines you cannot use are on the list, and say so.**
+ *
+ * A browser rather than a component test for the same reason as above and one more: the claim is
+ * about *pixels* -- that an online machine you may not touch is not painted the colour of one you
+ * can -- and the class that decides it resolves through Tailwind and the theme, neither of which
+ * exists under jsdom. `bg-ok` and `bg-destructive` are two class names there and two computed colours
+ * here, and only the second is what a reader sees.
+ */
+test.describe("machines you cannot use", () => {
+  test("keeps them on the list, badged, and red however live they are", async ({ page }) => {
+    await gotoScenario(page, "machine-no-access");
+
+    const chats = page.getByLabel("chats", { exact: true });
+    // Neither is hidden, and the one you *can* use is still there to compare against.
+    await expect(chats.getByRole("heading", { name: /Studio Workstation/ })).toBeVisible();
+    await expect(chats.getByRole("heading", { name: /Shared Build Box/ })).toBeVisible();
+    await expect(chats.getByText("no access")).toHaveCount(2);
+
+    /*
+      The dot's own sentence, which is the accessible half of the colour. `exact` is load-bearing:
+      `getByRole`'s name option is a *substring* match by default, so without it this also matches the
+      permission glyph on the line below ("You have no access to this machine") and counts four.
+    */
+    await expect(page.getByRole("img", { name: "no access to this machine", exact: true })).toHaveCount(2);
+
+    // And the colour itself. Shared Build Box is *online* -- the state that used to draw green.
+    const colour = async (name: string) =>
+      page.getByRole("img", { name, exact: true }).first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    const refused = await colour("no access to this machine");
+    const reachable = await colour("machine online");
+    expect(refused).not.toBe(reachable);
+  });
+
+  /**
+   * The checkout on a machine the roster never named. It used to be dropped entirely - the tree said
+   * the project lived somewhere and the sidebar showed nowhere - so what is pinned is that the row
+   * exists and carries the id, the only name anything has for it.
+   */
+  test("lists a checkout's machine under its id when there is no name to show", async ({ page }) => {
+    await gotoScenario(page, "machine-no-access");
+    const chats = page.getByLabel("chats", { exact: true });
+    await expect(chats.getByRole("heading", { name: /machine-elsewhere/i })).toBeVisible();
+    // No offer to spawn there: nothing can confirm the machine, which is what `known: false` means.
+    await expect(chats.getByRole("button", { name: "new chat on machine-elsewhere" })).toBeDisabled();
+  });
+});
+
+/**
+ * Machine settings on a box the relay only lets you read.
+ *
+ * The browser's contribution is `disabled` as the *platform* computes it: a `<button disabled>` is
+ * not focusable and does not fire, and `toBeDisabled` asks the accessibility tree rather than the
+ * attribute -- which is the difference between a control that cannot be used and one that merely
+ * looks grey.
+ */
+test("machine settings are read-only when the relay says read", async ({ page }) => {
+  await gotoScenario(page, "machine-settings-read-only");
+
+  await expect(page.getByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeVisible();
+  await expect(page.getByLabel("stop tracking C:/work/cadre")).toBeDisabled();
+  await expect(page.getByLabel("register D:/scratch/api")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Browse…" })).toBeDisabled();
+});
