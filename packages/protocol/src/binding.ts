@@ -212,22 +212,38 @@ export interface BuiltinModel {
  * `~/.cadre/config.json` adds any id this table has never heard of, and claude's `default` row
  * below is spawnable whatever else has been retired.
  *
- * Maintaining it has a cost, and the cost is *churn*: the reference implementation this seed was
- * taken from shows repeated "retired X, added Y" entries in its changelog. Nothing here pretends
- * the list stays current — it only has to be better than nothing, which is what it replaces.
+ * # This table needs a review cadence, and that is a real cost
+ *
+ * Not a hypothetical one: **two of the eleven ids first written here were already dying**, and both
+ * were caught by review rather than by anything automatic. `gpt-5.4` leaves Codex for
+ * ChatGPT-signed-in users on 2026-08-31 — six days after it was added — and `gemini-3-pro` named a
+ * model shut down on 2026-03-09 under a spelling (`gemini-3-pro-preview`) it never had. A retiring
+ * id in the *floor* inverts the feature: this list is what is supposed to work when the harvest
+ * cannot, so a user who picks a dead row was failed by the fallback itself.
+ *
+ * Nothing in this repo can detect that. The ids are opaque strings to every test here; the byte
+ * fences prove the three copies agree, not that any of them is true. **So this table has to be read
+ * against the vendors' own model lists on a cadence** — at minimum whenever a vendor ships a
+ * generation, which in 2026 has been roughly quarterly. The reference implementation this seed came
+ * from shows exactly that churn in its changelog, and the honest position is that CADRE has
+ * inherited it rather than avoided it.
  *
  * # What is in it, and how sure
  *
- * The claude ids are corroborated twice over (the reference implementation and the model
- * catalogue bundled with this repo's tooling). The codex ids are the reference implementation's,
- * of which `gpt-5.6-sol` and `gpt-5.5` are independently corroborated in this tree and the other
- * three are not — recorded here rather than quietly presented as facts. **Gemini is seeded even
- * though CADRE cannot launch a picker row for it from a harvest at all**, and that is the case
- * where the floor matters most: `agent-client-protocol` 2.0.0 dropped `availableModels`, so serde
- * discards gemini's list before `crates/cadre-acp` can read one entry
- * (`ModelsSection`'s `NEVER_HARVESTED` set exists for that reason). For gemini this table is not
- * a floor under a harvest — it is the only list there will ever be until the SDK regains the
- * field.
+ * Confidence is uneven and is recorded rather than smoothed over:
+ *
+ * - **claude** — corroborated twice (the reference implementation and the model catalogue bundled
+ *   with this repo's tooling). Bare aliases rather than dated suffixes, which is what the vendor
+ *   accepts.
+ * - **codex** — `gpt-5.6-sol`, `gpt-5.6-terra` and `gpt-5.6-luna` are the flagship/workhorse/budget
+ *   tiers of the GPT-5.6 family (GA 2026-07-09), all three confirmed. `gpt-5.5` (2026-04-23) is
+ *   confirmed, superseded, still selectable, and on no announced retirement list.
+ * - **gemini** — verified verbatim against Google's published model list, which matters more here
+ *   than anywhere else in this table: **CADRE cannot harvest gemini at all**, so these rows are not
+ *   a floor under a harvest but the only list there will ever be until the SDK regains the field.
+ *   `agent-client-protocol` 2.0.0 dropped `availableModels`, so serde discards gemini's list before
+ *   `crates/cadre-acp` can read one entry (`ModelsSection`'s `NEVER_HARVESTED` set exists for that
+ *   reason). A wrong id here is permanently wrong.
  */
 export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
   claude: [
@@ -243,12 +259,24 @@ export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
     { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
     { id: "gpt-5.6-terra", label: "GPT-5.6 Terra" },
     { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
+    // A generation behind and kept deliberately: superseded by 5.6 but still selectable in Codex,
+    // and not on any announced retirement list. `gpt-5.4` was here and is **gone** — it leaves
+    // Codex for ChatGPT-signed-in users on 2026-08-31, and OpenAI's own migration points at
+    // `gpt-5.6-terra`, which is already above. See the retirement note in the module docs.
     { id: "gpt-5.5", label: "GPT-5.5" },
-    { id: "gpt-5.4", label: "GPT-5.4" },
   ],
   gemini: [
     DEFAULT_BUILTIN_MODEL,
-    { id: "gemini-3-pro", label: "Gemini 3 Pro" },
+    // **Verified verbatim against Google's own model list, because nothing else can verify them.**
+    // `gemini-3-pro` was here and was wrong twice over: the id Google published was
+    // `gemini-3-pro-preview` (so the spelling never existed) and that model was **shut down on
+    // 2026-03-09**. On a vendor whose list can never be harvested, that row would have been
+    // permanently wrong rather than wrong until the next session.
+    //
+    // One stable id and one preview id, on purpose: `-preview` entries are deprecated with as
+    // little as two weeks' notice, so a gemini floor made only of them has a short and unattended
+    // half-life.
+    { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" },
     { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)" },
   ],
 };

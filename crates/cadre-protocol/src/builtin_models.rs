@@ -32,8 +32,22 @@
 //! `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn fails
 //! (`cadre_claude_sdk::Session::set_model` records it). Three escapes exist already: one session of
 //! that vendor replaces the row with the harvested truth, the `models` section of
-//! `~/.cadre/config.json` adds an id this table has never heard of, and claude's `default` row is
-//! spawnable whatever else has been retired.
+//! `~/.cadre/config.json` adds an id this table has never heard of, and every vendor's `default`
+//! row is spawnable whatever else has been retired.
+//!
+//! # This table needs a review cadence, and that is a real cost
+//!
+//! Not a hypothetical one: **two of the eleven ids first written here were already dying**, and both
+//! were caught by review rather than by anything automatic. `gpt-5.4` leaves Codex for
+//! ChatGPT-signed-in users on 2026-08-31 — six days after it was added — and `gemini-3-pro` named a
+//! model shut down on 2026-03-09 under a spelling (`gemini-3-pro-preview`) it never had. A retiring
+//! id in the *floor* inverts the feature: this list is what is supposed to work when the harvest
+//! cannot, so a user who picks a dead row was failed by the fallback itself.
+//!
+//! Nothing in this repo can detect that. These ids are opaque strings to every test here, and the
+//! byte fences prove the three copies agree, not that any of them is true. **So the table has to be
+//! read against the vendors' own model lists on a cadence** — at minimum whenever a vendor ships a
+//! generation, which in 2026 has been roughly quarterly.
 //!
 //! # Why this file is hand-written when `generated.rs` is not
 //!
@@ -115,15 +129,23 @@ pub const BUILTIN_MODELS: &[(&str, &[BuiltinModel])] = &[
             model("gpt-5.6-sol", "GPT-5.6 Sol"),
             model("gpt-5.6-terra", "GPT-5.6 Terra"),
             model("gpt-5.6-luna", "GPT-5.6 Luna"),
+            // A generation behind and kept deliberately: superseded by 5.6 but still selectable in
+            // Codex, and on no announced retirement list. `gpt-5.4` was here and is **gone** — it
+            // leaves Codex for ChatGPT-signed-in users on 2026-08-31, and OpenAI's own migration
+            // points at `gpt-5.6-terra`, which is already above.
             model("gpt-5.5", "GPT-5.5"),
-            model("gpt-5.4", "GPT-5.4"),
         ],
     ),
     (
         "gemini",
         &[
             DEFAULT_MODEL,
-            model("gemini-3-pro", "Gemini 3 Pro"),
+            // **Verified verbatim against Google's own model list**, because nothing else can
+            // verify them: gemini can never be harvested, so a wrong id here is permanently wrong.
+            // `gemini-3-pro` was here and was wrong twice over — the id Google published was
+            // `gemini-3-pro-preview`, and that model was shut down on 2026-03-09. One stable id and
+            // one preview id on purpose: `-preview` entries can be deprecated on two weeks' notice.
+            model("gemini-3.7-flash", "Gemini 3.7 Flash"),
             model("gemini-3.1-pro-preview", "Gemini 3.1 Pro (preview)"),
         ],
     ),
