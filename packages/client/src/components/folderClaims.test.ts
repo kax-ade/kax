@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@cadre/protocol";
-import { claimFor, claimProjectId, claimProjectName } from "./folderClaims.js";
+import { RelayOrgError } from "../relay/org.js";
+import { claimFor, claimProjectId, claimProjectName, relayHeldClaim } from "./folderClaims.js";
 
 function project(projectId: string, name: string, path: string, machineId = "m-1"): ProjectInfo {
   return {
@@ -143,5 +144,67 @@ describe("claimFor across workspaces", () => {
   it("searches every workspace when none is named", () => {
     const claim = claimFor("m-1", "C:/work/cadre", { projects: [], org: tree });
     expect(claim.kind).toBe("org");
+  });
+});
+
+/*
+  The relay's own answer to "who holds this folder", read off the refusal it sent.
+
+  Different in provenance from `claimFor` and therefore in what it can be trusted for: that one
+  reads a snapshot which may be stale, this one reads the row the relay refused to write beside.
+*/
+describe("relayHeldClaim", () => {
+  function refusal(status: number, body: Record<string, unknown>): RelayOrgError {
+    return new RelayOrgError("create checkout", status, body);
+  }
+
+  it("names the holder a 409 disclosed", () => {
+    const claim = relayHeldClaim(refusal(409, {
+      error: "folder already checked out",
+      projectId: "op-holder",
+      projectName: "Cadre",
+      checkoutId: "co-holder",
+    }));
+
+    expect(claim).toEqual({
+      kind: "relay",
+      projectId: "op-holder",
+      projectName: "Cadre",
+      checkoutId: "co-holder",
+    });
+    expect(claimProjectId(claim!)).toBe("op-holder");
+    expect(claimProjectName(claim!)).toBe("Cadre");
+  });
+
+  /*
+    The race shape: the holder was deleted or re-pointed between the insert skipping and the relay
+    reading it back, so the 409 carries its sentence and nothing else. There is no checkout to
+    delete, so there is no move to offer -- and a confirm whose affirmative cannot act is worse than
+    the refusal reported plainly.
+  */
+  it("declines to name a holder the 409 did not name", () => {
+    expect(relayHeldClaim(refusal(409, { error: "folder already checked out" }))).toBeUndefined();
+  });
+
+  it("declines a body whose checkout id is not a usable string", () => {
+    expect(relayHeldClaim(refusal(409, { checkoutId: 7, projectName: "Cadre" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(409, { checkoutId: "" }))).toBeUndefined();
+  });
+
+  /*
+    Each field read on its own. The relay fills all three together, but a parsed body is not a
+    promise: a name that arrives as the wrong type costs the dialog its name, never the move.
+  */
+  it("keeps the move on offer when only the name is malformed", () => {
+    const claim = relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectName: 12, projectId: null }));
+    expect(claim).toEqual({ kind: "relay", projectId: undefined, projectName: undefined, checkoutId: "co-holder" });
+    expect(claimProjectName(claim!)).toBeUndefined();
+  });
+
+  it("is not interested in any other refusal", () => {
+    expect(relayHeldClaim(refusal(401, { checkoutId: "co-holder", projectName: "Cadre" }))).toBeUndefined();
+    expect(relayHeldClaim(new Error("create checkout failed (409)"))).toBeUndefined();
+    expect(relayHeldClaim("create checkout failed (409)")).toBeUndefined();
+    expect(relayHeldClaim(undefined)).toBeUndefined();
   });
 });

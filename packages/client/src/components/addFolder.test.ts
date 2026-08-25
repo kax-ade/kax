@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@cadre/protocol";
+import { RelayOrgError } from "../relay/org.js";
 import { addFolder, type AddFolderController } from "./addFolder.js";
 import type { ClaimSources } from "./folderClaims.js";
 
@@ -197,5 +198,151 @@ describe("addFolder", () => {
     expect(c.deleteCheckout).not.toHaveBeenCalled();
     expect(c.createCheckout).not.toHaveBeenCalled();
     expect(c.addDaemonProject).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  The other confirm-and-move path: the snapshot said the folder was free and the relay disagreed.
+
+  A different branch rather than a repeat of the one above, because the user has already committed
+  to the add before anything is known -- the claim check passed, the daemon project was registered,
+  and the collision arrives as the relay's refusal to write the checkout (#383).
+*/
+describe("addFolder against a relay that refuses the checkout", () => {
+  /** The 409 `POST /checkouts` sends, holder and all. */
+  function held(body: Record<string, unknown> = {
+    error: "folder already checked out",
+    projectId: "op-holder",
+    projectName: "Cadre",
+    checkoutId: "co-holder",
+  }): RelayOrgError {
+    return new RelayOrgError("create checkout", 409, body);
+  }
+
+  /** A stub whose `createCheckout` refuses `refusals` times and then succeeds. */
+  function refusing(...refusals: unknown[]): ReturnType<typeof stub> {
+    const c = stub();
+    let call = 0;
+    c.createCheckout = vi.fn(async () => {
+      const refusal = refusals[call++];
+      if (refusal !== undefined) throw refusal;
+      return { checkoutId: "co-new" };
+    }) as never;
+    return c;
+  }
+
+  it("offers the move the relay's refusal describes, then makes it", async () => {
+    const c = refusing(held());
+    const confirm = vi.fn(yes);
+    const out = await addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      confirm,
+    );
+
+    // Named from the refusal, not from the tree: the tree is what was wrong in the first place.
+    expect(confirm).toHaveBeenCalledWith({
+      kind: "relay",
+      projectId: "op-holder",
+      projectName: "Cadre",
+      checkoutId: "co-holder",
+    });
+    expect(c.deleteCheckout).toHaveBeenCalledWith("co-holder");
+    expect(c.createCheckout).toHaveBeenCalledTimes(2);
+    expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/a", checkoutId: "co-new" });
+  });
+
+  /*
+    Declined. The checkout was never created and the holder keeps its own, so the folder is filed
+    exactly where it was -- but the daemon project *was* registered on the way here, and the outcome
+    says so rather than claiming nothing was sent.
+  */
+  it("keeps the holder's checkout when the move is declined, and reports the daemon project", async () => {
+    const c = refusing(held());
+    const out = await addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      no,
+    );
+
+    expect(out).toEqual({ kind: "cancelled", projectId: "p-new" });
+    expect(c.deleteCheckout).not.toHaveBeenCalled();
+    expect(c.createCheckout).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+    A 409 that names nobody. Nothing can be deleted, so nothing can be offered: the relay's own
+    sentence is the answer, which is what the surfaces above already know how to report.
+  */
+  it("reports a refusal it cannot act on instead of asking about it", async () => {
+    const c = refusing(held({ error: "folder already checked out" }));
+    const confirm = vi.fn(yes);
+    await expect(addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      confirm,
+    )).rejects.toThrow("create checkout failed (409): folder already checked out");
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(c.deleteCheckout).not.toHaveBeenCalled();
+  });
+
+  /*
+    Once, never in a loop. A second 409 after the holding checkout was deleted is a live competitor
+    rather than a stale snapshot, and retrying would be two clients deleting each other's checkouts
+    for as long as both keep trying.
+  */
+  it("recovers once and then reports the second refusal", async () => {
+    const c = refusing(held(), held());
+    const confirm = vi.fn(yes);
+    await expect(addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      confirm,
+    )).rejects.toThrow("create checkout failed (409)");
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(c.deleteCheckout).toHaveBeenCalledTimes(1);
+    expect(c.createCheckout).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves every other failure alone", async () => {
+    const c = refusing(new RelayOrgError("create checkout", 401, { error: "unauthorized" }));
+    const confirm = vi.fn(yes);
+    await expect(addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      confirm,
+    )).rejects.toThrow("create checkout failed (401): unauthorized");
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(c.deleteCheckout).not.toHaveBeenCalled();
+  });
+
+  /*
+    The snapshot path and the relay path meeting in one add: the tree named a holder, the user agreed
+    to take the folder from it, and the create *still* collided -- someone else took it in between.
+    That is a new holder and a new decision, so it is asked again rather than moved silently.
+  */
+  it("asks again when a move the snapshot planned collides with a newer holder", async () => {
+    const c = refusing(held({ error: "folder already checked out", projectName: "Latecomer", checkoutId: "co-late" }));
+    const confirm = vi.fn(yes);
+    const holder = orgProject("op-holder", [checkout("op-holder", "/a", "p-1")]);
+    const out = await addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      { projects: [project("p-1", "/a")], org: tree([holder]) },
+      c,
+      confirm,
+    );
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(c.deleteCheckout).toHaveBeenNthCalledWith(1, "co-op-holder");
+    expect(c.deleteCheckout).toHaveBeenNthCalledWith(2, "co-late");
+    expect(out).toEqual({ kind: "added", projectId: "p-1", path: "/a", checkoutId: "co-new" });
   });
 });
