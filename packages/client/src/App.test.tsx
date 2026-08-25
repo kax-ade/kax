@@ -96,6 +96,7 @@ function noopController(): Controller {
     setWorkspaceMemberRole: vi.fn(async () => {}),
     removeWorkspaceMember: vi.fn(async () => {}),
     createOrgProject: vi.fn(async () => ({ projectId: "", workspaceId: "", name: "", createdAt: "", checkouts: [] })),
+    renameOrgProject: vi.fn(async () => {}),
     createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
     deleteCheckout: vi.fn(async () => {}),
   };
