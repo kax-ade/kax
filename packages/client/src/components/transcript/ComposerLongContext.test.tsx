@@ -122,6 +122,26 @@ describe("the 1M-context switch on a live session", () => {
     expect(controller.setModel).toHaveBeenCalledWith("s-1", "sonnet");
   });
 
+  /**
+   * A session running a 1M id the machine **no longer advertises a sibling for**.
+   *
+   * Raised by an independent review. Matching the running `sonnet[1m]` to the plain `sonnet` row by
+   * base id alone is a match on spelling rather than on evidence: if a later harvest keeps `sonnet`
+   * and drops `sonnet[1m]`, that row can no longer produce the id this session is actually running,
+   * and the switch would read *off and dead* over a session that is at 1M right now. So the match is
+   * on the row's `longContextId`, and a running id no row can produce falls back to being its own
+   * row - on, locked, and true.
+   */
+  it("keeps saying 1M when the advertisement has dropped the sibling the session runs", () => {
+    setup({ model: "sonnet[1m]" }, {
+      ...STUDIO,
+      models: STUDIO.models!.filter((model) => model.id !== "sonnet[1m]"),
+    });
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(toggle().disabled).toBe(true);
+    expect(picker().textContent).toContain("sonnet[1m]");
+  });
+
   /** The refusals the picker already has are the switch's too: a control it cannot use is dead. */
   it("is dead in the states the picker is dead in", () => {
     setup({ vendor: "codex", model: "gpt-5.6-sol" });

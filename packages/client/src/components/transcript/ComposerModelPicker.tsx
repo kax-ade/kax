@@ -120,11 +120,19 @@ export function ComposerModelPicker({
     the trigger carries the rest. Matching on the exact string alone would find nothing here and
     prepend a second row spelled `sonnet[1m]`, which is the two-rows-for-one-model this fold exists
     to remove.
+
+    **On the row's `longContextId`, not on the base id**, and an independent review was right to
+    press on the difference. Matching `sonnet[1m]` to `sonnet` because the strings share a stem is a
+    match on spelling; matching it to the row that would *send* it is a match on evidence. They come
+    apart when a later harvest keeps `sonnet` and drops its sibling: that row can no longer produce
+    the id this session is running, so claiming it as the row would draw the switch off and dead over
+    a conversation that is at 1M right now. Unmatched, the running id becomes its own row below -
+    on, locked, and true.
   */
   const selected = useMemo(() => {
     if (current === undefined) return undefined;
     return advertised.find((option) => option.id === current)
-      ?? advertised.find((option) => option.id === splitModifier(current).base);
+      ?? advertised.find((option) => option.longContextId === current);
   }, [advertised, current]);
 
   /*
@@ -153,6 +161,14 @@ export function ComposerModelPicker({
     The preference is what a **new** chat starts from. Reading it here would draw a switch describing
     what somebody wants rather than what this session is running, which is the same lie the trigger
     above refuses to tell by never being optimistic.
+
+    **The window that leaves open, since a review found it.** Turn 1M off and pick another model
+    before the daemon has answered, and the pick carries 1M *on* - because `current` has not moved
+    yet. That is the same one-round-trip window the block above documents for the trigger, and it is
+    self-consistent with what is on screen: the switch is still drawn on, because the session is
+    still running the 1M model. Closing it would mean making this control optimistic on its own,
+    beside a picker that is not - a switch and a trigger disagreeing about the same id, which is
+    strictly worse than a window one further click corrects.
   */
   const longContext = current !== undefined && splitModifier(current).longContext;
   const offersLongContext = models.some((entry) => entry.longContextId !== undefined);

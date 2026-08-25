@@ -91,6 +91,23 @@ export const MODEL_ALIASES: Record<Vendor, Readonly<Record<string, string>>> = {
  * the floor is refreshed for a new generation, these move with it or they claim a variant of a model
  * nobody ships any more. Costs one dead row in a menu, exactly as a retired floor id does.
  *
+ * # What it cannot tell apart, stated rather than implied
+ *
+ * An independent review pressed on the one case this gets wrong: an advertised `claude-sonnet-5`
+ * with no sibling beside it is *usually* the floor showing through a harvest that failed, and could
+ * in principle be a **successful** harvest that named the complete id and declined to offer a 1M
+ * form - in which case the fallback contradicts the vendor. Nothing in the advertisement
+ * distinguishes them: `MachineModelHarvest` is the field that would, and it is deliberately absent
+ * from the three advertisement messages (see `MachineModelsField`), so reading it here would be a
+ * protocol and daemon change for a case nobody has observed - the measured harvest returns *aliases*
+ * (`sonnet`, `opus`), which is why the alias table exists at all.
+ *
+ * It is left as it is because the failure is bounded and already understood: a wrong id here
+ * degrades exactly as a stale floor id does - the spawn is accepted and the turn fails with the
+ * vendor's own "may not exist" - and the switch beside the picker turns it off in one click. That
+ * cost is what buys a 1M switch on every machine whose harvest has not succeeded, which is the
+ * common case and the one the floor exists for.
+ *
  * **Deliberately not a field on `BuiltinModel`.** That table is emitted as
  * `schema/generated/builtin-models.json` and byte-compared against a hand-mirrored Rust copy, so a
  * new key would be a protocol artifact change and a `crates/` edit for a fact **only the GUI reads** —

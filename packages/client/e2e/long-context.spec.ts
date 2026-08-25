@@ -21,11 +21,18 @@ test("the 1M switch is reachable and operable from the keyboard", async ({ page 
   const toggle = page.getByRole("switch", { name: "1M context" });
   await expect(toggle).toHaveAttribute("aria-checked", "true");
 
-  // Focused the way a keyboard user reaches it, then flipped with Space - the activation a `switch`
-  // is required to answer. `.focus()` would prove focusability and skip the interaction; typing at
-  // the focused element proves both.
-  await toggle.focus();
+  /*
+    **Tabbed to, not `focus()`ed**, which an independent review was right to insist on: a
+    programmatic focus lands on an element that has been taken out of the tab order with
+    `tabIndex={-1}`, so the test it was in would have gone on passing over a control no keyboard
+    could reach. Starting from the model picker beside it makes this an assertion about the composer
+    row's order as well - the switch is the next stop after the model it modifies.
+  */
+  await page.getByRole("combobox", { name: "model" }).focus();
+  await page.keyboard.press("Tab");
   await expect(toggle).toBeFocused();
+
+  // Then flipped with Space, the activation a `switch` is required to answer.
   await page.keyboard.press("Space");
 
   await expect(toggle).toHaveAttribute("aria-checked", "false");

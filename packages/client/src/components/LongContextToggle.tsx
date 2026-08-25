@@ -38,6 +38,14 @@ import type { ModelOption } from "./useAvailableModels.js";
  * The reason rides on `title` for the pointer and in an `sr-only` span for a reader, exactly as
  * `ComposerModelPicker`'s refusal does - a disabled control is not focusable, so a description
  * attached to it alone would never be announced.
+ *
+ * A review noted the gap that leaves: a **sighted keyboard** user reaches neither the tooltip nor
+ * the `sr-only` text. True, and it is the composer's existing bargain rather than a new one - the
+ * model picker beside this control states its own refusals the same way, and the alternative
+ * (`aria-disabled` on a still-focusable button) puts a focusable, inert control in a row of genuinely
+ * disabled ones. Diverging here would make the two halves of one decision behave differently; if that
+ * bargain is wrong it is wrong for the whole composer, and it should be changed for the whole
+ * composer.
  */
 export function LongContextToggle({
   option,
