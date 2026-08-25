@@ -315,6 +315,25 @@ export interface SessionState {
    * make visible.
    */
   machineDialFailures: Map<string, MachineDialFailure>;
+  /**
+   * Machines the relay has refused this user a decryption key for, keyed by `machineId`, holding
+   * the relay's own words.
+   *
+   * **Not a notice.** The standing "<name> has not been shared with you" banner was retired
+   * deliberately (see `keyAccessHandlers`) and this does not bring it back: nothing renders this
+   * map on its own. It is the *explanation* attached to an action that did not take effect - a
+   * message, a rename, a spawn - because that is the one moment the reader is owed one.
+   *
+   * Why it has to be held at all: a refused machine admits this client to its room and then drops
+   * every frame in both directions, so the connection is healthy and the app is mute. Without this
+   * the notice for such a send reads "there is no connection to the daemon. Reconnect and send it
+   * again", which is advice that cannot work.
+   *
+   * Permanent refusals only - a 401/403, which only the machine's owner can change. A 5xx or an
+   * unreadable grant is a blip the next fetch clears, and a command dropped during one is not
+   * worth telling anybody about.
+   */
+  machineKeyRefusals: Map<string, string>;
   themeId: string;
   themeMode: ThemeMode;
   /**
@@ -374,6 +393,8 @@ export interface SessionState {
   clearPtyState(): void;
   /** Record (or, with no `failure`, clear) a machine the pool cannot reach. */
   setMachineDialFailure(machineId: string, failure?: MachineDialFailure): void;
+  /** Record or clear a machine's key refusal. See {@link SessionState.machineKeyRefusals}. */
+  setMachineKeyRefusal(machineId: string, reason?: string): void;
   /** Forget every unreachable machine - what tearing the pool down does. */
   clearMachineDialFailures(): void;
   setDaemonUrl(url: string): void;
@@ -1382,6 +1403,7 @@ export function createSessionStore(options: {
     activeSessionId: undefined,
     sendFailures: new Map<string, SendFailure>(),
     machineDialFailures: new Map<string, MachineDialFailure>(),
+    machineKeyRefusals: new Map<string, string>(),
     ptyIdle: new Map<string, boolean>(),
     ptySize: new Map<string, { cols: number; rows: number }>(),
 
@@ -1476,6 +1498,13 @@ export function createSessionStore(options: {
       return { machineDialFailures };
     }),
     clearMachineDialFailures: () => set((s) => (s.machineDialFailures.size === 0 ? s : { machineDialFailures: new Map() })),
+    setMachineKeyRefusal: (machineId, reason) => set((s) => {
+      if ((s.machineKeyRefusals.get(machineId) ?? undefined) === reason) return s;
+      const machineKeyRefusals = new Map(s.machineKeyRefusals);
+      if (reason === undefined) machineKeyRefusals.delete(machineId);
+      else machineKeyRefusals.set(machineId, reason);
+      return { machineKeyRefusals };
+    }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },

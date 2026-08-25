@@ -251,8 +251,11 @@ export function createEngine(options: EngineOptions = {}): Engine {
       const transport = client;
       if (!transport) return false;
       try {
-        transport.send(command);
-        return true;
+        // `=== false` and not falsiness: a transport with no opinion returns `void`, and that has
+        // always meant "as far as anyone here knows, it went". Only an explicit `false` is a drop
+        // the transport has actually observed - today, a relay client the machine has refused a
+        // key to, which admits the frame to a room and discards it.
+        return transport.send(command) !== false;
       } catch {
         // A transport that has lost its socket throws rather than returning; either way the
         // command did not leave, and the caller has to be able to tell.

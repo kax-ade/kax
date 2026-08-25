@@ -442,7 +442,17 @@ export const ORG_TREE_UNAVAILABLE = "The workspace list could not be loaded";
  * now looks exactly like a quiet machine. That was the deliberate trade (an outage that heals
  * itself never interrupted anybody either), and this is where a future signal would go.
  */
-export function keyAccessHandlers(log: (line: string) => void): {
+export function keyAccessHandlers(
+  log: (line: string) => void,
+  /**
+   * Where the *permanent* refusals are kept, when the caller has somewhere to keep them.
+   *
+   * Optional so the log-only shape stays a one-argument call, and so a test can exercise either
+   * half alone. See {@link SessionState.machineKeyRefusals} for why they are kept at all and for
+   * why this is still not a notice.
+   */
+  record?: (machineId: string, reason?: string) => void,
+): {
   onKeyAccessFailure: (failure: KeyAccessFailure) => void;
   onKeyAccessRestored: (machineId: string) => void;
 } {
@@ -450,9 +460,14 @@ export function keyAccessHandlers(log: (line: string) => void): {
     onKeyAccessFailure: (failure) => {
       log(`key access failed for ${failure.machineId}: ${failure.reason}` +
         (failure.permanent ? " (permanent)" : ""));
+      // A transient failure *clears* the record rather than leaving the last permanent one
+      // standing: it is a later answer from the same relay about the same machine, and a 5xx over
+      // a stale 401 means the refusal is no longer what we know.
+      record?.(failure.machineId, failure.permanent ? failure.reason : undefined);
     },
     onKeyAccessRestored: (machineId) => {
       log(`key access restored for ${machineId}`);
+      record?.(machineId, undefined);
     },
   };
 }
@@ -670,9 +685,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (failure.draft === undefined && store.getState().sendFailures.get(report.sessionId)?.draft !== undefined) {
       return delivered;
     }
+    // A refused key is the one non-delivery the connection is *not* to blame for, so it supplies
+    // its own reason rather than taking the notice's "reconnect and try again" default.
+    const reason = failure.reason
+      ?? keyRefusalReason(store.getState().sessions.get(report.sessionId)?.machineId);
     // Scoped to the session that failed, in both directions. A single global slot would let one
     // session's successful send erase another session's only surviving draft.
-    store.getState().setSendFailure(report.sessionId, delivered ? undefined : failure);
+    store.getState().setSendFailure(report.sessionId, delivered ? undefined : { ...failure, reason });
     return delivered;
   }
 
@@ -721,8 +740,48 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return store.getState().machines.get(machineId)?.name ?? machineId;
   }
 
-  /** See {@link keyAccessHandlers}: recorded for diagnosis, never rendered. */
-  const keyAccess = keyAccessHandlers((line) => options.onKeyAccessLog?.(line));
+  /** See {@link keyAccessHandlers}: logged for diagnosis, recorded for the notices in {@link send}. */
+  const keyAccess = keyAccessHandlers(
+    (line) => options.onKeyAccessLog?.(line),
+    (machineId, reason) => store.getState().setMachineKeyRefusal(machineId, reason),
+  );
+
+  /**
+   * Why a command addressed to this machine cannot arrive, in the reader's language, or nothing.
+   *
+   * The relay's own wording (`the relay refused the key grants (401)`) is deliberately not passed
+   * through: it is a status line for a log, not an explanation of what to do about it. What is
+   * held in the store decides *whether* there is a sentence; this decides what it says.
+   */
+  function keyRefusalReason(machineId: string | undefined): string | undefined {
+    if (machineId === undefined || !store.getState().machineKeyRefusals.has(machineId)) return undefined;
+    return translate("spawn.sendFailure.keyRefused", { machine: machineName(machineId) });
+  }
+
+  /**
+   * A `session.spawn` that never left the client.
+   *
+   * `spawn` is the one command whose non-delivery had no voice at all: nothing awaits its
+   * `requestId`, so a dropped spawn produced no session, no error, and no notice - the dialog
+   * closed on an app that looked like it was still thinking. Every *answered* refusal already
+   * lands in {@link SessionState.spawnFailure}; this puts the unanswerable one in the same place,
+   * which is the notice the reader is already looking at for the other kind.
+   *
+   * The two waits armed by the caller are wound back with it. `spawnsAwaitingAnswer` is the gate
+   * that lets an uncorrelated error be read as *this* spawn's refusal, and `selectOnNextCreate`
+   * hands focus to the next session created by anyone - a colleague's, over the relay - so a spawn
+   * that never happened must leave neither standing.
+   */
+  function spawnUndelivered(machineId: string): void {
+    spawnsAwaitingAnswer = Math.max(0, spawnsAwaitingAnswer - 1);
+    selectOnNextCreate = false;
+    store.getState().setSpawnFailure({
+      // No session exists and none ever will for this request; the field is what makes an answered
+      // refusal's transcript entry findable, and there is no entry to find.
+      sessionId: "",
+      reason: keyRefusalReason(machineId) ?? translate("spawn.spawnFailureNotice.notSent"),
+    });
+  }
 
   /** Say a failure that belongs to no session out loud. See {@link ControllerOptions.onProblem}. */
   function reportProblem(what: string, detail: string): void {
@@ -994,6 +1053,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (earliest !== undefined) scheduleFanoutRetry(earliest);
   }
 
+  /**
+   * Drop a machine from the pool **and forget what its client said**.
+   *
+   * `removeMachine` already clears the dial failure, for a reason that applies word for word to the
+   * key refusal beside it: the record was one client's answer, and the client is gone. Leaving it
+   * standing is worse than merely stale, because the refusal is not displayed on its own - it is the
+   * *explanation* attached to the next action that fails. A machine that has gone offline fails the
+   * next send for the ordinary reason, and would have been explained with "its owner has not released
+   * a key to you", sending the reader to ask for permission they may already have.
+   */
+  function forgetMachine(transport: MultiMachineTransport, machineId: string): void {
+    transport.removeMachine(machineId);
+    store.getState().setMachineKeyRefusal(machineId, undefined);
+  }
+
   function reconcileFanout() {
     const transport = fanoutTransport;
     if (!transport) return;
@@ -1013,7 +1087,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const machine = state.machines.get(machineId);
       if (machine?.online) continue;
       pendingFanoutAdds.delete(machineId);
-      transport.removeMachine(machineId);
+      forgetMachine(transport, machineId);
       store.getState().removeMachineSessions(machineId);
       store.getState().removeMachineProjects(machineId);
     }
@@ -1023,7 +1097,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     for (const failure of transport.machineDialFailures()) {
       if (state.machines.get(failure.machineId)?.online) continue;
       pendingFanoutAdds.delete(failure.machineId);
-      transport.removeMachine(failure.machineId);
+      forgetMachine(transport, failure.machineId);
     }
   }
 
@@ -1963,6 +2037,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     selectOnNextCreate = false;
     dropDraftlessSendFailures();
     store.getState().clearPtyState();
+    /**
+     * What the *departing* relay said about our keys is not news about the next one.
+     *
+     * Re-established on connect - the transport fetches grants during `connect`, so a refusal that
+     * still holds is restated within the handshake. Carrying it would make a genuine "there is no
+     * connection" failure explain itself with a key refusal instead, and a switch to another relay
+     * inherit an answer that relay never gave.
+     */
+    for (const machineId of store.getState().machineKeyRefusals.keys()) {
+      store.getState().setMachineKeyRefusal(machineId, undefined);
+    }
     forgetPresence();
     disposeFanoutReconciler();
     fanoutTransport = undefined;
@@ -2063,7 +2148,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // The previous failure is this request's answer being superseded: leaving it up would let a
       // stale banner sit over a spawn that is now in flight.
       store.getState().setSpawnFailure(undefined);
-      engine.send({ type: "session.spawn", machineId, vendor, cwd, args, requestId: nextSpawnRequestId() });
+      if (!engine.send({ type: "session.spawn", machineId, vendor, cwd, args, requestId: nextSpawnRequestId() })) {
+        spawnUndelivered(machineId);
+      }
     },
     spawnTo(target, vendor, args, machineId, firstMessage) {
       selectOnNextCreate = true;
@@ -2076,9 +2163,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { text: firstMessage, machineId });
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
-      engine.send({
+      if (!engine.send({
         type: "session.spawn", machineId: machineId ?? "local", vendor, target, args, requestId,
-      });
+      })) {
+        // The first message goes with it. There is no session for it to be flushed into and no
+        // `created` will ever arrive to carry it, so leaving the entry would hand this text to
+        // whichever spawn succeeded next - the same mistake the refusal path at `handle` avoids.
+        pendingFirstMessages.delete(requestId);
+        spawnUndelivered(machineId ?? "local");
+      }
     },
     openSession,
     renameSession(sessionId, name) {
