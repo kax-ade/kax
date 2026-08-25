@@ -563,10 +563,15 @@ warns on a mismatch. Keep `.env` in a password manager or a secrets store.
 
 **Nothing in this stack collects an archive object once no row names it, and there is no
 reaper to switch on.** Both sweeps in `archive_gc.go` delete by the `objectKey` stored on
-the `ArchiveChunk` row, and no `ListObjects` call exists anywhere in `services/api` - so an
-object whose key was overwritten on its row, or whose row was never written, is unreachable
-by every code path in the repository. Nothing will ever find it again; you keep paying for
-it.
+the `ArchiveChunk` row, so an object whose key was overwritten on its row, or whose row was
+never written, is unreachable by every *deleting* path in the repository. You keep paying
+for it until you remove it yourself.
+
+What did change is that you can now **find** them: `cadre-relay archive-audit` (below)
+diffs the bucket against the rows and prints what is unreferenced. It is a report and
+nothing more - the audit cannot delete an object, and the seam it holds
+(`relay.ArchiveObjectLister`) has one method, which enumerates. Deleting stays a manual
+step on purpose; see move 2.
 
 Three ways one is produced, all ordinary rather than exceptional:
 
@@ -588,17 +593,46 @@ rotation, none of them on a hot path - but nothing subtracts, so the total only 
 and a long-lived deployment accumulates. In the absence of a reaper, an operator has three
 moves and none of them is a fix:
 
-1. **Measure it before deciding it matters.** Compare what the bucket holds against the sum
-   of `size` over confirmed `ArchiveChunk` rows. That difference is an **upper bound** rather
-   than the leak itself: it also counts the objects behind unconfirmed rows, which are live
-   uploads or the unconfirmed sweep's business rather than orphans. On a deployment where
-   even the upper bound is a rounding error, the honest answer is to accept it and stop.
-2. **Reclaim by hand when it stops being a rounding error.** List the bucket, diff the keys
-   against `SELECT "objectKey" FROM public."ArchiveChunk"`, and delete what appears in the
-   first and not the second - with a generous age floor, because a key absent from the table
-   right now may belong to an upload still in flight. There is no supported tool for this in
-   the repo, and the age floor is your own judgement rather than something the relay can
-   tell you.
+1. **Measure it, with the tool that does the diff properly.**
+
+   ```
+   docker compose exec cadre-relay /cadre-relay archive-audit
+   docker compose exec cadre-relay /cadre-relay archive-audit -keys
+   ```
+
+   `archive-audit` lists the bucket, then reads every `objectKey` that an `ArchiveChunk`
+   row names, and prints what is in the first and not the second. **It deletes nothing,
+   and there is no flag that makes it.** It runs inside the relay container because that
+   is where the bucket credentials and the database URL already are; it needs no extra
+   configuration and no second image.
+
+   Three things it will not name, all erring the same way. An object younger than
+   `-min-age` (default 24h, the unconfirmed-chunk TTL) is counted and skipped. A key this
+   build could not have written - anything that is not
+   `ws/<workspace>/sess/<session>/<keyId>[-e<epoch>]-<index>.bin` - is counted as
+   unrecognised and skipped, so a bucket CADRE shares with something else is safe to point
+   it at. And the rows are read **after** the listing finishes and in a single statement, so
+   a chunk slot claimed while the bucket was being enumerated is still seen: a chunk row is
+   always committed before the presigned PUT that fills it exists, which is what makes the
+   diff sound in that order and unsound in the other.
+
+   What that does **not** cover is a row written after the scan. The report is a statement
+   about one instant, which is the reason it is a report and not a timer with a `DELETE` on
+   the end - see move 2.
+
+   On a deployment where the number is a rounding error, the honest answer is to accept it
+   and stop. `size` summed over confirmed `ArchiveChunk` rows against the bucket total is a
+   cruder estimate of the same thing and an **upper bound** rather than the leak - it also
+   counts the objects behind unconfirmed rows, which are live uploads or the unconfirmed
+   sweep's business.
+2. **Reclaim by hand when it stops being a rounding error.** `archive-audit -keys` prints
+   the list; deleting from it is yours to do, with `mc rm`, `aws s3 rm` or whatever the
+   store offers. Read the list before you pipe it anywhere. The report is one instant: a
+   slot claimed since it ran could name a key on it, which is why the age floor exists and
+   why raising `-min-age` is the conservative direction. CADRE will not do this step for
+   you - a `ListObjects` sweep that deletes what it cannot find a row for is one bug away
+   from destroying ciphertext no read path can reconstruct, to reclaim one object per
+   rotation.
 3. **A lifecycle rule is a last resort, and it is not a reaper.** Rules select on prefix,
    age and tags; an orphan carries no marker that separates it from live ciphertext at the
    same prefix and any age, so an age-based expiry deletes archives people still expect to
@@ -609,10 +643,12 @@ moves and none of them is a fix:
    still in the dump. Quiescing MinIO does not help - that closes the snapshot window, and
    this deletion happened outside it.
 
-The real answer is a `ListObjects` sweep that diffs the bucket against
-`ArchiveChunk.objectKey`. It is **not built**, and the hard part is not the diff: it is a
-safety margin wide enough that an in-flight PUT is never reaped before its row is written,
-because getting that wrong deletes live ciphertext. Tracked in issue #157.
+**What is still not built is the automatic half.** `archive-audit` is the diff; a *reaper*
+would be the same diff on a timer with a `DELETE` on the end, and that is deliberately
+absent. The hard part was never the diff: it is that the deleter has to be right about an
+object it is looking at for the first time, with no row to confirm anything against, and a
+mistake destroys ciphertext no read path can reconstruct - to reclaim one object per
+rotation. So the diff is automated and the deletion is not. Tracked in issue #157.
 
 ### Restoring
 
@@ -759,10 +795,12 @@ scripts could.
   by the key on the row, and the row is in the dump.
 - **Objects whose chunk row was claimed after the dump** but whose upload landed before the
   MinIO tar. Those are restored with no row referring to them, and **nothing collects them** -
-  every sweep deletes by the key on a row, so an object without one is invisible to the relay
-  forever. See [Orphaned archive objects](#orphaned-archive-objects); this bullet used to say
-  a lifecycle rule would clean them up, two hundred lines after the backup section told the
-  operator not to add one.
+  every sweep deletes by the key on a row, so an object without one can never be deleted by
+  the relay. `cadre-relay archive-audit` will *name* them, which is the point of running it
+  after a restore; removing them is still by hand. See
+  [Orphaned archive objects](#orphaned-archive-objects). This bullet used to say a lifecycle
+  rule would clean them up, two hundred lines after the backup section told the operator not
+  to add one.
 - **`.env`.** See above. Without it the stack cannot be started at all.
 - **Machine-side state.** `~/.cadre/` on each paired machine holds that machine's identity
   keypair. Restoring the relay brings the `Machine` row back, but a machine that lost its

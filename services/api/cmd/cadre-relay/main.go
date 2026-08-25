@@ -66,6 +66,18 @@ const startupBudget = 30 * time.Second
 
 func main() {
 	logger := log.New(os.Stderr, "cadre-relay ", 0)
+
+	// One subcommand, matched exactly, and everything else falls through to the server. The
+	// binary has never taken arguments, so an unrecognised one is left alone rather than made
+	// into an error: a deploy that passes something this build does not know must still start.
+	if len(os.Args) > 1 && os.Args[1] == archiveAuditCommand {
+		if err := runArchiveAudit(os.Args[2:], os.Stdout); err != nil {
+			logger.Printf("fatal: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(logger); err != nil {
 		logger.Printf("fatal: %v", err)
 		os.Exit(1)

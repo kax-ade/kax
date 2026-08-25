@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -961,5 +962,64 @@ func TestReclaimingAnAbandonedChunkSlotRestartsItsAge(t *testing.T) {
 	}
 	if len(after) != 0 {
 		t.Errorf("the re-claimed slot is still sweep-eligible (%d rows, want 0)", len(after))
+	}
+}
+
+// The row half of the orphan audit, against a real server.
+//
+// # What only Postgres can answer here
+//
+// Three things below are the server's behaviour rather than this package's: that every chunk row's
+// key reaches the visitor, that `DISTINCT` collapses two rows naming one key into one visit, and --
+// the property the whole audit turns on -- that a slot **re-stamped** with a new object key stops
+// reporting the old one. That last is the leak issue #157 describes, seen from the side the audit
+// reads.
+func TestTheReferencedObjectKeyScanVisitsEveryRowAndOnlyTheCurrentKey(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_orphan_scan")
+	archive := seedArchive(t, store, ctx)
+
+	registerChunk(t, store, ctx, archive.ID, 0, "ws/ws-1/sess/s-1/0-e1-0.bin")
+	registerChunk(t, store, ctx, archive.ID, 1, "ws/ws-1/sess/s-1/0-e1-1.bin")
+	registerChunk(t, store, ctx, archive.ID, 2, "ws/ws-1/sess/s-1/0-e1-2.bin")
+
+	scan := func() []string {
+		t.Helper()
+		var seen []string
+		if err := store.EachReferencedObjectKey(ctx, func(key string) { seen = append(seen, key) }); err != nil {
+			t.Fatalf("EachReferencedObjectKey: %v", err)
+		}
+		sort.Strings(seen)
+		return seen
+	}
+
+	want := []string{
+		"ws/ws-1/sess/s-1/0-e1-0.bin", "ws/ws-1/sess/s-1/0-e1-1.bin", "ws/ws-1/sess/s-1/0-e1-2.bin",
+	}
+	if got := scan(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the scan visited %v, want %v", got, want)
+	}
+
+	// Two rows naming one key is visited once. Nothing in the relay writes that today -- the store
+	// is keyed on (archiveId, index) and computes the key -- so the row goes in past it. The
+	// audit's diff is a set membership test and a duplicate must not turn into two.
+	backdate(t, dsn,
+		`INSERT INTO public."ArchiveChunk" ("archiveId", "index", "keyId", "objectKey")
+		 VALUES ($1, 9, 0, $2)`, archive.ID, "ws/ws-1/sess/s-1/0-e1-0.bin")
+	if got := scan(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("after a duplicate key the scan visited %v, want %v", got, want)
+	}
+
+	// The leak, from the row side. Re-stamping an unconfirmed slot moves its key, so the old one
+	// is named by nothing -- which is what makes its object unreachable to both GC sweeps and what
+	// the audit exists to surface.
+	registerChunk(t, store, ctx, archive.ID, 1, "ws/ws-1/sess/s-1/0-e2-1.bin")
+	for _, key := range scan() {
+		if key == "ws/ws-1/sess/s-1/0-e1-1.bin" {
+			t.Errorf("the re-stamped slot still reports its old object key, so the audit would " +
+				"never name the object that lost its reference")
+		}
+	}
+	if got := scan(); len(got) != 3 {
+		t.Errorf("the scan visited %d keys after the re-stamp (%v), want 3", len(got), got)
 	}
 }

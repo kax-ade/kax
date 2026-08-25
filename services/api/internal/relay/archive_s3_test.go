@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"reflect"
@@ -339,6 +340,41 @@ func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 		t.Fatalf("epoch 2's address answered %d; the two epochs share an object", status)
 	}
 
+	// The orphan audit's half, and the only oracle for a *bucket-level* signature.
+	//
+	// Every other request this file signs addresses a key; a listing addresses the bucket itself
+	// with the query inside the signature, which is a different canonical request and a different
+	// canonical URI. Whether that is right is a fact about S3, not about this code -- a fake server
+	// answers the same XML however the URL was signed.
+	listing, err := storage.ListObjects(ctx, ArchiveObjectPrefix, "")
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	found := false
+	for _, object := range listing.Objects {
+		if object.Key == objectKey {
+			found = true
+			if object.Size != int64(len(payload)) {
+				t.Errorf("the listing reported %d bytes for %q, want %d", object.Size, objectKey, len(payload))
+			}
+			if object.LastModified.IsZero() {
+				t.Errorf("the listing reported no timestamp for %q; the audit's age floor needs one", objectKey)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the object just uploaded is not in the bucket listing (%d keys)", len(listing.Objects))
+	}
+	// A prefix nothing lives under is an empty listing, not an error: the audit runs on deployments
+	// that have never archived anything.
+	empty, err := storage.ListObjects(ctx, "no/such/prefix/", "")
+	if err != nil {
+		t.Fatalf("listing an empty prefix: %v", err)
+	}
+	if len(empty.Objects) != 0 || empty.NextCursor != "" {
+		t.Errorf("an empty prefix listed %d objects", len(empty.Objects))
+	}
+
 	// The GC sweep's half, proved against the same live store rather than against a fake.
 	//
 	// Two properties, and the second is the one that cannot be reasoned out: deleting a key that
@@ -360,6 +396,192 @@ func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 	}
 	if err := storage.DeleteObject(ctx, "ws-1/never/existed.bin"); err != nil {
 		t.Fatalf("deleting a key that never existed reported %v", err)
+	}
+}
+
+// The bucket listing the orphan audit reads, against a server that answers in S3's own dialect.
+//
+// Structural, like the presigner tests above: a fake object store can say the request was addressed
+// and encoded the way S3 specifies, and cannot say the signature verifies. The live half is in
+// TestPresignedURLsRoundTripThroughRealObjectStorage, which lists a real MinIO bucket.
+func TestTheBucketListingIsAddressedAndPagedTheWayS3Specifies(t *testing.T) {
+	// A token carrying the three characters that separate SigV4's UriEncode from `url.QueryEscape`:
+	// `/`, `+` and `=` must all be percent-encoded, or the request is signed as one string and sent
+	// as another and the store answers 403.
+	const token = "1ueGcx/LPRx1+Tr=XY"
+
+	var requests []*url.URL
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL)
+		w.Header().Set("Content-Type", "application/xml")
+		if r.URL.Query().Get("continuation-token") == "" {
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>cadre-archives</Name><Prefix>ws/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>`+token+`</NextContinuationToken>
+  <Contents>
+    <Key>ws/ws-1/sess/s-1/0-e1-0.bin</Key>
+    <LastModified>2026-08-19T09:30:00.000Z</LastModified>
+    <ETag>&quot;d41d8&quot;</ETag><Size>1024</Size><StorageClass>STANDARD</StorageClass>
+  </Contents>
+</ListBucketResult>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>cadre-archives</Name><Prefix>ws/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>ws/ws-1/sess/s-1/0-e2-0.bin</Key>
+    <LastModified>2026-08-19T10:15:00.000Z</LastModified>
+    <ETag>&quot;9f86d&quot;</ETag><Size>2048</Size><StorageClass>STANDARD</StorageClass>
+  </Contents>
+</ListBucketResult>`)
+	}))
+	defer server.Close()
+
+	storage := testStorage(t, server.URL)
+	ctx := context.Background()
+
+	first, err := storage.ListObjects(ctx, "ws/", "")
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	if len(first.Objects) != 1 {
+		t.Fatalf("the first page carried %d objects, want 1", len(first.Objects))
+	}
+	object := first.Objects[0]
+	if object.Key != "ws/ws-1/sess/s-1/0-e1-0.bin" || object.Size != 1024 {
+		t.Errorf("the first page parsed as %+v", object)
+	}
+	if want := time.Date(2026, 8, 19, 9, 30, 0, 0, time.UTC); !object.LastModified.Equal(want) {
+		t.Errorf("LastModified = %v, want %v. The age floor is only as good as this timestamp",
+			object.LastModified, want)
+	}
+	if first.NextCursor != token {
+		t.Errorf("NextCursor = %q, want the continuation token verbatim", first.NextCursor)
+	}
+
+	second, err := storage.ListObjects(ctx, "ws/", first.NextCursor)
+	if err != nil {
+		t.Fatalf("ListObjects (second page): %v", err)
+	}
+	if second.NextCursor != "" {
+		t.Errorf("the last page reported a cursor %q; the audit would loop", second.NextCursor)
+	}
+	if len(second.Objects) != 1 || second.Objects[0].Key != "ws/ws-1/sess/s-1/0-e2-0.bin" {
+		t.Errorf("the second page parsed as %+v", second.Objects)
+	}
+
+	if len(requests) != 2 {
+		t.Fatalf("the store saw %d requests, want 2", len(requests))
+	}
+	// Path style, forced, exactly as the object presigner does: the bucket is in the path and the
+	// listing addresses the bucket itself rather than a key under it.
+	if requests[0].Path != "/cadre-archives" {
+		t.Errorf("the listing addressed %q rather than the bucket", requests[0].Path)
+	}
+	query := requests[0].Query()
+	for name, want := range map[string]string{
+		"list-type":           "2",
+		"prefix":              "ws/",
+		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
+		"X-Amz-SignedHeaders": "host",
+	} {
+		if query.Get(name) != want {
+			t.Errorf("%s = %q, want %q", name, query.Get(name), want)
+		}
+	}
+	if query.Get("X-Amz-Signature") == "" {
+		t.Errorf("the listing was not signed")
+	}
+	if got := requests[1].Query().Get("continuation-token"); got != token {
+		t.Errorf("the second request carried the token as %q, want %q. SigV4's UriEncode escapes "+
+			"`/`, `+` and `=`; anything looser signs one string and sends another", got, token)
+	}
+	// The continuation token is part of the signature, so the two pages cannot share one.
+	if requests[0].Query().Get("X-Amz-Signature") == requests[1].Query().Get("X-Amz-Signature") {
+		t.Errorf("both pages signed identically; the continuation token is outside the signature")
+	}
+}
+
+// A truncated listing with nowhere to continue from is an error, not an end.
+//
+// Silently treating it as the last page would hand the audit a partial bucket while every row was
+// read, and the diff of a partial bucket against a complete row set understates the leak -- the
+// safe direction for a report, and exactly the wrong shape to build a deleter on later.
+func TestATruncatedListingWithNoTokenIsRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>`)
+	}))
+	defer server.Close()
+
+	if _, err := testStorage(t, server.URL).ListObjects(context.Background(), "ws/", ""); err == nil {
+		t.Errorf("a truncated listing with no continuation token was reported as a complete page")
+	}
+}
+
+// A refusal is a refusal. An audit that read a 403 as an empty bucket would report every object as
+// referenced, which is the quiet answer rather than the loud one.
+func TestARefusedListingIsAnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code></Error>`)
+	}))
+	defer server.Close()
+
+	_, err := testStorage(t, server.URL).ListObjects(context.Background(), "ws/", "")
+	if err == nil {
+		t.Fatalf("a 403 was reported as a listing")
+	}
+	if !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "AccessDenied") {
+		t.Errorf("the error was %q; an operator needs the status and the store's own reason", err)
+	}
+}
+
+// The store's own error document is quoted into the error, and it is **not** trusted with a
+// credential.
+//
+// A gateway in front of S3 -- nginx, a corporate proxy, MinIO behind a load balancer -- routinely
+// echoes the request URI it refused. That URI is the *presigned* one, so its query carries
+// `X-Amz-Credential` (the access key id) and `X-Amz-Signature`. `main` prints this error straight
+// to the log, so an unredacted excerpt writes both into a file that outlives the request. Found by
+// an independent review of the listing path; the deletion path had the same shape and is fixed
+// with it.
+func TestAnErrorDocumentCannotCarryACredentialIntoTheLog(t *testing.T) {
+	var echoed string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		echoed = r.URL.String()
+		w.WriteHeader(http.StatusBadGateway)
+		// What a proxy does: quote the request it refused, verbatim.
+		_, _ = io.WriteString(w, "<html><body>502 Bad Gateway: upstream refused "+echoed+"</body></html>")
+	}))
+	defer server.Close()
+
+	storage := testStorage(t, server.URL)
+	ctx := context.Background()
+
+	_, listErr := storage.ListObjects(ctx, "ws/", "")
+	deleteErr := storage.DeleteObject(ctx, "ws/ws-1/sess/s-1/0-e1-0.bin")
+	if listErr == nil || deleteErr == nil {
+		t.Fatalf("a 502 was reported as success (list %v, delete %v)", listErr, deleteErr)
+	}
+	if !strings.Contains(echoed, "X-Amz-Signature") {
+		t.Fatalf("the fake proxy never saw a signed URL (%q); the rest of this proves nothing", echoed)
+	}
+	for name, err := range map[string]error{"ListObjects": listErr, "DeleteObject": deleteErr} {
+		for _, secret := range []string{"X-Amz-Signature", "X-Amz-Credential", "AKIAIOSFODNN7EXAMPLE"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s quoted %s out of the store's error document: %q", name, secret, err)
+			}
+		}
+		// Redacted, not truncated: the operator still has to be able to tell "403, the credentials
+		// cannot list" from "503, try later".
+		if !strings.Contains(err.Error(), "502") {
+			t.Errorf("%s dropped the status along with the secret: %q", name, err)
+		}
 	}
 }
 
