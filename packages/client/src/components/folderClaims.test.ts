@@ -187,22 +187,34 @@ describe("relayHeldClaim", () => {
   });
 
   it("declines a body whose checkout id is not a usable string", () => {
-    expect(relayHeldClaim(refusal(409, { checkoutId: 7, projectName: "Cadre" }))).toBeUndefined();
-    expect(relayHeldClaim(refusal(409, { checkoutId: "" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(409, { checkoutId: 7, projectId: "op-holder" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(409, { checkoutId: "", projectId: "op-holder" }))).toBeUndefined();
   });
 
   /*
-    Each field read on its own. The relay fills all three together, but a parsed body is not a
-    promise: a name that arrives as the wrong type costs the dialog its name, never the move.
+    **A checkout id without a project id is not actionable**, and this is the one field the reader
+    is strict about beyond the id it deletes. The project id is what settles whether the holder is
+    the project the caller is adding to -- in which case the folder is already filed and deleting
+    the "holder" would delete the answer. A holder that cannot be attributed cannot be moved.
+  */
+  it("declines a holder it cannot attribute to a project", () => {
+    expect(relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectName: "Cadre" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectId: 12 }))).toBeUndefined();
+  });
+
+  /*
+    The name, by contrast, is read on its own and its absence changes nothing: the dialog names the
+    holder generically and the move stays on offer. A parsed body is not a promise, and the issue's
+    own note is explicit that a missing `projectName` is not an error.
   */
   it("keeps the move on offer when only the name is malformed", () => {
-    const claim = relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectName: 12, projectId: null }));
-    expect(claim).toEqual({ kind: "relay", projectId: undefined, projectName: undefined, checkoutId: "co-holder" });
+    const claim = relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectId: "op-holder", projectName: 12 }));
+    expect(claim).toEqual({ kind: "relay", projectId: "op-holder", projectName: undefined, checkoutId: "co-holder" });
     expect(claimProjectName(claim!)).toBeUndefined();
   });
 
   it("is not interested in any other refusal", () => {
-    expect(relayHeldClaim(refusal(401, { checkoutId: "co-holder", projectName: "Cadre" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(401, { checkoutId: "co-holder", projectId: "op-holder" }))).toBeUndefined();
     expect(relayHeldClaim(new Error("create checkout failed (409)"))).toBeUndefined();
     expect(relayHeldClaim("create checkout failed (409)")).toBeUndefined();
     expect(relayHeldClaim(undefined)).toBeUndefined();

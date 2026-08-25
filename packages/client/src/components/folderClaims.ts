@@ -62,7 +62,7 @@ export type FolderClaim =
    * an `org` claim can be *acted* on locally (its `checkout.daemonProjectId` is what a move re-points)
    * and this one can only be confirmed and deleted by id.
    */
-  | { kind: "relay"; projectId: string | undefined; projectName: string | undefined; checkoutId: string };
+  | { kind: "relay"; projectId: string; projectName: string | undefined; checkoutId: string };
 
 /**
  * The `relay` variant on its own, so a caller that has one may read `checkoutId` without narrowing.
@@ -166,25 +166,27 @@ function text(value: unknown): string | undefined {
  * what an offer to move the folder needs, so that a collision the snapshot missed costs a dialog
  * rather than a round trip and an opaque failure (#383).
  *
- * **`checkoutId` is what decides.** Without it there is nothing to delete, so there is no move to
- * offer, and answering with a claim anyway would put a confirm on screen whose affirmative cannot
- * act. The relay fills all three fields together -- `CheckoutHeldError.Named()` gates them as one --
- * so in practice the unnamed shape is the race: the holder was deleted or re-pointed between the
- * insert skipping and the relay reading it back. Each field is still read on its own, because a
- * parsed body is not a promise; a malformed *name* costs the dialog its name and nothing more.
+ * **`checkoutId` and `projectId` are what decide, and the name is not.** Without a checkout id there
+ * is nothing to delete, so there is no move to offer and a confirm would be a dialog whose
+ * affirmative cannot act. Without a project id the holder cannot be *attributed*, and the one thing
+ * attribution settles is whether the holder is the project the caller is adding to -- in which case
+ * the folder is already filed and deleting the "holder" would delete the answer. A name is another
+ * matter: its absence costs the dialog a proper noun and nothing else (see {@link claimProjectName}),
+ * and the issue that asked for this is explicit that it must not be read as an error.
+ *
+ * The relay writes all three together -- `CheckoutHeldError.Named()` gates them as one -- so in
+ * practice the unnamed shape is the race: the holder was deleted or re-pointed between the insert
+ * skipping and the relay reading it back. Each field is still read on its own, because a parsed body
+ * is not a promise and a body that half-arrives must not be half-believed.
  *
  * Keyed on `status === 409` rather than on the relay's sentence, so a wording change cannot silently
- * turn this off. Another 409 on the route would be read as a held folder, carry no `checkoutId`, and
+ * turn this off. Another 409 on the route would be read as a held folder, carry neither id, and
  * therefore be reported as itself -- which is the same answer as not recognising it at all.
  */
 export function relayHeldClaim(err: unknown): RelayHeldClaim | undefined {
   if (!(err instanceof RelayOrgError) || err.status !== 409) return undefined;
   const checkoutId = text(err.body.checkoutId);
-  if (checkoutId === undefined) return undefined;
-  return {
-    kind: "relay",
-    projectId: text(err.body.projectId),
-    projectName: text(err.body.projectName),
-    checkoutId,
-  };
+  const projectId = text(err.body.projectId);
+  if (checkoutId === undefined || projectId === undefined) return undefined;
+  return { kind: "relay", projectId, projectName: text(err.body.projectName), checkoutId };
 }

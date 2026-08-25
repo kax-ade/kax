@@ -172,10 +172,30 @@ export async function addFolder(
       first question does not carry over to it.
     */
     const held = relayHeldClaim(err);
-    // Not a collision, or one the relay would not name: either way there is nothing to offer, and
-    // the refusal is the answer. It carries the relay's own sentence now (#394).
+    // Not a collision, or one the relay would not attribute: either way there is nothing to offer,
+    // and the refusal is the answer. It carries the relay's own sentence now (#394).
     if (held === undefined) throw err;
+    /*
+      **The holder is the project being added to**, which is a collision only in the index.
+
+      The relay's unique index is `(daemonProjectId, workspaceId)`, so a checkout of this folder
+      under the *target itself* refuses this insert exactly as a rival project's would. The snapshot
+      missed it -- somebody else filed it, or the tree is stale -- and the folder is therefore
+      already where it was asked to be. Confirming would offer to move a folder out of the project
+      it is being added to, and agreeing would delete the checkout that satisfies the request. So
+      the existing checkout is the answer, and nothing is sent. Found by review.
+    */
+    if (held.projectId === orgProject.projectId) {
+      return { kind: "added", projectId, path: registered.path, checkoutId: held.checkoutId };
+    }
     if (!(await confirmMove(held))) return { kind: "cancelled", projectId };
+    /*
+      Delete then create, with no transaction across the pair -- so a create that fails after the
+      delete succeeded leaves the folder filed nowhere. The same window the snapshot path above has
+      had since it shipped, and for the same reason: the relay offers no atomic move, and a
+      compensating re-create would need write access to a project the caller may not manage. The
+      refusal reaches the caller, whose retry is what closes it.
+    */
     await controller.deleteCheckout(held.checkoutId);
     /*
       Once, and never in a loop. A second 409 after the holder was deleted is a live competitor

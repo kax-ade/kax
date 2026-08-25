@@ -273,6 +273,59 @@ describe("addFolder against a relay that refuses the checkout", () => {
   });
 
   /*
+    **The holder is the project the caller asked for.**
+
+    Reachable, and not only by a race: the relay's index is `(daemonProjectId, workspaceId)`, so a
+    checkout of this folder *under the target itself* refuses this insert exactly as another
+    project's would. The snapshot missed it -- someone else filed it, or the tree is stale -- and the
+    folder is therefore already where it was asked to be.
+
+    Nothing is confirmed and nothing is deleted, because the destructive half of a move here would
+    delete the very checkout that satisfies the request, and the dialog would offer to move a folder
+    out of the project it is being added to.
+  */
+  it("takes a collision with the target project as the folder already being there", async () => {
+    const c = refusing(held({
+      error: "folder already checked out",
+      projectId: "op-target",
+      projectName: "Target",
+      checkoutId: "co-target",
+    }));
+    const confirm = vi.fn(yes);
+    const out = await addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      confirm,
+    );
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(c.deleteCheckout).not.toHaveBeenCalled();
+    expect(c.createCheckout).toHaveBeenCalledTimes(1);
+    // The checkout that already exists, not a new one: there is nothing left to create.
+    expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/a", checkoutId: "co-target" });
+  });
+
+  /*
+    A holder with a checkout id and no project id. Deleting it would be deleting a checkout without
+    knowing whose it is -- and the case above is exactly why that matters, since the one thing the
+    project id settles is whether the holder is the target. So this is reported, not acted on.
+  */
+  it("will not act on a holder it cannot attribute to a project", async () => {
+    const c = refusing(held({ error: "folder already checked out", checkoutId: "co-holder" }));
+    const confirm = vi.fn(yes);
+    await expect(addFolder(
+      { machineId: "m-1", path: "/a", orgProject: orgProject("op-target", []) },
+      NO_SOURCES,
+      c,
+      confirm,
+    )).rejects.toThrow("create checkout failed (409): folder already checked out");
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(c.deleteCheckout).not.toHaveBeenCalled();
+  });
+
+  /*
     A 409 that names nobody. Nothing can be deleted, so nothing can be offered: the relay's own
     sentence is the answer, which is what the surfaces above already know how to report.
   */
@@ -330,7 +383,12 @@ describe("addFolder against a relay that refuses the checkout", () => {
     That is a new holder and a new decision, so it is asked again rather than moved silently.
   */
   it("asks again when a move the snapshot planned collides with a newer holder", async () => {
-    const c = refusing(held({ error: "folder already checked out", projectName: "Latecomer", checkoutId: "co-late" }));
+    const c = refusing(held({
+      error: "folder already checked out",
+      projectId: "op-late",
+      projectName: "Latecomer",
+      checkoutId: "co-late",
+    }));
     const confirm = vi.fn(yes);
     const holder = orgProject("op-holder", [checkout("op-holder", "/a", "p-1")]);
     const out = await addFolder(
