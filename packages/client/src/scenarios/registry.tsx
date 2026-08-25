@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelHarvest, MachineProvider, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelHarvest, MachineModelVersion, MachineProvider, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -2439,6 +2439,19 @@ const MACHINE_PROVIDERS_FILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) 
 const MACHINE_HARVEST_FAILED: MachineModelHarvest[] = [
   { vendor: "claude", outcome: "timed-out", detail: "initialize did not answer within 5s" },
   { vendor: "gemini", outcome: "unsupported" },
+];
+
+/**
+ * The compare-and-swap tokens a real daemon answers with (#370).
+ *
+ * A scenario has no daemon, so these are stand-ins -- but they are present rather than `undefined`,
+ * because a screenshot is meant to show what a current machine looks like and a current machine
+ * offers the check.
+ */
+const MACHINE_MODEL_VERSIONS: MachineModelVersion[] = [
+  { vendor: "claude", version: "scenario-claude-1" },
+  { vendor: "codex", version: "scenario-codex-1" },
+  { vendor: "gemini", version: "scenario-gemini-1" },
 ];
 
 function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
@@ -5230,6 +5243,7 @@ export const SCENARIOS: Scenario[] = [
             providers: MACHINE_PROVIDERS,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
           }),
         },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
@@ -5253,6 +5267,7 @@ export const SCENARIOS: Scenario[] = [
             providers: MACHINE_PROVIDERS_FILE,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
           }),
         },
         <MachineSettingsModal
@@ -5281,6 +5296,7 @@ export const SCENARIOS: Scenario[] = [
             providers: MACHINE_PROVIDERS,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
           }),
         },
         // Opens on Codex's page, which is the only one with a profile on it.
@@ -5316,6 +5332,7 @@ export const SCENARIOS: Scenario[] = [
             providers: MACHINE_PROVIDERS,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
           }),
         },
         <div className="h-full w-[640px] overflow-y-auto p-4">
@@ -5354,6 +5371,7 @@ export const SCENARIOS: Scenario[] = [
             providers: MACHINE_PROVIDERS,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
           }),
         },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
@@ -5379,6 +5397,7 @@ export const SCENARIOS: Scenario[] = [
             // Gemini attempted and permanently unsupported; claude and codex absent, which is "not
             // attempted" -- the third state, and a different sentence again.
             harvest: [{ vendor: "gemini", outcome: "unsupported" }],
+            modelVersions: MACHINE_MODEL_VERSIONS,
           }),
         },
         <MachineSettingsModal

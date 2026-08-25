@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelsField, MachineProvider, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -988,6 +988,14 @@ export const MachineModelsResult = z.object({
   requestId: RequestId.optional(),
   models: z.array(MachineModel),
   /**
+   * What to send back as `expectedVersion` on the next write of each vendor.
+   *
+   * Carried on the answer to a **write** as well as to a read, and that is what makes a second edit
+   * possible without a second round trip: the token this answer carries already describes the state
+   * this answer describes. See {@link MachineModelVersionsField}.
+   */
+  modelVersions: MachineModelVersionsField,
+  /**
    * What became of each vendor's **last** harvest attempt on this machine.
    *
    * This is what makes "the harvest ran and failed" readable as something other than "nothing
@@ -1021,6 +1029,12 @@ export const MachineProvidersResult = z.object({
   providers: z.array(MachineProvider),
   models: z.array(MachineModel),
   harvest: MachineModelHarvestField,
+  /**
+   * The same tokens {@link MachineModelsResult} carries, and carried here for the reason the whole
+   * message exists: the Providers page reads through *this* command, so this is where the page gets
+   * the token it must send back with a `machine.models.write`.
+   */
+  modelVersions: MachineModelVersionsField,
 });
 export type MachineProvidersResultMsg = z.infer<typeof MachineProvidersResult>;
 

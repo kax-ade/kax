@@ -97,14 +97,50 @@ impl ModelsStore {
         out
     }
 
-    /// Replace one vendor's custom ids on disk.
+    /// Replace one vendor's custom ids on disk, optionally only if the stored list has not moved.
+    ///
+    /// `expected` is the token a client was given beside the list it computed this replace from —
+    /// see [`Self::versions`] and `MachineModelVersion`. `None` writes unconditionally, which is what
+    /// an older client asks for and what every caller did before #370.
     ///
     /// # Errors
     ///
     /// Whatever [`crate::paths::set_custom_models`] reports — notably `InvalidData` for a
-    /// `config.json` that does not parse, which is refused rather than overwritten.
-    pub fn set(&self, vendor: Vendor, ids: &[String]) -> std::io::Result<PathBuf> {
-        crate::paths::set_custom_models(&self.state_dir, vendor_wire_name(vendor), ids)
+    /// `config.json` that does not parse, which is refused rather than overwritten, and the
+    /// [`crate::paths::StaleModelList`] refusal when `expected` no longer describes the file.
+    pub fn set(
+        &self,
+        vendor: Vendor,
+        ids: &[String],
+        expected: Option<&str>,
+    ) -> std::io::Result<PathBuf> {
+        crate::paths::set_custom_models(&self.state_dir, vendor_wire_name(vendor), ids, expected)
+    }
+
+    /// The token that describes this vendor's stored list right now.
+    #[must_use]
+    pub fn version(&self, vendor: Vendor) -> String {
+        crate::paths::custom_models_version(&crate::paths::read_custom_models(
+            &self.state_dir,
+            vendor_wire_name(vendor),
+        ))
+    }
+
+    /// One token per vendor, for the result frames.
+    ///
+    /// **Every vendor, not only the configured ones.** A vendor with nothing stored still has a
+    /// list — the empty one — and the very first id somebody adds is exactly the write most worth
+    /// making conditional: two people who both find an empty list and both add their own id are the
+    /// commonest way to reproduce #370.
+    #[must_use]
+    pub fn versions(&self) -> Vec<cadre_protocol::generated::MachineModelVersion> {
+        [Vendor::Claude, Vendor::Codex, Vendor::Gemini]
+            .into_iter()
+            .map(|vendor| cadre_protocol::generated::MachineModelVersion {
+                vendor,
+                version: self.version(vendor),
+            })
+            .collect()
     }
 
     /// Add the custom ids to an advertisement the registry built from vendor harvests.
@@ -216,7 +252,9 @@ pub fn answer(
     command: &ClientCommand,
 ) -> Option<DaemonEvent> {
     match command {
-        ClientCommand::MachineModelsReadCmd(cmd) => Some(result(advertised(), cmd.request_id.clone())),
+        ClientCommand::MachineModelsReadCmd(cmd) => {
+            Some(result(store, advertised, cmd.request_id.clone()))
+        }
         ClientCommand::MachineModelsWriteCmd(cmd) => {
             if !may_write {
                 return Some(error(
@@ -225,11 +263,22 @@ pub fn answer(
                     now,
                 ));
             }
-            match store.set(cmd.vendor, &cmd.ids) {
+            match store.set(cmd.vendor, &cmd.ids, cmd.expected_version.as_deref()) {
                 // The state *after* the write, so a client never has to re-read to learn what it
                 // now has, and two clients editing one machine converge on the daemon's answer
                 // rather than on what each of them sent.
-                Ok(_) => Some(result(advertised(), cmd.request_id.clone())),
+                Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
+                // **Its own sentence, because it is the one failure the reader can act on.** Every
+                // other error here is "the machine could not save this"; this one is "the machine
+                // has something newer than what you were looking at", and the action is to look
+                // again. Folding it into the generic message would tell somebody their edit failed
+                // when what happened is that somebody else's succeeded.
+                Err(err) if crate::paths::is_stale_model_list(&err) => Some(error(
+                    "this machine's model list changed while you were editing it, so nothing was \
+                     saved; the list on screen has been refreshed, so try again",
+                    cmd.request_id.clone(),
+                    now,
+                )),
                 Err(err) => Some(error(
                     &format!("this machine's models could not be saved: {err}"),
                     cmd.request_id.clone(),
@@ -253,13 +302,72 @@ pub fn answer(
 /// attempted nothing says so with an empty list, which is a different and much more useful fact;
 /// collapsing the two would put this daemon back in the bucket whose whole problem is that it cannot
 /// speak.
-fn result(advertised: AdapterAdvertisement, request_id: Option<String>) -> DaemonEvent {
+/// **`modelVersions` describes the list it ships with**, which takes more than reading it second.
+///
+/// See [`consistent_reading`]. `advertised` arrives as a closure rather than as a value because that
+/// function may have to call it again. (Raised by an independent review.)
+fn result(
+    store: &ModelsStore,
+    advertised: &dyn Fn() -> AdapterAdvertisement,
+    request_id: Option<String>,
+) -> DaemonEvent {
+    let (advertised, model_versions) = consistent_reading(store, advertised);
     DaemonEvent::MachineModelsResult(MachineModelsResult {
         r#type: MachineModelsResult::TYPE.to_string(),
         models: advertised.models,
         harvest: Some(advertised.harvest),
+        model_versions: Some(model_versions),
         request_id,
     })
+}
+
+/// How many times [`consistent_reading`] rebuilds before settling for the safe pairing.
+///
+/// Three, because each attempt costs an advertisement — a `PATH` walk per registered adapter — and a
+/// file changing under three consecutive reads is a writer nothing here can outrun anyway.
+const READING_ATTEMPTS: usize = 3;
+
+/// An advertisement and the version tokens that **provably** describe the same `config.json`.
+///
+/// # The defect this exists for
+///
+/// The list and the tokens are two reads of one file, and a write landing between them ships a
+/// client the *old* list beside the *new* token — which is a licence for that client to overwrite
+/// the very edit the token exists to protect. #370 again, through a narrower window, and the window
+/// is as wide as building an advertisement. (Raised by an independent review.)
+///
+/// # Why a re-read rather than a lock
+///
+/// Holding `config.json`'s write lock across the whole build was the first fix and it is weaker,
+/// which the same review then pointed out: that mutex is **this process's**, and `config.json` is a
+/// file a human edits in an editor. A lock nothing outside the daemon takes cannot exclude the
+/// writer this file most expects.
+///
+/// So the token is sampled either side of the build instead. Equal samples mean the file did not
+/// change while the list was being read, which is the property wanted, and it holds against a hand
+/// edit exactly as it holds against another command. It costs two sub-kilobyte reads on a path that
+/// already walks `PATH` once per adapter.
+///
+/// # What it settles for when a writer will not stop
+///
+/// The pairing that can only ever cause a **refusal**: the list, beside the token read *before* it.
+/// A token older than its list makes the next conditional write fail the comparison and be refused,
+/// which is the acceptable failure; a token newer than its list is the one that authorises a
+/// silent overwrite, and it is never returned.
+pub(crate) fn consistent_reading(
+    store: &ModelsStore,
+    advertised: &dyn Fn() -> AdapterAdvertisement,
+) -> (AdapterAdvertisement, Vec<cadre_protocol::generated::MachineModelVersion>) {
+    let mut settled = None;
+    for _ in 0..READING_ATTEMPTS {
+        let before = store.versions();
+        let built = advertised();
+        if store.versions() == before {
+            return (built, before);
+        }
+        settled = Some((built, before));
+    }
+    settled.expect("READING_ATTEMPTS is not zero")
 }
 
 /// A failure on the out-of-band sentinel stream, carrying the correlation the command sent.
@@ -489,7 +597,7 @@ mod tests {
         let dir = temp_dir("round-trip");
         let store = ModelsStore::new(&dir);
         assert!(store.custom().is_empty(), "nothing configured yet");
-        store.set(Vendor::Claude, &["claude-opus-5[1m]".to_string()]).expect("write");
+        store.set(Vendor::Claude, &["claude-opus-5[1m]".to_string()], None).expect("write");
         let custom = store.custom();
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].id, "claude-opus-5[1m]");
@@ -504,11 +612,11 @@ mod tests {
         // would append a second copy of the same id.
         let dir = temp_dir("replace");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["a".to_string(), "b".to_string()]).expect("write");
-        store.set(Vendor::Claude, &["b".to_string()]).expect("replace");
+        store.set(Vendor::Claude, &["a".to_string(), "b".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["b".to_string()], None).expect("replace");
         let ids: Vec<String> = store.custom().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["b".to_string()]);
-        store.set(Vendor::Claude, &[]).expect("clear");
+        store.set(Vendor::Claude, &[], None).expect("clear");
         assert!(store.custom().is_empty());
         // Absence, not a written empty: `{"claude": []}` says nothing a reader could act on.
         let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
@@ -519,9 +627,9 @@ mod tests {
     fn one_vendors_write_leaves_the_others_alone() {
         let dir = temp_dir("per-vendor");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["opus".to_string()]).expect("write claude");
-        store.set(Vendor::Codex, &["sol".to_string()]).expect("write codex");
-        store.set(Vendor::Claude, &["sonnet".to_string()]).expect("replace claude");
+        store.set(Vendor::Claude, &["opus".to_string()], None).expect("write claude");
+        store.set(Vendor::Codex, &["sol".to_string()], None).expect("write codex");
+        store.set(Vendor::Claude, &["sonnet".to_string()], None).expect("replace claude");
         let mut pairs: Vec<(Vendor, String)> =
             store.custom().into_iter().map(|m| (m.vendor, m.id)).collect();
         pairs.sort_by(|a, b| a.1.cmp(&b.1));
@@ -535,7 +643,7 @@ mod tests {
         let dir = temp_dir("invalid");
         std::fs::write(crate::paths::config_path(&dir), "{ not json").expect("write");
         let store = ModelsStore::new(&dir);
-        let err = store.set(Vendor::Claude, &["opus".to_string()]).expect_err("must refuse");
+        let err = store.set(Vendor::Claude, &["opus".to_string()], None).expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
             std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read"),
@@ -551,7 +659,7 @@ mod tests {
             r#"{"mirror":{"enabled":false},"somethingElse":{"keep":true}}"#,
         )
         .expect("write");
-        ModelsStore::new(&dir).set(Vendor::Codex, &["sol".to_string()]).expect("patch");
+        ModelsStore::new(&dir).set(Vendor::Codex, &["sol".to_string()], None).expect("patch");
         assert_eq!(crate::paths::read_mirror_config(&dir).enabled, Some(false));
         let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
         let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
@@ -604,7 +712,7 @@ mod tests {
         // pre-empt.
         let dir = temp_dir("uninstalled");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Gemini, &["gemini-3-pro".to_string()]).expect("write");
+        store.set(Vendor::Gemini, &["gemini-3-pro".to_string()], None).expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
         assert!(ad.models.is_empty(), "{:?}", ad.models);
@@ -620,7 +728,7 @@ mod tests {
         // worse row for the same model.
         let dir = temp_dir("duplicate");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["opus".to_string()]).expect("write");
+        store.set(Vendor::Claude, &["opus".to_string()], None).expect("write");
         let mut ad =
             advertisement(vec![Vendor::Claude], vec![vendor_model(Vendor::Claude, "opus")]);
         store.merge_into(&mut ad);
@@ -635,7 +743,7 @@ mod tests {
         // way, and collapsing them would drop one machine's real option.
         let dir = temp_dir("cross-vendor");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Codex, &["shared".to_string()]).expect("write");
+        store.set(Vendor::Codex, &["shared".to_string()], None).expect("write");
         let mut ad = advertisement(
             vec![Vendor::Claude, Vendor::Codex],
             vec![vendor_model(Vendor::Claude, "shared")],
@@ -665,13 +773,145 @@ mod tests {
     }
 
     fn write_command(ids: &[&str]) -> ClientCommand {
+        conditional_write_command(ids, None)
+    }
+
+    fn conditional_write_command(ids: &[&str], expected: Option<&str>) -> ClientCommand {
         ClientCommand::MachineModelsWriteCmd(cadre_protocol::generated::MachineModelsWriteCmd {
             r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
             ids: ids.iter().map(|s| (*s).to_string()).collect(),
+            expected_version: expected.map(str::to_string),
             request_id: Some("w-1".to_string()),
         })
+    }
+
+    /// **The defect #370 names: the second of two editors silently drops the first one's addition.**
+    ///
+    /// Both clients read the same list and the same token; A's write lands; B's replace was computed
+    /// from what A has already superseded. Without the token B's write is accepted and A's id is
+    /// gone, with nothing said to either of them. With it B is refused and A's edit survives, which
+    /// is the whole trade: losing an edit silently is the failure, refusing one loudly is not.
+    #[test]
+    fn a_second_editor_working_from_a_stale_list_is_refused_rather_than_dropping_the_first_edit() {
+        let dir = temp_dir("stale-write");
+        let store = ModelsStore::new(&dir);
+        // One read, two clients: they hold the same token because they saw the same list.
+        let seen_by_both = store.version(Vendor::Claude);
+        store
+            .set(Vendor::Claude, &["a-opus".to_string()], Some(&seen_by_both))
+            .expect("the first editor's write lands");
+
+        let err = store
+            .set(Vendor::Claude, &["b-sonnet".to_string()], Some(&seen_by_both))
+            .expect_err("the second editor must be refused");
+        assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
+
+        let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec!["a-opus".to_string()], "the first editor's addition was dropped");
+    }
+
+    /// **Idempotence across a relay retry, which the version token must not cost.**
+    ///
+    /// The retried frame carries the token that described the state *before* its own first delivery,
+    /// so a naive compare-and-swap would refuse it — and report a conflict with nobody. It is
+    /// accepted because the write it asks for changes nothing.
+    #[test]
+    fn a_retried_write_is_still_accepted_although_its_token_is_now_stale() {
+        let dir = temp_dir("retry");
+        let store = ModelsStore::new(&dir);
+        let before = store.version(Vendor::Claude);
+        store.set(Vendor::Claude, &["opus".to_string()], Some(&before)).expect("the first delivery");
+        store
+            .set(Vendor::Claude, &["opus".to_string()], Some(&before))
+            .expect("a retried frame must not be refused");
+        let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec!["opus".to_string()], "the retry appended a second copy");
+    }
+
+    /// **A hand edit moves the token exactly as a CADRE write does.**
+    ///
+    /// The command has never been allowed to assume it wrote what it last read — `config.json` is a
+    /// user's file and CADRE is not its only writer — so the check has to be against the bytes on
+    /// disk rather than against anything remembered. An editor's addition is therefore protected by
+    /// the same refusal a second client gets.
+    #[test]
+    fn an_id_added_by_hand_between_the_read_and_the_write_is_not_overwritten() {
+        let dir = temp_dir("hand-edit");
+        let store = ModelsStore::new(&dir);
+        let read = store.version(Vendor::Claude);
+        std::fs::write(
+            crate::paths::config_path(&dir),
+            r#"{"models":{"custom":{"claude":["typed-in-an-editor"]}}}"#,
+        )
+        .expect("a hand edit");
+
+        let err = store
+            .set(Vendor::Claude, &["from-the-gui".to_string()], Some(&read))
+            .expect_err("must refuse");
+        assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
+        let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec!["typed-in-an-editor".to_string()]);
+    }
+
+    /// A write carrying **no** token is unconditional — the shape an older client sends.
+    ///
+    /// A newer daemon must not refuse it: the token is how a client opts *in* to the check, and
+    /// treating its absence as a conflict would break every client built before the field existed.
+    #[test]
+    fn a_write_with_no_token_still_replaces_whatever_is_there() {
+        let dir = temp_dir("unconditional");
+        let store = ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &["first".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["second".to_string()], None).expect("an older client's write");
+        let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec!["second".to_string()]);
+    }
+
+    /// The token tracks the stored list, is per vendor, and does not move for a write that is a
+    /// re-statement of what is already there.
+    #[test]
+    fn the_token_moves_with_the_stored_list_and_with_nothing_else() {
+        let dir = temp_dir("token-shape");
+        let store = ModelsStore::new(&dir);
+        let empty = store.version(Vendor::Claude);
+        assert!(!empty.is_empty(), "an empty list still needs a token to compare against");
+        // Per vendor: an empty claude and an empty codex are the same list, so the same token --
+        // what must not happen is one vendor's write moving another vendor's token.
+        assert_eq!(store.version(Vendor::Codex), empty);
+
+        store.set(Vendor::Claude, &["opus".to_string()], None).expect("write");
+        let after = store.version(Vendor::Claude);
+        assert_ne!(after, empty, "the token did not move with the list");
+        assert_eq!(store.version(Vendor::Codex), empty, "one vendor's write moved another's token");
+
+        // Re-stating the same list changes nothing, including the token -- which is what lets a
+        // client keep editing after a no-op write.
+        store.set(Vendor::Claude, &["  opus  ".to_string()], Some(&after)).expect("a re-statement");
+        assert_eq!(store.version(Vendor::Claude), after, "normalisation moved the token");
+    }
+
+    /// A `models` section one bad entry deep must not make the setting permanently unsaveable.
+    ///
+    /// The typed reader (`read_models_config`) reports *every* vendor as empty when any part of the
+    /// section fails to parse. If the token came from there and the check came from the document,
+    /// the two would disagree and every write would be refused with no way for a user to get out of
+    /// it. Both sides read the document, so they agree.
+    #[test]
+    fn a_neighbouring_entry_the_typed_reader_chokes_on_does_not_wedge_the_check() {
+        let dir = temp_dir("mixed-types");
+        std::fs::write(
+            crate::paths::config_path(&dir),
+            r#"{"models":{"custom":{"claude":["opus"],"codex":[7]}}}"#,
+        )
+        .expect("write");
+        let store = ModelsStore::new(&dir);
+        store
+            .set(Vendor::Claude, &["opus".to_string(), "sonnet".to_string()], Some(&store.version(Vendor::Claude)))
+            .expect("a write against a file the typed reader cannot parse");
+        let ids = crate::paths::read_custom_models(&dir, "claude");
+        assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
     }
 
     #[test]
@@ -705,6 +945,151 @@ mod tests {
         assert_eq!(event.request_id.as_deref(), Some("w-1"));
         assert_eq!(event.event.kind, EventKind::Error);
         assert!(store.custom().is_empty(), "a refused write must not reach the disk");
+    }
+
+    /// The command half of #370: a stale write is **refused and answered**, and changes nothing.
+    ///
+    /// Answered rather than dropped for the reason every refusal on this path is answered — a
+    /// silence is indistinguishable from a daemon that does not know the command, and the client
+    /// would sit on its deadline and then report a timeout, which is the one thing this was not.
+    #[test]
+    fn a_stale_write_is_refused_with_its_own_sentence_and_leaves_the_list_alone() {
+        let dir = temp_dir("stale-cmd");
+        let store = ModelsStore::new(&dir);
+        let advertised = AdapterAdvertisement::default;
+        let seen = store.version(Vendor::Claude);
+        answer(&store, &advertised, true, &now, &conditional_write_command(&["a-opus"], Some(&seen)))
+            .expect("the first write is answered");
+
+        let refusal =
+            answer(&store, &advertised, true, &now, &conditional_write_command(&["b-sonnet"], Some(&seen)))
+                .expect("the second must be answered too");
+        let DaemonEvent::SessionEvent(event) = refusal else {
+            panic!("a stale write must not answer with a result: {refusal:?}")
+        };
+        assert_eq!(event.request_id.as_deref(), Some("w-1"));
+        assert_eq!(event.event.kind, EventKind::Error);
+        let message = event.event.data.expect("data")["message"].as_str().expect("a message").to_string();
+        assert!(message.contains("changed while you were editing it"), "{message}");
+        // Not the generic save failure: the reader's action is to look again, not to fix a file.
+        assert!(!message.contains("could not be saved"), "{message}");
+
+        let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec!["a-opus".to_string()]);
+    }
+
+    /// A result carries the token for the state it describes, on a **write** as well as on a read.
+    ///
+    /// Without this a client could make exactly one conditional edit per read: the second would echo
+    /// the token of the pre-write list and be refused for a race it ran against itself.
+    #[test]
+    fn a_result_carries_the_token_for_the_state_it_describes() {
+        let dir = temp_dir("result-token");
+        let store = ModelsStore::new(&dir);
+        let advertised = || advertisement(vec![Vendor::Claude], Vec::new());
+        let read = ClientCommand::MachineModelsReadCmd(
+            cadre_protocol::generated::MachineModelsReadCmd {
+                r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            },
+        );
+        let answered = answer(&store, &advertised, true, &now, &read).expect("an answer");
+        let DaemonEvent::MachineModelsResult(result) = answered else { panic!("{answered:?}") };
+        let versions = result.model_versions.expect("the token must reach the client");
+        let token = |versions: &[cadre_protocol::generated::MachineModelVersion], vendor| {
+            versions.iter().find(|entry| entry.vendor == vendor).expect("a row per vendor").version.clone()
+        };
+        let before = token(&versions, Vendor::Claude);
+
+        // That token authorises exactly one write, and the write's own answer authorises the next.
+        let answered =
+            answer(&store, &advertised, true, &now, &conditional_write_command(&["opus"], Some(&before)))
+                .expect("an answer");
+        let DaemonEvent::MachineModelsResult(result) = answered else { panic!("{answered:?}") };
+        let after = token(&result.model_versions.expect("the write answers with one too"), Vendor::Claude);
+        assert_ne!(after, before, "the write answered with the token of the state it replaced");
+        answer(&store, &advertised, true, &now, &conditional_write_command(&["opus", "sonnet"], Some(&after)))
+            .expect("an answer");
+        let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
+    }
+
+    /// **A result never pairs one reading of the list with another reading's token.**
+    ///
+    /// Raised by an independent review, and it is #370 through a narrower window: the advertisement
+    /// and the token are two reads of `config.json`, so a write landing between them ships the *old*
+    /// list beside the *new* token — and the client holding that pair is then authorised to
+    /// overwrite the exact edit the token existed to protect. The window is as wide as building an
+    /// advertisement, which walks `PATH` once per registered adapter.
+    ///
+    /// **No sleep and no timeout**: the interfering write is joined before the build it interferes
+    /// with returns, so it has provably landed in the window. That is what makes the red
+    /// deterministic — the earlier version spawned a writer and waited on a channel, which would
+    /// have let an unfixed build pass on a slow scheduler or on a write that failed.
+    #[test]
+    fn a_result_never_pairs_one_reading_of_the_list_with_another_readings_token() {
+        let dir = temp_dir("result-consistency");
+        let store = ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &["mine".to_string()], None).expect("the list being read");
+        // The interference happens on the **first** build only. A second one is what the re-read
+        // costs, and a closure that wrote every time would be a writer nothing could outrun — which
+        // is a different test, and one whose only possible outcome is the degraded pairing.
+        let interfered = std::sync::atomic::AtomicBool::new(false);
+
+        let advertised = || {
+            // The list, read from the file as it stands.
+            let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
+            ModelsStore::new(&dir).merge_into(&mut ad);
+            if !interfered.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                // …and now somebody else's write lands, in the window between this reading and the
+                // token that will ship beside it. **Joined**, so the write has provably completed
+                // before this returns: a writer that had merely been *spawned* would let an unfixed
+                // build pass whenever the scheduler was slow, and a discarded `Result` would let it
+                // pass whenever the write failed. (Both raised by an independent review.)
+                let writing = dir.clone();
+                std::thread::spawn(move || {
+                    ModelsStore::new(&writing).set(Vendor::Claude, &["somebody-elses".to_string()], None)
+                })
+                .join()
+                .expect("the writer thread")
+                .expect("the interfering write");
+            }
+            ad
+        };
+
+        let answered = answer(
+            &store,
+            &advertised,
+            true,
+            &now,
+            &ClientCommand::MachineModelsReadCmd(cadre_protocol::generated::MachineModelsReadCmd {
+                r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            }),
+        )
+        .expect("an answer");
+        let DaemonEvent::MachineModelsResult(result) = answered else { panic!("{answered:?}") };
+        let listed: Vec<String> = result.models.iter().map(|model| model.id.clone()).collect();
+        let token = result
+            .model_versions
+            .expect("a token")
+            .into_iter()
+            .find(|entry| entry.vendor == Vendor::Claude)
+            .expect("claude")
+            .version;
+
+        // The token describes the list that shipped with it — asserted as agreement rather than as
+        // a fixed value, because what is forbidden is the *pair* disagreeing.
+        assert_eq!(
+            token,
+            crate::paths::custom_models_version(&listed),
+            "the token described a list this frame did not carry: {listed:?}"
+        );
+        // And the second reading is the one that shipped, so the answer is the current truth rather
+        // than a snapshot the writer has already replaced.
+        assert_eq!(listed, vec!["somebody-elses".to_string()]);
     }
 
     #[test]
@@ -755,7 +1140,7 @@ mod tests {
         // names keeps their own row rather than silently losing it to a shipped default.
         let dir = temp_dir("floor-vs-custom");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()]).expect("write");
+        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], None).expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
         merge_builtin_floor(&mut ad);
