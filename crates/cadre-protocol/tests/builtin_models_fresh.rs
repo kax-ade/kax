@@ -93,14 +93,16 @@ fn the_rust_table_is_the_committed_artifact() {
 }
 
 #[test]
-fn every_vendor_has_a_floor_and_claude_leads_with_its_own_default() {
-    // The property that makes the floor never worse than the client fallback it supersedes:
-    // claude's own `default` sentinel is spawnable whatever else in the table has been retired.
+fn every_vendor_has_a_floor_and_leads_with_default() {
+    // `default` is CADRE's sentinel for *sending no model at all*, not a vendor id, so every vendor
+    // needs the row: without it a codex user cannot spawn without pinning a model. It is also the
+    // one entry that stays spawnable however stale the rest of the table has become, which is what
+    // makes the floor never worse than the one-entry fallback it supersedes.
     for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Gemini] {
-        assert!(!builtin_models(vendor).is_empty(), "{vendor:?} has no floor");
+        let floor = builtin_models(vendor);
+        assert!(!floor.is_empty(), "{vendor:?} has no floor");
+        assert_eq!(floor[0].id, "default", "{vendor:?} does not lead with the default sentinel");
     }
-    assert_eq!(builtin_models(Vendor::Claude)[0].id, "default");
-    assert!(!builtin_models(Vendor::Codex).iter().any(|m| m.id == "default"));
 }
 
 #[test]

@@ -54,6 +54,20 @@ const fn model(id: &'static str, label: &'static str) -> BuiltinModel {
     BuiltinModel { id, label, description: None }
 }
 
+/// The row every vendor's floor leads with, and **CADRE's sentinel rather than a model id**.
+///
+/// A draft whose model is `default` sends **no `model` at all** — the client drops the key
+/// (`packages/client/src/components/draft/draftSpawn.ts`) — so this row means *"let the agent use
+/// whatever it is configured for"*: `~/.codex/config.toml`, Gemini's own default, claude's own first
+/// `initialize` entry. That is the most common spawn there is, and it is the one thing a hardcoded
+/// table must not take away. It is first for a second reason: it is spawnable however stale the rest
+/// of the table has become, so the floor is never *worse* than the one-entry fallback it supersedes.
+const DEFAULT_MODEL: BuiltinModel = BuiltinModel {
+    id: "default",
+    label: "Default",
+    description: Some("Let the agent use whatever model it is configured for."),
+};
+
 /// The floor, per vendor.
 ///
 /// A slice of pairs rather than a map: the order within a vendor is meaningful — claude lists its
@@ -77,17 +91,7 @@ pub const BUILTIN_MODELS: &[(&str, &[BuiltinModel])] = &[
     (
         "claude",
         &[
-            // **The vendor's own sentinel, and deliberately first.** Claude's `initialize` reply
-            // lists `value: "default"` as its first entry, so this is claude's convention rather
-            // than ours, and it is the exact id the client already falls back to when a machine
-            // advertises nothing. Keeping it means the floor is never *worse* than the fallback it
-            // supersedes: even if every named id below has been retired, one row still starts a
-            // session.
-            BuiltinModel {
-                id: "default",
-                label: "Default (recommended)",
-                description: Some("Whatever the installed Claude picks."),
-            },
+            DEFAULT_MODEL,
             model("claude-opus-4-8", "Opus 4.8"),
             model("claude-sonnet-5", "Sonnet 5"),
             model("claude-fable-5", "Fable 5"),
@@ -95,12 +99,10 @@ pub const BUILTIN_MODELS: &[(&str, &[BuiltinModel])] = &[
             model("claude-haiku-4-5", "Haiku 4.5"),
         ],
     ),
-    // **No `default` row here, and that is a change rather than an omission.** Codex publishes no
-    // such spelling — its `model/list` marks one entry `isDefault` instead — so the `default` the
-    // client currently falls back to for codex is a guess. Replacing it with real ids is the point.
     (
         "codex",
         &[
+            DEFAULT_MODEL,
             model("gpt-5.6-sol", "GPT-5.6 Sol"),
             model("gpt-5.6-terra", "GPT-5.6 Terra"),
             model("gpt-5.6-luna", "GPT-5.6 Luna"),
@@ -111,6 +113,7 @@ pub const BUILTIN_MODELS: &[(&str, &[BuiltinModel])] = &[
     (
         "gemini",
         &[
+            DEFAULT_MODEL,
             model("gemini-3-pro", "Gemini 3 Pro"),
             model("gemini-3.1-pro-preview", "Gemini 3.1 Pro (preview)"),
         ],

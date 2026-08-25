@@ -483,14 +483,15 @@ describe("the built-in model floor", () => {
     expect(builtinModels("claude").some((m) => m.vendor === "codex")).toBe(false);
   });
 
-  it("puts claude's own `default` first, so the floor contains one always-spawnable id", () => {
-    // `default` is the vendor's convention rather than ours — claude's `initialize` reply lists it
-    // first — and it is exactly the id the client already falls back to. Keeping it means the floor
-    // is never worse than the fallback it replaces, even if every named id below it has been
-    // retired. Codex and gemini get no such row: neither publishes the spelling.
-    expect(builtinModels("claude")[0]?.id).toBe("default");
-    expect(builtinModels("codex").some((m) => m.id === "default")).toBe(false);
-    expect(builtinModels("gemini").some((m) => m.id === "default")).toBe(false);
+  it("leads every vendor with `default`, which is the sentinel for sending no model at all", () => {
+    // Not a vendor id: a draft whose model is `default` sends no `model` key, so this row is "let
+    // the agent use whatever it is configured for" — the most common spawn there is. An earlier
+    // draft gave the row to claude alone (whose `initialize` really does list it) and thereby took
+    // away every codex user's ability to spawn without pinning a model. It is also the one entry
+    // that is spawnable however stale the rest of the table has become.
+    for (const vendor of ["claude", "codex", "gemini"] as const) {
+      expect(builtinModels(vendor)[0]?.id, vendor).toBe("default");
+    }
   });
 
   it("names no id twice within a vendor", () => {

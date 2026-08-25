@@ -135,6 +135,30 @@ export type MachineModel = z.infer<typeof MachineModel>;
  */
 export const MachineModelsField = z.array(MachineModel).optional();
 
+/**
+ * The row every vendor's floor leads with, and **it is CADRE's sentinel rather than a model id**.
+ *
+ * A draft whose model is `default` sends **no `model` at all** — `draftSpawn.ts` drops the key — so
+ * this row means *"let the agent use whatever it is configured for"*: `~/.codex/config.toml`,
+ * Gemini's own default, claude's own first `initialize` entry. That is the most common spawn there
+ * is, and it is the one thing a hardcoded table must not take away.
+ *
+ * **Every vendor gets it, and the reasoning that said otherwise was wrong.** The first draft of this
+ * table gave the row to claude alone, on the ground that claude's `initialize` reply really does
+ * list `value: "default"` while codex marks an entry `isDefault` instead — so for codex the row
+ * looked like a guess worth replacing with real ids. That reads `default` as a vendor string, and it
+ * is not one: it never reaches a vendor. Omitting it for codex removed the ability to spawn without
+ * pinning a model, which the e2e suite caught by failing to find the option it had always picked.
+ *
+ * It is first for a second reason too: it is spawnable whatever else in the table has been retired,
+ * so the floor is never *worse* than the single-entry fallback it supersedes.
+ */
+const DEFAULT_BUILTIN_MODEL: BuiltinModel = {
+  id: "default",
+  label: "Default",
+  description: "Let the agent use whatever model it is configured for.",
+};
+
 /** One row of {@link BUILTIN_MODELS}: everything but the vendor, which the table's key supplies. */
 export interface BuiltinModel {
   /** Exactly what a spawn sends as its `model`. */
@@ -199,22 +223,15 @@ export interface BuiltinModel {
  */
 export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
   claude: [
-    // **The vendor's own sentinel, and deliberately first.** Claude's `initialize` reply lists
-    // `value: "default"` as its first entry, so this is claude's convention rather than ours, and
-    // it is the exact id `useAvailableModels` already falls back to when a machine advertises
-    // nothing. Keeping it means the floor is never *worse* than the fallback it supersedes: even
-    // if every named id below has been retired, one row still starts a session.
-    { id: "default", label: "Default (recommended)", description: "Whatever the installed Claude picks." },
+    DEFAULT_BUILTIN_MODEL,
     { id: "claude-opus-4-8", label: "Opus 4.8" },
     { id: "claude-sonnet-5", label: "Sonnet 5" },
     { id: "claude-fable-5", label: "Fable 5" },
     { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
     { id: "claude-haiku-4-5", label: "Haiku 4.5" },
   ],
-  // **No `default` row here, and that is a change rather than an omission.** Codex publishes no
-  // such spelling — its `model/list` marks one entry `isDefault` instead — so the `default` the
-  // client currently falls back to for codex is a guess. Replacing it with real ids is the point.
   codex: [
+    DEFAULT_BUILTIN_MODEL,
     { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
     { id: "gpt-5.6-terra", label: "GPT-5.6 Terra" },
     { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
@@ -222,6 +239,7 @@ export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
     { id: "gpt-5.4", label: "GPT-5.4" },
   ],
   gemini: [
+    DEFAULT_BUILTIN_MODEL,
     { id: "gemini-3-pro", label: "Gemini 3 Pro" },
     { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)" },
   ],

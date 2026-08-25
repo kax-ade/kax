@@ -3,8 +3,8 @@
     "claude": [
       {
         "id": "default",
-        "label": "Default (recommended)",
-        "description": "Whatever the installed Claude picks."
+        "label": "Default",
+        "description": "Let the agent use whatever model it is configured for."
       },
       {
         "id": "claude-opus-4-8",
@@ -29,6 +29,11 @@
     ],
     "codex": [
       {
+        "id": "default",
+        "label": "Default",
+        "description": "Let the agent use whatever model it is configured for."
+      },
+      {
         "id": "gpt-5.6-sol",
         "label": "GPT-5.6 Sol"
       },
@@ -50,6 +55,11 @@
       }
     ],
     "gemini": [
+      {
+        "id": "default",
+        "label": "Default",
+        "description": "Let the agent use whatever model it is configured for."
+      },
       {
         "id": "gemini-3-pro",
         "label": "Gemini 3 Pro"
