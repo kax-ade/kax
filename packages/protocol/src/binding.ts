@@ -396,6 +396,46 @@ export type MachineModelHarvest = z.infer<typeof MachineModelHarvest>;
 export const MachineModelHarvestField = z.array(MachineModelHarvest).optional();
 
 /**
+ * One vendor's **custom model list as it currently stands on disk**, as an opaque token.
+ *
+ * The compare-and-swap half of {@link MachineModelsWriteCmd}: a client reads this beside the list,
+ * sends it back with the replace it computed from that list, and the daemon refuses the write if the
+ * stored list is no longer the one the token describes. That is what stops the second of two people
+ * editing one machine from silently dropping the first one's addition (#370).
+ *
+ * **Opaque, and deliberately not the list itself.** Three properties fall out of that:
+ *
+ * - it is derived from the **file**, so a hand edit moves it exactly as a CADRE write does — the
+ *   command has never been allowed to assume it wrote what it last read, and this keeps that true;
+ * - it is **not** derived from the advertised list, so a vendor harvest landing between a read and a
+ *   write cannot move it. A custom id the vendor also reports is dropped from the advertisement but
+ *   stays in the file, and a token that moved with the advertisement would refuse writes nobody
+ *   raced;
+ * - a client cannot compute one, which is the point: it can only echo what it was told, so there is
+ *   no second implementation of the rule to drift.
+ */
+export const MachineModelVersion = z.object({
+  vendor: Vendor,
+  /** Compared for equality and never parsed. Its derivation is the daemon's business. */
+  version: z.string().min(1),
+});
+export type MachineModelVersion = z.infer<typeof MachineModelVersion>;
+
+/**
+ * The per-vendor version tokens, spelled once so the two result messages cannot invent two shapes.
+ *
+ * **Optional, and absent means "this daemon does not offer the check"** — an older build, which a
+ * newer client must keep working against. A client with no token sends none, and a daemon that
+ * receives none writes unconditionally, which is precisely the behaviour that shipped before this
+ * field existed. So neither side is broken by the other being older; what an older peer loses is the
+ * refusal, not the write.
+ *
+ * One entry per vendor rather than one token for the file, so two people configuring *different*
+ * vendors on one machine do not refuse each other for a race neither of them ran.
+ */
+export const MachineModelVersionsField = z.array(MachineModelVersion).optional();
+
+/**
  * How one machine authenticates one vendor — the "how to auth" half of a provider.
  *
  * **A list rather than a toggle, because Claude's really is three-valued.** The reference
