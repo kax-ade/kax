@@ -101,9 +101,12 @@
  *     `crates/target` grow across every run and every repository an agent serves (#341's fourth
  *     item). A workflow step must **not** police them: a cleanup step here would delete a cache
  *     another repository's job is mid-way through using, which is worse than the disk it frees.
- *     That belongs to whoever owns the machines. Rule 3 is not an exception to this: it forbids a
- *     workflow from *writing* half a gigabyte into a machine root, and says nothing about
- *     *evicting* what is already there.
+ *     That belongs to whoever owns the machines. Rule 3 is not an exception to this, and the
+ *     distinction is narrower than it first reads: `go build` still populates `~/go/pkg/mod` and
+ *     `~/.cache/go-build` on the machine, and rule 3 does not stop it. What rule 3 forbids is
+ *     *unpacking a tool-cache archive over* those roots - half a gigabyte of another run's tree,
+ *     laid down by `tar` over files Go wrote read-only. A cache Go maintains and reuses for itself
+ *     is the normal cost of running Go on a persistent box; importing one is what fails.
  *   - **`Swatinem/rust-cache` and `setup-node`'s pnpm store**, which are the same shape as rule 3
  *     and are deliberately left alone. Both restore *successfully* on this fleet — `Cache restored
  *     successfully`, 328 MB and 507 MB, in the same two jobs rule 3 cites — so there is nothing
@@ -118,9 +121,10 @@
  *     workflows fail loudly on an empty value for that half.
  *
  * So the claim is: *no service container in this repository binds a port by number, no step
- * installs Python packages where the next job would inherit them, and no self-hosted job asks a
- * tool-cache action to write into the machine's Go roots.* It is **not**: *nothing this repository
- * runs can wedge a machine.*
+ * installs Python packages where the next job would inherit them, and no self-hosted job asks
+ * `setup-go` to unpack a cache archive over the machine's Go roots.* It is **not**: *nothing this
+ * repository runs can wedge a machine*, and it is not *nothing writes to a machine root* - `go
+ * build` still does, and is meant to.
  *
  * Run it: `pnpm check:workflow-machine-scope`, or the `node` job's step of the same name.
  */
@@ -451,50 +455,81 @@ function runBody(text) {
 
 /**
  * Every `actions/setup-go` step, with the job it sits in, that job's `runs-on`, and the `cache:`
- * its `with:` block asks for.
+ * of that step's own `with:` mapping.
  *
- * Indentation-relative like `servicePortsOf`, and hand-rolled for the reason all four siblings
- * give: the repository root has no YAML dependency and this runs in the `node` job before
- * `pnpm install` would help.
+ * Hand-rolled for the reason all four siblings give: the repository root has no YAML dependency
+ * and this runs in the `node` job before `pnpm install` would help.
  *
  * `executable()` first, so a **comment** naming `cache: false` cannot satisfy rule 3. That is not
  * hypothetical tidiness — this repository has already shipped a check that read a comment as
  * proof of a setting (`check-test-env-gates.mjs`), and `ci.yml` now carries a long comment about
  * `cache: false` directly above the one step that deliberately does *not* set it.
  *
- * A `runs-on` written as a block sequence is joined; anything else that leaves it unreadable is
- * returned as `null` and reported by the caller rather than assumed hosted.
+ * Four things here are answers to specific holes the Codex pass on this change found in the first
+ * draft, each of which had the guard green over a workflow it should have failed:
+ *
+ *   - **`uses:` is read from anywhere at the step's key column, not only off the `-`.** The draft
+ *     matched `- uses: actions/setup-go@…` and nothing else, so the ordinary
+ *     `- name: Set up Go` / `uses: …` spelling walked straight past the rule.
+ *   - **`cache:` is read from the step's own `with:` mapping, at that mapping's own indent.** The
+ *     draft scanned the whole step body, so a `cache: false` under `env:` — or in any other nested
+ *     block — satisfied it, and a later stray key overrode the real one.
+ *   - **`runs-on:` values this scanner cannot resolve are returned `null`.** A block *mapping*
+ *     (`runs-on:` / `group: …`), a flow mapping, or a YAML alias contains no `self-hosted` and so
+ *     read as "hosted, skip it" — the exact assumption #341 is about, reproduced inside the guard.
+ *   - **The count of steps parsed is compared with the count of raw `actions/setup-go@` mentions.**
+ *     A `> 0` fence only proves *one* step matched; this proves *every* one did, and is what turns
+ *     any future YAML form this scanner cannot read into a red run instead of a silent skip.
  *
  * @param {string} source
- * @returns {{ job: string, runsOn: string | null, cache: string | null }[]}
+ * @returns {{
+ *   steps: { job: string, runsOn: string | null, cache: string | null, unreadable: string | null }[],
+ *   mentions: number,
+ * }}
  */
 function goSetupsOf(source) {
-  const lines = executable(source).split(/\r?\n/);
-  /** @type {{ job: string, runsOn: string | null, cache: string | null }[]} */
-  const found = [];
+  const body = executable(source);
+  const lines = body.split(/\r?\n/);
+  const mentions = (body.match(/actions\/setup-go@/g) ?? []).length;
+  /** @type {{ job: string, cache: string | null, unreadable: string | null }[]} */
+  const steps = [];
   /** @type {Map<string, string | null>} */
   const runsOnOf = new Map();
-  /** @type {{ job: string, cache: string | null }[]} */
-  const steps = [];
+  let inJobs = false;
   let job = "(unknown job)";
+  let inSteps = false;
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
     if (line.trim() === "") continue;
     const indent = line.length - line.trimStart().length;
 
-    const jobId = /^ {2}([\w.-]+):\s*$/.exec(line);
-    if (jobId !== null) {
-      job = jobId[1];
-      if (!runsOnOf.has(job)) runsOnOf.set(job, null);
+    // Only keys under a top-level `jobs:` are jobs. `on:` and `concurrency:` also carry keys at
+    // column 2, and latching `job` onto one of those would tag a step with a neighbour's runs-on.
+    if (indent === 0) {
+      inJobs = /^jobs:\s*$/.test(line);
+      inSteps = false;
       continue;
     }
+    if (!inJobs) continue;
+
+    const jobId = /^ {2}(?:"([^"]+)"|'([^']+)'|([\w.-]+)):\s*$/.exec(line);
+    if (jobId !== null) {
+      job = jobId[1] ?? jobId[2] ?? jobId[3] ?? "(unnamed job)";
+      if (!runsOnOf.has(job)) runsOnOf.set(job, null);
+      inSteps = false;
+      continue;
+    }
+
+    if (indent <= 4) inSteps = /^ {4}steps:\s*$/.test(line);
 
     const runs = /^ {4}runs-on:\s*(.*)$/.exec(line);
     if (runs !== null) {
       const inline = (runs[1] ?? "").trim();
+      // A flow mapping or an alias names a runner group rather than a label list. Neither can be
+      // classified by looking for the word `self-hosted`, so neither is guessed at.
       if (inline !== "") {
-        runsOnOf.set(job, inline);
+        runsOnOf.set(job, /^[{*]/.test(inline) ? null : inline);
         continue;
       }
       /** @type {string[]} */
@@ -515,25 +550,79 @@ function goSetupsOf(source) {
       continue;
     }
 
-    const uses = /^(\s*)-\s+uses:\s*actions\/setup-go@/.exec(line);
-    if (uses === null) continue;
-    const stepIndent = uses[1].length;
-    /** @type {string | null} */
-    let cache = null;
+    if (!inSteps) continue;
+    const marker = /^(\s*)-(\s+)\S/.exec(line);
+    if (marker === null) continue;
+    const stepIndent = marker[1].length;
+    const keyIndent = stepIndent + 1 + marker[2].length;
+
+    /** @type {string[]} */
+    const block = [line];
     while (index + 1 < lines.length) {
       const next = lines[index + 1] ?? "";
       if (next.trim() !== "" && next.length - next.trimStart().length <= stepIndent) break;
-      const key = /^\s*cache:\s*(\S+)\s*$/.exec(next);
-      if (key !== null) cache = (key[1] ?? "").replace(/^["']|["']$/g, "").toLowerCase();
+      block.push(next);
       index += 1;
     }
-    steps.push({ job, cache });
+
+    const text = block.join("\n");
+    const first = block[0] ?? "";
+    /** @param {string} want */
+    const key = (want) => {
+      const onFirst = new RegExp(`^\\s*-\\s+${want}:[ \\t]*(.*?)\\s*$`).exec(first);
+      if (onFirst !== null) return onFirst[1] ?? null;
+      const later = new RegExp(`^[ ]{${keyIndent}}${want}:[ \\t]*(.*?)\\s*$`, "m").exec(text);
+      return later?.[1] ?? null;
+    };
+
+    const uses = (key("uses") ?? "").replace(/^["']|["']$/g, "");
+    if (!uses.startsWith("actions/setup-go@")) continue;
+
+    const withValue = key("with");
+    if (withValue === null) {
+      steps.push({ job, cache: null, unreadable: null });
+      continue;
+    }
+    if (withValue !== "") {
+      steps.push({
+        job,
+        cache: null,
+        unreadable: "its `with:` is written as an inline mapping, which this line-oriented scanner cannot read",
+      });
+      continue;
+    }
+
+    // `cache:` at the `with:` mapping's own indent, first occurrence, and nothing deeper. This is
+    // what stops an unrelated `cache:` under `env:` or inside a nested block from answering for it.
+    const withEntries = new RegExp(`^[ ]{${keyIndent}}with:[ \\t]*$`, "m");
+    const after = text.slice(text.search(withEntries)).split(/\r?\n/).slice(1);
+    /** @type {string | null} */
+    let cache = null;
+    let entryIndent = -1;
+    for (const entry of after) {
+      if (entry.trim() === "") continue;
+      const at = entry.length - entry.trimStart().length;
+      if (at <= keyIndent) break;
+      if (entryIndent === -1) entryIndent = at;
+      if (at !== entryIndent) continue;
+      const found = new RegExp(`^[ ]{${entryIndent}}cache:[ \\t]*(\\S+)\\s*$`).exec(entry);
+      if (found !== null) {
+        cache = (found[1] ?? "").replace(/^["']|["']$/g, "").toLowerCase();
+        break;
+      }
+    }
+    steps.push({ job, cache, unreadable: null });
   }
 
-  for (const step of steps) {
-    found.push({ job: step.job, runsOn: runsOnOf.get(step.job) ?? null, cache: step.cache });
-  }
-  return found;
+  return {
+    steps: steps.map((step) => ({
+      job: step.job,
+      runsOn: runsOnOf.get(step.job) ?? null,
+      cache: step.cache,
+      unreadable: step.unreadable,
+    })),
+    mentions,
+  };
 }
 
 /** `"pip"` and `'/usr/bin/pip'` are both `/usr/bin/pip`. */
@@ -630,22 +719,45 @@ for (const file of files) {
   }
 
   // Rule 3: a self-hosted job may not unpack a tool cache into the machine's Go roots.
-  for (const { job, runsOn, cache } of goSetupsOf(source)) {
+  const goSetups = goSetupsOf(source);
+  if (goSetups.steps.length !== goSetups.mentions) {
+    problems.push(
+      `${where}: ${goSetups.mentions} mention(s) of \`actions/setup-go@\` but only ` +
+        `${goSetups.steps.length} step(s) parsed, so rule 3 did not see them all.\n` +
+        `    A form this line-oriented scanner cannot read must not read as compliant. Either ` +
+        `write the step as a block mapping under \`steps:\`, or teach \`goSetupsOf\` the form.`,
+    );
+  }
+  for (const { job, runsOn, cache, unreadable } of goSetups.steps) {
     goSetupsScanned += 1;
-    if (runsOn === null || runsOn.includes("${{")) {
+    // `self-hosted` first: a literal label settles the machine class whatever else the value
+    // contains, so `[self-hosted, Linux, '${{ matrix.pool }}']` is enforced rather than refused.
+    const selfHosted = runsOn !== null && /\bself-hosted\b/i.test(runsOn);
+    if (!selfHosted) {
+      // Only now does an unresolvable value matter - and it fails closed, because "no
+      // `self-hosted` in the text" is not the same claim as "this job is on a hosted image".
+      if (runsOn === null || runsOn.includes("${{")) {
+        problems.push(
+          `${where}: job "${job}" runs \`actions/setup-go\`, but this scanner cannot read its ` +
+            `\`runs-on\` (${runsOn === null ? "no readable key" : `\`${runsOn}\``}) - so it ` +
+            `cannot tell whether that job is on the persistent fleet, where the action's cache ` +
+            `writes into \`~/go/pkg/mod\` on the machine.\n` +
+            `    Write \`runs-on\` as a literal, or name \`self-hosted\` in it explicitly. An ` +
+            `expression, a runner \`group:\` and a YAML alias all resolve at run time, and ` +
+            `guessing "hosted" for them is the assumption #341 is about.`,
+        );
+      }
+      continue;
+    }
+    goSetupsFenced += 1;
+    if (unreadable !== null) {
       problems.push(
-        `${where}: job "${job}" runs \`actions/setup-go\`, but this scanner cannot read its ` +
-          `\`runs-on\` (${runsOn === null ? "no readable key" : `\`${runsOn}\``}) - so it cannot ` +
-          `tell whether that job is on the persistent fleet, where the action's cache writes ` +
-          `into \`~/go/pkg/mod\` on the machine.\n` +
-          `    Write \`runs-on\` as a literal - a plain value or a block sequence of plain ` +
-          `values. An expression is the case this rule must not guess at: it resolves at run ` +
-          `time, and guessing "hosted" is the assumption #341 is about.`,
+        `${where}: job "${job}" runs \`actions/setup-go\` on the persistent fleet and ` +
+          `${unreadable} - so rule 3 cannot tell whether it sets \`cache: false\`.\n` +
+          `    Write \`with:\` as a block mapping.`,
       );
       continue;
     }
-    if (!/\bself-hosted\b/.test(runsOn)) continue;
-    goSetupsFenced += 1;
     if (cache === "false") continue;
     const asked =
       cache === null ? "no `cache:` key, so caching is on by default" : `\`cache: ${cache}\``;
