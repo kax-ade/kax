@@ -3920,6 +3920,28 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-1m-context",
+    title: "Session - the 1M switch, reporting the model the daemon runs",
+    description:
+      "The same control as on the new-chat card, and the one difference is the whole design: here it "
+      + "does **not** read the stored preference. This session is running `sonnet[1m]`, so the picker "
+      + "says `Sonnet` and the switch says on - the model and the modifier are two halves of one id, "
+      + "and both report the daemon's word rather than what somebody would like. Flipping it is an "
+      + "ordinary `session.setModel` to `sonnet`, sharing the picker's dedup window because turning "
+      + "1M off and picking the plain sibling are the same command.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "sonnet[1m]" }),
+        { active: true },
+      );
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     /**
      * Only Claude can change model without restarting the agent (`adapters.rs`'s `can_set_model`),
      * and the liveness design's §7 says a per-vendor difference is reported rather than hidden - so
@@ -4181,6 +4203,96 @@ export const SCENARIOS: Scenario[] = [
           <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
         </div>,
       );
+    },
+  },
+  {
+    id: "spawn-draft-1m-on",
+    title: "New chat - 1M context, on by default and beside the model it modifies",
+    description:
+      "#408's other half. `[1m]` is a **modifier, not a model**, so machine settings folded its rows "
+      + "into a badge and the choice lives here, where a chat is started. The picker holds the model "
+      + "and the switch holds the context window: this draft names `sonnet` and will spawn "
+      + "`sonnet[1m]`, which is a string the machine advertised rather than one the client assembled. "
+      + "It is **on out of the box** - the setting is a `~/.cadre/gui` document, so it survives the "
+      + "chat it was set in - and the menu behind the trigger now lists one row per model rather than "
+      + "one per advertised string.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "sonnet",
+        runIn: "worktree.new",
+        text: "Port the shell subsystem to the Rust daemon and keep the approval routing intact.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-1m-unsupported",
+    title: "New chat - the switch goes dead on a model with no 1M form",
+    description:
+      "**Measured, not assumed**: a live `claude 2.1.218` offers `[1m]` siblings for opus and sonnet "
+      + "and none for haiku, which matches Haiku 4.5 being a 200K model. So \"on by default\" must not "
+      + "mean \"on for a model that cannot take it\" - the switch is *unavailable* here rather than "
+      + "merely off, and it reads unchecked so nothing on screen claims a window this chat will not "
+      + "get. The reason is on the control's title and in the accessibility tree ('Haiku has no "
+      + "1M-context option.'), in the shape D7 gives a dead Send: stated, not coloured.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "haiku",
+        runIn: "worktree.new",
+        text: "Summarise what changed in the manifest between the last two runs.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-1m-default",
+    title: "New chat - Default is exempt from the modifier entirely",
+    description:
+      "`default` is CADRE's sentinel rather than a model: the spawn drops the `model` key for it, so "
+      + "there is no id to modify and no model whose context window this could be about. The switch is "
+      + "unavailable rather than off, for the same reason it is on haiku - and its sentence says which "
+      + "of the two cases this is, because 'greyed out' is not an explanation.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "default",
+        runIn: "worktree.new",
+        text: "Have a look at the failing transport test and tell me what you find.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-1m-custom",
+    title: "New chat - a custom id that is already the 1M variant",
+    description:
+      "`claude-opus-5[1m]` is what the local CLI really reports as a custom model, and there is no "
+      + "`claude-opus-5` beside it - so folding the suffix away would delete a model rather than a "
+      + "spelling, and offering an 'off' would name an id nobody has claimed exists. The switch is "
+      + "therefore on and locked, and the spawn carries the id verbatim. The row keeps the vendor's "
+      + "own label.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "claude-opus-5[1m]",
+        runIn: "worktree.new",
+        text: "Trace the epoch table read on a resumed tail.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
     },
   },
   {
