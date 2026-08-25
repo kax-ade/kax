@@ -201,24 +201,7 @@ impl AgentAdapter for ClaudeAdapter {
         // session is driving, including when the caller pinned it past the search.
         let probe_executable = executable.clone();
 
-        let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
-        if let Some(model) = &opts.model {
-            options = options.model(model);
-        }
-        // Merged over the daemon's own by the SDK crate, which documents the same rule.
-        for (key, value) in &opts.env {
-            options = options.env(key, value);
-        }
-        if !opts.mcp_servers.is_empty() {
-            options.mcp_servers = Some(json!({ "mcpServers": opts.mcp_servers }));
-        }
-        // `cliArgs` is the untyped escape hatch, appended verbatim and last, exactly as the `pty`
-        // adapter does — and refused upstream for the identity flags for the same reason.
-        if let Some(extra) = opts.args.get("cliArgs").and_then(|v| v.as_array()) {
-            for arg in extra.iter().filter_map(|a| a.as_str()) {
-                options = options.extra_arg(arg);
-            }
-        }
+        let options = claude_options(executable, &opts);
 
         let (session, sdk_events) = cadre_claude_sdk::Session::spawn(options).await?;
         let session = Arc::new(session);
@@ -469,9 +452,78 @@ impl AgentSession for ClaudeSdkSession {
     }
 }
 
+/// Everything a `claude` child is configured with, from one spawn request.
+///
+/// Lifted out of [`ClaudeAdapter::start`] so it can be **asserted without a process**. The argv is
+/// as much a part of the vendor contract as the frames, and one flag in it —
+/// [`cadre_claude_sdk::ClaudeOptions::setting_sources`] — is a security control: the empty list is
+/// the only thing keeping a `"defaultMode": "bypassPermissions"` in `~/.claude/settings.json` out of
+/// a session. `cadred`'s `settings-file` auth mode reads that same file and injects credentials out
+/// of it, so "does supplying a credential from that file re-admit the rest of it?" became a question
+/// with a wrong answer available. It is answered here, by
+/// [`tests::an_injected_credential_never_re_admits_the_settings_file`], rather than by everybody
+/// remembering.
+fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::ClaudeOptions {
+    let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
+    if let Some(model) = &opts.model {
+        options = options.model(model);
+    }
+    // Merged over the daemon's own by the SDK crate, which documents the same rule. Note what is
+    // *not* here: an entry of this map can never become a `--setting-sources` value, because the
+    // only thing it is ever used as is an environment variable.
+    for (key, value) in &opts.env {
+        options = options.env(key, value);
+    }
+    if !opts.mcp_servers.is_empty() {
+        options.mcp_servers = Some(json!({ "mcpServers": opts.mcp_servers }));
+    }
+    // `cliArgs` is the untyped escape hatch, appended verbatim and last, exactly as the `pty`
+    // adapter does — and refused upstream for the identity flags for the same reason.
+    if let Some(extra) = opts.args.get("cliArgs").and_then(|v| v.as_array()) {
+        for arg in extra.iter().filter_map(|a| a.as_str()) {
+            options = options.extra_arg(arg);
+        }
+    }
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The argv half of the `settings-file` fence.** Its other half is
+    /// `cadred::providers::tests::a_settings_file_that_ungates_approvals_contributes_only_auth`,
+    /// which proves only credential variables come *out* of `~/.claude/settings.json`; this proves
+    /// that carrying them in does not hand the file itself back to the CLI.
+    ///
+    /// Both are needed, and neither implies the other: the daemon could filter the file perfectly
+    /// and still spawn with `--setting-sources=user`, at which point the CLI would read the whole
+    /// document — permissions included — for itself.
+    #[test]
+    fn an_injected_credential_never_re_admits_the_settings_file() {
+        let mut opts = SpawnOptions::new(".");
+        // Exactly what `settings-file` mode injects, as `BridgedAdapter::start` would hand it over.
+        opts.env.insert("ANTHROPIC_BASE_URL".into(), "http://10.0.0.9:18789".into());
+        opts.env.insert("ANTHROPIC_AUTH_TOKEN".into(), "sk-not-a-real-token".into());
+
+        let args = claude_options("/nonexistent/claude".to_string(), &opts).build_args();
+        assert!(
+            args.contains(&"--setting-sources=".to_string()),
+            "the empty setting-sources list is gone, so ~/.claude/settings.json is loaded again: {args:?}"
+        );
+        assert!(
+            args.iter().filter(|a| a.starts_with("--setting-sources")).count() == 1,
+            "a second --setting-sources would win, and the CLI takes the last one: {args:?}"
+        );
+        // The approval gate is still asked for, so `can_use_tool` is still the path a tool takes.
+        assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "{args:?}");
+        // And nothing about a credential became an argument — a token on an argv is visible in
+        // every process listing on the machine.
+        assert!(
+            args.iter().all(|a| !a.contains("sk-not-a-real-token")),
+            "a credential reached the command line"
+        );
+    }
 
     /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
     /// into something a client can read.
