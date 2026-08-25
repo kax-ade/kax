@@ -285,6 +285,14 @@ fn host_stamp(path: &str) -> Option<Stamp> {
 async fn host_run(path: &str) -> Result<String, String> {
     let mut command = tokio::process::Command::new(path);
     command.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console window per spawn
+        // without it, and this one runs once per vendor at startup, so a restart flashes several at once. `tokio::process::Command`
+        // carries its own `creation_flags` on Windows, so no `CommandExt` import is
+        // needed (it would warn as unused). See `cadre-vcs`'s git runner.
+        command.creation_flags(0x0800_0000);
+    }
     let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
         Err(_) => {
             return Err(format!("{path} --version did not answer within {PROBE_TIMEOUT:?}"));

@@ -73,6 +73,14 @@ impl P4Runner for RealP4Runner {
         let mut command = tokio::process::Command::new("p4");
         command.args(args).current_dir(&cwd);
         apply_env(&mut command);
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console window per spawn
+            // without it, and a Perforce workspace polls as often as a git one does. `tokio::process::Command`
+            // carries its own `creation_flags` on Windows, so no `CommandExt` import is
+            // needed (it would warn as unused). See `cadre-vcs`'s git runner.
+            command.creation_flags(0x0800_0000);
+        }
         command
             .stdin(if options.input.is_some() {
                 Stdio::piped()
