@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * No workflow claims a **fixed host port** for a service container, and no step installs a Python
- * package into the **machine's** interpreter. Or this fails.
+ * No workflow claims a **fixed host port** for a service container, no step installs a Python
+ * package into the **machine's** interpreter, and no self-hosted job unpacks a tool cache into
+ * the **machine's** Go roots. Or this fails.
  *
  * # The failure mode it exists to end
  *
@@ -16,7 +17,7 @@
  *   - `check-workflow-runner-tools.mjs` (#323) — binaries only a hosted image ships;
  *   - `check-workflow-shared-state.mjs` (#318, #322) — `/tmp` paths, and the e2e server's port.
  *
- * This one covers the two #341 found that a *file* can fix.
+ * This one covers the three #341 found that a *file* can fix.
  *
  * **Rule 1 — a service container may not publish a fixed host port.** The container guard puts
  * `services:` containers out of *its* scope, correctly: the runner names them itself and removes
@@ -37,6 +38,23 @@
  * serves. `--user` and `pipx` are not fixes — `~/.local` is as shared as the tool cache. Only a
  * prefix the runner empties per job is scoped to the job, and `$RUNNER_TEMP` is that prefix.
  *
+ * **Rule 3 — `actions/setup-go` on a self-hosted runner sets `cache: false`.** Its cache is
+ * `~/go/pkg/mod` and `~/.cache/go-build`: two directories on the *machine*, outside the workspace,
+ * shared with every later job on that agent and with every other repository it serves. On
+ * `ubuntu-latest` both started empty every job, which is the whole reason unpacking a tarball into
+ * them was safe. Since #298 they do not, and Go writes its module cache read-only, so `tar` cannot
+ * overwrite what is already there. Measured on this repository's own runs: job `97688527256`
+ * (`client e2e`, 2026-08-25) pulled 507 MB, printed **20,697** lines of `Cannot open: File exists`
+ * and ended `Failed to restore` / `Cache is not found`; job `97556901926`
+ * (`rust (daemon crates, linux)`, 2026-08-24) did the same at 339 MB. #341 records one occasion
+ * where it failed the step outright and the `client e2e` log then held no Playwright output at
+ * all. The restore buys nothing on this fleet, so the rule is to stop asking for it.
+ *
+ * **Only self-hosted jobs.** `crates` runs on `windows-latest`, a hosted image destroyed after the
+ * job, where `GOMODCACHE` really is empty and the restore really does help. A rule that ignored
+ * `runs-on` would slow an ephemeral runner down to fix a problem it does not have — the mirror
+ * image of the mistake this whole family exists to catch.
+ *
  * # Exactly what it checks, and exactly what it does not
  *
  * Rule 1 reads the `ports:` entries of every `services:` block in every workflow, in either YAML
@@ -53,6 +71,12 @@
  * wrapper with options (`sudo -E`, `env -i`, `command --`). An install passes when the interpreter
  * it runs is **rooted at** `$RUNNER_TEMP/` or `${RUNNER_TEMP}/`, or when `--target`/`--prefix`/
  * `--root` is. A path that merely *contains* the letters `RUNNER_TEMP` does not count.
+ *
+ * Rule 3 reads the `uses:` of every step, the `runs-on:` of the job it sits in, and the `cache:`
+ * key of that step's `with:` block. `cache-dependency-path:` is not `cache:` and does not satisfy
+ * it. A job whose `runs-on` this scanner cannot read — a block sequence it fails to join, a
+ * `matrix` expression, an absent key — is **reported** when it contains a `setup-go` step rather
+ * than assumed to be hosted, for the same reason rule 1 reports a flow mapping.
  *
  * **Comments are stripped before every match, whole-line and trailing**, and **folded scalars
  * (`run: >`) are joined**. Neither is tidiness. This repository has already shipped a check that
@@ -75,7 +99,14 @@
  *     `crates/target` grow across every run and every repository an agent serves (#341's fourth
  *     item). A workflow step must **not** police them: a cleanup step here would delete a cache
  *     another repository's job is mid-way through using, which is worse than the disk it frees.
- *     That belongs to whoever owns the machines.
+ *     That belongs to whoever owns the machines. Rule 3 is not an exception to this: it forbids a
+ *     workflow from *writing* half a gigabyte into a machine root, and says nothing about
+ *     *evicting* what is already there.
+ *   - **`Swatinem/rust-cache` and `setup-node`'s pnpm store**, which are the same shape as rule 3
+ *     and are deliberately left alone. Both restore *successfully* on this fleet — `Cache restored
+ *     successfully`, 328 MB and 507 MB, in the same two jobs rule 3 cites — so there is nothing
+ *     there to fix, and switching them off would trade a working cache for a slower job. Add them
+ *     when one of them is measured failing, not before.
  *   - **`npm i -g`, `cargo install`, `go install`.** The same shape as rule 2, and absent from
  *     this repository today. They arrive through *actions* (`setup-node`, `rust-toolchain`) whose
  *     install roots are the provisioning concern above, so a rule about them would be a rule about
@@ -84,9 +115,10 @@
  *     claimed; it cannot check that `job.services.<id>.ports` is read correctly afterwards. The
  *     workflows fail loudly on an empty value for that half.
  *
- * So the claim is: *no service container in this repository binds a port by number, and no step
- * installs Python packages where the next job would inherit them.* It is **not**: *nothing this
- * repository runs can wedge a machine.*
+ * So the claim is: *no service container in this repository binds a port by number, no step
+ * installs Python packages where the next job would inherit them, and no self-hosted job asks a
+ * tool-cache action to write into the machine's Go roots.* It is **not**: *nothing this repository
+ * runs can wedge a machine.*
  *
  * Run it: `pnpm check:workflow-machine-scope`, or the `node` job's step of the same name.
  */
@@ -415,6 +447,93 @@ function runBody(text) {
   return out.join("\n");
 }
 
+/**
+ * Every `actions/setup-go` step, with the job it sits in, that job's `runs-on`, and the `cache:`
+ * its `with:` block asks for.
+ *
+ * Indentation-relative like `servicePortsOf`, and hand-rolled for the reason all four siblings
+ * give: the repository root has no YAML dependency and this runs in the `node` job before
+ * `pnpm install` would help.
+ *
+ * `executable()` first, so a **comment** naming `cache: false` cannot satisfy rule 3. That is not
+ * hypothetical tidiness — this repository has already shipped a check that read a comment as
+ * proof of a setting (`check-test-env-gates.mjs`), and `ci.yml` now carries a long comment about
+ * `cache: false` directly above the one step that deliberately does *not* set it.
+ *
+ * A `runs-on` written as a block sequence is joined; anything else that leaves it unreadable is
+ * returned as `null` and reported by the caller rather than assumed hosted.
+ *
+ * @param {string} source
+ * @returns {{ job: string, runsOn: string | null, cache: string | null }[]}
+ */
+function goSetupsOf(source) {
+  const lines = executable(source).split(/\r?\n/);
+  /** @type {{ job: string, runsOn: string | null, cache: string | null }[]} */
+  const found = [];
+  /** @type {Map<string, string | null>} */
+  const runsOnOf = new Map();
+  /** @type {{ job: string, cache: string | null }[]} */
+  const steps = [];
+  let job = "(unknown job)";
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (line.trim() === "") continue;
+    const indent = line.length - line.trimStart().length;
+
+    const jobId = /^ {2}([\w.-]+):\s*$/.exec(line);
+    if (jobId !== null) {
+      job = jobId[1];
+      if (!runsOnOf.has(job)) runsOnOf.set(job, null);
+      continue;
+    }
+
+    const runs = /^ {4}runs-on:\s*(.*)$/.exec(line);
+    if (runs !== null) {
+      const inline = (runs[1] ?? "").trim();
+      if (inline !== "") {
+        runsOnOf.set(job, inline);
+        continue;
+      }
+      /** @type {string[]} */
+      const parts = [];
+      while (index + 1 < lines.length) {
+        const next = lines[index + 1] ?? "";
+        if (next.trim() === "") {
+          index += 1;
+          continue;
+        }
+        if (next.length - next.trimStart().length <= 4) break;
+        const item = /^\s*-\s*(.+?)\s*$/.exec(next);
+        if (item === null) break;
+        parts.push(item[1] ?? "");
+        index += 1;
+      }
+      runsOnOf.set(job, parts.length === 0 ? null : parts.join(", "));
+      continue;
+    }
+
+    const uses = /^(\s*)-\s+uses:\s*actions\/setup-go@/.exec(line);
+    if (uses === null) continue;
+    const stepIndent = uses[1].length;
+    /** @type {string | null} */
+    let cache = null;
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1] ?? "";
+      if (next.trim() !== "" && next.length - next.trimStart().length <= stepIndent) break;
+      const key = /^\s*cache:\s*(\S+)\s*$/.exec(next);
+      if (key !== null) cache = (key[1] ?? "").replace(/^["']|["']$/g, "").toLowerCase();
+      index += 1;
+    }
+    steps.push({ job, cache });
+  }
+
+  for (const step of steps) {
+    found.push({ job: step.job, runsOn: runsOnOf.get(step.job) ?? null, cache: step.cache });
+  }
+  return found;
+}
+
 /** `"pip"` and `'/usr/bin/pip'` are both `/usr/bin/pip`. */
 const unquoted = (word) => word.replace(/^["']+|["']+$/g, "");
 
@@ -481,6 +600,8 @@ if (files.length === 0) problems.push("no workflow files were found - .github/wo
 let portsScanned = 0;
 let installsScanned = 0;
 let stepsScanned = 0;
+let goSetupsScanned = 0;
+let goSetupsFenced = 0;
 
 for (const file of files) {
   const where = relative(ROOT, file).replaceAll("\\", "/");
@@ -503,6 +624,37 @@ for (const file of files) {
         `    Name only the container port (\`${container}/tcp\`) and read the one Docker chose ` +
         `from \`job.services.${service}.ports['${container}']\` in a step, where the \`job\` ` +
         `context is available.`,
+    );
+  }
+
+  // Rule 3: a self-hosted job may not unpack a tool cache into the machine's Go roots.
+  for (const { job, runsOn, cache } of goSetupsOf(source)) {
+    goSetupsScanned += 1;
+    if (runsOn === null) {
+      problems.push(
+        `${where}: job "${job}" runs \`actions/setup-go\`, but this scanner cannot read its ` +
+          `\`runs-on\` - so it cannot tell whether that job is on the persistent fleet, where ` +
+          `the action's cache writes into \`~/go/pkg/mod\` on the machine.\n` +
+          `    Write \`runs-on\` as a plain value or a block sequence of plain values.`,
+      );
+      continue;
+    }
+    if (!/\bself-hosted\b/.test(runsOn)) continue;
+    goSetupsFenced += 1;
+    if (cache === "false") continue;
+    const asked =
+      cache === null ? "no `cache:` key, so caching is on by default" : `\`cache: ${cache}\``;
+    problems.push(
+      `${where}: job "${job}" runs \`actions/setup-go\` on \`${runsOn}\` with ${asked}.\n` +
+        `    That cache is \`~/go/pkg/mod\` and \`~/.cache/go-build\` - directories on the ` +
+        `*machine*, outside the workspace, shared with every later job on the agent and with ` +
+        `every other repository it serves. Since #298 they are not empty when the job starts, ` +
+        `and Go writes its module cache read-only, so \`tar\` cannot overwrite what is there: ` +
+        `measured at 507 MB pulled and 20,697 \`Cannot open: File exists\` lines before ` +
+        `\`Failed to restore\` (job 97688527256, 2026-08-25).\n` +
+        `    Set \`cache: false\`. The modules come from the machine's own \`GOMODCACHE\` or ` +
+        `from the proxy either way - both were measured building fine after the restore ` +
+        `reported \`Cache is not found\`.`,
     );
   }
 
@@ -531,16 +683,27 @@ for (const file of files) {
 }
 
 // A check that finds nothing to check passes for free, which is this script's own version of the
-// bug it exists to catch. Two service blocks and one `pip install` exist today; if either count
-// reaches zero it is either a real change - in which case the rule and its `pnpm` entry want
-// revisiting - or the scanner has quietly stopped matching, which is the case worth shouting about.
-if (problems.length === 0 && (portsScanned === 0 || installsScanned === 0 || stepsScanned === 0)) {
+// bug it exists to catch. Two service blocks, one `pip install` and six `setup-go` steps - five of
+// them self-hosted - exist today; if any count reaches zero it is either a real change, in which
+// case the rule and its `pnpm` entry want revisiting, or the scanner has quietly stopped matching,
+// which is the case worth shouting about. `goSetupsFenced` is counted separately from
+// `goSetupsScanned` on purpose: six steps of which none is self-hosted would leave rule 3 with
+// nothing to enforce while still looking like it had scanned something.
+if (
+  problems.length === 0 &&
+  (portsScanned === 0 ||
+    installsScanned === 0 ||
+    stepsScanned === 0 ||
+    goSetupsScanned === 0 ||
+    goSetupsFenced === 0)
+) {
   problems.push(
     `nothing was scanned (${stepsScanned} step(s), ${portsScanned} service port(s), ` +
-      `${installsScanned} python install(s)), so this check proved nothing.\n` +
-      "    Either the scanner has stopped matching `services:` / `ports:` / `run:`, or the thing\n" +
-      "    a rule guards is gone from this repository - in which case delete that rule and say so\n" +
-      "    in the header rather than leaving it here to pass for free.",
+      `${installsScanned} python install(s), ${goSetupsScanned} setup-go step(s) of which ` +
+      `${goSetupsFenced} self-hosted), so this check proved nothing.\n` +
+      "    Either the scanner has stopped matching `services:` / `ports:` / `run:` / `uses:`, or\n" +
+      "    the thing a rule guards is gone from this repository - in which case delete that rule\n" +
+      "    and say so in the header rather than leaving it here to pass for free.",
   );
 }
 
@@ -553,11 +716,13 @@ if (reported.length > 0) {
 
 console.log(
   `workflow machine scope: ${portsScanned} service port(s) in ${files.length} workflow(s) name ` +
-    `only a container port, and the ${installsScanned} python install(s) across ` +
-    `${stepsScanned} step(s) each write into a \`$RUNNER_TEMP\` venv.`,
+    `only a container port, the ${installsScanned} python install(s) across ` +
+    `${stepsScanned} step(s) each write into a \`$RUNNER_TEMP\` venv, and ${goSetupsFenced} of ` +
+    `${goSetupsScanned} \`setup-go\` step(s) run on the persistent fleet with \`cache: false\`.`,
 );
 console.log(
-  "Out of scope, by design: ports a step binds itself (a fleet property, not a file one), tool " +
-    "caches and toolchain roots (provisioning - a cleanup step here would delete a cache another " +
-    "repository's job is using), and everything the three sibling guards own. See the header.",
+  "Out of scope, by design: ports a step binds itself (a fleet property, not a file one), " +
+    "*evicting* tool caches and toolchain roots (provisioning - a cleanup step here would delete " +
+    "a cache another repository's job is using), `rust-cache` and the pnpm store (both measured " +
+    "restoring cleanly), and everything the three sibling guards own. See the header.",
 );
