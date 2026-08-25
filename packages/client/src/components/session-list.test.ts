@@ -160,10 +160,42 @@ describe("buildChatListModel with an org tree", () => {
       from the ghost: a checkout is somewhere else knowing the machine exists.
     */
     expect(model.hosts.map((host) => [host.name, host.known])).toEqual([
-      ["Studio", true], ["Unknown machine", false], ["m-2", false],
+      ["Studio", true], ["m-gone", false], ["m-2", false],
     ]);
     // Still listed with its session, which is the whole reason the synthetic group exists.
     expect(model.hosts[1]!.sessions.map((session) => session.sessionId)).toEqual(["s-ghost"]);
+  });
+
+  /**
+   * The other half of #404, which named a *checkout's* machine by its id and left a *session's*
+   * alone.
+   *
+   * The reported symptom is a row reading "Unknown machine" under a project. That is a machine id
+   * a session named and the roster does not carry - genuinely absent, because `GET /machines` is
+   * ownership OR share OR workspace membership and a checkout can point at a box in none of the
+   * three. Nothing on the client narrows the roster further, so the id is the best identity there
+   * is, and printing it is the difference between "which machine?" and "that one, and I may not
+   * use it".
+   *
+   * Deliberately without an org tree: #404's fix ran through `candidates`, which is the *active
+   * project's checkouts*, so a machine no checkout names never reached it.
+   */
+  it("names a session's off-roster machine by its id with no tree to help", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-here", { machineId: "m-1", cwd: "C:/work/cadre" }),
+        session("s-ghost", { machineId: "DESKTOP-2ULEA0L", cwd: "C:/work/cadre" }),
+      ],
+      projects: [],
+      transcripts: new Map(),
+      activeKey: "cwd:c:/work/cadre",
+    });
+
+    expect(model.hosts.map((host) => [host.machineId, host.name, host.known])).toEqual([
+      ["m-1", "Studio", true], ["DESKTOP-2ULEA0L", "DESKTOP-2ULEA0L", false],
+    ]);
+    expect(model.hosts[1]!.sessions.map((held) => held.sessionId)).toEqual(["s-ghost"]);
   });
 
   // Both lookups have to apply the same precedence. The path index guarded this; the id index did
