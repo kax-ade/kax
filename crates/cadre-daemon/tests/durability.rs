@@ -601,7 +601,38 @@ async fn an_awakening_after_a_self_exit_keeps_the_row_of_the_binding_that_replac
     live.manager.stop_all().await;
 }
 
-/// The Codex shape of the same path: the row was written under the session id because the thread id
+/*
+    **Discovery must not adopt the transcript of a session we are running.**
+
+    A vendor that mints its native id after start -- Codex, and Claude before its first message --
+    is unclaimed at spawn: `ops.rs` reads `vendor_session_id()` immediately and gets `None`, so
+    nothing goes into `claimed_native_ids`. The transcript is named after that id, so the moment it
+    exists on disk, discovery can see it and adopts it as a *second* session. That is the duplicate
+    in the chat list: one row CADRE spawned, one row CADRE found.
+
+    The set frozen at spawn cannot answer this, so `is_claimed` asks the live agents too.
+*/
+#[tokio::test]
+async fn a_transcript_written_by_a_session_we_are_running_is_not_discoverable() {
+    let store = MemoryStore::shared();
+    let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
+
+    live.manager
+        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .await;
+    // Nothing knew the native id at spawn, which is the whole premise.
+    assert!(!live.manager.is_claimed("thread-1"));
+
+    // The agent mints it, exactly as `set_vendor_session_id`'s other callers model.
+    live.adapter.set_vendor_session_id(Some("thread-1"));
+
+    assert!(
+        live.manager.is_claimed("thread-1"),
+        "the transcript of a session we are running must be exempt from discovery, or it is          adopted a second time and the chat list shows the same conversation twice",
+    );
+}
+
+// The Codex shape of the same path: the row was written under the session id because the thread id
 /// did not exist yet, and the id is learned before the CLI exits. Both names have to go, and the
 /// *recorded* one is the one that matters — clearing only the late name leaves the real row behind.
 #[tokio::test]
