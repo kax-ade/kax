@@ -181,6 +181,36 @@ const REGISTRY = {
       "test drives. The test is `#[ignore]`d and panics rather than skips when it is unset, so " +
       "cargo reports it as ignored rather than as passing.",
   },
+  ANTHROPIC_AUTH_TOKEN: {
+    kind: "ignored-by-default",
+    why:
+      "The bearer token `cadred`'s `live_provider_auth` suite stores in a provider profile and then " +
+      "proves is what authenticated a real turn. The whole suite is `#[ignore]`d because it spends " +
+      "real API calls against a real endpoint, so cargo reports it as not run rather than as passing; " +
+      "absent the variable, the case returns early as well. No workflow assigns it and none should - " +
+      "CI holds no vendor credential.",
+  },
+  ANTHROPIC_BASE_URL: {
+    kind: "ignored-by-default",
+    why:
+      "The endpoint that same profile points at, and the reason the suite can tell a profile apart " +
+      "from the vendor's own login: whether an id works is a property of the endpoint, not the box. " +
+      "Same `#[ignore]` and same absence of a workflow as ANTHROPIC_AUTH_TOKEN.",
+  },
+  OPENAI_API_KEY: {
+    kind: "ignored-by-default",
+    why:
+      "The codex half of the same suite. Its first case proves app-server mode does not read " +
+      "`~/.codex/auth.json` itself, so the key has to arrive through a profile; leaving it in this " +
+      "environment would defeat that case rather than help it. Same `#[ignore]`, no workflow.",
+  },
+  CADRE_LIVE_PROVIDER_MODEL: {
+    kind: "input",
+    why:
+      "Which model that suite asks for, overriding its `claude-fable-5` default - the one measured " +
+      "to work against the dev proxy, where `claude-opus-4-8` and `sonnet` are both refused. A knob " +
+      "for a run that is already happening, not a gate on whether it happens.",
+  },
 };
 
 const NAME = "[A-Z][A-Z0-9_]{2,}";
