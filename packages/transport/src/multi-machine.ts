@@ -63,6 +63,45 @@ export interface MachineDialChange {
   failure?: MachineDialFailure;
 }
 
+/**
+ * One pooled send, with "there is no such member" folded into the same answer as "it refused".
+ *
+ * `void` is what a transport with no opinion returns (see {@link SessionTransport.send}), so the
+ * test is against `false` and not against falsiness - `undefined` from a client that has not been
+ * taught to answer must keep meaning "as far as anyone here knows, it went".
+ */
+function route(client: SessionTransport | undefined, command: ClientCommandMsg): boolean {
+  return client ? client.send(command) !== false : false;
+}
+
+/**
+ * A command every member gets, answered true when **any** of them took it.
+ *
+ * Not "all": these are the pool-wide reads and the hello, and one machine sitting behind a refused
+ * key must not make a `session.list` that six others answered look like it never happened. An empty
+ * pool is false, which is the case a caller can actually act on.
+ */
+/**
+ * Hand a command to every pooled client, and answer whether **any** of them took it.
+ *
+ * "Any" is not a comfortable answer for the writes in this family - `project.remove`, the worktree
+ * commands - because a broadcast write is really addressed to the one machine that owns the thing,
+ * and this pool does not know which that is. That is why it broadcasts: the machines that do not own
+ * it answer and no-op. So if the owner is the client that was refused a key and a bystander accepts,
+ * the aggregate says "sent" for a command nothing will act on.
+ *
+ * "All" is nevertheless the wrong repair, and strictly worse. One refused machine in a pool of four
+ * would then report every broadcast as undelivered, including the three that really did go - and one
+ * refused machine beside working ones is the exact situation this whole seam exists to describe.
+ * Answering correctly needs ownership the caller has and the pool does not; until a command carries
+ * it, "any" is the honest floor, and it is still strictly better than the `void` that preceded it.
+ */
+function broadcast(clients: Iterable<SessionTransport>, command: ClientCommandMsg): boolean {
+  let any = false;
+  for (const client of clients) if (client.send(command) !== false) any = true;
+  return any;
+}
+
 export class MultiMachineTransport implements SessionTransport {
   private readonly clients = new Map<string, SessionTransport>();
   private readonly unsubscribers = new Map<string, () => void>();
@@ -219,15 +258,21 @@ export class MultiMachineTransport implements SessionTransport {
     };
   }
 
-  send(command: ClientCommandMsg): void {
+  /**
+   * Route one command, and say whether it went.
+   *
+   * `false` for a command with nowhere to go - an unknown or just-removed machine, a session whose
+   * owner the pool does not know, or one of the local-only families dropped below - and for a
+   * pooled client that refused it. See {@link SessionTransport.send}: a caller carrying something
+   * the user typed has to be able to tell.
+   */
+  send(command: ClientCommandMsg): boolean {
     switch (command.type) {
       case "session.spawn":
-        this.clients.get(command.machineId)?.send(command);
-        return;
+        return route(this.clients.get(command.machineId), command);
       case "client.hello":
       case "session.list":
-        for (const client of this.clients.values()) client.send(command);
-        return;
+        return broadcast(this.clients.values(), command);
       case "project.add":
       // Addressed, never broadcast, and the write is the reason: it replaces one machine's custom
       // model ids, so sending it to every client in the pool would configure every machine with the
@@ -245,8 +290,7 @@ export class MultiMachineTransport implements SessionTransport {
       case "fs.mkdir":
       case "fs.delete":
       case "fs.rename":
-        this.clients.get(command.machineId)?.send(command);
-        return;
+        return route(this.clients.get(command.machineId), command);
       case "project.list":
       case "project.remove":
       case "project.reconnect":
@@ -255,20 +299,17 @@ export class MultiMachineTransport implements SessionTransport {
       case "worktree.remove":
       case "worktree.merge":
       case "worktree.openReview":
-        for (const client of this.clients.values()) client.send(command);
-        return;
+        return broadcast(this.clients.values(), command);
       case "request.cancel":
         // A cancel names its machine when the caller knows it. Without one it is broadcast: a
         // cancel is idempotent and cheap, and a machine with nothing in flight under that
         // requestId simply answers `outcome: "unknown"`.
-        if (command.machineId !== undefined) this.clients.get(command.machineId)?.send(command);
-        else for (const client of this.clients.values()) client.send(command);
-        return;
+        if (command.machineId !== undefined) return route(this.clients.get(command.machineId), command);
+        return broadcast(this.clients.values(), command);
       case "binary.frame":
         // Bulk payloads route on the header, which is where a binary frame carries its addressing.
         // Same rule as `sendBinary`, read from the same place — see {@link binaryTarget}.
-        this.binaryTarget(command.header)?.send(command);
-        return;
+        return route(this.binaryTarget(command.header), command);
       case "shell.open":
       case "shell.list":
       case "shell.attach":
@@ -283,19 +324,19 @@ export class MultiMachineTransport implements SessionTransport {
         // server-verified local transport — so forwarding it would spend a round trip to be told no,
         // and broadcasting one would ask every machine in the pool. Dropped here for the same reason
         // `daemon.info` is: the app sends these over its direct transport, which is the only one
-        // that can carry them.
-        return;
+        // that can carry them. Reported as not sent, because that is what happened.
+        return false;
       case "daemon.info":
       case "daemon.shutdown":
         // Control messages for one local daemon. A relay pool has no single daemon to answer for
         // them, and shutting down a remote machine's daemon is never something a fan-out should
         // do, so they are dropped rather than broadcast. The app sends them over a direct
-        // transport only.
-        return;
+        // transport only. Reported as not sent, because that is what happened.
+        return false;
       default: {
         const machineId = this.sessionMachine.get(command.sessionId);
-        if (!machineId) return;
-        this.clients.get(machineId)?.send(command);
+        if (!machineId) return false;
+        return route(this.clients.get(machineId), command);
       }
     }
   }

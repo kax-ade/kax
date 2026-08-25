@@ -153,6 +153,34 @@ export class RelayTransportClient implements SessionTransport {
   private keyAccessRefusal?: string;
   /** Guards {@link RelayTransportClientOptions.onKeyAccessRestored} to one call per outage. */
   private keyAccessAnnounced = false;
+  /**
+   * The relay has answered "no key for you, and pressing again will not change that".
+   *
+   * Held so {@link emitFrame} can stop reporting success for frames it is throwing away. Without
+   * it every send on a machine whose owner has not shared it returns `true`: the composer clears,
+   * `SendFailureNotice` never renders, a spawn's request id is never answered, and the app looks
+   * exactly like one that is simply waiting. That is the "I typed and nothing happened" report.
+   *
+   * Only the *permanent* half. A key still in flight is a race - see {@link emitFrame} - and a 5xx
+   * or an unreadable grant is a blip that the next miss re-fetches, so both keep the old
+   * optimistic answer rather than failing a command that is about to become sendable.
+   */
+  private keyAccessDenied = false;
+
+  /**
+   * Which key fetch is the current one, so an older one cannot overwrite its answer.
+   *
+   * `refetchOnce` serialises the fetches *it* starts, and that was the whole guard until a reconnect
+   * turned out to fetch outside it (see the `connect` handler): a re-fetch already in flight and a
+   * reconnect's own fetch can now be running at once, and the one that resolves last wins. Which is
+   * not the one that asked last - so a stale 503 could clear a refusal that is still standing, or a
+   * stale 401 reinstate one that has just been lifted, and the app would answer "sent" (or not) from
+   * an answer that was already out of date when it landed.
+   *
+   * Self-correcting either way - the next miss re-fetches - but the window is one send, and one send
+   * silently eaten is the entire failure this class of change exists to stop.
+   */
+  private keyFetchGeneration = 0;
   private dataPath?: WebRTCDataPath;
   private dataPathAttempts = 0;
   private dataPathTimer?: ReturnType<typeof setTimeout>;
@@ -278,20 +306,33 @@ export class RelayTransportClient implements SessionTransport {
     }
   }
 
-  send(command: ClientCommandMsg): void {
+  /** False means nothing went out. See {@link SessionTransport.send} for what that is worth. */
+  send(command: ClientCommandMsg): boolean {
     const socket = this.socket;
-    if (!socket) return;
+    if (!socket) return false;
     if (command.type === "session.attach") {
       this.joinedSessions.add(command.sessionId);
       // Join the room first: replayed events broadcast to the room, so membership must precede the frame.
       socket.emit("room", { type: "session.join", sessionId: command.sessionId }, () => this.emitFrame(command));
-      return;
+      // Answered from what is already known rather than from the ack, which lands after this
+      // returns: an attach seals under the machine key (see {@link keyFor}), so a stated refusal
+      // is exactly the case where the frame inside that callback will be dropped.
+      //
+      // Which leaves a race across the join ack, in both directions, and both are survivable. A grant
+      // landing inside that window answers `false` for a frame that then goes: the sole caller that
+      // reads this puts the session on `pendingResume`, a retry list, and the retry succeeds. A
+      // refusal landing inside it answers `true` for a frame that is dropped - which is exactly the
+      // behaviour that preceded all of this, and the refusal it just recorded makes the *next* attach
+      // answer `false`. Neither tells a person anything untrue; a synchronous answer that holds in
+      // every interleaving is not available to a deferred emit.
+      return !this.keyAccessDenied;
     }
-    this.emitFrame(command);
+    const sent = this.emitFrame(command);
     if (command.type === "session.detach") {
       this.joinedSessions.delete(command.sessionId);
       socket.emit("room", { type: "session.leave", sessionId: command.sessionId });
     }
+    return sent;
   }
 
   /**
@@ -409,7 +450,10 @@ export class RelayTransportClient implements SessionTransport {
     const key = this.keyFor(command);
     if (!key) {
       void this.refetchOnce(); // key may have been granted since connect
-      return true; // pre-§7.13 behaviour: a key still in flight is a race, not a refusal
+      // Pre-§7.13 behaviour: a key still in flight is a race, not a refusal, so it keeps the
+      // optimistic answer. A refusal the relay has already stated is not a race - see
+      // {@link keyAccessDenied} - and saying "sent" for it is what made the failure invisible.
+      return !this.keyAccessDenied;
     }
     // Serialized once and kept, because §7.14's split needs the same bytes: a second
     // `JSON.stringify` over a multi-MB command would be a second full-size string, on a path that
@@ -670,6 +714,7 @@ export class RelayTransportClient implements SessionTransport {
      */
     if (!this.machineKey) return;
     this.keyAccessRefusal = undefined;
+    this.keyAccessDenied = false;
     if (this.keyAccessAnnounced) return;
     this.keyAccessAnnounced = true;
     this.options.onKeyAccessRestored?.(this.options.machineId);
@@ -681,7 +726,7 @@ export class RelayTransportClient implements SessionTransport {
    * The log is unconditional and the callback is de-duplicated: a support line wants every attempt,
    * a person wants one sentence.
    */
-  private reportKeyAccessFailure(failure: KeyAccessFailure): void {
+  private reportKeyAccessFailure(failure: KeyAccessFailure, generation?: number): void {
     const log = this.options.log ?? ((line: string) => console.error(line));
     log(
       `[cadre:relay] no key grants for machine=${failure.machineId}: ${failure.reason}. ` +
@@ -690,6 +735,15 @@ export class RelayTransportClient implements SessionTransport {
           + "retrying will keep getting the same answer."
         : "Frames stay undecryptable until this succeeds; it is retried on the next miss."),
     );
+    // Set before the de-duplication below, which guards only the *callback*: the second report of
+    // an unchanged refusal still has to leave this flag standing.
+    //
+    // Skipped entirely for a superseded fetch: the log line above is still worth having (it says
+    // what the relay answered, and when), but a verdict a newer fetch has already overtaken must not
+    // decide what `send` tells the person holding the keyboard.
+    if (generation === undefined || generation === this.keyFetchGeneration) {
+      this.keyAccessDenied = failure.permanent;
+    }
     const signature = `${failure.status ?? "none"}:${failure.reason}`;
     // Re-armed, so the recovery after this failure is announced even though an earlier one was.
     this.keyAccessAnnounced = false;
@@ -701,6 +755,9 @@ export class RelayTransportClient implements SessionTransport {
   private async fetchGrants(): Promise<void> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const machineId = this.options.machineId;
+    // Claimed on entry, so every later `reportKeyAccessFailure` from this call can be recognised as
+    // this call's. See {@link keyFetchGeneration}.
+    const generation = ++this.keyFetchGeneration;
     /*
      * A throw still escapes, as it always has: `connect` awaits this call, so a relay that cannot
      * be reached at all keeps failing the connection outright rather than leaving a live-looking
@@ -714,7 +771,7 @@ export class RelayTransportClient implements SessionTransport {
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      this.reportKeyAccessFailure({ machineId, reason, permanent: false });
+      this.reportKeyAccessFailure({ machineId, reason, permanent: false }, generation);
       throw error;
     }
     if (!res.ok) {
@@ -727,7 +784,7 @@ export class RelayTransportClient implements SessionTransport {
         status: res.status,
         reason: `the relay refused the key grants (${res.status})`,
         permanent: res.status === 401 || res.status === 403,
-      });
+      }, generation);
       return;
     }
     let grants: unknown[];

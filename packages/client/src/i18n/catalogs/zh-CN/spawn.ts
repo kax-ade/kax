@@ -80,6 +80,7 @@ export const spawn = {
   spawnFailureNotice: {
     ariaLabel: "启动失败",
     noSession: "没有启动任何会话：{{reason}}",
+    notSent: "请求没有离开本应用——与该机器之间没有连接",
     dismiss: "关闭",
   },
 
@@ -91,6 +92,7 @@ export const spawn = {
   },
 
   sendFailure: {
+    keyRefused: "{{machine}} 尚未向您下发密钥，因此发送给它的内容都无法送达。请让它的所有者授予您访问权限。",
     message: "您的消息未发送",
     rename: "您的重命名未发送",
     markDone: "您的“标记为完成”未发送",

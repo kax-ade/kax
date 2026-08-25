@@ -17,7 +17,23 @@ export interface TransportCloseInfo {
 /** The structural client surface session logic codes against - satisfied by both TransportClient and RelayTransportClient. */
 export interface SessionTransport {
   connect(): Promise<void>;
-  send(command: ClientCommandMsg): void;
+  /**
+   * Hand a command to the wire.
+   *
+   * **`false` means nothing went out**, and `void` means the transport has no opinion - which is
+   * what every implementation said before a relay client could know better, and what a hand-written
+   * fake still says. Callers must test for `=== false` rather than for falsiness.
+   *
+   * The state that started this is the relay client's, and it is the one it can be sure of: a machine
+   * whose owner has not released a key to this user. It admits the client to the room and then drops
+   * every frame in both directions, so a `send` that reported success there was the difference
+   * between "your message was not sent" and an app that silently ate it.
+   *
+   * `MultiMachineTransport` answers too, and about its own routing rather than about any key: a
+   * command addressed to a machine outside the pool, or belonging to one of the local-only families
+   * it does not carry, never reaches a transport at all.
+   */
+  send(command: ClientCommandMsg): void | boolean;
   onEvent(handler: (event: DaemonEventMsg) => void): () => void;
   close(): Promise<void>;
   /**
