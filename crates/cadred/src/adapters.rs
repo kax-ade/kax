@@ -183,6 +183,14 @@ impl dm::AgentAdapter for BridgedAdapter {
         self.inner.models()
     }
 
+    /// Forwarded for the same reason and with the same guarantee as [`Self::models`]: one type,
+    /// declared identically by both traits, so the bridge cannot drift. Dropping it here would be
+    /// invisible — the daemon would advertise a menu with no explanation of why it was short, which
+    /// is precisely the state this field exists to end.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        self.inner.harvest()
+    }
+
     async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
         let (session, events) =
             self.inner.start(to_adapter_options(opts)).await.map_err(|e| agent_error(&e))?;

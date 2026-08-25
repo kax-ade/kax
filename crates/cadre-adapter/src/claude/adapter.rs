@@ -172,6 +172,16 @@ impl AgentAdapter for ClaudeAdapter {
         self.catalog().for_vendor(Vendor::Claude)
     }
 
+    /// What became of the last harvest, so an empty [`Self::models`] can be read for what it is.
+    ///
+    /// The failure this reports used to be **completely silent**: `start` awaited
+    /// `initialize_result_within(MODEL_HARVEST_TIMEOUT)` and, on `None`, recorded nothing and said
+    /// nothing. A claude that never answered its own handshake was therefore indistinguishable from
+    /// a claude that had never been launched — for the life of the daemon.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        self.catalog().harvest_of(Vendor::Claude)
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
@@ -241,15 +251,26 @@ impl AgentAdapter for ClaudeAdapter {
             // independent review.)
             let stamp = catalog.stamp_of(&executable);
             tokio::spawn(async move {
-                if let Some(response) =
-                    session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await
-                {
-                    catalog.record(
+                // **The `None` arm is the fix.** It used to be an empty `if let`, so a handshake
+                // that never answered left the catalog exactly as a machine that had never launched
+                // claude leaves it — and the client said "nothing harvested yet" over a harvest that
+                // had run and timed out. Nothing about the *session* changes: the task is still
+                // detached, still bounded, still unable to fail a spawn. It just says what happened.
+                match session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await {
+                    Some(response) => catalog.record(
                         Vendor::Claude,
                         &executable,
                         stamp,
                         crate::models::claude_models_from_initialize(&response),
-                    );
+                    ),
+                    None => catalog.record_outcome(
+                        Vendor::Claude,
+                        cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
+                        Some(format!(
+                            "claude did not answer control_request/initialize within {}s",
+                            MODEL_HARVEST_TIMEOUT.as_secs()
+                        )),
+                    ),
                 }
             });
         }

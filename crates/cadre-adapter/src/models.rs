@@ -42,7 +42,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use cadre_protocol::generated::{MachineModel, ModelSource, Vendor};
+use cadre_protocol::generated::{
+    MachineModel, MachineModelHarvest, ModelHarvestOutcome, ModelSource, Vendor,
+};
 use serde_json::Value;
 
 pub use crate::version::Stamp;
@@ -193,6 +195,21 @@ type TakeStamp = Box<dyn Fn(&str) -> Option<Stamp> + Send + Sync>;
 pub struct ModelCatalog {
     stamp: TakeStamp,
     memo: Mutex<HashMap<(Vendor, String), (Option<Stamp>, Vec<MachineModel>)>>,
+    /// What became of the **last** harvest attempt, per vendor.
+    ///
+    /// **Keyed on the vendor alone, unlike `memo`.** The question a client asks is "did this
+    /// machine manage to read claude's model list?", not "…through which of two executables?", and
+    /// the wire field ([`cadre_protocol::generated::MachineModelHarvestField`]) is per vendor for
+    /// that reason. Last-writer-wins is therefore the rule, and it is the right one in both
+    /// directions: a recovery must be visible, or a machine that failed once reads as broken for
+    /// the rest of the daemon's life, and a fresh failure must overwrite an older success, or the
+    /// field lies the other way.
+    ///
+    /// **Separate from `memo` rather than folded into it**, because the two have opposite
+    /// replacement rules and always will. A list is only ever replaced by a *better* list — see
+    /// [`Self::record`], which refuses to let an empty harvest erase a good one — whereas an
+    /// outcome is always replaced by the newest one. One map cannot honour both.
+    outcomes: Mutex<HashMap<Vendor, (ModelHarvestOutcome, Option<String>)>>,
 }
 
 impl std::fmt::Debug for ModelCatalog {
@@ -212,13 +229,21 @@ impl Default for ModelCatalog {
 impl ModelCatalog {
     #[must_use]
     pub fn new() -> Self {
-        Self { stamp: Box::new(host_stamp), memo: Mutex::new(HashMap::new()) }
+        Self {
+            stamp: Box::new(host_stamp),
+            memo: Mutex::new(HashMap::new()),
+            outcomes: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Test seam: substitute the `stat`.
     #[must_use]
     pub fn with_stamp(stamp: impl Fn(&str) -> Option<Stamp> + Send + Sync + 'static) -> Self {
-        Self { stamp: Box::new(stamp), memo: Mutex::new(HashMap::new()) }
+        Self {
+            stamp: Box::new(stamp),
+            memo: Mutex::new(HashMap::new()),
+            outcomes: Mutex::new(HashMap::new()),
+        }
     }
 
     /// File what a session learned, replacing whatever was there for this (vendor, executable).
@@ -238,6 +263,12 @@ impl ModelCatalog {
     /// answering would have the old build's model list filed under the new build's identity, where
     /// [`Self::get`] would then read it as current for the rest of the daemon's life. Taking it up
     /// front makes that case a mismatch, which is exactly what the memo is for.
+    /// **The outcome is filed either way, and that is the fix.** Refusing to *record* an empty
+    /// list is still right; refusing to say that a harvest happened was not. Before this, a vendor
+    /// that answered with no models and a vendor nobody had ever asked produced exactly the same
+    /// state, so the client rendered "nothing harvested yet" over a harvest that had run and come
+    /// back empty. The list rule is unchanged; only the reporting is new. Callers that know more
+    /// than "empty" -- a timeout, an RPC error -- say so with [`Self::record_outcome`] instead.
     pub fn record(
         &self,
         vendor: Vendor,
@@ -246,12 +277,68 @@ impl ModelCatalog {
         models: Vec<MachineModel>,
     ) {
         if models.is_empty() {
+            self.record_outcome(vendor, ModelHarvestOutcome::Empty, None);
             return;
         }
+        self.record_outcome(vendor, ModelHarvestOutcome::Ok, None);
         self.memo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((vendor, executable.to_string()), (stamp, models));
+    }
+
+    /// File what became of a harvest attempt, **without touching the list it could not replace**.
+    ///
+    /// The separation matters: a timeout is a statement about one attempt, not about the machine's
+    /// capability, so a menu a previous session filled must survive it. A client reads the two
+    /// together — "here is the list, and the last attempt to refresh it timed out" — which is the
+    /// sentence that was impossible to say before.
+    ///
+    /// `detail` is for a person and is dropped when it is not fit for the wire, by the same rule and
+    /// for the same reason [`is_wire_safe`] applies to ids and labels: this string is copied onto
+    /// every `machine.models.result`, and it comes from a vendor message this code may have misread.
+    /// The **outcome always survives** that drop — it is the part a client branches on, and losing
+    /// it to an unprintable message would put the reader back where they started.
+    pub fn record_outcome(
+        &self,
+        vendor: Vendor,
+        outcome: ModelHarvestOutcome,
+        detail: Option<String>,
+    ) {
+        let detail = detail.filter(|text| !text.is_empty() && is_wire_safe(text));
+        self.outcomes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(vendor, (outcome, detail));
+    }
+
+    /// What became of this vendor's last harvest here, or `None` when none has been attempted.
+    ///
+    /// `None` is the load-bearing answer: it is "never run", which the wire spells as *absence from
+    /// the list* and which is exactly what a failure used to be indistinguishable from.
+    #[must_use]
+    pub fn harvest_of(&self, vendor: Vendor) -> Option<MachineModelHarvest> {
+        let outcomes = self.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        outcomes.get(&vendor).map(|(outcome, detail)| MachineModelHarvest {
+            vendor,
+            outcome: outcome.clone(),
+            detail: detail.clone(),
+        })
+    }
+
+    /// Every vendor that has been attempted here, sorted by vendor.
+    ///
+    /// Sorted for the reason [`Self::for_vendor`] is: this is copied onto a message a client may
+    /// diff against the last one it saw, and a map's iteration order would show it a change nothing
+    /// caused.
+    #[must_use]
+    pub fn harvests(&self) -> Vec<MachineModelHarvest> {
+        let mut vendors: Vec<Vendor> = {
+            let outcomes = self.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            outcomes.keys().copied().collect()
+        };
+        vendors.sort_by_key(|vendor| cadre_protocol::binding::vendor_wire_name(*vendor));
+        vendors.into_iter().filter_map(|vendor| self.harvest_of(vendor)).collect()
     }
 
     /// The on-disk identity of `executable`, for a caller about to start a session it will harvest
@@ -550,6 +637,104 @@ mod tests {
         assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
         assert!(catalog.for_vendor(Vendor::Codex).is_empty(), "vendors do not bleed into each other");
 
+    }
+
+    #[test]
+    fn a_vendor_nothing_has_tried_reports_no_harvest_at_all() {
+        // The distinction the whole outcome field exists for. "Never attempted" is *absence* from
+        // the list, so it stays readable as something other than a failure.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        assert!(catalog.harvest_of(Vendor::Claude).is_none());
+        assert!(catalog.harvests().is_empty());
+    }
+
+    #[test]
+    fn a_successful_harvest_files_ok_beside_the_list() {
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        let stamp = catalog.stamp_of("/usr/bin/claude");
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome");
+        assert_eq!(harvest.outcome, ModelHarvestOutcome::Ok);
+        assert_eq!(harvest.detail, None);
+        assert_eq!(harvest.vendor, Vendor::Claude);
+    }
+
+    #[test]
+    fn an_empty_harvest_is_reported_as_empty_rather_than_as_silence() {
+        // This is the first of the three swallowed failures: `record` returns early on an empty
+        // list, so a vendor that answered with no models was indistinguishable from one that had
+        // never been asked. The list is still not replaced -- only the outcome is filed.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        let stamp = catalog.stamp_of("/usr/bin/claude");
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, Vec::new());
+        assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1, "the good list stands");
+        assert_eq!(
+            catalog.harvest_of(Vendor::Claude).expect("an outcome").outcome,
+            ModelHarvestOutcome::Empty
+        );
+    }
+
+    #[test]
+    fn a_failure_is_recorded_without_touching_the_list_it_could_not_replace() {
+        // A timeout must not empty a menu that a previous session filled -- the failure is a
+        // statement about the *attempt*, not about the machine's capability.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        let stamp = catalog.stamp_of("/usr/bin/claude");
+        catalog.record(Vendor::Claude, "/usr/bin/claude", stamp, vec![model("opus")]);
+        catalog.record_outcome(
+            Vendor::Claude,
+            ModelHarvestOutcome::TimedOut,
+            Some("no initialize inside 30s".to_string()),
+        );
+        assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
+        let harvest = catalog.harvest_of(Vendor::Claude).expect("an outcome");
+        assert_eq!(harvest.outcome, ModelHarvestOutcome::TimedOut);
+        assert_eq!(harvest.detail.as_deref(), Some("no initialize inside 30s"));
+    }
+
+    #[test]
+    fn the_latest_attempt_wins_in_both_directions() {
+        // A recovery has to be visible, or a machine that failed once reads as broken forever; and
+        // a fresh failure has to overwrite an older success, or the field would lie the other way.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        catalog.record_outcome(Vendor::Codex, ModelHarvestOutcome::VendorError, Some("no".into()));
+        catalog.record(Vendor::Codex, "codex", catalog.stamp_of("codex"), vec![model("gpt")]);
+        assert_eq!(
+            catalog.harvest_of(Vendor::Codex).expect("an outcome").outcome,
+            ModelHarvestOutcome::Ok
+        );
+        catalog.record_outcome(Vendor::Codex, ModelHarvestOutcome::TimedOut, None);
+        assert_eq!(
+            catalog.harvest_of(Vendor::Codex).expect("an outcome").outcome,
+            ModelHarvestOutcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn harvests_are_ordered_so_a_client_diffing_records_sees_no_phantom_change() {
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        catalog.record_outcome(Vendor::Gemini, ModelHarvestOutcome::Unsupported, None);
+        catalog.record_outcome(Vendor::Claude, ModelHarvestOutcome::Ok, None);
+        catalog.record_outcome(Vendor::Codex, ModelHarvestOutcome::TimedOut, None);
+        let vendors: Vec<Vendor> = catalog.harvests().into_iter().map(|h| h.vendor).collect();
+        assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex, Vendor::Gemini]);
+    }
+
+    #[test]
+    fn an_unreadable_detail_is_dropped_rather_than_copied_onto_the_wire() {
+        // Same rule the ids and labels get, and for the same reason: this string is copied onto
+        // every `machine.models.result`, and a vendor message with a megabyte in it is a reply this
+        // code has misread. The *outcome* survives -- it is the part a client branches on.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        catalog.record_outcome(
+            Vendor::Codex,
+            ModelHarvestOutcome::VendorError,
+            Some("x".repeat(MAX_MODEL_STRING_BYTES + 1)),
+        );
+        let harvest = catalog.harvest_of(Vendor::Codex).expect("an outcome");
+        assert_eq!(harvest.outcome, ModelHarvestOutcome::VendorError);
+        assert_eq!(harvest.detail, None, "an unusable detail must not reach the wire");
     }
 
     /// **Which duplicate wins is stable**, not whichever the `HashMap` iterated first.

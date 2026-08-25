@@ -475,7 +475,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_models(Arc::clone(&models), {
             let registry = Arc::clone(&registry);
             let models = Arc::clone(&models);
-            Arc::new(move || advertisement_with_custom(&registry, &models).models)
+            Arc::new(move || advertisement_with_custom(&registry, &models))
         })
         // Cloned rather than moved: the relay uplinks get the same manager below, and an
         // `FsManager` clone shares one pending-write table -- so a chunked `fs.writeFile` that
@@ -759,12 +759,21 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 /// The registry contributes what the vendors reported; the store contributes what the user added and
 /// drops anything for a vendor this machine cannot launch. See
 /// [`crate::models::ModelsStore::merge_into`].
+///
+/// **Three sources, and the order is the contract.** The registry's harvest goes in first, the
+/// user's `config.json` ids second, and the built-in floor
+/// ([`crate::models::merge_builtin_floor`]) last — so the floor has the lowest precedence of the
+/// three and can only ever fill a gap. Reordering these lines would let a shipped default shadow a
+/// measurement from the installed binary or an id a user asked for by name, which is the one thing
+/// a floor must not do; the ordering is asserted in `crate::models`'s tests rather than left to this
+/// comment.
 pub(crate) fn advertisement_with_custom(
     registry: &cadre_daemon::AdapterRegistry,
     models: &crate::models::ModelsStore,
 ) -> cadre_daemon::registry::AdapterAdvertisement {
     let mut advertisement = registry.advertisement();
     models.merge_into(&mut advertisement);
+    crate::models::merge_builtin_floor(&mut advertisement);
     advertisement
 }
 
@@ -812,7 +821,7 @@ pub(crate) fn binding_host(
         {
             let registry = Arc::clone(&registry);
             let advertising = Arc::clone(&advertising_store);
-            Arc::new(move || advertisement_with_custom(&registry, &advertising).models)
+            Arc::new(move || advertisement_with_custom(&registry, &advertising))
         },
         crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),

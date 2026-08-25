@@ -160,6 +160,32 @@ impl AgentAdapter for GeminiAcpAdapter {
         Vec::new()
     }
 
+    /// `unsupported`, unconditionally — **the one adapter whose empty list is not "not yet"**.
+    ///
+    /// Everything [`Self::models`] says above is a *permanent* property of this build, not of this
+    /// machine: `agent-client-protocol` 2.0.0 has no field for the `availableModels` Gemini sends,
+    /// so serde discards them before this crate can read one. Reporting the same silence the other
+    /// two vendors report before their first session would tell the reader to start a session and
+    /// come back, which is advice that never pays off.
+    ///
+    /// Answered without asking a catalog, and that is deliberate: there is no attempt to have an
+    /// outcome for. Saying so from the first `daemon.info` — before any gemini session has run — is
+    /// the whole point, and it is what lets the client stop carrying its own hardcoded list of
+    /// never-harvestable vendors (`ModelsSection`'s `NEVER_HARVESTED`), which is this same fact kept
+    /// in a second place where nothing keeps it honest.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        Some(cadre_protocol::generated::MachineModelHarvest {
+            vendor: cadre_protocol::generated::Vendor::Gemini,
+            outcome: cadre_protocol::generated::ModelHarvestOutcome::Unsupported,
+            detail: Some(
+                "CADRE cannot read Gemini's model list: agent-client-protocol 2.0.0 has no field \
+                 for the availableModels the agent sends, so they are discarded before CADRE sees \
+                 them. Add the id you want under models.custom in ~/.cadre/config.json."
+                    .to_string(),
+            ),
+        })
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,

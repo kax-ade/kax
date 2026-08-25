@@ -338,5 +338,20 @@ pub trait AgentAdapter: Send + Sync {
         Vec::new()
     }
 
+    /// What became of this adapter's **last** model harvest, or `None` when none was attempted.
+    ///
+    /// [`Self::models`] alone could not tell "has not run" from "ran and failed": both are an empty
+    /// list, and a client reading one as the other tells the user to start a session that will fail
+    /// exactly as the last one did. This is the field that separates them, and it does so **without
+    /// putting anything on a critical path** — the harvest stays lazy and stays non-fatal; it merely
+    /// stops being silent.
+    ///
+    /// `None` is the honest default for an adapter that harvests nothing. An adapter that *cannot*
+    /// harvest says so with `ModelHarvestOutcome::Unsupported` rather than by staying quiet — that
+    /// is a property of the build, and a reader who cannot tell it from "not yet" waits forever.
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        None
+    }
+
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError>;
 }

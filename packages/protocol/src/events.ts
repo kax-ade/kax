@@ -975,7 +975,8 @@ export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;
  * `models` is **required and may be empty**, unlike the same-named field on
  * `daemon.info.result`. The difference is not an inconsistency: there, absence means "this daemon
  * does not advertise models"; here, the daemon has just been asked directly, so an empty array is a
- * real answer — no vendor list harvested yet and no custom id configured.
+ * real answer — and since the built-in floor landed it is a *narrow* one, meaning this machine can
+ * launch no vendor at all rather than merely that it has run no session.
  *
  * A write is answered with the state *after* the write, so a client never has to re-read to find
  * out what it now has, and two clients editing the same machine converge on what the daemon holds

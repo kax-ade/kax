@@ -114,13 +114,22 @@ export type MachineModel = z.infer<typeof MachineModel>;
  * `daemon.info.result` (local), `uplink.hello` (daemon -> relay) and `MachineInfo` (relay -> client).
  *
  * **Absent means "unknown", never "none"** — the same contract {@link MachineCapabilitiesField}
- * documents, and for a sharper reason here. A machine's vendor-supplied list is empty until its
- * first session of that vendor: claude's models are harvested from the `initialize` response CADRE
- * already receives rather than probed for, so a daemon that has never launched claude has nothing to
- * say. A client that read that silence as "this machine can run no model" would refuse every spawn
- * on a freshly started daemon. So both send sites omit the field rather than send `[]`, and a reader
+ * documents. A client that read silence as "this machine can run no model" would refuse every spawn
+ * on a freshly started daemon, so both send sites omit the field rather than send `[]`, and a reader
  * that finds it absent offers its own fallback (the vendor's own `default` id) instead of an empty
  * menu.
+ *
+ * **What that silence means has narrowed, and the narrowing is the point.** It used to be the state
+ * of *every* freshly started daemon: the list is harvested from a real session's handshake rather
+ * than probed for, so a machine that had never launched claude had nothing at all to say, and the
+ * first thing a local-only user met was a picker holding one guessed id. Since {@link BUILTIN_MODELS}
+ * the daemon merges a floor for every vendor it can *launch*, so a current daemon sends a list
+ * whenever `capabilities` is non-empty. Absent now means one of two things — an older daemon, or a
+ * machine that can launch nothing — and the fallback still covers both.
+ *
+ * **It does not mean the harvest succeeded.** The floor is indistinguishable from a harvest in this
+ * field by design (see {@link builtinModels} on why `source` stays `"vendor"`); the question of
+ * whether anything was actually read from the vendor is {@link MachineModelHarvestField}'s.
  *
  * Present-and-empty is a real statement and distinct from absent, exactly as for capabilities.
  */
