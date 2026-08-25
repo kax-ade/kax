@@ -8,6 +8,7 @@ export const machine: Catalog["machine"] = {
     folders: "本地文件夹",
     models: "模型",
     permissions: "权限",
+    readOnly: "你对这台机器只有只读权限，因此无法在这里修改它的设置。",
   },
 
   access: {

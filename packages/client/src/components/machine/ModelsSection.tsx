@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
+import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 
@@ -75,6 +76,13 @@ interface Loaded {
 export function ModelsSection({ machineId, machineName }: { machineId: string; machineName: string }) {
   const t = useT();
   const controller = useController();
+  /**
+   * Whether the *editing* half of this page is offered. The reading half always is: `read` access is
+   * read access, and hiding the list would be a larger refusal than the one the relay made.
+   *
+   * The relay's own `write`, never a rule this component derives -- see {@link useMachineWritable}.
+   */
+  const writable = useMachineWritable(machineId);
   const online = useSessionState((s) => s.machines.get(machineId)?.online);
   /**
    * Offline only when the roster **says** offline.
@@ -148,6 +156,10 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
 
   const write = useCallback(
     async (vendor: Vendor, ids: readonly string[]) => {
+      // Belt as well as braces, the same guard `LocalFoldersSection.add` carries: every control that
+      // reaches this is disabled, so arriving here means an access answer changed under a form that
+      // was already open.
+      if (!writable) return;
       setNotice(undefined);
       setBusy(true);
       const mine = ++generation.current;
@@ -173,7 +185,7 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
         setBusy(false);
       }
     },
-    [controller, machineId, t],
+    [writable, controller, machineId, t],
   );
 
   if (offline) {
@@ -194,6 +206,8 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
         {/* Once, not once per vendor: the same sentence under three identical fields is noise, and
             it is a fact about the whole section rather than about any one agent. */}
         <p>{t("machine.models.customLead")}</p>
+        {/* And once for the whole page when none of it can be changed, for the same reason. */}
+        {writable ? null : <p role="status">{t("machine.settings.readOnly")}</p>}
       </div>
 
       {models === undefined ? (
@@ -223,6 +237,7 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
             vendorModels={byVendor.get(vendor)?.vendor ?? []}
             customModels={byVendor.get(vendor)?.custom ?? []}
             busy={busy}
+            readOnly={!writable}
             onNotice={setNotice}
             onWrite={write}
           />
@@ -250,6 +265,7 @@ function VendorModels({
   vendorModels,
   customModels,
   busy,
+  readOnly,
   onNotice,
   onWrite,
 }: {
@@ -257,6 +273,13 @@ function VendorModels({
   vendorModels: readonly MachineModel[];
   customModels: readonly MachineModel[];
   busy: boolean;
+  /**
+   * Kept separate from `busy` although both disable the same controls, because they are different
+   * facts with different lifetimes: `busy` is a latch that clears in a round trip, and this is a
+   * standing statement about the machine. Folding them would make a read-only page indistinguishable
+   * from one that is permanently mid-write, which is how a stuck spinner gets reported as a bug.
+   */
+  readOnly: boolean;
   onNotice: (message: string | undefined) => void;
   onWrite: (vendor: Vendor, ids: readonly string[]) => Promise<void>;
 }) {
@@ -336,7 +359,7 @@ function VendorModels({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={busy}
+                disabled={busy || readOnly}
                 aria-label={t("machine.models.removeAria", { id: model.id, vendor: label })}
                 onClick={() =>
                   // The whole list minus this one, which *is* the removal: the command replaces.
@@ -359,7 +382,7 @@ function VendorModels({
       >
         <Input
           value={draft}
-          disabled={busy}
+          disabled={busy || readOnly}
           aria-label={t("machine.models.addAria", { vendor: label })}
           placeholder={t("machine.models.addPlaceholder")}
           className="h-7 flex-1 text-xs"
@@ -374,7 +397,7 @@ function VendorModels({
           type="submit"
           variant="outline"
           size="sm"
-          disabled={busy || draft.trim() === ""}
+          disabled={busy || readOnly || draft.trim() === ""}
           aria-label={t("machine.models.addSubmitAria", { vendor: label })}
         >
           {t("machine.models.add")}

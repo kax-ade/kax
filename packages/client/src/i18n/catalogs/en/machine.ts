@@ -13,6 +13,15 @@ export const machine = {
     folders: "Local folders",
     models: "Models",
     permissions: "Permissions",
+    /**
+     * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
+     * no sentence beside it reads as a bug rather than as a permission.
+     *
+     * It names the *access*, not the person to ask: the relay answers "you may read here" and does
+     * not say who could change that, so naming an owner or an admin would be this page guessing. The
+     * Permissions page is where that question is answered, and it is one click away in the rail.
+     */
+    readOnly: "Your access to this machine is read-only, so its settings cannot be changed here.",
   },
 
   /**

@@ -1,0 +1,161 @@
+import type { MachineModel, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { AppProvider } from "../../react/context.js";
+import type { Controller } from "../../store/controller.js";
+import { createSessionStore } from "../../store/store.js";
+import { MachineSettingsModal, type MachineSection } from "./MachineSettingsModal.js";
+
+/**
+ * **Machine settings are read-only unless the relay says you may write here.**
+ *
+ * A member the role grid put at `read` could still press Remove, Add and Browse: the relay refused
+ * the write afterwards, so the page offered a change it could not make and reported it as a failure
+ * rather than as a permission. What is pinned here is that the controls are *genuinely disabled* --
+ * not that a later save fails -- and that the two ways of not knowing (a local machine, an access
+ * fetch that has not landed) leave the page working exactly as it did.
+ *
+ * The verdict is `GET /machines/access`'s and nothing else's. `relay/permissions.ts` says why: "a
+ * second implementation in the browser would disagree the moment either moved", and a settings page
+ * that locked itself on a rule it invented would be that disagreement with the lock on it.
+ *
+ * Its own file rather than more cases in `MachineSettingsModal.test.tsx`: CI shards by file and that
+ * one is already 569 lines. Nothing here shares mutable state.
+ */
+
+const MODELS: MachineModel[] = [
+  { vendor: "claude", id: "claude-opus-4", label: "Opus 4", source: "vendor" },
+  { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
+];
+
+function project(): ProjectInfo {
+  return {
+    projectId: "p-1",
+    machineId: "m-1",
+    name: "cadre",
+    path: "C:/work/cadre",
+    vcs: {
+      kind: "git",
+      refKind: "branch",
+      capabilities: {
+        isolation: "worktree", branches: true, aheadBehind: true,
+        merge: true, fileStatus: true, stage: true, needsConnection: false,
+      },
+    },
+    defaultRef: "main",
+    health: "ok",
+  } as ProjectInfo;
+}
+
+function session(): SessionSummary {
+  return {
+    sessionId: "s-1",
+    machineId: "m-1",
+    vendor: "claude",
+    cwd: "D:/scratch/api",
+    name: "",
+    status: "running",
+    startedAt: "2026-06-15T09:00:00.000Z",
+    lastSeq: -1,
+    state: "alive",
+  } as SessionSummary;
+}
+
+function stubController(): Controller {
+  return {
+    removeProject: vi.fn(),
+    addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
+    readMachineModels: vi.fn(async () => MODELS),
+    writeMachineModels: vi.fn(async () => MODELS),
+    browseRoots: vi.fn(async () => ({ home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/" })),
+    browseDir: vi.fn(async (_m: string, path: string) => ({ machineId: "m-1", path, parent: null, entries: [] })),
+  } as unknown as Controller;
+}
+
+function mount(section: MachineSection, permission?: "none" | "read" | "write") {
+  const store = createSessionStore();
+  store.getState().setMachines([
+    { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+  ]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
+  store.getState().applyEvent({ type: "session.list.result", sessions: [session()] });
+  if (permission !== undefined) store.getState().setMachineAccess(new Map([["m-1", permission]]));
+  const controller = stubController();
+  render(
+    <AppProvider value={{ store, controller }}>
+      <MachineSettingsModal open machineId="m-1" machineName="Studio" initialSection={section} onClose={vi.fn()} />
+    </AppProvider>,
+  );
+  return controller;
+}
+
+const disabled = (label: string) => (screen.getByLabelText(label) as HTMLButtonElement).disabled;
+
+describe("machine settings, read-only", () => {
+  it.each(["read", "none"] as const)("disables every folder control at %s", async (permission) => {
+    mount("folders", permission);
+    expect(disabled("stop tracking C:/work/cadre")).toBe(true);
+    expect(disabled("register D:/scratch/api")).toBe(true);
+    expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeTruthy();
+  });
+
+  /*
+    The point of disabling rather than letting the save fail: a disabled control sends nothing. A
+    click on it is not a request the relay has to refuse, and it is not an error line the reader has
+    to interpret.
+  */
+  it("sends nothing when a read-only control is clicked", async () => {
+    const controller = mount("folders", "read");
+    await userEvent.click(screen.getByLabelText("stop tracking C:/work/cadre"));
+    await userEvent.click(screen.getByLabelText("register D:/scratch/api"));
+    expect(controller.removeProject).not.toHaveBeenCalled();
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+  });
+
+  it("leaves the folder controls alone at write", () => {
+    mount("folders", "write");
+    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    expect(disabled("register D:/scratch/api")).toBe(false);
+    expect(screen.queryByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeNull();
+  });
+
+  /*
+    And at *no answer at all*, which is not the same thing as a refusal: the map is empty until the
+    first `GET /machines/access` lands, and it stays empty forever on a local daemon, where there is
+    no relay to ask and one user to ask about. Locking the page on silence would make machine
+    settings unusable for every local-only user, which is most of them.
+  */
+  it("stays editable while the access answer is unknown", () => {
+    mount("folders");
+    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    expect(disabled("register D:/scratch/api")).toBe(false);
+  });
+
+  it("disables the model editor at read, and leaves the list readable", async () => {
+    mount("models", "read");
+    await screen.findByLabelText("remove claude-next-preview from Claude");
+    expect(disabled("remove claude-next-preview from Claude")).toBe(true);
+    expect(disabled("add the Claude model id")).toBe(true);
+    expect((screen.getByLabelText("add a Claude model id") as HTMLInputElement).disabled).toBe(true);
+    // Still a list, still legible: read access is read access, and hiding what is there would be a
+    // second, larger refusal than the one the relay made.
+    expect(screen.getByText("Opus 4")).toBeTruthy();
+  });
+
+  it("leaves the model editor alone at write", async () => {
+    mount("models", "write");
+    await screen.findByLabelText("remove claude-next-preview from Claude");
+    expect(disabled("remove claude-next-preview from Claude")).toBe(false);
+    expect((screen.getByLabelText("add a Claude model id") as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("does not send a model write from a read-only page", async () => {
+    const controller = mount("models", "none");
+    await screen.findByLabelText("remove claude-next-preview from Claude");
+    await userEvent.click(screen.getByLabelText("remove claude-next-preview from Claude"));
+    await waitFor(() => expect(controller.readMachineModels).toHaveBeenCalled());
+    expect(controller.writeMachineModels).not.toHaveBeenCalled();
+  });
+});
