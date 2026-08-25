@@ -44,6 +44,11 @@ const ALLOWED: &[(&str, &str)] = &[
          branch, which has no console to hide",
     ),
     (
+        "src-tauri/src/reveal.rs",
+        "hands a path to `explorer.exe`/`open`/`xdg-open` -- GUI-subsystem programs that are \
+         given no console to hide, and which the user asked for by clicking Reveal",
+    ),
+    (
         "cadre-shell/src/registry.rs",
         "carries the flag on the Windows `net` probe; the `kill`/`ps` spawns beside it are \
          #[cfg(not(windows))]",
@@ -92,8 +97,20 @@ fn every_spawn_decides_about_the_console() {
         .expect("crates/ is cadred's parent")
         .to_path_buf();
 
+    /*
+        The desktop shell is scanned too, and leaving it out was a real gap: `src-tauri` is Rust the
+        *app* runs, it shells out to the `cadre` binary on a timer, and a console flashing there
+        looks identical to one flashing from the daemon. It happens to be correct already
+        (`exec.rs` carries the flag and says why), which is exactly the state that rots unwatched.
+    */
+    let tauri = crates
+        .parent()
+        .expect("the repo root is crates/'s parent")
+        .join("packages/client/src-tauri");
+
     let mut files = Vec::new();
     walk(&crates, &mut files);
+    walk(&tauri, &mut files);
     assert!(files.len() > 50, "walked {} files -- the scan found nothing to check", files.len());
 
     let mut offenders = Vec::new();
@@ -107,6 +124,7 @@ fn every_spawn_decides_about_the_console() {
         }
         let relative = file
             .strip_prefix(&crates)
+            .or_else(|_| file.strip_prefix(tauri.parent().unwrap_or(&tauri)))
             .unwrap_or(file)
             .to_string_lossy()
             .replace('\\', "/");
