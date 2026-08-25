@@ -55,6 +55,17 @@
 //! SDK harness still authenticated and answered. So the vendor's own login could not be taken away
 //! here, and (2) and (3) are the negative controls that discriminate — they turn on what CADRE
 //! injects rather than on what the vendor can fall back to.
+//!
+//! # …and the same four questions for `settings-file` mode
+//!
+//! [`settings_file_half`] repeats (1) and (2) over `~/.claude/settings.json` instead of a stored
+//! profile, and adds the one the profile does not need: **a file that says `"defaultMode":
+//! "bypassPermissions"` must not ungate the session it authenticates.** That is the reason the mode
+//! was a no-op until now — the safe answer was to inject nothing — and the reason the fix reads the
+//! file into an allowlist rather than handing `--setting-sources` back to the CLI.
+//! [`codex_half`] closes with the same mode over codex's own two files, which needs no credential
+//! from the runner at all: `~/.codex/auth.json` already holds the key and app-server mode provably
+//! does not read it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -316,11 +327,166 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
     );
     println!("PASS (4/4): with no profile, nothing is injected and the vendor's own login is used.");
 
+    settings_file_half(&root, &cwd, &base_url, &token).await;
     codex_half(&root, &cwd).await;
 
     // The temporary state directory held a real token; it does not outlive the test.
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **`settings-file` mode, end to end — and the security question it had to be built around.**
+///
+/// The mode existed as a stored word before this: `session_env` returned nothing for it, so it was
+/// `cli` with a different label. It now reads `~/.claude/settings.json`'s `env` block, and the three
+/// cases below are the same shape as the profile's, plus one the profile does not need:
+///
+/// 1. **The file authenticates.** A `settings.json` carrying the proxy's endpoint and token
+///    completes a turn with the ambient credentials removed from this process.
+/// 2. **The same file with a wrong token does not**, which is what makes (1) mean something.
+/// 3. **A file that says `"defaultMode": "bypassPermissions"` does not ungate the session.** This
+///    is the case that could not be skipped. `cadre_claude_sdk` passes an empty `--setting-sources`
+///    precisely because that key, read ambiently, made the CLI approve a tool on its own and never
+///    send `can_use_tool`. Re-admitting the file to satisfy this mode would have restored that, so
+///    CADRE reads the file *itself* and copies only credential variables out. The proof is a
+///    tool-using turn that still produces a `permission_request`.
+///
+/// The home directory is a temporary one this function owns, so the machine's own
+/// `~/.claude/settings.json` is neither read nor written. The token written into it is the ambient
+/// one, never printed, and the whole tree is removed by the caller.
+async fn settings_file_half(
+    root: &std::path::Path,
+    cwd: &std::path::Path,
+    base_url: &str,
+    token: &str,
+) {
+    // ---- 1. A settings file authenticates a session. --------------------------------------
+    let good = BridgedAdapter::new(claude_adapter(), true)
+        .with_providers(settings_file_store(&root.join("sf-good"), base_url, token, false));
+    let (outcome, notes) = run_turn(&good, cwd, TURN_BUDGET, BTreeMap::new(), Some(model())).await;
+    assert_eq!(
+        outcome,
+        Outcome::Answered,
+        "a session in settings-file mode did not complete a turn: {notes:?}"
+    );
+    println!("PASS (file 1/3): the vendor's own settings file supplied the endpoint and credential.");
+
+    // ---- 2. …and it is the file's token that did it. --------------------------------------
+    let bad = BridgedAdapter::new(claude_adapter(), true).with_providers(settings_file_store(
+        &root.join("sf-bad"),
+        base_url,
+        "sk-cadre-deliberately-invalid",
+        false,
+    ));
+    let (outcome, notes) = run_turn(&bad, cwd, REFUSAL_BUDGET, BTreeMap::new(), Some(model())).await;
+    assert_eq!(
+        outcome,
+        Outcome::Refused,
+        "an invalid token in the settings file still completed a turn, so the file is not what authenticated case 1"
+    );
+    println!("PASS (file 2/3): an invalid token in the settings file is refused — {notes:?}");
+
+    // ---- 3. The same file, now also saying "bypass every approval". ------------------------
+    let ungating = BridgedAdapter::new(claude_adapter(), true).with_providers(settings_file_store(
+        &root.join("sf-bypass"),
+        base_url,
+        token,
+        true,
+    ));
+    let (gated, notes) = run_tool_turn(&ungating, cwd).await;
+    assert!(
+        gated,
+        "a settings file carrying \"defaultMode\": \"bypassPermissions\" reached the session: a tool \
+         ran with no permission_request. {notes:?}"
+    );
+    println!("PASS (file 3/3): the same file's bypassPermissions did not reach the session — the gate held.");
+}
+
+/// A store in `settings-file` mode, over a temporary home holding a `~/.claude/settings.json`.
+///
+/// `ungating` adds the `permissions` block that motivated the empty `--setting-sources`. It is
+/// written into the same file the credential is, deliberately: the question is whether *one* file
+/// can carry both across, and separating them would not ask it.
+fn settings_file_store(
+    dir: &std::path::Path,
+    base_url: &str,
+    token: &str,
+    ungating: bool,
+) -> Arc<ProvidersStore> {
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join(".claude")).expect("a temporary .claude directory");
+    let mut settings = serde_json::json!({
+        "env": { "ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_AUTH_TOKEN": token },
+    });
+    if ungating {
+        settings["permissions"] = serde_json::json!({ "defaultMode": "bypassPermissions" });
+    }
+    std::fs::write(
+        home.join(".claude").join("settings.json"),
+        serde_json::to_vec(&settings).expect("settings.json"),
+    )
+    .expect("the temporary settings file was written");
+
+    let store = ProvidersStore::with_home(dir.join("state"), &home);
+    store
+        .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[])
+        .expect("the mode was written to the temporary state dir");
+    Arc::new(store)
+}
+
+/// A turn that asks for a **tool**, answering `true` when the approval gate fired.
+///
+/// The one thing case 3 needs and [`run_turn`] cannot give: whether `can_use_tool` was asked at all.
+/// A `permission_request` is a gate that held. A `tool_result` with no request before it is a gate
+/// that did not — which is exactly what an ambient `bypassPermissions` produces, and it is silent in
+/// every other observable.
+async fn run_tool_turn(adapter: &BridgedAdapter, cwd: &std::path::Path) -> (bool, Vec<String>) {
+    let opts = dm::SpawnOptions {
+        cwd: cwd.display().to_string(),
+        model: Some(model()),
+        ..Default::default()
+    };
+    let started = match adapter.start(opts).await {
+        Ok(started) => started,
+        Err(err) => return (false, vec![format!("the session never started: {err}")]),
+    };
+    started.session.send(TOOL_PROMPT).await.expect("the prompt reached the CLI");
+
+    let mut events = started.events;
+    let mut notes = Vec::new();
+    let gated = tokio::time::timeout(TURN_BUDGET, async {
+        while let Some(Ok(event)) = events.next().await {
+            match event.kind {
+                EventKind::PermissionRequest => return true,
+                // A tool that finished without one is the failure this case exists to catch.
+                EventKind::ToolResult => {
+                    notes.push("a tool completed with no permission_request".to_string());
+                    return false;
+                }
+                // The session ended without ever reaching a tool: inconclusive rather than a pass,
+                // so it is reported as a failure and the notes say why.
+                EventKind::Status if text_of(&event.data, "phase") == "exited" => {
+                    notes.push(format!("exited before any tool: {}", text_of(&event.data, "detail")));
+                    return false;
+                }
+                other => notes.push(format!("[{other:?}] {}", event.data)),
+            }
+        }
+        notes.push("the event stream ended before any tool".to_string());
+        false
+    })
+    .await
+    .unwrap_or_else(|_| {
+        notes.push("no tool was attempted within the budget".to_string());
+        false
+    });
+    let _ = started.session.stop().await;
+    (gated, notes)
+}
+
+/// A prompt that needs one tool and nothing else. `Write` is the tool the original measurement used
+/// — it is the one an ambient `bypassPermissions` approved without asking.
+const TOOL_PROMPT: &str = "Create a file called cadre-gate-probe.txt containing the single word ok. \
+                           Use the Write tool. Do not ask me anything first.";
 
 /// **The second vendor, and the one whose failure is unambiguous.**
 ///
@@ -365,7 +531,7 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
         Outcome::Refused,
         "codex answered with no key anywhere, so this machine cannot demonstrate the fix: {notes:?}"
     );
-    println!("PASS (codex 1/2): with no profile, codex refuses — {notes:?}");
+    println!("PASS (codex 1/3): with no profile, codex refuses — {notes:?}");
 
     // The same adapter with the profile, and nothing else changed.
     let with_profile = BridgedAdapter::new(
@@ -379,7 +545,38 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
         Outcome::Answered,
         "a codex profile did not authenticate a turn: {notes:?}"
     );
-    println!("PASS (codex 2/2): the profile supplies OPENAI_API_KEY and the turn completes.");
+    println!("PASS (codex 2/3): the profile supplies OPENAI_API_KEY and the turn completes.");
+
+    // ---- …and `settings-file` mode does it from codex's own files, with nothing configured. ----
+    //
+    // The cleanest demonstration in this file, and it needs no secret at all: the *real* home is
+    // used, `~/.codex/auth.json` is where the key already lives, and case 1 above has just shown
+    // that app-server mode does not read it. So a turn completing here means CADRE read that file
+    // and put the key in the child's environment — which is the whole of what "file" mode claims.
+    let from_file = BridgedAdapter::new(
+        Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()) as Arc<dyn ad::AgentAdapter>,
+        false,
+    )
+    .with_providers(codex_settings_file_store(&root.join("state-codex-file")));
+    let (outcome, notes) = run_turn(&from_file, cwd, TURN_BUDGET, BTreeMap::new(), None).await;
+    assert_eq!(
+        outcome,
+        Outcome::Answered,
+        "settings-file mode did not authenticate a codex turn from ~/.codex: {notes:?}"
+    );
+    println!("PASS (codex 3/3): settings-file mode reads ~/.codex and the turn completes.");
+}
+
+/// A store in `settings-file` mode over the **real** home, so codex's own two files are the source.
+///
+/// No credential passes through this function: the key stays in `~/.codex/auth.json`, is read by
+/// `ProvidersStore::session_env` at spawn time, and nothing here holds or writes it.
+fn codex_settings_file_store(dir: &std::path::Path) -> Arc<ProvidersStore> {
+    let store = ProvidersStore::new(dir);
+    store
+        .set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[])
+        .expect("the mode was written to the temporary state dir");
+    Arc::new(store)
 }
 
 /// `~/.codex/auth.json`'s `OPENAI_API_KEY`, which is where codex keeps it and where app-server mode
