@@ -74,9 +74,11 @@
  *
  * Rule 3 reads the `uses:` of every step, the `runs-on:` of the job it sits in, and the `cache:`
  * key of that step's `with:` block. `cache-dependency-path:` is not `cache:` and does not satisfy
- * it. A job whose `runs-on` this scanner cannot read — a block sequence it fails to join, a
- * `matrix` expression, an absent key — is **reported** when it contains a `setup-go` step rather
- * than assumed to be hosted, for the same reason rule 1 reports a flow mapping.
+ * it. A job whose `runs-on` this scanner cannot read — an absent key, a form it fails to join, or
+ * a `${{ }}` expression that resolves at run time — is **reported** when it contains a `setup-go`
+ * step rather than assumed to be hosted, for the same reason rule 1 reports a flow mapping.
+ * `runs-on: ${{ matrix.os }}` was a live hole in the first draft: readable text, no `self-hosted`
+ * in it, silently skipped. Guessing "hosted" there would be #341's own assumption, in the guard.
  *
  * **Comments are stripped before every match, whole-line and trailing**, and **folded scalars
  * (`run: >`) are joined**. Neither is tidiness. This repository has already shipped a check that
@@ -630,12 +632,15 @@ for (const file of files) {
   // Rule 3: a self-hosted job may not unpack a tool cache into the machine's Go roots.
   for (const { job, runsOn, cache } of goSetupsOf(source)) {
     goSetupsScanned += 1;
-    if (runsOn === null) {
+    if (runsOn === null || runsOn.includes("${{")) {
       problems.push(
         `${where}: job "${job}" runs \`actions/setup-go\`, but this scanner cannot read its ` +
-          `\`runs-on\` - so it cannot tell whether that job is on the persistent fleet, where ` +
-          `the action's cache writes into \`~/go/pkg/mod\` on the machine.\n` +
-          `    Write \`runs-on\` as a plain value or a block sequence of plain values.`,
+          `\`runs-on\` (${runsOn === null ? "no readable key" : `\`${runsOn}\``}) - so it cannot ` +
+          `tell whether that job is on the persistent fleet, where the action's cache writes ` +
+          `into \`~/go/pkg/mod\` on the machine.\n` +
+          `    Write \`runs-on\` as a literal - a plain value or a block sequence of plain ` +
+          `values. An expression is the case this rule must not guess at: it resolves at run ` +
+          `time, and guessing "hosted" is the assumption #341 is about.`,
       );
       continue;
     }
