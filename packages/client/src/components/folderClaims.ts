@@ -64,6 +64,13 @@ export type FolderClaim =
    */
   | { kind: "relay"; projectId: string | undefined; projectName: string | undefined; checkoutId: string };
 
+/**
+ * The `relay` variant on its own, so a caller that has one may read `checkoutId` without narrowing.
+ *
+ * Derived rather than declared separately: the union above stays the one place a claim is described.
+ */
+export type RelayHeldClaim = Extract<FolderClaim, { kind: "relay" }>;
+
 export interface ClaimSources {
   /** Every daemon project the client knows, across machines. Filtered by `machineId` here. */
   projects: Iterable<ProjectInfo>;
@@ -170,7 +177,7 @@ function text(value: unknown): string | undefined {
  * turn this off. Another 409 on the route would be read as a held folder, carry no `checkoutId`, and
  * therefore be reported as itself -- which is the same answer as not recognising it at all.
  */
-export function relayHeldClaim(err: unknown): FolderClaim | undefined {
+export function relayHeldClaim(err: unknown): RelayHeldClaim | undefined {
   if (!(err instanceof RelayOrgError) || err.status !== 409) return undefined;
   const checkoutId = text(err.body.checkoutId);
   if (checkoutId === undefined) return undefined;
