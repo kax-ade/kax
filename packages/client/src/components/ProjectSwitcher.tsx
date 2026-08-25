@@ -9,6 +9,7 @@ import { useChatListModel } from "./use-chat-list.js";
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
+import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
 import { WorkspaceSettingsModal, type WorkspaceSection } from "./workspace/WorkspaceSettingsModal.js";
 import type { ProjectEntry } from "./session-list.js";
@@ -72,6 +73,9 @@ export function ProjectSwitcher() {
   // that replaced it, and so reopening always gets fresh form state rather than the last attempt's.
   const [pending, setPending] = useState<{ id: number; target: AddProjectTarget } | undefined>();
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  // A boolean rather than a section, unlike `settingsSection` below: project settings has one page, so
+  // "which page" has no second answer to disagree with "is it open".
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   // Which page the settings modal opens on, and `undefined` for closed - one piece of state rather
   // than two, so "is it open" and "which page" cannot disagree.
   const [settingsSection, setSettingsSection] = useState<WorkspaceSection | undefined>();
@@ -163,6 +167,19 @@ export function ProjectSwitcher() {
             ))}
             {active ? <ProjectActions entry={active} onPermissions={setPermissionsMachine} /> : null}
             <DropdownMenuSeparator />
+            {/* Immediately above `Workspace settings…`, and the pair is deliberate: they are the same
+                kind of item at two scopes, narrower first. Offered whenever there is a project to
+                configure - a local folder included, since its one page is where a reader learns why
+                it is named after its directory rather than by them. */}
+            {active ? (
+              <DropdownMenuItem
+                aria-label={t("project.projectSwitcher.projectSettingsAria")}
+                onSelect={() => setProjectSettingsOpen(true)}
+              >
+                <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span className="text-sm">{t("project.projectSwitcher.projectSettings")}</span>
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem aria-label={t("project.projectSwitcher.workspaceSettingsAria")} onSelect={() => setSettingsSection("general")}>
               <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
               <span className="text-sm">Workspace settings…</span>
@@ -212,6 +229,16 @@ export function ProjectSwitcher() {
         />
       ) : null}
       {workspaceOpen ? <NewWorkspaceDialog onClose={() => setWorkspaceOpen(false)} /> : null}
+      {/*
+        `active &&`, not just the flag: the entry is passed live from this model, so a project that
+        disappears from the list - deleted, or the workspace switched underneath - takes the dialog
+        with it rather than leaving it open over a project that no longer exists. Passing the live
+        entry is also what makes the rename land on screen: `renameOrgProject` refetches the tree,
+        this model re-derives, and the new name arrives here as a prop.
+      */}
+      {projectSettingsOpen && active ? (
+        <ProjectSettingsModal open entry={active} onClose={() => setProjectSettingsOpen(false)} />
+      ) : null}
       {settingsSection ? (
         <WorkspaceSettingsModal
           open

@@ -2,6 +2,7 @@ import { relayAuthenticate } from "@cadre/transport/client";
 import type {
   CheckoutCreateRequest,
   OrgCheckoutInfo,
+  OrgProjectInfo,
   OrgProjectNode,
   OrgTree,
   OrgWorkspaceNode,
@@ -145,6 +146,32 @@ export async function createOrgProject(
     fetchImpl,
   );
   return { ...project, checkouts: [] };
+}
+
+/**
+ * Rename a project: `PATCH /projects/{id}`.
+ *
+ * The relay gate is `canManageProject` -- a workspace owner/admin, **or** a managing row in
+ * `WorkspaceProjectMember` -- which is a strictly wider set than the workspace role an `OrgTree`
+ * carries. So a caller this returns 401 to is not necessarily one the org tree could have predicted,
+ * and the UI that offers this must treat the refusal as the answer rather than as a surprise.
+ *
+ * Answers the project row alone (`OrgProjectInfo`), with no checkouts on it: renaming touches
+ * nothing else, and the caller already holds the tree that has them.
+ */
+export async function renameOrgProject(
+  relayUser: RelayUser,
+  projectId: string,
+  name: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OrgProjectInfo> {
+  return jsonRequest<OrgProjectInfo>(
+    relayUser,
+    `/projects/${encodeURIComponent(projectId)}`,
+    { method: "PATCH", body: JSON.stringify({ name }) },
+    "rename project",
+    fetchImpl,
+  );
 }
 
 export async function consumeWorkspaceInvite(

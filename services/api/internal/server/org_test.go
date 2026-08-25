@@ -408,6 +408,31 @@ func TestTheOrgAuthorizationMatrix(t *testing.T) {
 			{"POST a project: a member may", "POST", "/workspaces/w1/projects", "u_member",
 				map[string]string{"name": "third"}, 200},
 
+			// PATCH is `canManageProject`, the same gate as DELETE below it and *not* the `canWrite`
+			// POST carries: renaming a project is an act on the project, and a `member` who may
+			// create one may not rename somebody else's.
+			{"PATCH a project: a workspace member may not", "PATCH", "/projects/p1", "u_member",
+				map[string]string{"name": "renamed"}, 401},
+			{"PATCH a project: a project viewer may not", "PATCH", "/projects/p1", "u_pviewer",
+				map[string]string{"name": "renamed"}, 401},
+			{"PATCH a project: an unknown id is concealed", "PATCH", "/projects/" + unknownID,
+				"u_owner", map[string]string{"name": "renamed"}, 401},
+			// Before the role check, exactly as on `PATCH /workspaces/{id}`: a malformed body must
+			// answer the same to a manager and to a stranger, or the 400/401 split is an oracle.
+			{"PATCH a project: a bad body is 400 for a stranger too", "PATCH", "/projects/p1",
+				"u_stranger", map[string]int{"name": 1}, 400},
+			{"PATCH a project: an empty name is refused", "PATCH", "/projects/p1", "u_owner",
+				map[string]string{"name": ""}, 400},
+			// **Stricter than its three name-shaped siblings, deliberately.** `min(1)` with no trim
+			// is what zod says and what `POST /workspaces`, `PATCH /workspaces/{id}` and
+			// `POST /workspaces/{id}/projects` are pinned to; this route has no zod twin, so it is
+			// free to refuse the name that renders as nothing at all. A client-side trim is not a
+			// contract -- the CLI and any direct caller reach this route too.
+			{"PATCH a project: a whitespace-only name is refused", "PATCH", "/projects/p1", "u_owner",
+				map[string]string{"name": "   "}, 400},
+			{"PATCH a project: a project admin may", "PATCH", "/projects/p1", "u_project",
+				map[string]string{"name": "Project One, renamed"}, 200},
+
 			{"DELETE a project: a workspace member may not", "DELETE", "/projects/p1", "u_member", nil, 401},
 			{"DELETE a project: a project viewer may not", "DELETE", "/projects/p1", "u_pviewer", nil, 401},
 			{"DELETE a project: an unknown id is concealed", "DELETE", "/projects/" + unknownID,
@@ -594,6 +619,8 @@ func TestTheRefusalsAreByteIdentical(t *testing.T) {
 		{"POST a workspace project", "POST", "/workspaces/" + unknownID + "/projects",
 			"/workspaces/w2/projects", "u_owner", map[string]string{"name": "third"}},
 		{"GET a project", "GET", "/projects/" + unknownID, "/projects/p2", "u_owner", nil},
+		{"PATCH a project", "PATCH", "/projects/" + unknownID, "/projects/p2", "u_owner",
+			map[string]string{"name": "renamed"}},
 		{"DELETE a project", "DELETE", "/projects/" + unknownID, "/projects/p2", "u_owner", nil},
 		{"GET project members", "GET", "/projects/" + unknownID + "/members", "/projects/p2/members",
 			"u_owner", nil},

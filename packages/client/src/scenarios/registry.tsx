@@ -26,7 +26,7 @@ import type { Platform } from "../platform/types.js";
 import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
-import { buildChatListModel, pathOption } from "../components/session-list.js";
+import { ORG_PROJECT_PREFIX, buildChatListModel, pathOption, type ProjectEntry } from "../components/session-list.js";
 import { detectWindows } from "../workbench/fsProvider.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
@@ -34,6 +34,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsModal } from "../components/machine/MachineSettingsModal.js";
+import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
@@ -2278,6 +2279,44 @@ function seedManagedWorkspace(store: StoreApi<SessionState>, role: WorkspaceRole
     ],
   }, RELAY_USER.serverId);
   store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+}
+
+/**
+ * The project the project-settings shots configure: one workspace project, checked out nowhere.
+ *
+ * A checkout would add nothing -- the page holds the name and nothing else -- and leaving it out is
+ * the honest fixture for a workspace project, which is a name first and a directory later.
+ */
+function settingsProjectEntry(name = "cadre"): ProjectEntry {
+  return {
+    key: `${ORG_PROJECT_PREFIX}op-core`,
+    name,
+    path: "C:/work/cadre",
+    kind: "registered",
+    sessionCount: 4,
+    checkouts: [],
+    orgProject: {
+      projectId: "op-core",
+      workspaceId: "workspace-core",
+      name,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      checkouts: [],
+    },
+    health: "ok",
+  };
+}
+
+/** The same shape for a folder no workspace project claims: nothing to rename, and a sentence saying so. */
+function settingsFolderEntry(): ProjectEntry {
+  return {
+    key: "cwd:D:/scratch/api",
+    name: "api",
+    path: "D:/scratch/api",
+    kind: "inferred",
+    sessionCount: 2,
+    checkouts: [],
+    health: "ok",
+  };
 }
 
 /**
@@ -4774,6 +4813,57 @@ export const SCENARIOS: Scenario[] = [
         <AutoPress label="create invite">
           <WorkspaceSettingsModal open initialSection="invite" onClose={() => {}} />
         </AutoPress>,
+      );
+    },
+  },
+  /*
+    Project settings, whose one page is the project's name.
+
+    Three shots, and the split is the same one the workspace pair needs plus a third the project scope
+    has and the workspace scope does not: an owner sees a live control, a member sees it disabled with
+    the reason on it, and a *folder nobody registered* sees a field that can never be live and the
+    sentence explaining why. A shot of the owner alone would photograph none of the states a reader
+    would otherwise first learn about from a relay 401 or from a field that silently does nothing.
+  */
+  {
+    id: "project-settings-owner",
+    title: "Project Settings — owner",
+    description: "The General page for a workspace owner: the project's name, with Rename live.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={settingsProjectEntry()} onClose={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "project-settings-member",
+    title: "Project Settings — member",
+    description: "The same page for a plain member: Rename disabled, with the reason on the control.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "member");
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={settingsProjectEntry()} onClose={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "project-settings-unregistered",
+    title: "Project Settings — an unclaimed folder",
+    description: "A directory sessions are running in that no project claims: named after itself, and told so.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      return renderComponent(
+        store,
+        controller,
+        <ProjectSettingsModal open entry={settingsFolderEntry()} onClose={() => {}} />,
       );
     },
   },

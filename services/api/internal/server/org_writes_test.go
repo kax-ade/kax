@@ -223,6 +223,78 @@ func TestAMemberWithNoPublicKeyIsNotFannedOut(t *testing.T) {
 // checkout. That does not hold: creation's machine-scope check is `canRead`, and `canRead` is
 // `role !== null`, so a `viewer` passes it. A share cannot produce this refusal at all -- every
 // share role maps to at least `viewer`. Asserted below so the claim is not re-imported.
+// TestRenamingAProjectChangesOnlyItsName is the whole of `PATCH /projects/{id}`'s contract beyond
+// its status codes.
+//
+// Three things a 200 does not prove, and each is a mistake the obvious implementation makes:
+//
+//   - The **stored** row changed, not merely the echo. A handler that returned `toProjectInfo` of
+//     the row it read would answer 200 with the new name and leave the table alone.
+//   - The workspace and the creation stamp are untouched. `RenameWorkspaceProject` is one UPDATE
+//     and could as easily be an upsert that re-mints either.
+//   - The **checkouts survive**. A rename is not a re-creation, and a project whose folders came
+//     unstuck from it would still answer 200 here.
+//
+// Read back through `GET /projects/{id}` rather than through the database, because the read route is
+// what every client sees: a rename the write transaction committed and the read pool cannot see is
+// the failure this ordering catches.
+func TestRenamingAProjectChangesOnlyItsName(t *testing.T) {
+	h := newOrgHarness(t, "org_project_rename", orgHarnessOptions{})
+	owner := h.token(t, "u_owner")
+
+	before := decodeJSON[projectInfoResponse](t, h.request(t, http.MethodGet, "/projects/p1", owner, nil))
+	checkout := h.request(t, http.MethodPost, "/projects/p1/checkouts", h.token(t, "u_member"),
+		map[string]string{"machineId": "m1", "path": "/srv/renamed", "daemonProjectId": "dp-r"})
+	if checkout.Code != http.StatusOK {
+		t.Fatalf("seeding a checkout answered %d: %s", checkout.Code, checkout.Body.String())
+	}
+
+	// Padding is stripped rather than stored. A client that trims is not a contract -- the CLI and
+	// any direct caller reach this route too -- and a name stored as `" Ledger "` renders as
+	// `Ledger` everywhere while sorting and comparing as something else.
+	renamed := h.request(t, http.MethodPatch, "/projects/p1", owner, map[string]string{"name": "  Ledger  "})
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("the rename answered %d, want 200: %s", renamed.Code, renamed.Body.String())
+	}
+	echoed := decodeJSON[projectInfoResponse](t, renamed)
+	if echoed.Name != "Ledger" {
+		t.Errorf("the reply names the project %q, want Ledger: %s", echoed.Name, renamed.Body.String())
+	}
+
+	after := decodeJSON[projectInfoResponse](t, h.request(t, http.MethodGet, "/projects/p1", owner, nil))
+	if after.Name != "Ledger" {
+		t.Errorf("re-reading the project gives %q: the row was not written", after.Name)
+	}
+	if after.ProjectID != before.ProjectID || after.WorkspaceID != before.WorkspaceID {
+		t.Errorf("the rename moved the project: %+v was %+v", after, before)
+	}
+	if after.CreatedAt != before.CreatedAt {
+		t.Errorf("createdAt = %q, was %q -- a rename must not re-mint it", after.CreatedAt, before.CreatedAt)
+	}
+
+	// `GET /org` rather than a checkout route, because there is no per-project one: the tree is the
+	// only place a client learns which folders a project holds, and it is what the switcher reads.
+	tree := decodeJSON[orgTreeResponse](t, h.request(t, http.MethodGet, "/org", owner, nil))
+	var found bool
+	for _, workspace := range tree.Workspaces {
+		for _, project := range workspace.Projects {
+			if project.ProjectID != "p1" {
+				continue
+			}
+			found = true
+			if project.Name != "Ledger" {
+				t.Errorf("the tree still calls p1 %q", project.Name)
+			}
+			if len(project.Checkouts) == 0 {
+				t.Error("p1 has no checkouts after the rename; the folders came unstuck from it")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("p1 is not in the tree after being renamed")
+	}
+}
+
 func TestAProjectWriterMayDeleteACheckoutTheyCouldNotCreate(t *testing.T) {
 	h := newOrgHarness(t, "org_checkout_asymmetry", orgHarnessOptions{})
 	token := h.token(t, "u_member")

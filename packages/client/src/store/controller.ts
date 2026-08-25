@@ -47,6 +47,7 @@ import {
   fetchOrgTree,
   listWorkspaceMembers as listRelayWorkspaceMembers,
   removeWorkspaceMember as removeRelayWorkspaceMember,
+  renameOrgProject as renameRelayOrgProject,
   renameWorkspace as renameRelayWorkspace,
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
 } from "../relay/org.js";
@@ -292,6 +293,18 @@ export interface Controller {
   setWorkspaceMemberRole(workspaceId: string, userId: string, role: WorkspaceRole): Promise<void>;
   removeWorkspaceMember(workspaceId: string, userId: string): Promise<void>;
   createOrgProject(workspaceId: string, name: string): Promise<OrgProjectNode>;
+  /**
+   * Rename a project, then refetch the tree.
+   *
+   * The refetch is what makes the new name appear: the tree is what names a project in a relay
+   * context (`session-list.ts`'s `indexOrg`), so the switcher's title, its rows and every label
+   * derived from `ProjectEntry.name` follow from it and nothing has to be patched by hand.
+   *
+   * Resolves to nothing, like `renameWorkspace` and unlike `createOrgProject`: the row the relay
+   * echoes is already in the tree by the time this settles, and returning a second copy of it is an
+   * invitation to render the stale one.
+   */
+  renameOrgProject(projectId: string, name: string): Promise<void>;
   createCheckout(projectId: string, body: CheckoutCreateRequest): Promise<OrgCheckoutInfo>;
   deleteCheckout(checkoutId: string): Promise<void>;
   /**
@@ -2491,6 +2504,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const project = await createRelayOrgProject(server, workspaceId, { name }, fetchImpl);
       await refreshOrgTree();
       return project;
+    },
+    async renameOrgProject(projectId, name) {
+      const server = requireActiveServer();
+      await renameRelayOrgProject(server, projectId, name, fetchImpl);
+      await refreshOrgTree();
     },
     async createCheckout(projectId, body) {
       const server = requireActiveServer();
