@@ -456,20 +456,18 @@ impl std::error::Error for StaleModelList {}
 /// also what keeps this from becoming a second mechanism arguing with the providers one: they guard
 /// different files and never nest.
 ///
-/// **It is public because a *reader* needs it too**, which is not obvious and was found by an
-/// independent review. `crate::models::result` reports a list and the token that describes it, and it
-/// reads them separately; a write landing between the two would ship a client the *old* list with the
-/// *new* token, which is a licence to overwrite the very edit the token was supposed to protect —
-/// #370 reproduced through a narrower window. So that function holds this guard across both reads.
-///
-/// **Not re-entrant.** Nothing under a held guard may write `config.json`; the reader that holds it
-/// only reads, and building an advertisement touches adapters and never this file.
+/// **It excludes writers and nothing else, and that limit is why no reader takes it.** This mutex is
+/// *this process's*, and `config.json` is a file a human edits in an editor — so a reader that
+/// wanted two of its reads to describe one state could not get that from a lock nothing outside the
+/// daemon takes. `crate::models::consistent_reading` re-reads and compares instead, which holds
+/// against the hand edit as well as against the concurrent command. (Both halves of that were raised
+/// by an independent review.)
 ///
 /// `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
 /// across a panic, since it re-reads the file every time, so refusing every later write because one
 /// panicked would be the worse outcome.
 #[must_use]
-pub fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
+fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

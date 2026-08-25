@@ -829,17 +829,16 @@ pub fn answer(
 /// `models` and `harvest` describe the same instant or they are worse than useless.
 ///
 /// And it takes `advertised` as a closure for the second half of that rule, which
-/// `crate::models::result` states in full: the list and the version token beside it are two reads of
-/// `config.json`, and a write landing between them hands a client the old list with the new token —
-/// a licence to overwrite the edit that token exists to protect. So both are read with every writer
-/// held off, which requires the expensive read to happen *inside* the guard.
+/// `crate::models::consistent_reading` states in full: the list and the version token beside it are
+/// two reads of `config.json`, and a write landing between them hands a client the old list with the
+/// new token — a licence to overwrite the edit that token exists to protect.
 fn result(
     store: &ProvidersStore,
     advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
     request_id: Option<String>,
 ) -> DaemonEvent {
-    let _guard = crate::paths::lock_config_writes();
-    let advertised = advertised();
+    let models = crate::models::ModelsStore::new(store.state_dir());
+    let (advertised, model_versions) = crate::models::consistent_reading(&models, advertised);
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
         r#type: MachineProvidersResult::TYPE.to_string(),
         providers: store.providers(),
@@ -851,7 +850,7 @@ fn result(
         // so this frame has to carry the token that write will be checked against. Omitting it here
         // would leave the page permanently unable to send one — which reads to a user as the #370
         // lost update it was meant to stop.
-        model_versions: Some(crate::models::ModelsStore::new(store.state_dir()).versions()),
+        model_versions: Some(model_versions),
         request_id,
     })
 }

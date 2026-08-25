@@ -302,30 +302,72 @@ pub fn answer(
 /// attempted nothing says so with an empty list, which is a different and much more useful fact;
 /// collapsing the two would put this daemon back in the bucket whose whole problem is that it cannot
 /// speak.
-/// **`modelVersions` is read under [`crate::paths::lock_config_writes`], beside the list it
-/// describes.**
+/// **`modelVersions` describes the list it ships with**, which takes more than reading it second.
 ///
-/// The advertisement and the token are two reads of the same file, and a write landing between them
-/// would ship the *old* list with the *new* token — which is a licence for the client holding that
-/// pair to overwrite the very edit the token exists to protect. #370 again, through a narrower
-/// window, and a narrow window is what a PATH walk per registered adapter makes wide. So the whole
-/// frame is built with every writer held off, which is why `advertised` arrives here as a closure
-/// rather than as a value: taking it already evaluated would put the expensive read *outside* the
-/// guard and leave the race exactly where it was. (Raised by an independent review.)
+/// See [`consistent_reading`]. `advertised` arrives as a closure rather than as a value because that
+/// function may have to call it again. (Raised by an independent review.)
 fn result(
     store: &ModelsStore,
     advertised: &dyn Fn() -> AdapterAdvertisement,
     request_id: Option<String>,
 ) -> DaemonEvent {
-    let _guard = crate::paths::lock_config_writes();
-    let advertised = advertised();
+    let (advertised, model_versions) = consistent_reading(store, advertised);
     DaemonEvent::MachineModelsResult(MachineModelsResult {
         r#type: MachineModelsResult::TYPE.to_string(),
         models: advertised.models,
         harvest: Some(advertised.harvest),
-        model_versions: Some(store.versions()),
+        model_versions: Some(model_versions),
         request_id,
     })
+}
+
+/// How many times [`consistent_reading`] rebuilds before settling for the safe pairing.
+///
+/// Three, because each attempt costs an advertisement — a `PATH` walk per registered adapter — and a
+/// file changing under three consecutive reads is a writer nothing here can outrun anyway.
+const READING_ATTEMPTS: usize = 3;
+
+/// An advertisement and the version tokens that **provably** describe the same `config.json`.
+///
+/// # The defect this exists for
+///
+/// The list and the tokens are two reads of one file, and a write landing between them ships a
+/// client the *old* list beside the *new* token — which is a licence for that client to overwrite
+/// the very edit the token exists to protect. #370 again, through a narrower window, and the window
+/// is as wide as building an advertisement. (Raised by an independent review.)
+///
+/// # Why a re-read rather than a lock
+///
+/// Holding `config.json`'s write lock across the whole build was the first fix and it is weaker,
+/// which the same review then pointed out: that mutex is **this process's**, and `config.json` is a
+/// file a human edits in an editor. A lock nothing outside the daemon takes cannot exclude the
+/// writer this file most expects.
+///
+/// So the token is sampled either side of the build instead. Equal samples mean the file did not
+/// change while the list was being read, which is the property wanted, and it holds against a hand
+/// edit exactly as it holds against another command. It costs two sub-kilobyte reads on a path that
+/// already walks `PATH` once per adapter.
+///
+/// # What it settles for when a writer will not stop
+///
+/// The pairing that can only ever cause a **refusal**: the list, beside the token read *before* it.
+/// A token older than its list makes the next conditional write fail the comparison and be refused,
+/// which is the acceptable failure; a token newer than its list is the one that authorises a
+/// silent overwrite, and it is never returned.
+pub(crate) fn consistent_reading(
+    store: &ModelsStore,
+    advertised: &dyn Fn() -> AdapterAdvertisement,
+) -> (AdapterAdvertisement, Vec<cadre_protocol::generated::MachineModelVersion>) {
+    let mut settled = None;
+    for _ in 0..READING_ATTEMPTS {
+        let before = store.versions();
+        let built = advertised();
+        if store.versions() == before {
+            return (built, before);
+        }
+        settled = Some((built, before));
+    }
+    settled.expect("READING_ATTEMPTS is not zero")
 }
 
 /// A failure on the out-of-band sentinel stream, carrying the correlation the command sent.
@@ -981,31 +1023,38 @@ mod tests {
     /// overwrite the exact edit the token existed to protect. The window is as wide as building an
     /// advertisement, which walks `PATH` once per registered adapter.
     ///
-    /// The interfering write runs on another thread and is *not* joined inside the closure: under
-    /// the fix it is blocked on the config lock for as long as this frame is being built, so joining
-    /// there would wait forever. The `recv_timeout` is what gives an unfixed build time to let it
-    /// through — without the lock the write completes in microseconds and the token moves.
+    /// **No sleep and no timeout**: the interfering write is joined before the build it interferes
+    /// with returns, so it has provably landed in the window. That is what makes the red
+    /// deterministic — the earlier version spawned a writer and waited on a channel, which would
+    /// have let an unfixed build pass on a slow scheduler or on a write that failed.
     #[test]
     fn a_result_never_pairs_one_reading_of_the_list_with_another_readings_token() {
         let dir = temp_dir("result-consistency");
         let store = ModelsStore::new(&dir);
         store.set(Vendor::Claude, &["mine".to_string()], None).expect("the list being read");
-        let started: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
-            std::sync::Mutex::new(None);
+        // The interference happens on the **first** build only. A second one is what the re-read
+        // costs, and a closure that wrote every time would be a writer nothing could outrun — which
+        // is a different test, and one whose only possible outcome is the degraded pairing.
+        let interfered = std::sync::atomic::AtomicBool::new(false);
 
         let advertised = || {
             // The list, read from the file as it stands.
             let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
             ModelsStore::new(&dir).merge_into(&mut ad);
-            // …and now somebody else's write lands, or tries to.
-            let (tx, rx) = std::sync::mpsc::channel();
-            let writing = dir.clone();
-            *started.lock().expect("lock") = Some(std::thread::spawn(move || {
-                let _ = ModelsStore::new(&writing)
-                    .set(Vendor::Claude, &["somebody-elses".to_string()], None);
-                let _ = tx.send(());
-            }));
-            let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+            if !interfered.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                // …and now somebody else's write lands, in the window between this reading and the
+                // token that will ship beside it. **Joined**, so the write has provably completed
+                // before this returns: a writer that had merely been *spawned* would let an unfixed
+                // build pass whenever the scheduler was slow, and a discarded `Result` would let it
+                // pass whenever the write failed. (Both raised by an independent review.)
+                let writing = dir.clone();
+                std::thread::spawn(move || {
+                    ModelsStore::new(&writing).set(Vendor::Claude, &["somebody-elses".to_string()], None)
+                })
+                .join()
+                .expect("the writer thread")
+                .expect("the interfering write");
+            }
             ad
         };
 
@@ -1022,7 +1071,7 @@ mod tests {
         )
         .expect("an answer");
         let DaemonEvent::MachineModelsResult(result) = answered else { panic!("{answered:?}") };
-        let listed: Vec<&str> = result.models.iter().map(|model| model.id.as_str()).collect();
+        let listed: Vec<String> = result.models.iter().map(|model| model.id.clone()).collect();
         let token = result
             .model_versions
             .expect("a token")
@@ -1031,17 +1080,16 @@ mod tests {
             .expect("claude")
             .version;
 
-        // The token has to describe the list that shipped with it, whichever list that turned out
-        // to be -- asserted as agreement rather than as a fixed value, because what is forbidden is
-        // the *pair* being inconsistent.
-        let described =
-            crate::paths::custom_models_version(&listed.iter().map(|id| (*id).to_string()).collect::<Vec<_>>());
-        assert_eq!(token, described, "the token described a list this frame did not carry: {listed:?}");
-
-        let writer = started.lock().expect("lock").take();
-        if let Some(handle) = writer {
-            handle.join().expect("the writer");
-        }
+        // The token describes the list that shipped with it — asserted as agreement rather than as
+        // a fixed value, because what is forbidden is the *pair* disagreeing.
+        assert_eq!(
+            token,
+            crate::paths::custom_models_version(&listed),
+            "the token described a list this frame did not carry: {listed:?}"
+        );
+        // And the second reading is the one that shipped, so the answer is the current truth rather
+        // than a snapshot the writer has already replaced.
+        assert_eq!(listed, vec!["somebody-elses".to_string()]);
     }
 
     #[test]
