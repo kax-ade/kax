@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -274,6 +275,118 @@ func (s *S3ArchiveStorage) DeleteObject(ctx context.Context, objectKey string) e
 	}
 }
 
+// archiveListMaxKeys is how many keys one page of a bucket listing asks for. S3's own ceiling.
+const archiveListMaxKeys = 1000
+
+// archiveListTimeout bounds one page of a listing. Longer than a delete's: a thousand keys is a
+// bigger answer than a 204.
+const archiveListTimeout = 60 * time.Second
+
+// listClient is the one HTTP client every listing page uses, for deleteClient's reason: the value
+// of an `http.Client` is its connection pool, and a bucket of a million keys is a thousand pages.
+var listClient = &http.Client{Timeout: archiveListTimeout}
+
+// listBucketResult is ListObjectsV2's answer, in the fields the audit reads.
+//
+// Namespace-agnostic on purpose: `xml:"Contents"` matches whatever namespace the store declares,
+// and MinIO, AWS and the various gateways do not agree on it. The fields not read -- ETag,
+// StorageClass, Owner -- are dropped rather than parsed.
+type listBucketResult struct {
+	IsTruncated           bool   `xml:"IsTruncated"`
+	NextContinuationToken string `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key          string    `xml:"Key"`
+		LastModified time.Time `xml:"LastModified"`
+		Size         int64     `xml:"Size"`
+	} `xml:"Contents"`
+}
+
+// ListObjects enumerates one page of the bucket, and is the only method on this type that can see
+// an object it was not told the key of.
+//
+// # It is not on ArchiveStorage either, and for a second reason
+//
+// DeleteObject is off that interface because no route has a reason to destroy ciphertext. This is
+// off it because no route has a reason to *enumerate* one: a LIST over the bucket is every
+// workspace's chunk addresses at once, which is a strictly broader capability than the
+// one-object URLs the nine handlers mint. It is reached only through relay.ArchiveObjectLister,
+// which exactly one caller is handed -- the orphan audit in archive_orphans.go, which reports and
+// never deletes.
+//
+// # A listing is a signed GET on the bucket, not on a key
+//
+// The canonical URI is the bucket alone and the query -- `list-type`, `prefix`,
+// `continuation-token`, `max-keys` -- is inside the signature beside the `X-Amz-*` parameters. That
+// is a different canonical request from every other URL this file mints, which is why
+// TestPresignedURLsRoundTripThroughRealObjectStorage lists a real bucket: a fake server answers the
+// same XML however the request was signed.
+//
+// A truncated page with no continuation token is an **error** rather than an end. Treating it as
+// the last page would hand the caller a partial bucket that looks complete, and a diff computed
+// from a partial bucket is not a diff.
+func (s *S3ArchiveStorage) ListObjects(ctx context.Context, prefix, cursor string) (ArchiveObjectPage, error) {
+	extra := map[string]string{
+		"list-type": "2",
+		"max-keys":  strconv.Itoa(archiveListMaxKeys),
+	}
+	if prefix != "" {
+		extra["prefix"] = prefix
+	}
+	if cursor != "" {
+		extra["continuation-token"] = cursor
+	}
+	target, err := s.presignPath(http.MethodGet, "/"+uriEncodePath(s.cfg.Bucket), extra)
+	if err != nil {
+		return ArchiveObjectPage{}, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return ArchiveObjectPage{}, fmt.Errorf("relay: building a listing of bucket %q: %w", s.cfg.Bucket, err)
+	}
+	response, err := listClient.Do(request)
+	if err != nil {
+		// The signed URL carries a credential id, and url.Error embeds it. Replaced rather than
+		// wrapped, the same rule DeleteObject and DatabaseURL follow.
+		return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: the object store could not be reached", s.cfg.Bucket)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	// Bounded: a page of a thousand keys is well under this, and an unbounded read is an
+	// unbounded allocation driven by the peer.
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	if err != nil {
+		return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: reading the answer failed", s.cfg.Bucket)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		excerpt := strings.TrimSpace(string(body))
+		if len(excerpt) > 512 {
+			excerpt = excerpt[:512]
+		}
+		return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: the object store answered %d: %s",
+			s.cfg.Bucket, response.StatusCode, excerpt)
+	}
+
+	var parsed listBucketResult
+	if err := xml.Unmarshal(body, &parsed); err != nil {
+		return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: the answer is not a ListBucketResult: %w",
+			s.cfg.Bucket, err)
+	}
+	page := ArchiveObjectPage{Objects: make([]ArchiveObject, 0, len(parsed.Contents))}
+	for _, entry := range parsed.Contents {
+		page.Objects = append(page.Objects, ArchiveObject{
+			Key: entry.Key, Size: entry.Size, LastModified: entry.LastModified.UTC(),
+		})
+	}
+	if parsed.IsTruncated {
+		if parsed.NextContinuationToken == "" {
+			return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: the object store reported "+
+				"more keys but gave no continuation token, so the listing cannot be completed", s.cfg.Bucket)
+		}
+		page.NextCursor = parsed.NextContinuationToken
+	}
+	return page, nil
+}
+
 // presign builds a SigV4 query-authenticated URL for one object.
 //
 // `UNSIGNED-PAYLOAD` is the payload hash, which is what makes a presigned PUT usable at all: the
@@ -288,12 +401,23 @@ func (s *S3ArchiveStorage) presign(method, objectKey string) (string, error) {
 		// capability than the one route meant to grant.
 		return "", errors.New("relay: refusing to presign an empty object key")
 	}
+	return s.presignPath(method, "/"+uriEncodePath(s.cfg.Bucket)+"/"+uriEncodePath(objectKey), nil)
+}
+
+// presignPath is presign's engine: one already-encoded path under the endpoint, plus any query
+// parameters that must be inside the signature.
+//
+// Split out for ListObjects, which addresses the bucket rather than a key and carries four query
+// parameters of its own. `extra` is merged with the `X-Amz-*` set before the canonical query is
+// built, so a listing parameter is signed exactly like a credential is -- SigV4 sorts the whole
+// query by encoded name, and a parameter left outside would be sent but not signed.
+func (s *S3ArchiveStorage) presignPath(method, encodedPath string, extra map[string]string) (string, error) {
 	now := s.cfg.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 	scope := dateStamp + "/" + s.cfg.Region + "/s3/aws4_request"
 
-	canonicalURI := s.basePath + "/" + uriEncodePath(s.cfg.Bucket) + "/" + uriEncodePath(objectKey)
+	canonicalURI := s.basePath + encodedPath
 
 	query := map[string]string{
 		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
@@ -301,6 +425,14 @@ func (s *S3ArchiveStorage) presign(method, objectKey string) (string, error) {
 		"X-Amz-Date":          amzDate,
 		"X-Amz-Expires":       strconv.Itoa(s.cfg.URLTTLSeconds),
 		"X-Amz-SignedHeaders": "host",
+	}
+	for name, value := range extra {
+		if strings.HasPrefix(name, "X-Amz-") {
+			// An `extra` that shadowed a credential parameter would sign one request and send
+			// another. Refused rather than silently overwritten.
+			return "", errors.New("relay: refusing to presign a request whose caller set " + name)
+		}
+		query[name] = value
 	}
 	canonicalQuery := canonicalQueryString(query)
 

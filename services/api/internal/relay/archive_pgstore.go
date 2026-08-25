@@ -677,6 +677,54 @@ func (s *PostgresArchiveStore) ListUnconfirmedChunksOlderThan(ctx context.Contex
 	return chunks, nil
 }
 
+// ListReferencedObjectKeys reads the object keys chunk rows name, ascending, one keyset page at a
+// time. The row half of AuditArchiveOrphans; see archive_orphans.go for what the other half is and
+// why the two are read in that order.
+//
+// # Read-only, on the read-only handle
+//
+// The one query in this file that goes through `reader` rather than `writer`, and deliberately: the
+// audit never writes, and a read-only session is the cheapest way to say so in a form the server
+// enforces rather than the reviewer. `public.` is written out for the reason the file header gives
+// -- neither pool's `search_path` contains it.
+//
+// # Keyset, not OFFSET, and DISTINCT rather than a set built in Go
+//
+// The answer is proportional to the number of chunks in the deployment, so it is paged for
+// archiveGCUnconfirmedScanLimit's reason. `OFFSET` would re-scan and, worse, would skip rows if a
+// writer inserted while the audit paged; a keyset walk over an ordered column cannot. `>` rather
+// than `>=` is what makes the walk terminate, and `DISTINCT` is what makes it correct when two rows
+// name one key -- without it a page of `limit` duplicates would advance the cursor by nothing.
+//
+// There is no index on `"objectKey"`, so this is a sort of the table. That is the right trade for a
+// tool an operator runs by hand: an index maintained on every chunk write to speed up an occasional
+// audit would be paid on the hot path to save on the cold one.
+func (s *PostgresArchiveStore) ListReferencedObjectKeys(ctx context.Context, after string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = DefaultArchiveOrphanRowPage
+	}
+	rows, err := s.reader.query(ctx,
+		`SELECT DISTINCT "objectKey" FROM public."ArchiveChunk"
+		  WHERE "objectKey" > $1 ORDER BY "objectKey" ASC LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the object keys chunk rows name: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	keys := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("relay: listing the object keys chunk rows name: %w", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the object keys chunk rows name: %w", err)
+	}
+	return keys, nil
+}
+
 // DeleteUnconfirmedArchiveChunk deletes one abandoned slot, and only if it is still that slot.
 //
 // # Why the predicate carries `confirmed` and `objectKey`

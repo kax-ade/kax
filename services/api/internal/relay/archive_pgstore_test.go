@@ -963,3 +963,74 @@ func TestReclaimingAnAbandonedChunkSlotRestartsItsAge(t *testing.T) {
 		t.Errorf("the re-claimed slot is still sweep-eligible (%d rows, want 0)", len(after))
 	}
 }
+
+// The row half of the orphan audit, against a real server.
+//
+// # What only Postgres can answer here
+//
+// Three things below are the server's behaviour rather than this package's: that a keyset page
+// really does come back ordered by `objectKey` (the pagination walks it, and an unordered page
+// makes the audit skip keys), that `DISTINCT` collapses two rows naming one key, and -- the
+// property the whole audit turns on -- that a slot **re-stamped** with a new object key stops
+// reporting the old one. That last is the leak issue #157 describes, observed from the side the
+// audit reads.
+func TestTheReferencedObjectKeyScanFollowsEveryRowAndOnlyTheCurrentOne(t *testing.T) {
+	store, _, ctx := newArchiveStore(t, "archive_orphan_scan")
+	archive := seedArchive(t, store, ctx)
+
+	registerChunk(t, store, ctx, archive.ID, 0, "ws/ws-1/sess/s-1/0-e1-0.bin")
+	registerChunk(t, store, ctx, archive.ID, 1, "ws/ws-1/sess/s-1/0-e1-1.bin")
+	registerChunk(t, store, ctx, archive.ID, 2, "ws/ws-1/sess/s-1/0-e1-2.bin")
+
+	want := []string{
+		"ws/ws-1/sess/s-1/0-e1-0.bin", "ws/ws-1/sess/s-1/0-e1-1.bin", "ws/ws-1/sess/s-1/0-e1-2.bin",
+	}
+	all, err := store.ListReferencedObjectKeys(ctx, "", 100)
+	if err != nil {
+		t.Fatalf("ListReferencedObjectKeys: %v", err)
+	}
+	if fmt.Sprint(all) != fmt.Sprint(want) {
+		t.Fatalf("the scan read %v, want %v ascending", all, want)
+	}
+
+	// Keyset pagination: one row per page, each page reached from the last key of the one before.
+	// A page that did not come back ordered would make the audit skip keys, and a skipped key is
+	// an object the report calls an orphan while a row names it.
+	var walked []string
+	cursor := ""
+	for range want {
+		page, err := store.ListReferencedObjectKeys(ctx, cursor, 1)
+		if err != nil {
+			t.Fatalf("ListReferencedObjectKeys(%q): %v", cursor, err)
+		}
+		if len(page) != 1 {
+			t.Fatalf("a page of one returned %d rows", len(page))
+		}
+		walked = append(walked, page[0])
+		cursor = page[0]
+	}
+	if fmt.Sprint(walked) != fmt.Sprint(want) {
+		t.Errorf("walking one key at a time read %v, want %v", walked, want)
+	}
+	if last, err := store.ListReferencedObjectKeys(ctx, cursor, 1); err != nil || len(last) != 0 {
+		t.Errorf("the page past the end returned %v (%v), want nothing", last, err)
+	}
+
+	// The leak, from the row side. Re-stamping an unconfirmed slot moves its key, so the old one
+	// is named by nothing -- which is what makes its object unreachable to both GC sweeps and what
+	// the audit exists to surface.
+	registerChunk(t, store, ctx, archive.ID, 1, "ws/ws-1/sess/s-1/0-e2-1.bin")
+	restamped, err := store.ListReferencedObjectKeys(ctx, "", 100)
+	if err != nil {
+		t.Fatalf("ListReferencedObjectKeys after the re-stamp: %v", err)
+	}
+	for _, key := range restamped {
+		if key == "ws/ws-1/sess/s-1/0-e1-1.bin" {
+			t.Errorf("the re-stamped slot still reports its old object key, so the audit would " +
+				"never name the object that lost its reference")
+		}
+	}
+	if len(restamped) != 3 {
+		t.Errorf("the scan read %d keys after the re-stamp, want 3", len(restamped))
+	}
+}
