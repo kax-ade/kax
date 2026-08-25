@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useController } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.js";
@@ -46,24 +46,43 @@ export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
 
-  /*
-   * Re-seeded when the *project* changes, not whenever its name does.
+  /**
+   * The entry this field is currently synchronised to -- **which project, and which name of it**.
    *
-   * `workspace/GeneralSection`'s argument, and it applies with the same force: the org tree arrives
-   * from the relay and can land while this field is open -- a rename by a colleague, or a switch
-   * underneath the modal. Keying on the entry means their edit does not wipe what you are typing,
-   * while moving to another project does not leave the previous one's name in a box now aimed at a
-   * different id.
+   * Two rules, and neither is optional:
    *
-   * The key rather than `orgProject.projectId`, because an entry with no relay row still has one and
-   * still needs the field seeded from it.
+   *  - **A different project always re-seeds.** Otherwise switching projects underneath the dialog
+   *    leaves the previous one's name in a box now aimed at a different id.
+   *  - **The same project re-seeds only while the field is untouched.** `entry.name` changes
+   *    whenever the tree is refetched, which happens on any `org` event -- so a colleague's rename
+   *    lands here. If the field followed it unconditionally it would wipe what somebody is typing;
+   *    if it never followed it, an *untouched* field would keep the old name while the rail showed
+   *    the new one, `changed` would be true with nobody having typed, and the next click on Rename
+   *    would put their rename back the way it was. Pristine is `name === seed.name`: what the field
+   *    was last set to from an entry.
+   *
+   * Our own successful rename arrives through the second arm as a *dirty* field -- `name` is what
+   * was typed and `seed.name` is what it was before -- so the box keeps the typed text (which is
+   * now the stored name) and "Renamed." stays beside it.
+   *
+   * A render-phase update rather than an effect, which is React's documented answer for adjusting
+   * state when a prop changes: an effect corrects it only *after* the render it missed is committed,
+   * so the field would paint the stale name for one frame. `MachineSettingsModal` argues the same
+   * point at length for its section prop.
+   *
+   * Keyed on `entry.key`, not `orgProject.projectId`: an entry with no relay row still has one and
+   * still needs the field seeded.
    */
-  useEffect(() => {
-    setName(entry.name);
-    setError(undefined);
-    setSaved(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.key]);
+  const [seed, setSeed] = useState({ key: entry.key, name: entry.name });
+  if (seed.key !== entry.key || seed.name !== entry.name) {
+    const pristine = seed.key === entry.key && name === seed.name;
+    setSeed({ key: entry.key, name: entry.name });
+    if (seed.key !== entry.key || pristine) {
+      setName(entry.name);
+      setError(undefined);
+      setSaved(false);
+    }
+  }
 
   const trimmed = name.trim();
   /*

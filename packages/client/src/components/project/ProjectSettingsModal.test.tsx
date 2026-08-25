@@ -96,12 +96,14 @@ describe("ProjectSettingsModal", () => {
   });
 
   /*
-    The rename propagates because the *entry* is what names the project everywhere: the tree lands,
-    the switcher re-derives it, and this page is handed the new one. Re-rendering with the renamed
-    entry is that step, and the rail heading -- which never reads the input -- is what proves it
-    landed rather than merely being typed.
+    A colleague's rename, landing under a form nobody has touched.
+
+    The org tree is refetched on any `org` event, so `entry.name` can change while this page is open.
+    An untouched field has to follow it -- otherwise the rail says "Ledger", the box still says
+    "cadre", and `changed` is true *without anybody having typed*: the next click on Rename silently
+    puts the old name back over theirs.
   */
-  it("shows the renamed project once the tree carries it", async () => {
+  it("follows a rename that lands under an untouched field", async () => {
     const { view, store, controller } = mount(orgEntry(), stubController());
     view.rerender(
       <AppProvider value={{ store, controller }}>
@@ -109,7 +111,29 @@ describe("ProjectSettingsModal", () => {
       </AppProvider>,
     );
 
-    await waitFor(() => expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger"));
+    await waitFor(() => expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("Ledger"));
+    // And there is nothing to submit, so the revert cannot even be reached by accident.
+    expect((screen.getByLabelText("rename project") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  /*
+    The other half of the same rule, and the reason it cannot simply re-seed on every `entry.name`:
+    a rename landing while somebody is *mid-edit* must not wipe what they are typing.
+  */
+  it("keeps a half-typed name when a rename lands underneath it", async () => {
+    const { view, store, controller } = mount(orgEntry(), stubController());
+    const field = screen.getByLabelText("project name");
+    await userEvent.clear(field);
+    await userEvent.type(field, "Mine");
+
+    view.rerender(
+      <AppProvider value={{ store, controller }}>
+        <ProjectSettingsModal open entry={orgEntry("Theirs")} onClose={() => {}} />
+      </AppProvider>,
+    );
+
+    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("Mine");
+    expect(screen.getByLabelText("project settings sections").textContent).toContain("Theirs");
   });
 
   /*

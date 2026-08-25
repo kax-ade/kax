@@ -423,6 +423,13 @@ func TestTheOrgAuthorizationMatrix(t *testing.T) {
 				"u_stranger", map[string]int{"name": 1}, 400},
 			{"PATCH a project: an empty name is refused", "PATCH", "/projects/p1", "u_owner",
 				map[string]string{"name": ""}, 400},
+			// **Stricter than its three name-shaped siblings, deliberately.** `min(1)` with no trim
+			// is what zod says and what `POST /workspaces`, `PATCH /workspaces/{id}` and
+			// `POST /workspaces/{id}/projects` are pinned to; this route has no zod twin, so it is
+			// free to refuse the name that renders as nothing at all. A client-side trim is not a
+			// contract -- the CLI and any direct caller reach this route too.
+			{"PATCH a project: a whitespace-only name is refused", "PATCH", "/projects/p1", "u_owner",
+				map[string]string{"name": "   "}, 400},
 			{"PATCH a project: a project admin may", "PATCH", "/projects/p1", "u_project",
 				map[string]string{"name": "Project One, renamed"}, 200},
 

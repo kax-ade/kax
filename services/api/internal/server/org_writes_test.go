@@ -249,7 +249,10 @@ func TestRenamingAProjectChangesOnlyItsName(t *testing.T) {
 		t.Fatalf("seeding a checkout answered %d: %s", checkout.Code, checkout.Body.String())
 	}
 
-	renamed := h.request(t, http.MethodPatch, "/projects/p1", owner, map[string]string{"name": "Ledger"})
+	// Padding is stripped rather than stored. A client that trims is not a contract -- the CLI and
+	// any direct caller reach this route too -- and a name stored as `" Ledger "` renders as
+	// `Ledger` everywhere while sorting and comparing as something else.
+	renamed := h.request(t, http.MethodPatch, "/projects/p1", owner, map[string]string{"name": "  Ledger  "})
 	if renamed.Code != http.StatusOK {
 		t.Fatalf("the rename answered %d, want 200: %s", renamed.Code, renamed.Body.String())
 	}

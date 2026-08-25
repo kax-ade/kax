@@ -410,6 +410,48 @@ describe("ProjectSwitcher add project", () => {
     expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
   });
 
+  /*
+    The rename, end to end through the model the whole window reads.
+
+    Mounting the modal alone cannot prove this. `renameOrgProject` refetches the org tree and nothing
+    else -- there is no local patch anywhere -- so "the new name appears" is a claim about
+    `useChatListModel` re-deriving `entries`/`active` from the store, and about every label being
+    taken from that entry rather than kept beside it. The stub therefore does what the real controller
+    does (write, then land a fresh tree) and the assertion is on the switcher's own subtitle, which
+    the settings page never touches.
+  */
+  it("relay context: a rename reaches the switcher's own label", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    const withProject = (name: string): OrgTree => ({
+      workspaces: [{
+        workspaceId: "w-1", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [{ projectId: "op-1", workspaceId: "w-1", name, createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] }],
+      }],
+    });
+    seedRelayContext(store, withProject("cadre"), "w-1");
+    const renameOrgProject = vi.fn(async (projectId: string, name: string) => {
+      // What `refreshOrgTree` does after the relay answers, and the only thing that does.
+      act(() => { store.getState().setOrgTree(withProject(name), SERVER_ID); });
+    });
+    mount(store, { ...stubController(), renameOrgProject } as unknown as Controller);
+
+    // The project is the subtitle under the workspace name; this is what a reader sees first.
+    expect(screen.getByLabelText("active workspace").textContent).toContain("cadre");
+
+    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByRole("menuitem", { name: "project settings" }));
+    const field = await screen.findByLabelText("project name");
+    await user.clear(field);
+    await user.type(field, "Ledger");
+    await user.click(screen.getByLabelText("rename project"));
+
+    await waitFor(() => expect(renameOrgProject).toHaveBeenCalledWith("op-1", "Ledger"));
+    await waitFor(() => expect(screen.getByLabelText("active workspace").textContent).toContain("Ledger"));
+    // And the page that did it agrees, from the same entry rather than from what was typed.
+    expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger");
+  });
+
   it("offers no project settings when there is no project", async () => {
     const user = userEvent.setup();
     mount();
