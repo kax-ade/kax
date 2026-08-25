@@ -203,6 +203,12 @@ export const spawn = {
     ariaLabel: "spawn failed",
     /** `{{reason}}` is the daemon's refusal, verbatim. */
     noSession: "No session was started: {{reason}}",
+    /**
+     * Stands in as the `{{reason}}` when the spawn never reached a daemon at all, so there is no
+     * refusal to quote. Deliberately does not name a cause: the one cause this client can name is
+     * a refused key, and {@link sendFailure.keyRefused} is used instead whenever it applies.
+     */
+    notSent: "it never left this app - there is no connection to the machine",
     dismiss: "Dismiss",
   },
 
@@ -228,6 +234,16 @@ export const spawn = {
    * `const` would freeze whichever language happened to be loaded when the module was imported.
    */
   sendFailure: {
+    /**
+     * The `reason` half, for the one non-delivery that is not the connection's fault.
+     *
+     * A machine whose owner has not granted this user a key admits them to its room and then drops
+     * every frame in both directions, so the app is connected, listed and completely mute. The
+     * default wording for a command that never left tells the reader to reconnect, which cannot
+     * help; this says what would. `{{machine}}` is the roster name, or its id before the roster
+     * lands.
+     */
+    keyRefused: "{{machine}} has not released a key to you, so nothing sent to it arrives. Ask its owner to give you access.",
     message: "Your message was not sent",
     rename: "Your rename was not sent",
     markDone: 'Your "mark done" was not sent',

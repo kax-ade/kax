@@ -2570,6 +2570,147 @@ describe("a machine whose keys the relay will not release", () => {
       handlers.onKeyAccessRestored("m-9");
     }).not.toThrow();
   });
+
+  it("records only the refusals that pressing again cannot fix", () => {
+    const recorded: [string, string | undefined][] = [];
+    const handlers = keyAccessHandlers(() => {}, (machineId, reason) => recorded.push([machineId, reason]));
+
+    handlers.onKeyAccessFailure({ machineId: "m-9", status: 401, reason: "refused (401)", permanent: true });
+    // A later answer from the same relay about the same machine. A 5xx means the refusal is no
+    // longer what we know, so the record must not be left standing behind it.
+    handlers.onKeyAccessFailure({ machineId: "m-9", status: 503, reason: "refused (503)", permanent: false });
+    handlers.onKeyAccessFailure({ machineId: "m-8", status: 403, reason: "refused (403)", permanent: true });
+    handlers.onKeyAccessRestored("m-8");
+
+    expect(recorded).toEqual([
+      ["m-9", "refused (401)"],
+      ["m-9", undefined],
+      ["m-8", "refused (403)"],
+      ["m-8", undefined],
+    ]);
+  });
+});
+
+/*
+ * "I typed and nothing happened."
+ *
+ * A machine whose owner has not released a key admits this client to its room and then drops every
+ * frame in both directions. The transport reports the refusal and now answers `false` for the
+ * commands it is discarding, which is what gets a notice on screen at all -- and this is the half
+ * that decides what the notice *says*. Without the reason it reads "there is no connection to the
+ * daemon. Reconnect and send it again", which cannot work: the connection is fine.
+ */
+describe("a send dropped because the machine released no key", () => {
+  function refusedSetup() {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    // Nothing leaves: the relay client answers false for every frame it is discarding.
+    engine.send = () => false;
+    store.getState().setMachines([
+      { machineId: "m-9", name: "DESKTOP-GKK8GOB", online: true },
+    ] as never);
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "created",
+      summary: {
+        sessionId: "s-1", machineId: "m-9", vendor: "claude", cwd: "/w", name: "",
+        status: "idle", startedAt: "2026-08-25T00:00:00.000Z", lastSeq: -1, state: "alive",
+      },
+    } as never);
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+    return { store, engine, controller };
+  }
+
+  it("names the machine and what to do about it, rather than blaming the connection", () => {
+    const { store, controller } = refusedSetup();
+    store.getState().setMachineKeyRefusal("m-9", "the relay refused the key grants (401)");
+
+    controller.sendInput("s-1", "ship it");
+
+    const failure = store.getState().sendFailures.get("s-1");
+    // The roster name, not the id: the reader chose a host, not a cuid.
+    expect(failure?.reason).toContain("DESKTOP-GKK8GOB");
+    expect(failure?.reason).toContain("Ask its owner");
+    // And their words survive - the composer has already cleared, so this is the only copy.
+    expect(failure?.draft).toBe("ship it");
+  });
+
+  it("leaves an ordinary dead connection saying so", () => {
+    const { store, controller } = refusedSetup();
+
+    controller.sendInput("s-1", "ship it");
+
+    // No refusal on record, so no reason: `SendFailureNotice` falls back to "reconnect and send it
+    // again", which for a dropped socket is the right advice.
+    expect(store.getState().sendFailures.get("s-1")?.reason).toBeUndefined();
+  });
+
+  it("says a spawn that never left, which had no voice at all", () => {
+    const { store, controller } = refusedSetup();
+    store.getState().setMachineKeyRefusal("m-9", "the relay refused the key grants (401)");
+
+    controller.spawn("m-9", "claude", "/w");
+
+    expect(store.getState().spawnFailure?.reason).toContain("DESKTOP-GKK8GOB");
+  });
+
+  /**
+   * The other way a client goes away: not the whole controller, one machine.
+   *
+   * A refusal is never shown on its own - it is the *explanation* pinned to the next action that
+   * fails - so a stale one is not a wrong badge, it is wrong advice. A machine that has dropped off
+   * the registry fails the next send because it is gone, and telling the reader to go and ask its
+   * owner for permission sends them after a problem they do not have.
+   */
+  it("forgets a machine's answer when the machine itself leaves the pool", async () => {
+    const store = createSessionStore();
+    activateRelayServer(store, {
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    });
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    await controller.connectRelayFanout();
+
+    const connected = new Set<string>();
+    const transport = engine.connectWithCalls[0]! as SessionTransport & {
+      addMachine: (machineId: string) => Promise<void>;
+      removeMachine: (machineId: string) => void;
+      connectedMachines: () => string[];
+    };
+    transport.addMachine = vi.fn(async (machineId: string) => { connected.add(machineId); });
+    const removeMachine = vi.fn((machineId: string) => { connected.delete(machineId); });
+    transport.removeMachine = removeMachine;
+    transport.connectedMachines = () => [...connected];
+
+    store.getState().setMachines([
+      { machineId: "m-9", name: "DESKTOP-GKK8GOB", online: true, lastSeenAt: "2026-08-25T00:00:00.000Z", capabilities: [] },
+    ]);
+    await vi.waitFor(() => expect(connected.has("m-9")).toBe(true));
+    store.getState().setMachineKeyRefusal("m-9", "the relay refused the key grants (401)");
+
+    store.getState().setMachines([
+      { machineId: "m-9", name: "DESKTOP-GKK8GOB", online: false, lastSeenAt: "2026-08-25T00:00:00.000Z", capabilities: [] },
+    ]);
+
+    await vi.waitFor(() => expect(removeMachine).toHaveBeenCalledWith("m-9"));
+    // The controller is still connected - this is one machine leaving, not the relay going down.
+    expect(store.getState().connection).toBe("connected");
+    expect(store.getState().machineKeyRefusals.has("m-9")).toBe(false);
+    await controller.disconnect();
+  });
+
+  it("forgets the departing relay's answer on teardown", async () => {
+    const { store, controller } = refusedSetup();
+    store.getState().setMachineKeyRefusal("m-9", "the relay refused the key grants (401)");
+
+    await controller.disconnect();
+
+    expect(store.getState().machineKeyRefusals.size).toBe(0);
+  });
 });
 
 /*

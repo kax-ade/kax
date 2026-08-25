@@ -1152,6 +1152,115 @@ describe("RelayTransportClient", () => {
       expect(seen.failures).toHaveLength(1);
     });
 
+    /*
+     * The second half of the same regression, and the one the user actually felt: the refusal was
+     * *reported* but `send` still answered "sent". So `engine.send` returned true, no
+     * `SendFailureNotice` was written, no spawn failure was raised, and typing into a machine
+     * nobody had shared looked exactly like typing into one that was thinking about it.
+     */
+    it("reports non-delivery once the refusal is known, instead of eating the command", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      keysStatus = 401;
+      client = clientWith(seen);
+      await client.connect();
+
+      expect(client.send({ type: "session.list" })).toBe(false);
+      // An attach answers from the same knowledge rather than from its room-join ack, which lands
+      // after the call returns.
+      expect(client.send({ type: "session.attach", sessionId: "s-1", fromSeq: 0 })).toBe(false);
+      // Nothing reached the wire, which is the state the answer is describing.
+      expect(uplink.frames).toHaveLength(0);
+    });
+
+    it("keeps answering \"sent\" while a key is merely still in flight", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      // A 5xx is the relay saying its store is down, not that this user is refused - and the frame
+      // dropped during it is one the next fetch makes sendable. Failing it would put a notice in
+      // front of the reader for an outage that heals itself.
+      keysStatus = 503;
+      client = clientWith(seen);
+      await client.connect();
+
+      expect(client.send({ type: "session.list" })).toBe(true);
+    });
+
+    it("answers \"sent\" again the moment the refusal is lifted", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      keysStatus = 401;
+      client = clientWith(seen);
+      await client.connect();
+      expect(client.send({ type: "session.list" })).toBe(false);
+
+      // The owner shares the machine. The refused send is itself the miss that re-fetches, so the
+      // recovery arrives on the back of the very command that reported the failure.
+      // Driven from inside the poll, as the de-dup case above is: the re-fetch is one-shot while
+      // it is in flight, so the send that reported the failure is not itself the miss that heals it.
+      keysStatus = 200;
+      await vi.waitFor(() => {
+        client.send({ type: "session.list" });
+        expect(seen.restored).toBe(1);
+      });
+
+      expect(client.send({ type: "session.list" })).toBe(true);
+    });
+
+    /**
+     * **A key fetch that has been overtaken does not get to decide what `send` says.**
+     *
+     * Two fetches really can be in the air at once: `refetchOnce` serialises the ones it starts, but
+     * a reconnect fetches outside it (the `connect` handler re-joins its rooms and re-fetches), so a
+     * re-fetch already running and a reconnect's own fetch overlap. Whichever resolves last used to
+     * win, and that is not whichever asked last - so the older answer could overwrite the newer one.
+     *
+     * Staged in the direction that hurts: an outage's 503 is *transient*, so landing late it would
+     * clear a refusal the newer fetch has just re-confirmed, and the app would go back to answering
+     * "sent" for a machine that is still dropping every frame.
+     */
+    it("ignores a key fetch that a newer one has already overtaken", async () => {
+      const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
+      let stalled: ((status: number) => void) | undefined;
+      const gatedFetch = vi.fn(async (url: string, init?: unknown) => {
+        if (!url.endsWith(`/machines/${MACHINE_ID}/keys`)) {
+          return (fetchImpl as unknown as typeof fetch)(url as string, init as RequestInit);
+        }
+        keysFetches += 1;
+        // The first keys fetch (connect's) and the third (the reconnect's) answer at once; the
+        // second is held open until the test hands it its answer.
+        if (keysFetches === 2) {
+          const status = await new Promise<number>((resolve) => { stalled = resolve; });
+          return { ok: status === 200, status, json: async () => (status === 200 ? grants : {}) };
+        }
+        return { ok: false, status: keysStatus, json: async () => ({}) };
+      });
+      keysStatus = 401;
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: gatedFetch as unknown as typeof fetch,
+        log: (line) => seen.logs.push(line),
+        onKeyAccessFailure: (failure) => seen.failures.push(failure),
+        onKeyAccessRestored: () => { seen.restored += 1; },
+      });
+      await client.connect();
+      expect(client.send({ type: "session.list" })).toBe(false);
+
+      // The refused send starts fetch #2, which this test holds open.
+      await vi.waitFor(() => expect(stalled).toBeDefined());
+
+      // The socket vanishes and comes back, and the reconnect's own fetch (#3) re-confirms the 401
+      // while #2 is still in the air.
+      serverSockets[0]?.drop();
+      await vi.waitFor(() => expect(keysFetches).toBeGreaterThanOrEqual(3));
+
+      // Only now does the overtaken fetch land, carrying the older, softer answer.
+      stalled?.(503);
+      await vi.waitFor(() => expect(seen.logs.some((line) => line.includes("(503)"))).toBe(true));
+
+      // Still refused, because the answer that decides is the newest one asked for - not the last
+      // one to arrive.
+      expect(client.send({ type: "session.list" })).toBe(false);
+    });
+
     it("takes the refusal back once a grant is deposited", async () => {
       const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
       keysStatus = 401;
