@@ -510,6 +510,57 @@ describe("the migration's failure modes", () => {
   });
 });
 
+/**
+ * The 1M-context switch's preference: a `~/.cadre/gui` document like every other GUI setting, and
+ * **not** a new `localStorage` key.
+ *
+ * It is only ever the *default a new chat starts from* - a live session's switch reads the model the
+ * daemon reports - so what is persisted is one boolean and never a per-model claim. That is what
+ * keeps it safe across a change of model: an "on" that means nothing on a 200K model produces no
+ * suffix, because the id to send is derived from the machine's advertisement rather than from this.
+ */
+describe("the 1M-context preference", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+  afterEach(() => {
+    localStorage.clear();
+    resetConfigLocationForTests();
+    resetCredentialLocationForTests();
+  });
+
+  /** Enabled by default: 1M is what somebody who has never touched the switch gets. */
+  it("starts on when nothing has been stored", () => {
+    expect(settingsFromDocument(undefined).longContext).toBe(true);
+    expect(createSessionStore().getState().longContext).toBe(true);
+  });
+
+  it("keeps the choice in the machine's config document", async () => {
+    const { store, documents } = machineStore();
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setLongContext(false);
+    await flushConfigWritesForTests();
+
+    expect(settingsIn(documents).longContext).toBe(false);
+    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    // ...and the next launch reads it back rather than starting on again.
+    expect(createSessionStore({ settings: settingsFromDocument(documents.get(SETTINGS_DOC)) })
+      .getState().longContext).toBe(false);
+  });
+
+  /**
+   * The document is hand-editable and older launches wrote versions that never heard of this key, so
+   * anything that is not a boolean is the default rather than a truthy object.
+   */
+  it("reads a hand-edited value as the default", () => {
+    expect(settingsFromDocument(JSON.stringify({ longContext: "yes" })).longContext).toBe(true);
+  });
+});
+
 describe("settingsFromDocument", () => {
   it("reads an absent document as the defaults rather than throwing", () => {
     expect(settingsFromDocument(undefined).themeId).toBe("quiet-editorial");
