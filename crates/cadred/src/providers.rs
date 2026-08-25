@@ -190,54 +190,68 @@ impl ProvidersStore {
 
     /// `~/.codex/config.toml`'s selected provider, and that provider's endpoint.
     ///
-    /// **Scanned rather than parsed**, and the trade is deliberate: `cadred` has no TOML dependency
-    /// and this is a read-only display that is never written back, so the worst case of a scan that
-    /// misreads an exotic document is a line the page does not show. Adding a parser to the daemon
-    /// for three display strings would be a heavier commitment than the feature is worth. What is
-    /// handled is the shape Codex itself writes: a top-level `model_provider`, and the `base_url` /
-    /// `env_key` of the matching `[model_providers.<name>]` table.
+    /// **Parsed, because the selection in this file is indirect.** `model_provider` does not carry
+    /// an endpoint; it carries a *key into* `model_providers`, and the endpoint is that entry's
+    /// `base_url`. Reading it therefore means resolving one value against another, and TOML offers
+    /// a person three ways to write the second — a table header, a quoted table header
+    /// (`[model_providers."my proxy"]`) and a dotted key
+    /// (`model_providers.my-proxy.base_url = …`) — plus comments, escapes and multi-line strings
+    /// inside the values. The line scanner this replaced saw one of those three, so a file with two
+    /// providers in it could have the *wrong* provider's endpoint rendered as the one in use, or
+    /// (with dotted keys) none at all with nothing said about why.
+    ///
+    /// **A parse failure degrades to "not shown", never to a panic and never to a failed read.**
+    /// This is a display: the cost of an unreadable file is a missing row and a sentence saying so,
+    /// exactly as [`Self::claude_reference`] treats invalid JSON. Every other vendor's row is
+    /// unaffected, because each is computed independently.
+    ///
+    /// The **name** of the key variable (`env_key`) is reported and its value is never read — the
+    /// file names an environment variable, and resolving it would turn a display into a credential.
     fn codex_reference(&self) -> ProviderReference {
         let path = self.home.join(".codex").join("config.toml");
         let display = path.display().to_string();
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return ProviderReference { path: None, entries: Vec::new(), detail: None };
         };
-        let mut provider: Option<String> = None;
-        let mut section = String::new();
-        let mut base_url: Option<String> = None;
-        let mut env_key: Option<String> = None;
-        for line in raw.lines() {
-            let line = line.trim();
-            if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-                section = header.trim().to_string();
-                continue;
+        let config = match toml::from_str::<CodexConfig>(&raw) {
+            Ok(config) => config,
+            Err(_) => {
+                // The daemon's own sentence, for the reason `claude_reference` gives: "could not be
+                // parsed" is actionable and "nothing found" is not. The parser's own message is
+                // **not** included — it quotes the offending line of a user's configuration file,
+                // and this string is broadcast to every viewer of a shared machine.
+                //
+                // Two sentences rather than one, decided by a second parse that only ever runs on
+                // this path: a syntax error and a `model_providers` that is valid TOML of another
+                // shape need different advice, and telling somebody to hunt for a typo they do not
+                // have is worse than saying nothing.
+                let detail = if toml::from_str::<toml::Table>(&raw).is_ok() {
+                    "this file is valid TOML but its model_providers is not the shape Codex writes"
+                } else {
+                    "this file is not valid TOML"
+                };
+                return ProviderReference {
+                    path: Some(display),
+                    entries: Vec::new(),
+                    detail: Some(detail.to_string()),
+                };
             }
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let (key, value) = (key.trim(), unquote(value.trim()));
-            if section.is_empty() && key == "model_provider" {
-                provider = Some(value.to_string());
-            } else if let Some(name) = section.strip_prefix("model_providers.") {
-                // Compared after unquoting, because a provider whose name needs quoting in a table
-                // header (`[model_providers.'my proxy']`) is spelled bare in `model_provider`.
-                if provider.as_deref() == Some(unquote(name.trim())) {
-                    match key {
-                        "base_url" => base_url = Some(value.to_string()),
-                        // The **name** of the variable Codex reads the key from, never its value.
-                        "env_key" => env_key = Some(value.to_string()),
-                        _ => {}
-                    }
-                }
-            }
-        }
+        };
         let mut entries = Vec::new();
-        if let Some(provider) = provider {
-            entries.push(entry("provider.name", &provider));
+        let Some(name) = config.model_provider.filter(|name| !name.is_empty()) else {
+            // No selection: Codex is on its own default, and naming an arbitrary table would be
+            // inventing one. The path still goes back, so a person can go and look.
+            return ProviderReference { path: Some(display), entries, detail: None };
+        };
+        // Looked up by the **whole** name, which is what makes a quoted header and a dotted key the
+        // same fact: `toml` has already un-quoted both into one map key.
+        let selected = config.model_providers.get(&name);
+        entries.push(entry("provider.name", &name));
+        if let Some(base_url) = selected.and_then(|p| p.base_url.as_deref()) {
+            entries.push(entry("provider.baseUrl", base_url));
         }
-        if let Some(base_url) = base_url {
-            entries.push(entry("provider.baseUrl", &base_url));
-        }
-        if let Some(env_key) = env_key {
-            entries.push(entry("provider.envKey", &env_key));
+        if let Some(env_key) = selected.and_then(|p| p.env_key.as_deref()) {
+            entries.push(entry("provider.envKey", env_key));
         }
         ProviderReference { path: Some(display), entries, detail: None }
     }
@@ -368,15 +382,31 @@ fn bounded(value: &str) -> String {
     }
 }
 
-/// A TOML scalar with its quotes removed. Anything else is returned as it stands.
-fn unquote(value: &str) -> &str {
-    let value = value.split_once(" #").map_or(value, |(before, _)| before).trim();
-    for quote in ['"', '\''] {
-        if let Some(inner) = value.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)) {
-            return inner;
-        }
-    }
-    value
+/// The two keys of `~/.codex/config.toml` this module reads, and nothing else.
+///
+/// Deliberately **not** a model of Codex's configuration. Serde drops unknown keys, so every other
+/// setting in the file — profiles, sandbox policy, MCP servers, whatever the next release adds —
+/// deserializes to nothing and cannot make this read fail. What is modelled is exactly the pair
+/// that answers "which endpoint is this CLI talking to?".
+#[derive(Debug, Default, serde::Deserialize)]
+struct CodexConfig {
+    /// The **key** of the selected entry in [`Self::model_providers`], not an endpoint.
+    #[serde(default)]
+    model_provider: Option<String>,
+    /// Keyed by that name. A `BTreeMap` because the lookup is by name and the order is not a fact
+    /// about the file — the first table in it is not the selected one, which is the whole reason a
+    /// scanner got this wrong.
+    #[serde(default)]
+    model_providers: std::collections::BTreeMap<String, CodexProvider>,
+}
+
+/// One `[model_providers.*]` entry, in the two fields that are display material.
+#[derive(Debug, Default, serde::Deserialize)]
+struct CodexProvider {
+    base_url: Option<String>,
+    /// The **name** of the variable Codex reads the key from. Never its value: this module reports
+    /// where a credential comes from and never what it is.
+    env_key: Option<String>,
 }
 
 /// The answer to one `machine.providers.*` command, or `None` when it is not one of them.
@@ -533,6 +563,163 @@ mod tests {
                 ("provider.envKey", "OPENAI_API_KEY"),
             ]
         );
+    }
+
+    /// **Two providers configured, and the selected one is the second table.**
+    ///
+    /// The line scanner this replaced got the *ordering* case right by accident and the shapes
+    /// below wrong: a `base_url` under a quoted table header, one under a nested sub-table of the
+    /// wrong provider, and a value carrying a `#` that is not a comment. Each of those is a way for
+    /// a scanner to attribute an endpoint to a provider that does not own it, which on this page is
+    /// a URL a person would then trust.
+    #[test]
+    fn the_selected_provider_wins_over_every_other_table_in_the_file() {
+        let dir = temp_dir("codex-two-tables");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            // The provider that is *not* selected comes first and carries a decoy in a sub-table;
+            // the selected one is spelled with a quoted key, which `model_provider` spells bare.
+            "model_provider = \"my proxy\"\nmodel = \"gpt-5.6-sol\"\n\n\
+             [model_providers.openai]\nbase_url = \"https://api.openai.com/v1\"\n\
+             env_key = \"OPENAI_API_KEY\"\n\
+             [model_providers.openai.headers]\nbase_url = \"https://decoy.example/v1\"\n\n\
+             [model_providers.\"my proxy\"]\nname = \"cliproxyapi\"\n\
+             base_url = \"http://10.121.15.100:18789/v1#frag\"\n\
+             wire_api = \"responses\"\nenv_key = \"MY_PROXY_KEY\"\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
+        let pairs: Vec<(&str, &str)> =
+            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("provider.name", "my proxy"),
+                // Not `https://api.openai.com/v1`, and not the decoy under it.
+                ("provider.baseUrl", "http://10.121.15.100:18789/v1"),
+                ("provider.envKey", "MY_PROXY_KEY"),
+            ]
+        );
+    }
+
+    /// **The same two providers, written as dotted keys — the form a line scanner cannot see.**
+    ///
+    /// `model_providers.openai.base_url = …` is ordinary TOML and an ordinary way to write two
+    /// small providers without two headers. A scanner keyed on `[table]` headers reports *neither*
+    /// endpoint here, because there is no header to key on: the page silently loses a row it was
+    /// asked to show. Selection still has to pick the second of the two.
+    #[test]
+    fn two_providers_written_as_dotted_keys_still_select_the_right_one() {
+        let dir = temp_dir("codex-dotted");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "model_provider = \"cliproxyapi\"\n\
+             model_providers.openai.base_url = \"https://api.openai.com/v1\"\n\
+             model_providers.openai.env_key = \"OPENAI_API_KEY\"\n\
+             model_providers.cliproxyapi.base_url = \"http://10.121.15.100:18789/v1\"\n\
+             model_providers.cliproxyapi.env_key = \"MY_PROXY_KEY\"\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
+        let pairs: Vec<(&str, &str)> =
+            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("provider.name", "cliproxyapi"),
+                ("provider.baseUrl", "http://10.121.15.100:18789/v1"),
+                ("provider.envKey", "MY_PROXY_KEY"),
+            ]
+        );
+    }
+
+    /// A comment with no space before it, and an escape inside a value.
+    ///
+    /// Both are TOML a person writes and neither survives quote-stripping by hand: the scanner
+    /// this replaced returned `"…/v1"# switched` — quotes and comment included — because its
+    /// comment rule looked for `" #"` and its unquote needed the value to still end in a quote.
+    /// A page that renders that is showing an endpoint nobody is using.
+    #[test]
+    fn a_tight_comment_does_not_end_up_inside_the_value() {
+        let dir = temp_dir("codex-comment");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "model_provider = \"cliproxyapi\"# switched 2026-08\n\
+             [model_providers.cliproxyapi]\n\
+             base_url = \"http://10.121.15.100:18789/v1\"# the LAN box\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
+        let pairs: Vec<(&str, &str)> =
+            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("provider.name", "cliproxyapi"),
+                ("provider.baseUrl", "http://10.121.15.100:18789/v1"),
+            ]
+        );
+    }
+
+    /// The real file on the machine this was built against, shape for shape.
+    #[test]
+    fn the_shape_codex_itself_writes_is_read_whole() {
+        let dir = temp_dir("codex-real-shape");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "model_provider = \"cliproxyapi\"\nmodel = \"gpt-5.6-sol\"\n\
+             [model_providers.cliproxyapi]\nname = \"cliproxyapi\"\n\
+             base_url = \"http://10.121.15.100:18789/v1\"\nwire_api = \"responses\"\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        let reference = provider_for(&store.providers(), Vendor::Codex).reference.clone().expect("codex");
+        let pairs: Vec<(&str, &str)> =
+            reference.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+        // No `env_key` in this file, so no row for it — an absent key is not an empty one.
+        assert_eq!(
+            pairs,
+            [
+                ("provider.name", "cliproxyapi"),
+                ("provider.baseUrl", "http://10.121.15.100:18789/v1"),
+            ]
+        );
+    }
+
+    /// A file that is not TOML degrades to "not shown", with the daemon's own sentence.
+    ///
+    /// The rule the whole module rests on: this is a read-only display, so a parse failure costs a
+    /// row on a page. It must not panic, must not fail the read of the *other* vendors, and must
+    /// not silently claim the file was empty.
+    #[test]
+    fn a_config_that_is_not_toml_is_reported_rather_than_read() {
+        let dir = temp_dir("codex-malformed");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            "model_provider = \"cliproxyapi\"\n[model_providers.oops\nbase_url = not a value\n",
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        let providers = store.providers();
+        let reference = provider_for(&providers, Vendor::Codex).reference.clone().expect("codex");
+        assert!(reference.entries.is_empty(), "{:?}", reference.entries);
+        assert!(reference.path.is_some(), "the path is still worth saying, so a person can go and look");
+        assert_eq!(reference.detail.as_deref(), Some("this file is not valid TOML"));
+        // …and the read as a whole still answered for every vendor.
+        assert_eq!(providers.len(), 3);
     }
 
     #[test]
