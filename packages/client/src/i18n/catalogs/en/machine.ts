@@ -11,7 +11,12 @@ export const machine = {
     navAria: "machine settings sections",
     closeAria: "close machine settings",
     folders: "Local folders",
-    models: "Models",
+    /**
+     * Renamed from "Models", because the page is no longer only a model list: a provider is *how a
+     * vendor is authenticated* plus *which models that gets you*, and the second half is a property
+     * of the first. A page called Models could not say that.
+     */
+    providers: "Providers",
     permissions: "Permissions",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
@@ -133,13 +138,17 @@ export const machine = {
     registeredRoot: "Registered {{name}} ({{root}}), the repository that contains {{path}}.",
   },
 
-  models: {
-    /** What the section is for, and where the two kinds of entry below come from. */
-    lead: "The models {{machine}} can start each agent with.",
+  /**
+   * The Providers page: one tab per agent, and two groups inside each — how it authenticates, and
+   * which models that gets you. The old `models` namespace is inside it rather than beside it,
+   * because a model list is now a *part* of a provider rather than a page of its own.
+   */
+  providers: {
+    lead: "How {{machine}} signs in to each agent, and which models it can start them with.",
 
-    loading: "Reading this machine's model list…",
+    loading: "Reading this machine's providers…",
     /** A read that never answered, with the daemon's or the timeout's own sentence. */
-    readFailed: "This machine's model list could not be read: {{message}}",
+    readFailed: "This machine's providers could not be read: {{message}}",
     /**
      * The command is additive, so a daemon that predates it drops it and answers nothing -- which is
      * indistinguishable from a slow one until the timeout, and is by far the likelier cause.
@@ -147,37 +156,166 @@ export const machine = {
     readFailedHint: "A daemon older than this feature does not answer, so upgrading it may be the fix.",
     retry: "Try again",
     /** Offline: nothing to ask, and nothing to write to. Said before a read is even attempted. */
-    offline: "{{machine}} is offline, so its model list cannot be read or changed.",
+    offline: "{{machine}} is offline, so its providers cannot be read or changed.",
+    /** On the vendor tab strip. */
+    tabsAria: "agents",
 
-    vendorHeading: "From {{vendor}}",
-    /**
-     * **Absent is not empty.** A vendor list is harvested from a real session's `initialize` reply
-     * rather than probed for, so a daemon that has not started this agent yet has nothing to say --
-     * and saying "no models" instead would be a claim this machine never made.
-     */
-    vendorUnknown: "Nothing harvested yet. {{vendor}} reports its models when a session starts, so this fills in after the first one.",
-    /** Gemini, and only Gemini: this is a permanent property, not a machine that has not run one. */
-    vendorNever: "CADRE cannot read Gemini's model list: the agent sends one, and the protocol library drops it before CADRE sees it. Add the ids you use below.",
-    /** On each vendor-supplied row, so a read-only row says why it is read-only. */
-    vendorBadge: "from {{vendor}}",
+    auth: {
+      heading: "Authentication",
 
-    customHeading: "Added by you",
-    customEmpty: "No ids of your own for {{vendor}}.",
-    /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */
-    customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
-    addPlaceholder: "Model id",
-    add: "Add",
-    /** On the field. */
-    addAria: "add a {{vendor}} model id",
-    /**
-     * On the button, and distinct from the field's own name: the visible word is "Add" on all three
-     * forms, so without this a screen reader announces three identical buttons.
-     */
-    addSubmitAria: "add the {{vendor}} model id",
-    remove: "Remove",
-    removeAria: "remove {{id}} from {{vendor}}",
-    /** An id already in one of the two lists above. Not an error; the honest answer is to say so. */
-    duplicate: "{{id}} is already listed for {{vendor}}.",
-    writeFailed: "The change was not saved: {{message}}",
+      /**
+       * The read-only half, and the sentence that makes the whole page trustworthy: CADRE looks at
+       * the vendor's own files and never edits them.
+       */
+      referenceHeading: "What {{vendor}} is already set up with",
+      referencePath: "Read from {{path}} — CADRE never writes it.",
+      referenceEmpty: "Nothing found in {{vendor}}'s own configuration on this machine.",
+      /** The daemon's own sentence, for a file that exists and could not be read. */
+      referenceUnreadable: "{{vendor}}'s own configuration could not be read: {{detail}}",
+      /** Gemini: CADRE reads no configuration for it, which is not the same as finding none. */
+      referenceNone: "CADRE reads none of Gemini's own configuration, so there is nothing to show here.",
+      /** The field is absent: an older daemon, which is a different silence again. */
+      referenceUnknown: "This machine's daemon does not report what {{vendor}} is set up with.",
+
+      /* The keys a daemon reports, as people read them. An unrecognised key is shown verbatim. */
+      keyAccountEmail: "Signed in as",
+      keyAccountName: "Name",
+      keyAccountOrganization: "Organisation",
+      keyProviderName: "Provider",
+      keyProviderBaseUrl: "Endpoint",
+      /** The **name** of the environment variable, never its value. */
+      keyProviderEnvKey: "Key read from",
+
+      modeHeading: "How sessions authenticate",
+      modeAria: "how {{vendor}} sessions authenticate",
+      /** Claude gets all three; the other agents get the first and the last. */
+      modeCli: "CLI login",
+      modeCliHint: "Whatever {{vendor}}'s own command line is signed in to.",
+      modeSettingsFile: "Settings file",
+      /**
+       * Worded as *credentials from* the file rather than "hand the file to the CLI", because the
+       * second is something CADRE deliberately prevents: `cadre-claude-sdk` passes an empty
+       * `--setting-sources` so an ambient `"defaultMode": "bypassPermissions"` cannot ungate
+       * approvals. What this mode will do is read the credentials out and inject those.
+       */
+      modeSettingsFileHint: "Credentials from the settings file the CLI already keeps here. CADRE reads that file and never writes it.",
+      modeProfile: "CADRE profile",
+      modeProfileHint: "An endpoint and a token kept by CADRE, not by {{vendor}}.",
+      modeProfileNeedsOne: "Add a profile below first.",
+      /** An open-enum value from a newer build. Named rather than silently shown as CLI login. */
+      modeUnknown: "Set by a newer version of CADRE ({{mode}})",
+
+      profilesHeading: "CADRE profiles",
+      profilesEmpty: "No profiles for {{vendor}} yet.",
+      /**
+       * Says why a profile carries its own model list, which is the one thing about this page that
+       * is not obvious: whether an id works is a property of the endpoint, not of the machine.
+       */
+      profilesLead: "A profile pins an endpoint and a token. Which ids that endpoint serves is a property of the endpoint, so each profile carries its own list.",
+      selectAria: "use the {{name}} profile for {{vendor}}",
+      tokenSet: "token stored",
+      tokenMissing: "no token",
+      profileModels: "models: {{models}}",
+      profileModelsNone: "no models listed",
+      remove: "Remove",
+      removeAria: "remove the {{name}} profile from {{vendor}}",
+
+      addHeading: "Add a profile",
+      /**
+       * On the disclosure button. The form is closed by default because four fields, a button and
+       * two hints push the models half of the page below the fold on every tab.
+       */
+      openFormAria: "show the form for adding a {{vendor}} profile",
+      nameLabel: "Name",
+      namePlaceholder: "Work proxy",
+      baseUrlLabel: "Base URL",
+      baseUrlPlaceholder: "https://…/v1",
+      tokenLabel: "Token",
+      tokenPlaceholder: "Kept on this machine",
+      /** Said beside the only field on this page that takes a secret. */
+      tokenHint: "Stored in this machine's own configuration and never sent back to any client, including this one.",
+      modelsLabel: "Model ids",
+      modelsPlaceholder: "claude-fable-5, claude-sonnet-5",
+      modelsHint: "Comma separated — whatever this endpoint serves.",
+      add: "Add profile",
+      addAria: "add a {{vendor}} profile",
+      duplicate: "There is already a {{vendor}} profile called {{name}}.",
+      nameRequired: "A profile needs a name.",
+
+      /**
+       * **The honest sentence about what this page does not do yet.** The profiles are stored and
+       * nothing hands them to a session, because doing that needs a deliberate exception to the
+       * environment allowlist that keeps `ANTHROPIC_API_KEY` out of child processes. Saying so is
+       * the alternative to a setting that silently achieves nothing.
+       */
+      notInjected: "Stored, but not yet in use: CADRE does not hand these credentials to a session yet, so sessions still authenticate the way {{vendor}}'s own CLI does.",
+      saveFailed: "That change was not saved: {{message}}",
+    },
+
+    models: {
+      heading: "Models",
+      lead: "The ids {{machine}} can start {{vendor}} with.",
+      /**
+       * Measured, not cautious boilerplate: under a proxy base URL, `claude-fable-5` worked while
+       * `claude-opus-4-8` was rejected — and so was `sonnet`, which the vendor's own menu had just
+       * offered. `set_model` answers success for an id that does not exist, so the turn is where a
+       * wrong pick surfaces. A picker that implied otherwise would be lying.
+       */
+      notValidated: "Nothing here has been checked against the endpoint above. An id can still be refused when a turn runs.",
+
+      /**
+       * One list, one row per **model** — not per advertised string.
+       *
+       * A real claude harvest returns `sonnet`, `sonnet[1m]` and (under a failed harvest) the
+       * floor's `claude-sonnet-5`: three strings, one model. Rows carry a badge per provenance
+       * instead, because a model really can be both CADRE's and the vendor's.
+       */
+      offeredHeading: "Models this machine offers",
+      /** On a row the vendor itself named. */
+      vendorBadge: "from {{vendor}}",
+      /** On a row that comes from the table CADRE ships. Derived from the id, never sent as one. */
+      floorBadge: "built in",
+      floorLead: "A row marked “built in” ships with CADRE and stands only until {{vendor}} reports its own list here.",
+      /**
+       * `[1m]` is a **modifier, not a model**: the CLI offers `sonnet` and `sonnet[1m]` for one
+       * model and, tellingly, offers no `haiku[1m]` at all. So the suffix is a property of the row
+       * rather than a second row, and it is read off the vendor's answer rather than assumed.
+       */
+      longContextBadge: "1M",
+      longContextTitle: "{{vendor}} also offers this model with a 1M-token context window.",
+
+      /** No harvest has been attempted here — the original, and now the *narrow*, meaning. */
+      harvestNever: "Nothing harvested yet. {{vendor}} reports its models when a session starts, so this fills in after the first one.",
+      /** And the four ways it can have been attempted and failed, each said as itself. */
+      harvestTimedOut: "CADRE asked {{vendor}} for its model list and got no answer in time, so what is below is a fallback rather than {{vendor}}'s own list.",
+      harvestEmpty: "{{vendor}} answered without naming a model, so what is below is a fallback rather than its own list.",
+      harvestVendorError: "{{vendor}} answered with an error, so what is below is a fallback rather than its own list.",
+      harvestOther: "The last attempt to read {{vendor}}'s model list failed ({{outcome}}), so what is below is a fallback rather than its own list.",
+      /** Gemini, and permanent: a property of this build rather than of the machine. */
+      harvestUnsupported: "CADRE cannot read Gemini's model list: the agent sends one, and the protocol library drops it before CADRE sees it. Add the ids you use below.",
+      /** The daemon does not report harvest state at all, which is a third thing again. */
+      harvestUnknown: "This machine's daemon does not say whether it has read {{vendor}}'s list.",
+      /** The daemon's own explanation, where it sent one. Decoration on top of an outcome. */
+      harvestDetail: "It said: {{detail}}",
+
+      customHeading: "Added by you",
+      customEmpty: "No ids of your own for {{vendor}}.",
+      /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */
+      customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
+      addPlaceholder: "Model id",
+      add: "Add",
+      /** On the field. */
+      addAria: "add a {{vendor}} model id",
+      /**
+       * On the button, and distinct from the field's own name: the visible word is "Add" on more
+       * than one form on this page, so without this a screen reader announces identical buttons.
+       */
+      addSubmitAria: "add the {{vendor}} model id",
+      remove: "Remove",
+      removeAria: "remove {{id}} from {{vendor}}",
+      /** An id already in one of the lists above. Not an error; the honest answer is to say so. */
+      duplicate: "{{id}} is already listed for {{vendor}}.",
+      writeFailed: "The change was not saved: {{message}}",
+    },
   },
 };

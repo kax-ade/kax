@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelsField, MachineProvider, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -1000,6 +1000,30 @@ export const MachineModelsResult = z.object({
 });
 export type MachineModelsResultMsg = z.infer<typeof MachineModelsResult>;
 
+/**
+ * The answer to `machine.providers.read`, and to a `machine.providers.write` that succeeded.
+ *
+ * **Everything the Providers page renders, from one reading of the machine.** `providers` is the
+ * auth half; `models` and `harvest` are the model half and carry exactly the meaning they carry on
+ * {@link MachineModelsResult} — `harvest` absent means *this daemon does not report harvest state*,
+ * a vendor absent from a present array means no harvest of it has been attempted, and a vendor
+ * present with a non-`ok` outcome is a failure that must not be rendered as "nothing yet".
+ *
+ * **No secret is on this frame.** {@link ProviderProfile} has no `token` field at all; a profile
+ * reports only whether one is stored. A write is answered with the state after it, so a client
+ * never re-reads and two clients editing one machine converge on what the daemon holds.
+ */
+export const MachineProvidersResult = z.object({
+  type: z.literal("machine.providers.result"),
+  /** Echoed from the command, so a client can settle the promise it made. */
+  requestId: RequestId.optional(),
+  /** One entry per vendor this daemon knows about, configured or not. */
+  providers: z.array(MachineProvider),
+  models: z.array(MachineModel),
+  harvest: MachineModelHarvestField,
+});
+export type MachineProvidersResultMsg = z.infer<typeof MachineProvidersResult>;
+
 export const DaemonShutdownAck = z.object({
   type: z.literal("daemon.shutdown.ack"),
   /** False when the daemon declined, with `reason` saying why (e.g. sessions still running). */
@@ -1046,6 +1070,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
   MachineModelsResult,
+  MachineProvidersResult,
   SessionEvent,
   SessionListResult,
   SessionLifecycle,

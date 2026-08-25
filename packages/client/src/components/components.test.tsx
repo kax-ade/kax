@@ -100,6 +100,8 @@ function noopController(): Controller {
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     readMachineModels: vi.fn(async () => []),
     writeMachineModels: vi.fn(async () => []),
+    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [] })),
+    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [] })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
     renameWorkspace: vi.fn(async () => {}),

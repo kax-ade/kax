@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["FsDenialReason", "InjectedSpanKind", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["FsDenialReason", "InjectedSpanKind", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -658,6 +658,10 @@ pub enum ClientCommand {
     MachineModelsReadCmd(MachineModelsReadCmd),
     /// `type`: `machine.models.write`
     MachineModelsWriteCmd(MachineModelsWriteCmd),
+    /// `type`: `machine.providers.read`
+    MachineProvidersReadCmd(MachineProvidersReadCmd),
+    /// `type`: `machine.providers.write`
+    MachineProvidersWriteCmd(MachineProvidersWriteCmd),
     /// `type`: `session.spawn`
     SessionSpawn(SessionSpawn),
     /// `type`: `session.setModel`
@@ -781,6 +785,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.models.write") => serde_json::from_value(value)
                 .map(Self::MachineModelsWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providers.read") => serde_json::from_value(value)
+                .map(Self::MachineProvidersReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providers.write") => serde_json::from_value(value)
+                .map(Self::MachineProvidersWriteCmd)
                 .map_err(D::Error::custom),
             Some("session.spawn") => serde_json::from_value(value)
                 .map(Self::SessionSpawn)
@@ -990,6 +1000,8 @@ pub enum DaemonEvent {
     DaemonShutdownAck(DaemonShutdownAck),
     /// `type`: `machine.models.result`
     MachineModelsResult(MachineModelsResult),
+    /// `type`: `machine.providers.result`
+    MachineProvidersResult(MachineProvidersResult),
     /// `type`: `session.event`
     SessionEvent(SessionEvent),
     /// `type`: `session.list.result`
@@ -1078,6 +1090,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.models.result") => serde_json::from_value(value)
                 .map(Self::MachineModelsResult)
+                .map_err(D::Error::custom),
+            Some("machine.providers.result") => serde_json::from_value(value)
+                .map(Self::MachineProvidersResult)
                 .map_err(D::Error::custom),
             Some("session.event") => serde_json::from_value(value)
                 .map(Self::SessionEvent)
@@ -2630,6 +2645,79 @@ pub struct MachinePermissionsResponse {
     pub workspace_id: Option<String>,
 }
 
+/// `#/$defs/MachineProvider`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProvider {
+    #[serde(rename = "activeProfileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub active_profile_id: Option<String>,
+    pub mode: ProviderAuthMode,
+    #[serde(default = "default_machine_provider_profiles")]
+    pub profiles: Vec<ProviderProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reference: Option<ProviderReference>,
+    pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineProvidersReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProvidersReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineProvidersReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providers.read";
+}
+
+/// `#/$defs/MachineProvidersResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProvidersResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub harvest: Option<MachineModelHarvestField>,
+    pub models: Vec<MachineModel>,
+    pub providers: Vec<MachineProvider>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineProvidersResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providers.result";
+}
+
+/// `#/$defs/MachineProvidersWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProvidersWriteCmd {
+    #[serde(rename = "activeProfileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub active_profile_id: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub mode: ProviderAuthMode,
+    pub profiles: Vec<ProviderProfileInput>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProvidersWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providers.write";
+}
+
 /// `#/$defs/MachineRoleGrid`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -3656,6 +3744,145 @@ pub struct ProjectRemoveCmd {
 impl ProjectRemoveCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "project.remove";
+}
+
+/// `#/$defs/ProviderAuthMode`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProviderAuthMode {
+    /// `cli`
+    Cli,
+    /// `settings-file`
+    SettingsFile,
+    /// `profile`
+    Profile,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl ProviderAuthMode {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["cli", "settings-file", "profile"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Cli => "cli",
+            Self::SettingsFile => "settings-file",
+            Self::Profile => "profile",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ProviderAuthMode {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "cli" => Self::Cli,
+            "settings-file" => Self::SettingsFile,
+            "profile" => Self::Profile,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderAuthMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ProviderAuthMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProviderAuthMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/ProviderProfile`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderProfile {
+    #[serde(rename = "baseUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub base_url: Option<String>,
+    #[serde(rename = "hasToken")]
+    pub has_token: bool,
+    pub id: String,
+    #[serde(default = "default_provider_profile_models")]
+    pub models: Vec<String>,
+    pub name: String,
+}
+
+/// `#/$defs/ProviderProfileInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderProfileInput {
+    #[serde(rename = "baseUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub base_url: Option<String>,
+    pub id: String,
+    #[serde(default = "default_provider_profile_input_models")]
+    pub models: Vec<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub token: Option<String>,
+}
+
+/// `#/$defs/ProviderReference`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderReference {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detail: Option<String>,
+    pub entries: Vec<ProviderReferenceEntriesItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub path: Option<String>,
+}
+
+/// `ProviderReference.entries[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderReferenceEntriesItem {
+    pub key: String,
+    pub value: String,
 }
 
 /// `#/$defs/PtyActivity`
@@ -6602,9 +6829,24 @@ fn default_machine_info_capabilities() -> Vec<Vendor> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
 }
 
+/// `MachineProvider.profiles`'s `default` in the artifact: `[]`.
+fn default_machine_provider_profiles() -> Vec<ProviderProfile> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
+}
+
 /// `ProjectInfo.health`'s `default` in the artifact: `"ok"`.
 fn default_project_info_health() -> VcsHealth {
     serde_json::from_str("\"ok\"").expect("artifact default parses as its own field type")
+}
+
+/// `ProviderProfileInput.models`'s `default` in the artifact: `[]`.
+fn default_provider_profile_input_models() -> Vec<String> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
+}
+
+/// `ProviderProfile.models`'s `default` in the artifact: `[]`.
+fn default_provider_profile_models() -> Vec<String> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
 }
 
 /// `PtySnapshot.truncated`'s `default` in the artifact: `false`.
@@ -6689,7 +6931,10 @@ mod default_selfcheck {
         let _ = super::default_auth_key_create_request_role();
         let _ = super::default_binding_changed_data_lost();
         let _ = super::default_machine_info_capabilities();
+        let _ = super::default_machine_provider_profiles();
         let _ = super::default_project_info_health();
+        let _ = super::default_provider_profile_input_models();
+        let _ = super::default_provider_profile_models();
         let _ = super::default_pty_snapshot_truncated();
         let _ = super::default_recovery_provision_request_device_wraps();
         let _ = super::default_registry_session_state();

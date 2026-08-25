@@ -4,11 +4,15 @@ import type {
   ClientCommandMsg,
   MachineInfo,
   MachineModel,
+  MachineModelHarvest,
+  MachineProvider,
   OrgCheckoutInfo,
   OrgEvent,
   OrgProjectNode,
   OrgWorkspaceNode,
   ProjectInfo,
+  ProviderAuthMode,
+  ProviderProfileInput,
   RedeemableRole,
   PtyOutputMsg,
   PtySnapshotMsg,
@@ -52,6 +56,21 @@ import {
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
 } from "../relay/org.js";
 import { readMachineAccess } from "../relay/permissions.js";
+
+/**
+ * One machine's whole Providers page, from one reading.
+ *
+ * `harvest` is `undefined` **only** for a daemon that does not report harvest state at all — an
+ * older build. A current daemon that has attempted nothing sends an empty array, which is a
+ * different and far more useful fact: it means "no harvest has been tried here", where a vendor
+ * present with a non-`ok` outcome means "one was tried and it failed". Collapsing the two is the
+ * defect this field exists to fix, so a reader must keep them apart.
+ */
+export interface MachineProvidersSnapshot {
+  providers: readonly MachineProvider[];
+  models: readonly MachineModel[];
+  harvest: readonly MachineModelHarvest[] | undefined;
+}
 
 export interface Controller {
   connect(): Promise<void>;
@@ -278,6 +297,33 @@ export interface Controller {
    * from the custom list (because the vendor already reported it) is not shown as custom here.
    */
   writeMachineModels(machineId: string, vendor: Vendor, ids: readonly string[]): Promise<readonly MachineModel[]>;
+  /**
+   * Everything the machine-settings **Providers** page renders, in one round trip.
+   *
+   * A separate method from {@link readMachineModels} rather than a widening of it, because the two
+   * answer different questions: that one is the menu a composer needs, and this is the whole page —
+   * how each vendor authenticates, what its CLI already has, the model list, and *what became of
+   * the last harvest*. The harvest is the reason a second method exists at all: without it a
+   * harvest that ran and failed is rendered as "nothing harvested yet", which is a lie.
+   *
+   * `models` and `harvest` come from one reading of the machine, so they cannot disagree about
+   * which instant they describe.
+   */
+  readMachineProviders(machineId: string): Promise<MachineProvidersSnapshot>;
+  /**
+   * Replace one vendor's provider configuration, and return the state after the write.
+   *
+   * **Whole-list, exactly like {@link writeMachineModels}**, and with one addition that only
+   * matters because a secret is involved: a profile whose `token` is `undefined` keeps whatever the
+   * machine has stored, and `token: ""` clears it. That is what lets this client send a profile
+   * list back having never received the secrets in it — the read shape carries `hasToken` and
+   * nothing more.
+   */
+  writeMachineProviders(
+    machineId: string,
+    vendor: Vendor,
+    config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfileInput[] },
+  ): Promise<MachineProvidersSnapshot>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -1435,6 +1481,69 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /**
+   * The `machine.providers` reads and writes in flight, by `requestId`.
+   *
+   * Its own map for the reason {@link pendingModels} is not a second use of `pendingAdd`: the two
+   * families settle on different result types, and one map holding both would need a discriminant
+   * at every use to recover a fact the caller already knew.
+   *
+   * It shares {@link modelsIssued} / {@link modelsApplied}, though, and that sharing is the point:
+   * both families carry a model list onto the roster, so a providers read that started before a
+   * models write must not be allowed to put the pre-write list back merely because it landed second.
+   */
+  const pendingProviders = new Map<
+    string,
+    Pending<MachineProvidersSnapshot> & { machineId: string; seq: number }
+  >();
+
+  /** Correlated strictly, with no positional fallback — see {@link settleModels}. */
+  function settleProviders(requestId: string | undefined, snapshot: MachineProvidersSnapshot) {
+    if (requestId === undefined) return;
+    const entry = pendingProviders.get(requestId);
+    if (!entry) return;
+    pendingProviders.delete(requestId);
+    clearTimeout(entry.timer);
+    // The models half of the answer goes onto the roster, exactly as a `machine.models.result`
+    // does: this frame carries the same advertisement, so a composer that reads the roster must
+    // not be left a version behind because the page that refreshed it was the Providers page.
+    if ((modelsApplied.get(entry.machineId) ?? 0) < entry.seq) {
+      modelsApplied.set(entry.machineId, entry.seq);
+      store.getState().setMachineModels(entry.machineId, [...snapshot.models]);
+    }
+    entry.resolve(snapshot);
+  }
+
+  /** A refused or failed `machine.providers` command. See {@link failModels}. */
+  function failProviders(requestId: string, reason: string): boolean {
+    const entry = pendingProviders.get(requestId);
+    if (!entry) return false;
+    pendingProviders.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askProviders(
+    machineId: string,
+    what: string,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<MachineProvidersSnapshot> {
+    return new Promise<MachineProvidersSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingProviders.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingProviders.set(requestId, { resolve, reject, timer, machineId, seq: ++modelsIssued });
+      if (!engine.send(command(requestId))) {
+        pendingProviders.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   engine.onEvent((event) => {
     const maybeOrgEvent = event as typeof event | OrgEvent;
     store.getState().applyEvent(event);
@@ -1447,6 +1556,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       settleAdd(event.requestId, event.project);
     }
     if (event.type === "machine.models.result") settleModels(event.requestId, event.models);
+    if (event.type === "machine.providers.result") {
+      settleProviders(event.requestId, {
+        providers: event.providers,
+        models: event.models,
+        harvest: event.harvest,
+      });
+    }
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
     }
@@ -1499,9 +1615,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         would both mis-name the failure and, through `failAdds`, abandon every folder registration in
         flight. See `failModels`.
       */
+      const reason = message === "" ? "the daemon refused the change and gave no reason" : message;
+      // The Providers pair rides the same sentinel and needs the same claim, for the same reason:
+      // an unclaimed refusal would be filed as a version-control failure and take every pending
+      // folder registration down with it.
       const modelsRefused =
         event.requestId !== undefined
-        && failModels(event.requestId, message === "" ? "the daemon refused the change and gave no reason" : message);
+        && (failModels(event.requestId, reason) || failProviders(event.requestId, reason));
       const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
       // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
       // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
@@ -2458,6 +2578,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         `machine.models.write ${machineId}`,
         (requestId) => ({ type: "machine.models.write", machineId, vendor, ids: [...ids], requestId }),
       );
+    },
+    readMachineProviders(machineId) {
+      return askProviders(machineId, `machine.providers.read ${machineId}`, (requestId) => ({
+        type: "machine.providers.read",
+        machineId,
+        requestId,
+      }));
+    },
+    writeMachineProviders(machineId, vendor, config) {
+      return askProviders(machineId, `machine.providers.write ${machineId}`, (requestId) => ({
+        type: "machine.providers.write",
+        machineId,
+        vendor,
+        mode: config.mode,
+        ...(config.activeProfileId === undefined ? {} : { activeProfileId: config.activeProfileId }),
+        // Copied, for the reason `writeMachineModels` copies its ids: the command is validated as a
+        // mutable array, and a caller must not be able to change what was sent after it is queued.
+        // **Including the nested `models`**, which a spread does not reach — an independent review
+        // caught the shallow version promising a stability it did not have.
+        profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
+        requestId,
+      }));
     },
     async createWorkspace(name) {
       const server = requireActiveServer();

@@ -396,6 +396,135 @@ export type MachineModelHarvest = z.infer<typeof MachineModelHarvest>;
 export const MachineModelHarvestField = z.array(MachineModelHarvest).optional();
 
 /**
+ * How one machine authenticates one vendor — the "how to auth" half of a provider.
+ *
+ * **A list rather than a toggle, because Claude's really is three-valued.** The reference
+ * implementation this surface is modelled on pins two special entries above every user-created
+ * one ("use local settings" and "CLI login") and treats them as first-class choices rather than as
+ * the absence of a choice. Codex and Gemini use the first and the last of these and never the
+ * middle, which is a client-side restriction rather than a wire one: a mode a vendor has no use
+ * for is not worth a second enum.
+ *
+ * An {@link openEnum} for the reason {@link MODEL_HARVEST_OUTCOMES} is one — a fourth mode must
+ * not make an older peer's parse of a whole result frame fail.
+ */
+export const PROVIDER_AUTH_MODES = [
+  /**
+   * Whatever the vendor's own CLI is logged into. Claude's OAuth session, Codex's ChatGPT sign-in.
+   * The default, and the state of every machine nobody has configured.
+   */
+  "cli",
+  /**
+   * The settings file the vendor CLI already has on that machine — `~/.claude/settings.json`.
+   *
+   * **Selecting this never makes CADRE write that file**, and the distinction is the whole reason
+   * the mode is named rather than implied: CADRE reads it to say what is there, and a session
+   * started this way is one where the vendor resolves its own credentials from its own file.
+   */
+  "settings-file",
+  /**
+   * A profile CADRE owns: a base URL and a token kept in *CADRE's* `~/.cadre/config.json` and
+   * handed to a session as environment. Nothing about it touches a vendor's files.
+   */
+  "profile",
+] as const;
+export const ProviderAuthMode = openEnum(PROVIDER_AUTH_MODES);
+export type ProviderAuthMode = OpenEnum<(typeof PROVIDER_AUTH_MODES)[number]>;
+
+/**
+ * One CADRE-owned endpoint, **as it is read back** — and the missing field is the point.
+ *
+ * There is no `token` here, and the object is `.strip()`ped rather than passthrough, so a daemon
+ * that ever put one in would have it removed by the client's own parse. A secret that is echoed is
+ * a secret in every relay frame, every debug log and every serialized DOM snapshot; the only thing
+ * a reader needs is {@link ProviderProfile.hasToken}, which answers the one question a settings
+ * page asks ("is this profile complete?") and nothing else.
+ *
+ * Write it with {@link ProviderProfileInput}, which is the only shape that carries one.
+ */
+export const ProviderProfile = z.object({
+  /** Stable across a rename, because `activeProfileId` points at it. */
+  id: z.string().min(1),
+  /** What a person calls it. */
+  name: z.string().min(1),
+  /** The endpoint this profile talks to, when it overrides the vendor's own. */
+  baseUrl: z.string().optional(),
+  /** Whether a token is stored for it. Never the token. */
+  hasToken: z.boolean(),
+  /**
+   * Model ids this profile is known to serve.
+   *
+   * Per-profile rather than per-machine, and that is a measurement rather than a preference:
+   * whether an id works is a property of the **endpoint**, not of the box. Measured on 2026-08-25
+   * against a proxy `ANTHROPIC_BASE_URL`, `claude-fable-5` worked while `claude-opus-4-8` was
+   * rejected as "may not exist or you may not have access" — and so was `sonnet`, which the
+   * vendor's own menu had just offered. A machine-wide list cannot express that.
+   */
+  models: z.array(z.string().min(1)).default([]),
+});
+export type ProviderProfile = z.infer<typeof ProviderProfile>;
+
+/**
+ * The write shape of a profile, and the **only** place a token appears on the wire.
+ *
+ * `token` absent means *keep whatever is stored*, which is what lets a settings page send a whole
+ * profile list back without having ever received the secrets in it. `token: ""` clears one — a
+ * distinction absence cannot express, and the reason this is not simply `z.string().min(1)`.
+ */
+export const ProviderProfileInput = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  baseUrl: z.string().optional(),
+  /** Absent: keep the stored token. `""`: remove it. Anything else: replace it. */
+  token: z.string().optional(),
+  models: z.array(z.string().min(1)).default([]),
+});
+export type ProviderProfileInput = z.infer<typeof ProviderProfileInput>;
+
+/**
+ * What the vendor's own installation already says — **read-only, and read-only on purpose**.
+ *
+ * CADRE reads `~/.claude.json` and `~/.codex/config.toml` to show a person which account or
+ * endpoint their CLI is actually using, and **never writes either**. Two independent reasons, both
+ * measured rather than assumed:
+ *
+ * - the reference implementation removed its own `settings.json` write because it destructively
+ *   wiped user-configured keys with no recovery path;
+ * - `crates/cadre-claude-sdk/src/options.rs` deliberately passes an empty `--setting-sources` to
+ *   keep `~/.claude/settings.json` out of sessions, because an ambient
+ *   `"defaultMode": "bypassPermissions"` there silently ungated approvals.
+ *
+ * Deliberately shapeless — a list of key/value pairs rather than a per-vendor union. The keys are
+ * vendor-specific (`oauthAccount.emailAddress`, `model_provider`, `base_url`) and a client maps the
+ * ones it knows to a label and shows the rest verbatim, so a daemon can start reporting a new one
+ * without a schema change and without an older client dropping the whole frame.
+ *
+ * **Never a secret.** The daemon reports an account name, a provider name and a base URL; an API
+ * key in a vendor file is not copied here, because a read-only display of a credential is still a
+ * credential on the wire.
+ */
+export const ProviderReference = z.object({
+  /** The file this was read from, so a person can go and look. Absent when nothing was found. */
+  path: z.string().optional(),
+  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })),
+  /** Why there is nothing, when there is nothing: "no such file", "could not be parsed". */
+  detail: z.string().optional(),
+});
+export type ProviderReference = z.infer<typeof ProviderReference>;
+
+/** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
+export const MachineProvider = z.object({
+  vendor: Vendor,
+  mode: ProviderAuthMode,
+  /** Which profile `mode: "profile"` means. Absent when there is none, or the mode is not that. */
+  activeProfileId: z.string().optional(),
+  profiles: z.array(ProviderProfile).default([]),
+  /** What the installed CLI has. Absent when this daemon does not report it. */
+  reference: ProviderReference.optional(),
+});
+export type MachineProvider = z.infer<typeof MachineProvider>;
+
+/**
  * A vendor CADRE supports here but cannot launch, and why.
  *
  * The other half of `capabilities`. That field lists what a machine *can run*, so a vendor whose CLI

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BindingChangedData, MODEL_HARVEST_OUTCOMES, MODE_REFUSAL_REASONS, MachineCapability,
-  MachineModel, MachineModelHarvest, McpServerConfig, ModelHarvestOutcome,
+  MachineModel, MachineModelHarvest, MachineProvider, McpServerConfig, ModelHarvestOutcome,
+  PROVIDER_AUTH_MODES, ProviderAuthMode, ProviderProfile, ProviderProfileInput, ProviderReference,
   ModeRefusalReason, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS, builtinModels,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
   vendorCanSetModel,
@@ -10,7 +11,7 @@ import {
   type BindingSpec,
 } from "./binding.js";
 import { ClientCommand } from "./commands.js";
-import { EventKind, SessionSummary } from "./events.js";
+import { DaemonEvent, EventKind, SessionSummary } from "./events.js";
 
 const sdk: BindingSpec = { vendor: "claude", mode: "sdk" };
 
@@ -539,5 +540,86 @@ describe("MachineModelHarvest", () => {
     // Gemini: `agent-client-protocol` 2.0.0 dropped `availableModels`, so CADRE can never harvest
     // it. "Nothing harvested yet" promises a list that will never arrive.
     expect(MODEL_HARVEST_OUTCOMES).toContain("unsupported");
+  });
+});
+
+describe("provider auth", () => {
+  it("names the three ways a machine can authenticate a vendor", () => {
+    // Claude's is a *list* rather than a toggle: the CLI's own OAuth login, the settings file the
+    // CLI already has, or a profile CADRE owns. The other vendors use the first and the last.
+    expect(PROVIDER_AUTH_MODES).toEqual(["cli", "settings-file", "profile"]);
+  });
+
+  it("is an open enum, so a mode added later does not break an older peer's parse", () => {
+    expect(ProviderAuthMode.parse("invented-later")).toBe("invented-later");
+  });
+
+  it("never carries a token on the read shape, only whether one is stored", () => {
+    // The whole point: a profile's secret is written once and never echoed. A `token` key on the
+    // read shape would put it in every result frame, in a relay's logs, and in the DOM.
+    const profile = ProviderProfile.parse({ id: "p1", name: "Proxy", baseUrl: "https://x", hasToken: true });
+    expect(profile).not.toHaveProperty("token");
+    expect(ProviderProfile.parse({ id: "p1", name: "P", hasToken: true, token: "sk-secret" })).not.toHaveProperty("token");
+  });
+
+  it("takes a token only on the write shape, where absent means keep what is stored", () => {
+    expect(ProviderProfileInput.parse({ id: "p1", name: "Proxy" }).token).toBeUndefined();
+    expect(ProviderProfileInput.parse({ id: "p1", name: "Proxy", token: "sk-1" }).token).toBe("sk-1");
+    // An explicit empty string is how a caller *clears* one, which absence cannot express.
+    expect(ProviderProfileInput.parse({ id: "p1", name: "Proxy", token: "" }).token).toBe("");
+  });
+
+  it("reports what the installed CLI already has as key/value pairs CADRE only reads", () => {
+    const reference = ProviderReference.parse({
+      path: "/home/u/.claude.json",
+      entries: [{ key: "oauthAccount.emailAddress", value: "a@example.com" }],
+    });
+    expect(reference.entries[0]?.key).toBe("oauthAccount.emailAddress");
+    // A file CADRE could not read is a statement too, and distinct from one with no entries.
+    expect(ProviderReference.parse({ entries: [], detail: "not found" }).detail).toBe("not found");
+  });
+
+  it("describes one vendor's whole provider configuration", () => {
+    const provider = MachineProvider.parse({
+      vendor: "claude",
+      mode: "profile",
+      activeProfileId: "p1",
+      profiles: [{ id: "p1", name: "Proxy", baseUrl: "https://x", hasToken: true, models: ["claude-fable-5"] }],
+      reference: { path: "~/.claude.json", entries: [] },
+    });
+    expect(provider.profiles[0]?.models).toEqual(["claude-fable-5"]);
+    // Defaults: a vendor nobody has configured is `cli` with no profiles, which is what every
+    // machine looks like before anyone opens this page.
+    expect(MachineProvider.parse({ vendor: "codex", mode: "cli", profiles: [] }).activeProfileId).toBeUndefined();
+  });
+
+  it("addresses its read and its write to one machine, so neither can be broadcast", () => {
+    // `MultiMachineTransport` broadcasts a sessionless command that carries no `machineId`, and a
+    // broadcast *write* would configure every machine in the pool with one machine's credentials.
+    const read = ClientCommand.parse({ type: "machine.providers.read", machineId: "m-1", requestId: "r1" });
+    expect(read.type).toBe("machine.providers.read");
+    const write = ClientCommand.parse({
+      type: "machine.providers.write",
+      machineId: "m-1",
+      vendor: "claude",
+      mode: "profile",
+      activeProfileId: "p1",
+      profiles: [{ id: "p1", name: "Proxy", baseUrl: "https://x", token: "sk-1" }],
+      requestId: "r2",
+    });
+    expect(write.type).toBe("machine.providers.write");
+  });
+
+  it("answers with the providers, the models and the harvest from one reading", () => {
+    // One page, one read. `models` and `harvest` have to describe the same instant or a failed
+    // harvest gets reported over a list that predates it.
+    const result = DaemonEvent.parse({
+      type: "machine.providers.result",
+      requestId: "r1",
+      providers: [{ vendor: "claude", mode: "cli", profiles: [] }],
+      models: [{ vendor: "claude", id: "sonnet", label: "Sonnet", source: "vendor" }],
+      harvest: [{ vendor: "gemini", outcome: "unsupported" }],
+    });
+    expect(result.type).toBe("machine.providers.result");
   });
 });

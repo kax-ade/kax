@@ -1,10 +1,11 @@
 import { useState } from "react";
+import type { Vendor } from "@cadre/protocol";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
-import { ModelsSection } from "./ModelsSection.js";
+import { ProvidersSection } from "./ProvidersSection.js";
 import { PermissionsSection } from "./PermissionsSection.js";
 
 /**
@@ -14,7 +15,7 @@ import { PermissionsSection } from "./PermissionsSection.js";
  * with the second one named, and the second one cost exactly what that note predicted: a member
  * here, an entry in {@link SECTIONS}, and one render line below.
  */
-export type MachineSection = "folders" | "models" | "permissions";
+export type MachineSection = "folders" | "providers" | "permissions";
 
 /**
  * Keys, not labels, and for the reason `SettingsModal` gives: the array is module scope, so
@@ -22,7 +23,7 @@ export type MachineSection = "folders" | "models" | "permissions";
  */
 const SECTIONS = [
   { id: "folders", labelKey: "machine.settings.folders" },
-  { id: "models", labelKey: "machine.settings.models" },
+  { id: "providers", labelKey: "machine.settings.providers" },
   { id: "permissions", labelKey: "machine.settings.permissions" },
 ] as const satisfies readonly {
   id: MachineSection;
@@ -43,6 +44,7 @@ export function MachineSettingsModal({
   machineName,
   onClose,
   initialSection = "folders",
+  initialVendor,
   fetchImpl,
 }: {
   open: boolean;
@@ -51,6 +53,8 @@ export function MachineSettingsModal({
   machineName: string;
   onClose: () => void;
   initialSection?: MachineSection;
+  /** Which agent's tab the Providers page opens on. See `ProvidersSection`. */
+  initialVendor?: Vendor;
   /** A test seam, forwarded to the one section that talks to the relay over REST. */
   fetchImpl?: typeof fetch;
 }) {
@@ -122,10 +126,12 @@ export function MachineSettingsModal({
             ) : null}
             {/*
               Mounted only while it is the current page, which is what makes its read lazy: the
-              section fires `machine.models.read` on mount, and rendering both sections would send
+              section fires `machine.providers.read` on mount, and rendering both sections would send
               that command to every machine whose gear anybody ever clicked.
             */}
-            {current.id === "models" ? <ModelsSection machineId={machineId} machineName={machineName} /> : null}
+            {current.id === "providers" ? (
+              <ProvidersSection machineId={machineId} machineName={machineName} initialVendor={initialVendor} />
+            ) : null}
             {/* Lazy for the same reason: this one reads the relay on mount, and an always-mounted
                 copy would ask about every machine whose gear anybody ever clicked. */}
             {current.id === "permissions" ? (

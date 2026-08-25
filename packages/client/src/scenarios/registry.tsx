@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelHarvest, MachineProvider, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -34,6 +34,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsModal } from "../components/machine/MachineSettingsModal.js";
+import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
@@ -2336,35 +2337,95 @@ function seedMachineSettings(store: StoreApi<SessionState>): void {
 }
 
 /**
- * A machine that has run claude, so `machine.models.read` has a vendor list to answer with.
+ * A machine that has run claude, so `machine.providers.read` has a vendor list to answer with.
  *
- * Claude's rows are read-only and badged with their source; the one custom id under them is what puts
- * both kinds of entry in one shot. Codex is absent from the answer entirely, which the section must
- * read as "not harvested yet" rather than "runs nothing" -- the list comes from a real session's
- * `initialize` reply, and this machine has not started one.
+ * **These are the ids the live vendor really returns**, measured on `claude 2.1.218` on 2026-08-25:
+ * CLI aliases, not API-form ids. That matters for what the shot proves -- beside them sit two rows
+ * from `BUILTIN_MODELS` (`claude-sonnet-5`, `claude-opus-4-8`), which name the same models and never
+ * collide as strings. A fixture of invented ids would photograph a blind union looking perfectly
+ * fine, which is the exact defect the grouping rule exists to prevent.
  *
- * The three vendors do not fit on one 560px page once one of them has a list, which is why
- * {@link MACHINE_MODELS_FRESH} exists rather than this fixture growing a gemini entry: gemini's
- * sentence is the one a reader has to be *told*, and it cannot be told below the fold.
+ * Codex is absent from the answer entirely, which the page must read as "not harvested yet" rather
+ * than "runs nothing".
  */
 const MACHINE_MODELS_HARVESTED: MachineModel[] = [
   { vendor: "claude", id: "default", label: "Default", description: "Whatever the CLI is configured for", source: "vendor" },
-  { vendor: "claude", id: "claude-opus-4", label: "Opus 4", description: "Most capable, slowest", source: "vendor" },
-  { vendor: "claude", id: "claude-sonnet-4", label: "Sonnet 4", description: "Balanced", source: "vendor" },
+  { vendor: "claude", id: "opus[1m]", label: "Opus (1M context)", source: "vendor" },
+  { vendor: "claude", id: "sonnet", label: "Sonnet", description: "Balanced", source: "vendor" },
+  { vendor: "claude", id: "sonnet[1m]", label: "Sonnet (1M context)", source: "vendor" },
+  { vendor: "claude", id: "haiku", label: "Haiku", source: "vendor" },
+  { vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M context)", source: "vendor" },
+  // The daemon's floor, merged in because the last harvest did not succeed. Eleven strings in all,
+  // for six models — which is the number the page has to get down to.
+  { vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8", source: "vendor" },
+  { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+  { vendor: "claude", id: "claude-fable-5", label: "Fable 5", source: "vendor" },
+  { vendor: "claude", id: "claude-haiku-4-5", label: "Haiku 4.5", source: "vendor" },
   { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
 ];
 
 /**
  * A daemon that has just started: it has harvested nothing, and one custom gemini id is all it holds.
  *
- * The state the whole "absent is not empty" rule exists for, and the one where the section is the only
- * thing standing between the user and an unspawnable machine. It also puts **gemini** on screen, whose
- * sentence is different in kind from the other two: `agent-client-protocol` 2.0.0 discards the
+ * The state the whole "absent is not empty" rule exists for, and the one where the page is the only
+ * thing standing between the user and an unspawnable machine. It also puts **gemini** on screen,
+ * whose sentence is different in kind from the other two: `agent-client-protocol` 2.0.0 discards the
  * `availableModels` the agent really does send, so its list can never be harvested at all rather than
  * merely not yet (design 2026-08-21 §5.2).
  */
 const MACHINE_MODELS_FRESH: MachineModel[] = [
+  { vendor: "gemini", id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", source: "vendor" },
   { vendor: "gemini", id: "gemini-3-pro", label: "gemini-3-pro", source: "custom" },
+];
+
+/**
+ * The auth half: claude signed in through the CLI, codex pointed at a CADRE profile, gemini bare.
+ *
+ * The `reference` entries are a *display* of the vendors' own files and nothing here can edit them --
+ * which is the property the whole page rests on. Gemini carries none at all, because CADRE reads no
+ * gemini configuration: an empty entry list would claim a look that never happened.
+ */
+const MACHINE_PROVIDERS: MachineProvider[] = [
+  {
+    vendor: "claude",
+    mode: "cli",
+    profiles: [],
+    reference: {
+      path: "/home/ada/.claude.json",
+      entries: [
+        { key: "account.email", value: "ada@example.com" },
+        { key: "account.organization", value: "Northwind Research" },
+      ],
+    },
+  },
+  {
+    vendor: "codex",
+    mode: "profile",
+    activeProfileId: "profile-proxy",
+    profiles: [
+      { id: "profile-proxy", name: "Work proxy", baseUrl: "https://gateway.example/v1", hasToken: true, models: ["gpt-5.6-sol", "gpt-5.5"] },
+    ],
+    reference: {
+      path: "/home/ada/.codex/config.toml",
+      entries: [
+        { key: "provider.name", value: "gateway" },
+        { key: "provider.baseUrl", value: "https://gateway.example/v1" },
+        { key: "provider.envKey", value: "OPENAI_API_KEY" },
+      ],
+    },
+  },
+  { vendor: "gemini", mode: "cli", profiles: [] },
+];
+
+/**
+ * Claude's harvest **ran and failed**; gemini's can never run; codex has not been tried.
+ *
+ * Three states that were rendered identically -- as "Nothing harvested yet" -- until
+ * `MachineModelHarvest` landed, and two of the three sentences were lies.
+ */
+const MACHINE_HARVEST_FAILED: MachineModelHarvest[] = [
+  { vendor: "claude", outcome: "timed-out", detail: "initialize did not answer within 5s" },
+  { vendor: "gemini", outcome: "unsupported" },
 ];
 
 function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
@@ -4938,9 +4999,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "machine-settings-models",
-    title: "Machine Settings — models",
-    description: "Claude's harvested list, read-only and badged, beside one id the user added.",
+    id: "machine-settings-providers",
+    title: "Machine Settings — providers",
+    description: "Claude: the account its CLI is signed in to, and a harvested list beside CADRE's built-in floor.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -4949,8 +5010,73 @@ export const SCENARIOS: Scenario[] = [
         // The read is a daemon command, and a scenario has no daemon. Stubbed on the controller
         // rather than answered from `MockSessionTransport`, exactly as `listWorkspaceMembers` is
         // above: the section calls a controller method, so that is the seam.
-        { ...controller, readMachineModels: async () => MACHINE_MODELS_HARVESTED },
-        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="models" onClose={() => {}} />,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+          }),
+        },
+        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-profile",
+    title: "Machine Settings — a CADRE profile",
+    description: "Codex authenticated through a profile CADRE owns: an endpoint, a stored token, and the models it serves.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+          }),
+        },
+        // Opens on the Codex tab, which is the only one with a profile on it.
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="codex"
+          onClose={() => {}}
+        />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-models",
+    title: "Machine Settings — harvest beside the built-in floor",
+    description: "The models half on its own: the vendor's CLI aliases and CADRE's API-form floor, in two labelled groups.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      /*
+        The section outside its modal, and that is what this shot is for. The auth half is about
+        380px of a 560px dialog, so the model groups -- the whole point of the floor-versus-harvest
+        rule -- are below the fold in every framed shot. Photographing the section on its own is the
+        only way to see the two groups together, which is the thing worth reviewing.
+      */
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+          }),
+        },
+        <div className="h-full w-[640px] overflow-y-auto p-4">
+          <ProvidersSection machineId="machine-studio" machineName="Studio Workstation" />
+        </div>,
       );
     },
   },
@@ -4969,16 +5095,54 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "machine-settings-models-fresh",
-    title: "Machine Settings — models, nothing harvested",
-    description: "A just-started daemon: claude and codex not harvested yet, and gemini's never.",
+    id: "machine-settings-providers-read-only",
+    title: "Machine Settings — providers, read-only",
+    description: "A machine you may only read: the account and the model list still legible, every credential control disabled.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setMachineAccess(new Map([["machine-studio", "read"]]));
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+          }),
+        },
+        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-fresh",
+    title: "Machine Settings — providers, nothing harvested",
+    description: "Gemini, whose list can never be harvested: the permanent sentence rather than 'not yet'.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
       return renderComponent(
         store,
-        { ...controller, readMachineModels: async () => MACHINE_MODELS_FRESH },
-        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="models" onClose={() => {}} />,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_FRESH,
+            // Gemini attempted and permanently unsupported; claude and codex absent, which is "not
+            // attempted" -- the third state, and a different sentence again.
+            harvest: [{ vendor: "gemini", outcome: "unsupported" }],
+          }),
+        },
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="gemini"
+          onClose={() => {}}
+        />,
       );
     },
   },

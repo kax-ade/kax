@@ -164,6 +164,135 @@ pub fn read_models_config(state_dir: &Path) -> ModelsConfig {
     }
 }
 
+/// `~/.cadre/providers.json` — the auth half of the Providers page.
+///
+/// **Its own file rather than a section of `config.json`, and the reason is one word: tokens.**
+/// [`patch_config`] says in its own doc comment that `config.json` "is not secret (no key material
+/// has ever lived in it)" and is therefore written with the ordinary mode. A provider profile
+/// carries an API token, so putting it there would quietly falsify that sentence and hand every
+/// existing `config.json` reader a secret it was never designed to hold. This file is written
+/// through `write_private_json` instead — `0o600` where the concept exists.
+#[must_use]
+pub fn providers_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("providers.json")
+}
+
+/// One vendor's stored provider configuration. The **only** place a profile token is persisted.
+///
+/// `camelCase` to match every other file under `~/.cadre`, and hand-editable like the rest: the
+/// shape is flat on purpose so somebody can add a profile with an editor when the GUI is not the
+/// convenient route.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredProvider {
+    /// A [`cadre_protocol::generated::ProviderAuthMode`] wire value. A string rather than the enum
+    /// so an unknown mode written by a newer build survives a round trip through an older one.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub profiles: Vec<StoredProfile>,
+}
+
+/// One stored profile. `token` never leaves the machine — see `ProviderProfile` in the protocol.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct ProvidersFile {
+    /// Vendor wire name -> that vendor's configuration.
+    #[serde(default)]
+    providers: std::collections::BTreeMap<String, StoredProvider>,
+}
+
+/// Read every stored provider. A missing, unreadable or invalid file yields none.
+///
+/// This module's one rule, applied to a file that now holds credentials: a `providers.json` that
+/// does not parse costs the user their profiles for this boot and nothing else. It is **not**
+/// rewritten in that case — see [`write_stored_provider`], which refuses rather than overwrites.
+#[must_use]
+pub fn read_providers_config(state_dir: &Path) -> std::collections::BTreeMap<String, StoredProvider> {
+    let Ok(raw) = std::fs::read_to_string(providers_path(state_dir)) else {
+        return std::collections::BTreeMap::new();
+    };
+    match serde_json::from_str::<ProvidersFile>(&raw) {
+        Ok(file) => file.providers,
+        Err(err) => {
+            eprintln!("[cadre] providers.json is invalid ({err}) -- ignoring it and offering no profiles");
+            std::collections::BTreeMap::new()
+        }
+    }
+}
+
+/// Replace one vendor's stored provider configuration, leaving the other vendors alone.
+///
+/// Refuses an unparseable file rather than overwriting it, for the reason [`patch_config`] gives
+/// and with more at stake here: the thing that would be destroyed is a credential the user cannot
+/// recover by retyping a preference.
+///
+/// # Errors
+///
+/// `InvalidData` when the file exists and is not a JSON object of the expected shape; otherwise the
+/// underlying write failure.
+pub fn write_stored_provider(
+    state_dir: &Path,
+    vendor: &str,
+    provider: &StoredProvider,
+) -> std::io::Result<PathBuf> {
+    let path = providers_path(state_dir);
+    let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+    /*
+      Parsed as a `Value` and patched one key deep, exactly as [`patch_config`] does and for the
+      same reason: a typed round trip through `ProvidersFile` would silently delete every key this
+      build does not know about — including keys belonging to vendors this write does not touch.
+      What a newer daemon might put there is a credential, so "dropped on the next write by an older
+      build" is not an acceptable failure. (Raised by an independent review.)
+    */
+    let mut document = match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|err| invalid(format!("{} is not valid JSON ({err}); fix it by hand and try again", path.display())))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Object(serde_json::Map::new()),
+        Err(err) => return Err(err),
+    };
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| invalid(format!("{} is not a JSON object; fix it by hand and try again", path.display())))?;
+    let providers = root
+        .entry("providers")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            invalid(format!("{} has a `providers` key that is not an object; fix it by hand and try again", path.display()))
+        })?;
+    // An empty configuration is the same statement as no entry at all, and leaving the husk behind
+    // makes a hand-edited file accumulate them — the rule `patch_config` applies to its sections.
+    if provider.mode.is_none() && provider.active_profile_id.is_none() && provider.profiles.is_empty() {
+        providers.remove(vendor);
+    } else {
+        providers.insert(
+            vendor.to_string(),
+            serde_json::to_value(provider).map_err(|err| invalid(err.to_string()))?,
+        );
+    }
+    if providers.is_empty() {
+        root.remove("providers");
+    }
+    std::fs::create_dir_all(state_dir)?;
+    write_private_json(&path, &document)?;
+    Ok(path)
+}
+
 /// A scratch file **no other writer can be using**: `config.json.<pid>.<n>.tmp`.
 ///
 /// Both halves are load-bearing. The pid separates two processes — a `cadre daemon mirror` in a
