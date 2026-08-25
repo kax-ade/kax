@@ -84,6 +84,13 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+# `providers::ProvidersStore::codex_reference` reads `~/.codex/config.toml`. A parser rather than
+# the line scanner it replaced, because the file is a *user's* and the selection in it is indirect:
+# `model_provider` names a key into `model_providers`, which TOML lets a person spell as a table
+# header, a quoted header or a dotted key — three syntaxes for one fact, and a scanner that sees
+# only one of them attributes an endpoint to a provider that does not own it. The pin is
+# `display`-less on purpose; see `[workspace.dependencies]`.
+toml = { workspace = true }
 uuid = { workspace = true }
 
 # TLS for `src/http.rs`, and **only** the two crates that drive a connector over a `TcpStream` this

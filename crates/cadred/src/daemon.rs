@@ -39,6 +39,8 @@ use cadre_protocol::generated::{DaemonInfoResult, DaemonInfoResultStartedBy};
 use cadre_shell::ShellManager;
 use cadre_transport::{TransportServer, TransportServerOptions};
 
+use crate::adapters::create_adapter_registry_with;
+#[cfg(test)]
 use crate::adapters::create_adapter_registry;
 use crate::host::DaemonHost;
 use crate::paths::Binding;
@@ -236,7 +238,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         None
     };
 
-    let registry = Arc::new(create_adapter_registry());
+    // **The one construction that wires provider profiles into spawned sessions.** Every other
+    // `create_adapter_registry` call in this workspace is a test with no state directory, so the
+    // store is a parameter of the *daemon's* registry rather than of the constructor everything
+    // shares. See `adapters::create_adapter_registry_with` and `providers::ProvidersStore::session_env`.
+    let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
+    let registry = Arc::new(create_adapter_registry_with(Some(Arc::clone(&providers))));
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
         vcs: Arc::new(create_vcs_registry()),
         store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
