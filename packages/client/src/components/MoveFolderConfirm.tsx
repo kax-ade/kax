@@ -20,12 +20,22 @@ export function MoveFolderConfirm({
   onConfirm,
 }: {
   path: string;
-  /** The project that currently holds the folder, by name. */
+  /**
+   * The project that currently holds the folder, by name -- **or empty, which is a real case.**
+   *
+   * A claim read from the store always has a name on it. A claim read from the relay's `409` does
+   * not: `POST /checkouts` fills `projectName` only when it may name the holder, and the absence is
+   * a disclosure decision rather than a malformed answer (#383). Empty is therefore substituted, not
+   * rejected -- the decision needs the holder to *exist*, not to be named, and a sentence that
+   * trails off into "is already part of ." reads as a bug in the app instead of a fact about the
+   * relay.
+   */
   holder: string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const t = useT();
+  const project = holder.trim() === "" ? t("project.moveFolder.unnamedHolder") : holder;
   return (
     <Dialog
       open
@@ -38,8 +48,8 @@ export function MoveFolderConfirm({
           <DialogTitle className="text-sm">{t("project.moveFolder.title")}</DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-2 text-sm text-muted-foreground">
-          <p className="break-all text-foreground">{t("project.moveFolder.lead", { path, project: holder })}</p>
-          <p>{t("project.moveFolder.explain", { project: holder })}</p>
+          <p className="break-all text-foreground">{t("project.moveFolder.lead", { path, project })}</p>
+          <p>{t("project.moveFolder.explain", { project })}</p>
           <p>{t("project.moveFolder.keeps")}</p>
         </div>
         <div className="flex justify-end gap-2">

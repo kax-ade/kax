@@ -35,6 +35,7 @@ import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsModal } from "../components/machine/MachineSettingsModal.js";
 import { ProvidersSection } from "../components/machine/ProvidersSection.js";
+import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
@@ -5141,6 +5142,41 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <ProjectSettingsModal open entry={settingsFolderEntry()} onClose={() => {}} />,
+      );
+    },
+  },
+  /*
+    The move confirm, in its two provenances.
+
+    The dialog is one component and the shots are of the *sentence*, because that is the only part
+    that differs. A holder found in the store always has a name; a holder found by the relay refusing
+    the create (#383) may not, and the empty string that arrives then used to reach the screen as
+    "is already part of ." -- a sentence that reads as a broken app rather than as a fact about what
+    the relay would disclose. The pair is what shows the substitution reads as a sentence either way.
+  */
+  {
+    id: "move-folder-named-holder",
+    title: "Move folder — the holder is named",
+    description: "The collision the store's own snapshot found: the holding project is known, so it is named.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(
+        store,
+        controller,
+        <MoveFolderConfirm path="C:/work/cadre" holder="Cadre" onCancel={() => {}} onConfirm={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "move-folder-unnamed-holder",
+    title: "Move folder — the holder has no name",
+    description: "The same offer built from a relay 409 that disclosed no project name: the sentence still reads.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(
+        store,
+        controller,
+        <MoveFolderConfirm path="C:/work/cadre" holder="" onCancel={() => {}} onConfirm={() => {}} />,
       );
     },
   },

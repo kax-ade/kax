@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@cadre/protocol";
-import { claimFor, claimProjectId, claimProjectName } from "./folderClaims.js";
+import { RelayOrgError } from "../relay/org.js";
+import { claimFor, claimProjectId, claimProjectName, relayHeldClaim } from "./folderClaims.js";
 
 function project(projectId: string, name: string, path: string, machineId = "m-1"): ProjectInfo {
   return {
@@ -143,5 +144,79 @@ describe("claimFor across workspaces", () => {
   it("searches every workspace when none is named", () => {
     const claim = claimFor("m-1", "C:/work/cadre", { projects: [], org: tree });
     expect(claim.kind).toBe("org");
+  });
+});
+
+/*
+  The relay's own answer to "who holds this folder", read off the refusal it sent.
+
+  Different in provenance from `claimFor` and therefore in what it can be trusted for: that one
+  reads a snapshot which may be stale, this one reads the row the relay refused to write beside.
+*/
+describe("relayHeldClaim", () => {
+  function refusal(status: number, body: Record<string, unknown>): RelayOrgError {
+    return new RelayOrgError("create checkout", status, body);
+  }
+
+  it("names the holder a 409 disclosed", () => {
+    const claim = relayHeldClaim(refusal(409, {
+      error: "folder already checked out",
+      projectId: "op-holder",
+      projectName: "Cadre",
+      checkoutId: "co-holder",
+    }));
+
+    expect(claim).toEqual({
+      kind: "relay",
+      projectId: "op-holder",
+      projectName: "Cadre",
+      checkoutId: "co-holder",
+    });
+    expect(claimProjectId(claim!)).toBe("op-holder");
+    expect(claimProjectName(claim!)).toBe("Cadre");
+  });
+
+  /*
+    The race shape: the holder was deleted or re-pointed between the insert skipping and the relay
+    reading it back, so the 409 carries its sentence and nothing else. There is no checkout to
+    delete, so there is no move to offer -- and a confirm whose affirmative cannot act is worse than
+    the refusal reported plainly.
+  */
+  it("declines to name a holder the 409 did not name", () => {
+    expect(relayHeldClaim(refusal(409, { error: "folder already checked out" }))).toBeUndefined();
+  });
+
+  it("declines a body whose checkout id is not a usable string", () => {
+    expect(relayHeldClaim(refusal(409, { checkoutId: 7, projectId: "op-holder" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(409, { checkoutId: "", projectId: "op-holder" }))).toBeUndefined();
+  });
+
+  /*
+    **A checkout id without a project id is not actionable**, and this is the one field the reader
+    is strict about beyond the id it deletes. The project id is what settles whether the holder is
+    the project the caller is adding to -- in which case the folder is already filed and deleting
+    the "holder" would delete the answer. A holder that cannot be attributed cannot be moved.
+  */
+  it("declines a holder it cannot attribute to a project", () => {
+    expect(relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectName: "Cadre" }))).toBeUndefined();
+    expect(relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectId: 12 }))).toBeUndefined();
+  });
+
+  /*
+    The name, by contrast, is read on its own and its absence changes nothing: the dialog names the
+    holder generically and the move stays on offer. A parsed body is not a promise, and the issue's
+    own note is explicit that a missing `projectName` is not an error.
+  */
+  it("keeps the move on offer when only the name is malformed", () => {
+    const claim = relayHeldClaim(refusal(409, { checkoutId: "co-holder", projectId: "op-holder", projectName: 12 }));
+    expect(claim).toEqual({ kind: "relay", projectId: "op-holder", projectName: undefined, checkoutId: "co-holder" });
+    expect(claimProjectName(claim!)).toBeUndefined();
+  });
+
+  it("is not interested in any other refusal", () => {
+    expect(relayHeldClaim(refusal(401, { checkoutId: "co-holder", projectId: "op-holder" }))).toBeUndefined();
+    expect(relayHeldClaim(new Error("create checkout failed (409)"))).toBeUndefined();
+    expect(relayHeldClaim("create checkout failed (409)")).toBeUndefined();
+    expect(relayHeldClaim(undefined)).toBeUndefined();
   });
 });
