@@ -1,0 +1,44 @@
+import { expect } from "@playwright/test";
+import { test } from "./_fixtures.js";
+import { gotoScenario } from "./_ready";
+
+/**
+ * The 1M-context switch, in a **real browser** rather than in jsdom.
+ *
+ * The component suite already proves what each state sends; what it cannot prove is the half this
+ * file is for: that the control is a real, focusable, keyboard-operable switch. jsdom's `userEvent`
+ * will happily click an element no browser would let you reach with a keyboard, and this control is
+ * a hand-rolled `role="switch"` button rather than the `ui/switch` primitive - so "it behaves like a
+ * switch" is a claim worth checking against an engine that implements focus for itself.
+ *
+ * Two cases, one scenario each, and no shared state between them: nothing here writes a setting a
+ * later case reads, so this file does not need `describe.serial`.
+ */
+
+test("the 1M switch is reachable and operable from the keyboard", async ({ page }) => {
+  await gotoScenario(page, "spawn-draft-1m-on");
+
+  const toggle = page.getByRole("switch", { name: "1M context" });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  // Focused the way a keyboard user reaches it, then flipped with Space - the activation a `switch`
+  // is required to answer. `.focus()` would prove focusability and skip the interaction; typing at
+  // the focused element proves both.
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Space");
+
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+});
+
+test("an unsupported model leaves the switch off, dead and explained", async ({ page }) => {
+  await gotoScenario(page, "spawn-draft-1m-unsupported");
+
+  const toggle = page.getByRole("switch", { name: "1M context" });
+  await expect(toggle).toBeDisabled();
+  // Off, not merely dimmed: "on by default" must never render as on for a model that cannot take it.
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  // And the reason is in the accessibility tree, because a disabled control is not focusable and its
+  // own description would therefore never be announced on it.
+  await expect(page.getByText("Haiku has no 1M-context option.")).toBeAttached();
+});
