@@ -449,14 +449,41 @@ impl ProvidersStore {
         {
             env.extend(cadre_protocol::binding::endpoint_env(Vendor::Codex, base_url));
         }
-        // Read last and inserted under the name the config file chose, so the two halves agree about
-        // which provider is in play.
+        /*
+          **The key crosses under its own name or not at all**, which is the one place this differs
+          from `session_env`'s profile arm.
+
+          A profile's token is a value the user typed *for that profile*, so putting it in whatever
+          variable `config.toml` names is honouring their intent. `auth.json` is not that: it holds a
+          single key stored under the literal name `OPENAI_API_KEY`, by `codex login`. A provider
+          whose `env_key` is `MY_PROXY_KEY` is naming a **different credential**, one CADRE does not
+          have — and renaming the one it does have would post the user's OpenAI key to whatever
+          endpoint that third-party provider names.
+
+          Codex itself does not make that substitution either: measured 2026-08-26, an app-server
+          session under a custom provider refuses with *"Missing environment variable:
+          `OPENAI_API_KEY`"* rather than reading `auth.json`. So the endpoint above still crosses and
+          this does not, and the session fails loudly on its first turn — the same trade
+          `crate::adapters::displaces_profile` makes for the same reason. (Raised by an independent
+          review.)
+
+          `None` is the codex default, which *is* `OPENAI_API_KEY`, so it takes the key.
+        */
+        let named = self
+            .codex_config()
+            .as_ref()
+            .and_then(|config| config.selected().and_then(|(_, provider)| provider))
+            .and_then(|provider| provider.env_key.as_deref())
+            .map(|name| name.trim().to_string());
+        if !matches!(named.as_deref(), None | Some("") | Some(CODEX_AUTH_JSON_KEY)) {
+            return env;
+        }
         if let Ok(raw) = std::fs::read_to_string(self.home.join(".codex").join("auth.json")) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(key) = value.get("OPENAI_API_KEY").and_then(serde_json::Value::as_str) {
+                if let Some(key) = value.get(CODEX_AUTH_JSON_KEY).and_then(serde_json::Value::as_str) {
                     let key = key.trim();
                     if is_env_value(key) {
-                        env.insert(self.token_env_name(Vendor::Codex), key.to_string());
+                        env.insert(CODEX_AUTH_JSON_KEY.to_string(), key.to_string());
                     }
                 }
             }
@@ -656,6 +683,14 @@ fn default_token_env_name(vendor: Vendor) -> &'static str {
 /// (`Authorization: Bearer` versus `x-api-key`), a person's own settings file may legitimately use
 /// either, and this mode's job is to honour what is written rather than to choose.
 const CLAUDE_AUTH_ENV: &[&str] = &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
+
+/// The one field of `~/.codex/auth.json` `settings-file` mode reads, **and the variable name it is
+/// injected under**.
+///
+/// The two being the same string is the property rather than a coincidence: `codex login --api-key`
+/// stores a key under this name, so this name is what the key *is*. See
+/// [`ProvidersStore::codex_settings_env`] for why it is not renamed to a provider's `env_key`.
+const CODEX_AUTH_JSON_KEY: &str = "OPENAI_API_KEY";
 
 /// Is this a value that may be handed to a child as an environment variable?
 ///
@@ -1456,8 +1491,30 @@ mod tests {
         assert!(store.session_env(Vendor::Claude).is_empty());
     }
 
+    /// Write `~/.codex/config.toml` + `~/.codex/auth.json` under `home`, and return a store.
+    fn codex_settings(home: &std::path::Path, env_key: Option<&str>) -> String {
+        std::fs::create_dir_all(home.join(".codex")).expect("a .codex directory");
+        let key_line = env_key.map_or(String::new(), |name| format!("env_key = \"{name}\"\n"));
+        std::fs::write(
+            home.join(".codex").join("config.toml"),
+            format!(
+                "model_provider = \"cliproxyapi\"\n\
+                 [model_providers.cliproxyapi]\n\
+                 base_url = \"http://10.121.15.100:18789/v1\"\n\
+                 {key_line}"
+            ),
+        )
+        .expect("config.toml");
+        std::fs::write(
+            home.join(".codex").join("auth.json"),
+            r#"{"OPENAI_API_KEY": "sk-codex-from-file", "tokens": {"access_token": "not-read"}}"#,
+        )
+        .expect("auth.json");
+        "sk-codex-from-file".to_string()
+    }
+
     /// Codex's own two files, read as one credential: the selected provider's endpoint from
-    /// `config.toml` and the key from `auth.json`, under the variable that file *names*.
+    /// `config.toml` and the key from `auth.json`.
     ///
     /// Measured on this machine 2026-08-25: `~/.codex/auth.json` holds `OPENAI_API_KEY` and that
     /// variable is **not** in the environment `cadred` inherits, so a child that reads its
@@ -1466,33 +1523,55 @@ mod tests {
     fn a_codex_settings_file_supplies_the_selected_providers_endpoint_and_key() {
         let dir = temp_dir("settings-file-codex");
         let home = dir.join("home");
-        std::fs::create_dir_all(home.join(".codex")).expect("a .codex directory");
-        std::fs::write(
-            home.join(".codex").join("config.toml"),
-            "model_provider = \"cliproxyapi\"\n\
-             [model_providers.cliproxyapi]\n\
-             base_url = \"http://10.121.15.100:18789/v1\"\n\
-             env_key = \"MY_PROXY_KEY\"\n",
-        )
-        .expect("config.toml");
-        std::fs::write(
-            home.join(".codex").join("auth.json"),
-            r#"{"OPENAI_API_KEY": "sk-codex-from-file", "tokens": {"access_token": "not-read"}}"#,
-        )
-        .expect("auth.json");
+        let key = codex_settings(&home, Some("OPENAI_API_KEY"));
 
         let store = ProvidersStore::with_home(dir.join("state"), &home);
         store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
 
         let env = store.session_env(Vendor::Codex);
         assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://10.121.15.100:18789/v1"));
-        // Under the name the *file* chose, exactly as `token_env_name` resolves it for a profile: a
-        // key placed in `OPENAI_API_KEY` on a machine whose provider reads `MY_PROXY_KEY` would be a
-        // silent no-op, which is the failure this mode exists to end.
-        assert_eq!(env.get("MY_PROXY_KEY").map(String::as_str), Some("sk-codex-from-file"));
+        assert_eq!(env.get("OPENAI_API_KEY").map(String::as_str), Some(key.as_str()));
         // The OAuth token object beside it is **not** read. It is not an API key, and copying it
         // into an API-key variable would send a credential of one kind as another.
         assert_eq!(env.len(), 2, "something else came out of codex's files: {:?}", env.keys().collect::<Vec<_>>());
+    }
+
+    /// **A key stored under one name is never re-labelled as another provider's.**
+    ///
+    /// `auth.json` holds exactly one key, under the literal name `OPENAI_API_KEY`. A provider whose
+    /// `env_key` is something else is naming a *different credential*, which CADRE does not have —
+    /// and renaming the one it does have into that variable would post the user's OpenAI key to
+    /// whatever endpoint the third-party provider names. Codex itself does not do this: measured
+    /// 2026-08-26, an app-server session under a custom provider refuses with *"Missing environment
+    /// variable"* rather than falling back to `auth.json`.
+    ///
+    /// So the endpoint still crosses and the credential does not, which is the same trade
+    /// `crate::adapters::displaces_profile` makes: a session that names an endpoint and carries no
+    /// token fails loudly on its first turn, and that is strictly better than a credential leaving
+    /// the machine for a host the user did not point it at. (Raised by an independent review, which
+    /// was right: the first version renamed it.)
+    #[test]
+    fn a_codex_key_is_not_renamed_into_a_variable_another_provider_named() {
+        let dir = temp_dir("settings-file-codex-rename");
+        let home = dir.join("home");
+        codex_settings(&home, Some("MY_PROXY_KEY"));
+
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+
+        let env = store.session_env(Vendor::Codex);
+        assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://10.121.15.100:18789/v1"));
+        assert!(!env.contains_key("MY_PROXY_KEY"), "an OpenAI key was relabelled as another provider's");
+        assert!(!env.contains_key("OPENAI_API_KEY"), "a key was sent to a provider that does not read it");
+        assert_eq!(env.len(), 1, "only the endpoint may cross: {:?}", env.keys().collect::<Vec<_>>());
+
+        // A provider that names **no** variable is codex's own default, which *is* `OPENAI_API_KEY`.
+        // So the key crosses there: the file is naming the credential it holds.
+        let bare = dir.join("bare");
+        codex_settings(&bare, None);
+        let store = ProvidersStore::with_home(dir.join("state-bare"), &bare);
+        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        assert!(store.session_env(Vendor::Codex).contains_key("OPENAI_API_KEY"));
     }
 
     /// Gemini has no file CADRE reads, so the mode is **honestly empty** rather than quietly

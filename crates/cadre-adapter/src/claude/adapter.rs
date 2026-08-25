@@ -523,6 +523,35 @@ mod tests {
             args.iter().all(|a| !a.contains("sk-not-a-real-token")),
             "a credential reached the command line"
         );
+
+        /*
+          **The escape hatch is closed one layer up, and this asserts that it still is.**
+
+          `cliArgs` is appended verbatim and *last*, and claude takes the last occurrence of a
+          repeated flag, so `cliArgs: ["--setting-sources=user"]` would re-admit the whole settings
+          file — permissions included. Nothing in this crate filters `cliArgs`, deliberately
+          (`crate`'s own header says so): `cadre_daemon::ops::SessionManager::spawn` refuses a
+          reserved flag before any adapter is reached, because *that* is where every caller arrives,
+          and `--setting-sources` is on claude's reserved list.
+
+          So the property this file depends on is owned by a table in another crate. Asserted here
+          rather than trusted, because the two are only connected by this line. (Raised by an
+          independent review, which was right about the mechanism and wrong that it was open.)
+        */
+        let reserved = cadre_protocol::binding::reserved_cli_flags(Vendor::Claude);
+        assert!(
+            reserved.contains(&"--setting-sources"),
+            "--setting-sources left claude's reserved list, so cliArgs can now re-admit the settings file"
+        );
+        // …and the refusal matches the `=` spelling, which is the one a caller would reach for.
+        let smuggled = std::collections::BTreeMap::from([(
+            "cliArgs".to_string(),
+            json!(["--setting-sources=user"]),
+        )]);
+        assert_eq!(
+            cadre_protocol::binding::reserved_cli_flag(Vendor::Claude, &smuggled),
+            Some("--setting-sources"),
+        );
     }
 
     /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
