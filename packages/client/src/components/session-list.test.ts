@@ -153,7 +153,15 @@ describe("buildChatListModel with an org tree", () => {
       workspaceId: "ws-core",
     });
 
-    expect(model.hosts.map((host) => [host.name, host.known])).toEqual([["Studio", true], ["Unknown machine", false]]);
+    /*
+      Three rows: the roster's own, the ghost only a session names, and `m-2` -- the tree's second
+      checkout, whose machine this fixture deliberately keeps off the roster. That last one is the
+      "nothing already known is hidden" rule and is named by its id, which is what tells it apart
+      from the ghost: a checkout is somewhere else knowing the machine exists.
+    */
+    expect(model.hosts.map((host) => [host.name, host.known])).toEqual([
+      ["Studio", true], ["Unknown machine", false], ["m-2", false],
+    ]);
     // Still listed with its session, which is the whole reason the synthetic group exists.
     expect(model.hosts[1]!.sessions.map((session) => session.sessionId)).toEqual(["s-ghost"]);
   });
@@ -417,6 +425,94 @@ describe("buildChatListModel with an org tree", () => {
       ["api", "inferred"],
       ["Not in project", "none"],
     ]);
+  });
+
+  /**
+   * A checkout on a machine you cannot act on is still a checkout, and its machine is still named.
+   *
+   * The relay lists a machine to every member of its workspace (`ListMachinesForUser`), whatever the
+   * per-machine role grid then says that member may *do* there -- so a `none` machine arrives on the
+   * roster, name included. Nothing may drop it: the row is where the reader learns the box exists
+   * and that it is out of reach, and hiding it turns a permission into a missing project.
+   */
+  it("names a machine the reader has no access to, from the roster it already holds", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-lab", "Lab Box")],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        ])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.hosts.map((host) => [host.name, host.known])).toEqual([["Lab Box", true]]);
+    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/cadre"]);
+  });
+
+  /**
+   * ...and a checkout whose machine the roster does not carry at all is still listed.
+   *
+   * It used to vanish: `hosts` is built by walking `groupSessionsByMachine`, whose groups are the
+   * roster plus whatever a session names, so a checkout naming neither produced no row -- the org
+   * tree said the project was checked out somewhere and the sidebar showed nowhere. The machine id is
+   * a worse label than a name and a far better one than silence, and it is the same fallback
+   * `ProjectActions` already uses.
+   */
+  it("lists a checkout's machine even when the roster has no row for it", () => {
+    const model = buildChatListModel({
+      machines: [],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        ])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.hosts.map((host) => [host.machineId, host.name, host.known, host.online])).toEqual([
+      ["m-lab", "m-lab", false, false],
+    ]);
+    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/cadre"]);
+  });
+
+  /**
+   * And it is not called "Unknown machine" once the tree has named it.
+   *
+   * `groupSessionsByMachine` invents that label for a `machineId` only a *session* mentions, which is
+   * the honest answer when nothing else knows anything about it. An org checkout is something else
+   * knowing about it: the project is checked out there, so the row is a machine with a missing name
+   * rather than an unknown machine, and the reported symptom was that label sitting under a project
+   * whose checkout the tree describes perfectly well.
+   */
+  it("does not call a checkout's machine unknown just because the roster lost it", () => {
+    const model = buildChatListModel({
+      machines: [],
+      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/cadre" })],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        ])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.hosts.map((host) => host.name)).toEqual(["m-lab"]);
+    expect(model.hosts[0]!.sessions.map((held) => held.sessionId)).toEqual(["s-lab"]);
   });
 });
 
