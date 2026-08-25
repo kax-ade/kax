@@ -17,6 +17,12 @@ export const machine = {
      * of the first. A page called Models could not say that.
      */
     providers: "Providers",
+    /**
+     * The heading over one agent's page, because "Claude" on its own would not say which of the
+     * three settings scopes this dialog is. The rail says *which* machine; this says which agent on
+     * it, and the group it belongs to.
+     */
+    providerCrumb: "Providers · {{vendor}}",
     permissions: "Permissions",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
@@ -157,8 +163,6 @@ export const machine = {
     retry: "Try again",
     /** Offline: nothing to ask, and nothing to write to. Said before a read is even attempted. */
     offline: "{{machine}} is offline, so its providers cannot be read or changed.",
-    /** On the vendor tab strip. */
-    tabsAria: "agents",
 
     auth: {
       heading: "Authentication",
@@ -188,18 +192,24 @@ export const machine = {
 
       modeHeading: "How sessions authenticate",
       modeAria: "how {{vendor}} sessions authenticate",
-      /** Claude gets all three; the other agents get the first and the last. */
-      modeCli: "CLI login",
-      modeCliHint: "Whatever {{vendor}}'s own command line is signed in to.",
+      /**
+       * All three on every agent, in the order a person picks between them: file, OAuth, CADRE.
+       * Where one cannot work it is disabled with its reason on the row rather than hidden.
+       */
       modeSettingsFile: "Settings file",
       /**
-       * Worded as *credentials from* the file rather than "hand the file to the CLI", because the
+       * Worded as *credentials out of* the file rather than "hand the file to the CLI", because the
        * second is something CADRE deliberately prevents: `cadre-claude-sdk` passes an empty
        * `--setting-sources` so an ambient `"defaultMode": "bypassPermissions"` cannot ungate
-       * approvals. What this mode will do is read the credentials out and inject those.
+       * approvals. What this mode does is copy an allowlist of credential variables out of the file
+       * -- and the second sentence is there so nobody reads the first as "and obeys the rest of it".
        */
-      modeSettingsFileHint: "Credentials from the settings file the CLI already keeps here. CADRE reads that file and never writes it.",
-      modeProfile: "CADRE profile",
+      modeSettingsFileHint: "Credentials CADRE reads out of {{vendor}}'s own settings file. Only the endpoint and the key cross over; nothing else in that file reaches the session, and CADRE never writes it.",
+      /** Gemini: there is no file to read, so the choice is offered and refused rather than hidden. */
+      modeSettingsFileNone: "CADRE reads none of Gemini's own configuration, so there is no file to take credentials from.",
+      modeCli: "OAuth / CLI login",
+      modeCliHint: "Whatever {{vendor}}'s own command line is signed in to. CADRE supplies nothing.",
+      modeProfile: "CADRE config",
       modeProfileHint: "An endpoint and a token kept by CADRE, not by {{vendor}}.",
       modeProfileNeedsOne: "Add a profile below first.",
       /** An open-enum value from a newer build. Named rather than silently shown as CLI login. */
@@ -254,6 +264,12 @@ export const machine = {
        * The third fact — that a change applies to the *next* session — is the one that otherwise
        * reads as the setting not working.
        */
+      /**
+       * The same statement for `settings-file`, and it names the limit as loudly as the effect: the
+       * one misreading worth pre-empting is "CADRE reads my settings file, so it obeys the
+       * permissions in it". It does not, and cannot -- see `cadred::providers`.
+       */
+      settingsFileInUse: "In use: {{vendor}} sessions started from now on take their endpoint and key from {{vendor}}'s own settings file. Only those cross over — permissions, hooks and everything else in that file are ignored, so nothing there can change what a tool is allowed to do.",
       inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile. The credential goes to {{vendor}}'s own process and never to a terminal; sessions already running keep the one they started with.",
       saveFailed: "That change was not saved: {{message}}",
     },
