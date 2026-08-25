@@ -18,36 +18,32 @@ import { Input } from "../ui/input.js";
 import { cn } from "../../lib/utils.js";
 
 /**
- * Every vendor CADRE supports, in the order the composer offers them, and *all three* even where a
- * machine cannot run one.
- *
- * The page is not filtered by `capabilities`, deliberately. A profile or a custom id is exactly
- * what somebody configures **before** the vendor has ever run here -- that is the whole reason the
- * config file exists -- so hiding gemini on a machine that has not launched it would hide the only
- * surface that could make it launchable at all.
- */
-const VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
-
-/**
  * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
  * they are spelled the same in every language.
  */
 const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
- * Which auth modes each vendor offers, **and it is a list rather than a toggle for claude**.
+ * The three ways a session can authenticate, **in the order a person picks between them**: the file
+ * the vendor already keeps, the login its CLI already has, then a configuration CADRE owns.
  *
- * Claude really has three: the CLI's own OAuth session, the settings file the CLI already keeps, and
- * a profile CADRE owns. The other two have no second file worth naming, so offering them a
- * "settings file" row would be offering a choice with no meaning. The restriction lives here rather
- * than in the schema because it is a property of the vendors as they stand today, and a wire enum
- * that has to be renegotiated when Codex grows a settings file is a worse trade.
+ * Not the enum's order, and not a per-vendor list any more. Every agent is offered all three,
+ * because a choice that is present on one page and absent from the next reads as a bug -- and where
+ * one of them cannot work it is *disabled with the reason on the row*, which says strictly more than
+ * hiding it. Gemini is the case: CADRE reads no gemini configuration, so `settings-file` there would
+ * be `cli` under another name, and shipping that is the exact defect this change exists to end.
  */
-const MODES_FOR: Record<Vendor, readonly ProviderAuthMode[]> = {
-  claude: ["cli", "settings-file", "profile"],
-  codex: ["cli", "profile"],
-  gemini: ["cli", "profile"],
-};
+const MODES: readonly ProviderAuthMode[] = ["settings-file", "cli", "profile"];
+
+/**
+ * Which vendors CADRE actually reads a settings file for.
+ *
+ * The client half of `cadred::providers::ProvidersStore::reads_a_settings_file`. Duplicated rather
+ * than put on the wire because it is a fact about which files exist, not about a machine -- and the
+ * daemon's copy is the one that decides, so a client that got this wrong would disable a working
+ * choice or offer a dead one rather than break anything.
+ */
+const READS_A_SETTINGS_FILE: Record<Vendor, boolean> = { claude: true, codex: true, gemini: false };
 
 /** The label and hint for a mode CADRE knows. An unknown one is named as itself instead. */
 const MODE_KEYS: Record<string, { label: MessageKey; hint: MessageKey }> = {
@@ -266,18 +262,19 @@ export function harvestNotice(
 export function ProvidersSection({
   machineId,
   machineName,
-  initialVendor = "claude",
+  vendor = "claude",
 }: {
   machineId: string;
   machineName: string;
   /**
-   * Which tab to open on.
+   * Which agent this page is about — **owned by the rail**, not by this component.
    *
-   * The screenshot scenarios are its only caller today -- three of the four states worth
-   * photographing live on the codex and gemini tabs -- but it is the prop a caller arriving from a
-   * vendor-specific failure would want, which is why it is here rather than a test-only hook.
+   * It was `initialVendor` and a tab strip. The rail is now the navigation, so the selection lives
+   * where the `aria-current` does; what stays here is the one thing the rail cannot own, which is
+   * the read. This component is deliberately *not* remounted when the prop changes, so the whole
+   * group costs one `machine.providers.read` — see `MachineSettingsModal`.
    */
-  initialVendor?: Vendor;
+  vendor?: Vendor;
 }) {
   const t = useT();
   const controller = useController();
@@ -299,7 +296,6 @@ export function ProvidersSection({
   const offline = online === false;
 
   const [loaded, setLoaded] = useState<Loaded>({ snapshot: undefined });
-  const [vendor, setVendor] = useState<Vendor>(initialVendor);
   /**
    * One flag for the whole page rather than one per vendor, and that is the conservative reading of
    * a whole-list replace: each write is computed from the state currently on screen, so two in
@@ -418,32 +414,6 @@ export function ProvidersSection({
         {readOnlyReason === undefined ? null : <p role="status">{t(readOnlyReason)}</p>}
       </div>
 
-      {/*
-        A tab strip rather than three stacked sections, copied from the reference implementation's
-        Providers page: each vendor now carries an auth card, a mode list, a profile list and three
-        model groups, and three of those down one column would put gemini -- the tab with the one
-        thing a reader has to be told -- several screens below the fold.
-      */}
-      <div role="tablist" aria-label={t("machine.providers.tabsAria")} className="flex gap-1">
-        {VENDORS.map((candidate) => (
-          <button
-            key={candidate}
-            type="button"
-            role="tab"
-            id={`provider-tab-${candidate}`}
-            aria-selected={candidate === vendor}
-            aria-controls={`provider-panel-${candidate}`}
-            className={cn(
-              "rounded-md px-3 py-1 text-xs",
-              candidate === vendor ? "bg-accent font-medium" : "hover:bg-accent/60",
-            )}
-            onClick={() => setVendor(candidate)}
-          >
-            {VENDOR_LABELS[candidate]}
-          </button>
-        ))}
-      </div>
-
       {snapshot === undefined ? (
         loaded.error === undefined ? (
           <p role="status" className="text-xs text-muted-foreground">
@@ -464,12 +434,12 @@ export function ProvidersSection({
           </div>
         )
       ) : (
-        <div
-          role="tabpanel"
-          id={`provider-panel-${vendor}`}
-          aria-labelledby={`provider-tab-${vendor}`}
-          className="flex flex-col gap-5"
-        >
+        /*
+          **Two sections, in this order: auth, then models.** Which ids work is a property of the
+          endpoint rather than of the machine (measured -- see this component's header), so the model
+          list is a consequence of the auth above it and reads as one.
+        */
+        <div className="flex flex-col gap-5">
           <AuthGroup
             vendor={vendor}
             provider={snapshot.providers.find((entry) => entry.vendor === vendor)}
@@ -602,10 +572,9 @@ function AuthGroup({
     });
   };
 
-  const modes = MODES_FOR[vendor];
   // A mode a newer build wrote is offered *as well*, so selecting anything else does not silently
   // discard it and re-selecting it stays possible.
-  const offered = modes.includes(mode) ? modes : [...modes, mode];
+  const offered = MODES.includes(mode) ? MODES : [...MODES, mode];
 
   return (
     <section className="flex flex-col gap-3">
@@ -632,9 +601,22 @@ function AuthGroup({
           const keys = MODE_KEYS[candidate];
           const name =
             keys === undefined ? t("machine.providers.auth.modeUnknown", { mode: candidate }) : t(keys.label);
-          // "Profile" with no profile to point at would store a mode that names nothing, so it is
-          // offered and refused with a reason rather than hidden.
-          const blocked = candidate === "profile" && profiles.length === 0;
+          /*
+            Two refusals, each offered-and-explained rather than hidden.
+
+            - "CADRE config" with no profile to point at would store a mode that names nothing.
+            - "Settings file" on a vendor CADRE reads no file for would store a mode that *does*
+              nothing, which is worse: it is the no-op an independent review of #408 named, and the
+              whole reason this page and `cadred::providers` were changed together. The daemon's copy
+              of this table is `ProvidersStore::reads_a_settings_file`.
+          */
+          const blocked =
+            (candidate === "profile" && profiles.length === 0) ||
+            (candidate === "settings-file" && !READS_A_SETTINGS_FILE[vendor]);
+          const blockedReason =
+            candidate === "settings-file"
+              ? t("machine.providers.auth.modeSettingsFileNone", { vendor: label })
+              : t("machine.providers.auth.modeProfileNeedsOne");
           return (
             <label key={candidate} className="flex items-start gap-2 text-xs">
               <input
@@ -649,11 +631,7 @@ function AuthGroup({
               <span className="flex min-w-0 flex-col">
                 <span className="font-medium">{name}</span>
                 <span className="text-[10px] text-muted-foreground">
-                  {blocked
-                    ? t("machine.providers.auth.modeProfileNeedsOne")
-                    : keys === undefined
-                      ? null
-                      : t(keys.hint, { vendor: label })}
+                  {blocked ? blockedReason : keys === undefined ? null : t(keys.hint, { vendor: label })}
                 </span>
               </span>
             </label>
@@ -821,6 +799,18 @@ function AuthGroup({
       {mode === "profile" && activeProfileId !== undefined ? (
         <p role="note" className="text-[10px] text-muted-foreground">
           {t("machine.providers.auth.inUse", { vendor: label })}
+        </p>
+      ) : null}
+      {/*
+        The same statement for the other mode that now injects something. It used to be true of
+        neither and is the point of the change: `settings-file` stored a word and did nothing, so
+        selecting it was `cli` under a different label. It is worded to name the *limit* as well as
+        the effect, because "CADRE reads your settings file" is exactly the sentence somebody would
+        otherwise read as "and therefore obeys the permissions in it".
+      */}
+      {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] ? (
+        <p role="note" className="text-[10px] text-muted-foreground">
+          {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
       ) : null}
     </section>
