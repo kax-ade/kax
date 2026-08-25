@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -986,6 +986,16 @@ export const MachineModelsResult = z.object({
   /** Echoed from the command, so a client can settle the promise it made. */
   requestId: RequestId.optional(),
   models: z.array(MachineModel),
+  /**
+   * What became of each vendor's **last** harvest attempt on this machine.
+   *
+   * This is what makes "the harvest ran and failed" readable as something other than "nothing
+   * harvested yet" — the lie `models: []` told on its own, and told for as long as the daemon ran.
+   * Optional so an older daemon still parses; see {@link MachineModelHarvestField} for what the
+   * two levels of absence mean and why this message carries the field rather than the three
+   * advertisement messages.
+   */
+  harvest: MachineModelHarvestField,
 });
 export type MachineModelsResultMsg = z.infer<typeof MachineModelsResult>;
 

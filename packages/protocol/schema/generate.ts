@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { VARIANTS, buildArtifact, serialise } from "./build.js";
+import { MODELS_ARTIFACT, VARIANTS, buildArtifact, serialise, serialiseModels } from "./build.js";
 import { collectSchemas } from "./emit.js";
 
 /**
@@ -24,3 +24,6 @@ for (const [variant, file] of VARIANTS) {
   await writeFile(new URL(file, OUT), serialise(artifact), "utf8");
   console.log(`wrote ${file}: ${Object.keys(artifact.$defs).length} $defs`);
 }
+// The built-in model floor, which is a data table rather than a schema — see `MODELS_ARTIFACT`.
+await writeFile(new URL(MODELS_ARTIFACT, OUT), serialiseModels(), "utf8");
+console.log(`wrote ${MODELS_ARTIFACT}`);

@@ -1,0 +1,63 @@
+{
+  "builtinModels": {
+    "claude": [
+      {
+        "id": "default",
+        "label": "Default (recommended)",
+        "description": "Whatever the installed Claude picks."
+      },
+      {
+        "id": "claude-opus-4-8",
+        "label": "Opus 4.8"
+      },
+      {
+        "id": "claude-sonnet-5",
+        "label": "Sonnet 5"
+      },
+      {
+        "id": "claude-fable-5",
+        "label": "Fable 5"
+      },
+      {
+        "id": "claude-sonnet-4-6",
+        "label": "Sonnet 4.6"
+      },
+      {
+        "id": "claude-haiku-4-5",
+        "label": "Haiku 4.5"
+      }
+    ],
+    "codex": [
+      {
+        "id": "gpt-5.6-sol",
+        "label": "GPT-5.6 Sol"
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "label": "GPT-5.6 Terra"
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "label": "GPT-5.6 Luna"
+      },
+      {
+        "id": "gpt-5.5",
+        "label": "GPT-5.5"
+      },
+      {
+        "id": "gpt-5.4",
+        "label": "GPT-5.4"
+      }
+    ],
+    "gemini": [
+      {
+        "id": "gemini-3-pro",
+        "label": "Gemini 3 Pro"
+      },
+      {
+        "id": "gemini-3.1-pro-preview",
+        "label": "Gemini 3.1 Pro (preview)"
+      }
+    ]
+  }
+}

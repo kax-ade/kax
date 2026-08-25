@@ -126,6 +126,206 @@ export type MachineModel = z.infer<typeof MachineModel>;
  */
 export const MachineModelsField = z.array(MachineModel).optional();
 
+/** One row of {@link BUILTIN_MODELS}: everything but the vendor, which the table's key supplies. */
+export interface BuiltinModel {
+  /** Exactly what a spawn sends as its `model`. */
+  id: string;
+  /** What a picker shows. */
+  label: string;
+  /** Optional one-liner, for the rows where it earns its place. */
+  description?: string;
+}
+
+/**
+ * The models CADRE offers when nothing has been harvested — a **floor, not a catalogue**.
+ *
+ * # Why the list is local, and not served
+ *
+ * **CADRE runs with no relay at all**, and local-only is a first-class mode rather than a
+ * degraded one (DESIGN.md §1). A server-sourced model list would therefore leave exactly the
+ * users who never sign in with an empty picker, and a desktop app that cannot name a model
+ * offline is broken in its simplest configuration. So the table ships in the binary.
+ *
+ * It lives in `@cadre/protocol` rather than in the client because the *daemon* is what merges
+ * it into an advertisement (`crates/cadred/src/daemon.rs`) and the CLI reads the same
+ * advertisement. Three drifting copies of a stale list is worse than one.
+ *
+ * # Why it is a floor and not a replacement
+ *
+ * The harvest is still the authority. `crates/cadre-adapter/src/models.rs` reads claude's real
+ * list out of the `initialize` reply CADRE already receives and codex's out of `model/list`, and
+ * where a harvested entry and a floor entry name the same id **the harvested one wins**: it
+ * carries the vendor's own label and description, and it is a statement about the binary actually
+ * installed. The floor is applied last, after the harvest and after the user's own
+ * `config.json` ids, so it can only ever fill a gap. That ordering is what makes fixing the
+ * harvest an additive change rather than a rewrite.
+ *
+ * # How a stale entry degrades
+ *
+ * To **a wrong-but-overridable default, never to a crash or an empty picker**, and that is the
+ * only property this table has to keep. A retired id is one row in a menu whose selection
+ * produces the vendor-side error the user would have got by typing it — measured on claude
+ * 2.1.218, `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn
+ * fails (`crates/cadre-claude-sdk/src/session.rs`). The three escapes are all already built:
+ * one session of that vendor replaces the row with the harvested truth, the `models` section of
+ * `~/.cadre/config.json` adds any id this table has never heard of, and claude's `default` row
+ * below is spawnable whatever else has been retired.
+ *
+ * Maintaining it has a cost, and the cost is *churn*: the reference implementation this seed was
+ * taken from shows repeated "retired X, added Y" entries in its changelog. Nothing here pretends
+ * the list stays current — it only has to be better than nothing, which is what it replaces.
+ *
+ * # What is in it, and how sure
+ *
+ * The claude ids are corroborated twice over (the reference implementation and the model
+ * catalogue bundled with this repo's tooling). The codex ids are the reference implementation's,
+ * of which `gpt-5.6-sol` and `gpt-5.5` are independently corroborated in this tree and the other
+ * three are not — recorded here rather than quietly presented as facts. **Gemini is seeded even
+ * though CADRE cannot launch a picker row for it from a harvest at all**, and that is the case
+ * where the floor matters most: `agent-client-protocol` 2.0.0 dropped `availableModels`, so serde
+ * discards gemini's list before `crates/cadre-acp` can read one entry
+ * (`ModelsSection`'s `NEVER_HARVESTED` set exists for that reason). For gemini this table is not
+ * a floor under a harvest — it is the only list there will ever be until the SDK regains the
+ * field.
+ */
+export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
+  claude: [
+    // **The vendor's own sentinel, and deliberately first.** Claude's `initialize` reply lists
+    // `value: "default"` as its first entry, so this is claude's convention rather than ours, and
+    // it is the exact id `useAvailableModels` already falls back to when a machine advertises
+    // nothing. Keeping it means the floor is never *worse* than the fallback it supersedes: even
+    // if every named id below has been retired, one row still starts a session.
+    { id: "default", label: "Default (recommended)", description: "Whatever the installed Claude picks." },
+    { id: "claude-opus-4-8", label: "Opus 4.8" },
+    { id: "claude-sonnet-5", label: "Sonnet 5" },
+    { id: "claude-fable-5", label: "Fable 5" },
+    { id: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+    { id: "claude-haiku-4-5", label: "Haiku 4.5" },
+  ],
+  // **No `default` row here, and that is a change rather than an omission.** Codex publishes no
+  // such spelling — its `model/list` marks one entry `isDefault` instead — so the `default` the
+  // client currently falls back to for codex is a guess. Replacing it with real ids is the point.
+  codex: [
+    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
+    { id: "gpt-5.6-terra", label: "GPT-5.6 Terra" },
+    { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
+    { id: "gpt-5.5", label: "GPT-5.5" },
+    { id: "gpt-5.4", label: "GPT-5.4" },
+  ],
+  gemini: [
+    { id: "gemini-3-pro", label: "Gemini 3 Pro" },
+    { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)" },
+  ],
+};
+
+/**
+ * One vendor's floor as advertisable models.
+ *
+ * **`source` is `"vendor"` and not a third variant**, which is the one judgement call in this
+ * feature and is made in the compatibility direction. {@link ModelSource} is a closed `z.enum` on
+ * both sides of a wire that three messages carry (`daemon.info.result`, `uplink.hello`,
+ * `MachineInfo`) and that the Go relay decodes field by field. A `"builtin"` variant would make a
+ * newer daemon's advertisement unparseable to an older client — and because `models` is nested
+ * inside `daemon.info.result`, the casualty is the *whole message*, so the client concludes the
+ * daemon is broken. That is a strictly worse user-visible failure than the one being fixed.
+ *
+ * Overloading `"vendor"` is honest on its own terms: `source` answers *who chose this id* — the
+ * vendor's own catalogue versus a human's `config.json` — and a builtin entry is a vendor id.
+ * What differs is *how CADRE learned it*, which is a different axis and is exactly what
+ * {@link MachineModelHarvest} carries. So the distinction a settings surface needs is on the wire
+ * without an open-enum change.
+ *
+ * A fresh array each call: this is copied into an advertisement the caller then merges into.
+ */
+export function builtinModels(vendor: Vendor): MachineModel[] {
+  return BUILTIN_MODELS[vendor].map((model) => ({
+    vendor,
+    id: model.id,
+    label: model.label,
+    ...(model.description === undefined ? {} : { description: model.description }),
+    source: "vendor" as const,
+  }));
+}
+
+/**
+ * What became of a machine's **last** attempt to harvest one vendor's model list.
+ *
+ * The distinction this exists to make: **"the harvest ran and failed" is not "the harvest has not
+ * run yet"**, and before this the two were indistinguishable. The harvest is fire-and-forget by
+ * design (§5.1 forbids a probe on any critical path), and it swallowed its failures in three
+ * places — `ModelCatalog::record` returned early on an empty list, the codex side turned a
+ * timeout into `Vec::new()` via `unwrap_or_default`, and the claude side did nothing at all when
+ * `initialize` did not answer in time. A client therefore rendered "Nothing harvested yet…"
+ * forever, which is a lie whenever a harvest really ran and really failed.
+ *
+ * Deliberately **not** a fix by making the harvest eager or fatal. It stays exactly as lazy and
+ * exactly as non-fatal; what changes is that it now *says* what happened.
+ *
+ * An {@link openEnum} rather than a `z.enum`, for the reason {@link MODE_REFUSAL_REASONS} is one:
+ * a sixth outcome must not make an older peer's parse fail. A reader that does not know a value
+ * should treat it as "attempted, outcome unrecognised" — which is still strictly more than it
+ * knew before, because the *attempt* is what absence versus presence carries.
+ */
+export const MODEL_HARVEST_OUTCOMES = [
+  /** The vendor answered and its list was recorded. The list may still be short. */
+  "ok",
+  /**
+   * The vendor answered and named no model. Distinct from `ok` because it is the one outcome
+   * where the daemon deliberately keeps an *older* list standing: `ModelCatalog::record` refuses
+   * to replace a good list with nothing, since a slow handshake and a genuinely empty vendor look
+   * identical from there.
+   */
+  "empty",
+  /** No answer inside the harvest budget. The commonest real failure, and previously silent. */
+  "timed-out",
+  /** The vendor answered an error, or a paginated answer ran out before it completed. */
+  "vendor-error",
+  /**
+   * **This build cannot read this vendor's list at all** — a property of CADRE, not of the
+   * machine. Gemini: `agent-client-protocol` 2.0.0's `NewSessionResponse` has no field for the
+   * `availableModels` the agent really sends, so serde discards them. "Nothing harvested yet"
+   * would promise a list that never arrives, and send the reader off to start a session instead
+   * of adding a custom id. Naming it on the wire also retires the client-side hardcoded
+   * `NEVER_HARVESTED` set, which is the same fact kept in a second place.
+   */
+  "unsupported",
+] as const;
+export const ModelHarvestOutcome = openEnum(MODEL_HARVEST_OUTCOMES);
+export type ModelHarvestOutcome = OpenEnum<(typeof MODEL_HARVEST_OUTCOMES)[number]>;
+
+/** One vendor's last harvest attempt on one machine. See {@link MODEL_HARVEST_OUTCOMES}. */
+export const MachineModelHarvest = z.object({
+  vendor: Vendor,
+  outcome: ModelHarvestOutcome,
+  /**
+   * Why, for a person. Absent on `ok`; present on the failures, carrying the vendor's own message
+   * where there is one. A reader **branches on `outcome`** and shows this — never the reverse.
+   */
+  detail: z.string().optional(),
+});
+export type MachineModelHarvest = z.infer<typeof MachineModelHarvest>;
+
+/**
+ * The harvest-state field, spelled once so the messages that adopt it cannot invent two shapes.
+ *
+ * **Two levels of absence, and they mean different things.** The field absent means *this daemon
+ * does not report harvest state* — the same "not advertised, never none" contract
+ * {@link MachineModelsField} documents. A vendor absent from a *present* array means **no harvest
+ * of that vendor has been attempted here**, which is the state the old code could not distinguish
+ * from failure. A vendor present with a non-`ok` outcome is the failure.
+ *
+ * Carried on `machine.models.result` (`events.ts`) and nowhere else *yet*, which is a scoping
+ * decision rather than an oversight. That is the message the machine-settings surface reads, and
+ * it works identically for a local daemon and for one reached over a relay — so the distinction
+ * lands exactly where the lie is currently told, with no asymmetry between local and remote. The
+ * three advertisement messages carry the *menu*, consumed by a composer that has no use for why a
+ * menu is short; putting it there also means teaching the Go relay to decode and re-emit it
+ * (`services/api/internal/relay/uplink.go` decodes `models` field by field), which is a
+ * three-language change for a surface with no consumer. This field exists so that change is an
+ * adoption rather than a redesign.
+ */
+export const MachineModelHarvestField = z.array(MachineModelHarvest).optional();
+
 /**
  * A vendor CADRE supports here but cannot launch, and why.
  *
