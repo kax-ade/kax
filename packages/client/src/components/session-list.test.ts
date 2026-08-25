@@ -519,13 +519,12 @@ describe("buildChatListModel with an org tree", () => {
   });
 
   /**
-   * And it is not called "Unknown machine" once the tree has named it.
+   * And a machine the tree has named is called by its id, not by a placeholder.
    *
-   * `groupSessionsByMachine` invents that label for a `machineId` only a *session* mentions, which is
-   * the honest answer when nothing else knows anything about it. An org checkout is something else
-   * knowing about it: the project is checked out there, so the row is a machine with a missing name
-   * rather than an unknown machine, and the reported symptom was that label sitting under a project
-   * whose checkout the tree describes perfectly well.
+   * `groupSessionsByMachine` used to invent "Unknown machine" for a `machineId` only a *session*
+   * mentions; this case fixed the half where an org checkout mentions it too. It now names *every*
+   * off-roster row by its id, so this test and the one above have become two readings of one rule -
+   * kept because they enter it from opposite ends, a checkout with a session and a checkout without.
    */
   it("does not call a checkout's machine unknown just because the roster lost it", () => {
     const model = buildChatListModel({
