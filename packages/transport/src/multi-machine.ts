@@ -280,6 +280,11 @@ export class MultiMachineTransport implements SessionTransport {
       // machine id, so a broadcast would return several answers a caller could not attribute.
       case "machine.models.read":
       case "machine.models.write":
+      // The Providers pair, for exactly the same two reasons: a broadcast write would configure
+      // every machine in the pool with one machine's credentials, and a broadcast read would
+      // return several answers a caller could not attribute.
+      case "machine.providers.read":
+      case "machine.providers.write":
       case "fs.listDir":
       case "fs.roots":
       // D1's root-scoped operations address a machine, never a session: the daemon serves its own

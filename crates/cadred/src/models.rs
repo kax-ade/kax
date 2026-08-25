@@ -372,6 +372,21 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     caller.reply(event);
                     return;
                 }
+                // The Providers page's pair, answered by the same decorator under the same role
+                // rule. A host of its own would be a second copy of this whole delegation and a
+                // second answer to "who may change this machine's configuration".
+                let advertised = Arc::clone(&self.advertised);
+                let providers = crate::providers::ProvidersStore::new(self.store.state_dir());
+                if let Some(event) = crate::providers::answer(
+                    &providers,
+                    &move || advertised(),
+                    may_write,
+                    &*self.now,
+                    &command,
+                ) {
+                    caller.reply(event);
+                    return;
+                }
             }
             // Awaited rather than spawned, for the reason `RelayProjectHost` gives:
             // `ForwarderHost::handle` is async precisely so one connection's commands stay in

@@ -360,7 +360,7 @@ describe("conformance vectors", () => {
       "WorkspaceArchiveSettingsRequest",
     ]);
     const defs = Object.keys((await buildArtifact("permissive")).$defs);
-    expect(defs.length).toBe(319);
+    expect(defs.length).toBe(327);
     // Every named schema has to be a `$def`, or the ratio is being computed against a
     // denominator the numerator is not drawn from.
     expect(named.filter((name) => !defs.includes(name))).toEqual([]);

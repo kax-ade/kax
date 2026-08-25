@@ -193,6 +193,7 @@ pub mod mirror;
 pub mod models;
 pub mod paths;
 pub mod projects;
+pub mod providers;
 pub mod shell;
 pub mod transcripts;
 

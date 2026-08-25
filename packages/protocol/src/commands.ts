@@ -4,7 +4,7 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
-import { RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
@@ -385,6 +385,53 @@ export const MachineModelsWriteCmd = z.object({
 });
 export type MachineModelsWriteCmdMsg = z.infer<typeof MachineModelsWriteCmd>;
 
+/**
+ * Read one machine's whole **Providers** page in one round trip: how each vendor authenticates,
+ * what the vendor's own installation says, the model list, and what became of the last harvest.
+ *
+ * **One command rather than three, because the page is one page.** `models` and `harvest` have to
+ * describe the same instant — a list read before a harvest landed beside an outcome read after it
+ * would report "the last attempt succeeded" over a list that predates the success — and the auth
+ * half is read on the same mount. `machine.models.read` stays exactly as it is for callers that
+ * want the menu alone.
+ */
+export const MachineProvidersReadCmd = z.object({
+  type: z.literal("machine.providers.read"),
+  /** Which machine to ask. Required, for the reason {@link MachineModelsReadCmd} gives. */
+  machineId: MachineId,
+  requestId: RequestId.optional(),
+});
+export type MachineProvidersReadCmdMsg = z.infer<typeof MachineProvidersReadCmd>;
+
+/**
+ * Replace one vendor's provider configuration in **CADRE's own** `~/.cadre/config.json`.
+ *
+ * **This command writes nothing a vendor owns.** Not `~/.claude/settings.json`, not
+ * `~/.codex/config.toml`, not `~/.codex/auth.json`. `mode: "cli"` and `mode: "settings-file"` are
+ * statements about which of the vendor's own credentials a session should use, stored on CADRE's
+ * side; they are not instructions to go and edit that vendor's files. See {@link ProviderReference}
+ * for the two measured reasons that rule exists.
+ *
+ * A **whole-list replace** of `profiles`, for the reasons {@link MachineModelsWriteCmd} gives:
+ * `config.json` is hand-editable and a relay may retry, so a replace is the only idempotent shape.
+ * The token is the one exception to "send back what you read" — see {@link ProviderProfileInput},
+ * whose absent `token` means *keep the stored one*, which is what lets a client that has never
+ * received a secret send a profile list back without erasing it.
+ */
+export const MachineProvidersWriteCmd = z.object({
+  type: z.literal("machine.providers.write"),
+  /** Which machine to configure. See {@link MachineModelsReadCmd}. */
+  machineId: MachineId,
+  vendor: Vendor,
+  mode: ProviderAuthMode,
+  /** Which profile `mode: "profile"` means; absent clears the selection. */
+  activeProfileId: z.string().optional(),
+  /** The complete set of profiles for `vendor`. An empty array removes them all. */
+  profiles: z.array(ProviderProfileInput),
+  requestId: RequestId.optional(),
+});
+export type MachineProvidersWriteCmdMsg = z.infer<typeof MachineProvidersWriteCmd>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
@@ -392,6 +439,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // `machine.models.result` learns this machine cannot be configured from here.
   MachineModelsReadCmd,
   MachineModelsWriteCmd,
+  // Additive for the same reason, and the failure mode is the same: a daemon that predates the
+  // Providers page answers nothing, and the client's timeout is what says so.
+  MachineProvidersReadCmd,
+  MachineProvidersWriteCmd,
   SessionSpawn,
   SessionSetModel,
   SessionRebind,
