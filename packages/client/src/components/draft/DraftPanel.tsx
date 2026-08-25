@@ -11,7 +11,7 @@ import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
 import { useChatListModel } from "../use-chat-list.js";
-import { useAvailableModels } from "../useAvailableModels.js";
+import { modelIdToSend, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane, openDraftPane } from "../../workbench/openDraft.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
 import { DraftControls } from "./DraftControls.js";
@@ -68,6 +68,8 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const drafts = useSessionState((s) => s.drafts);
   const lastFolders = useSessionState((s) => s.lastFolders);
   const setDraft = useSessionState((s) => s.setDraft);
+  const longContext = useSessionState((s) => s.longContext);
+  const setLongContext = useSessionState((s) => s.setLongContext);
   const discardDraft = useSessionState((s) => s.discardDraft);
   const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
@@ -234,6 +236,16 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   );
   const models = useAvailableModels(machineId, draft?.vendor);
   const model = resolveModel(draft?.model, models);
+  /*
+    The id this spawn would actually send, which is the model **and** the modifier.
+
+    Resolved here for the same reason the folder and the run-in are (see the block above): the
+    controls render it and Send acts on it, and a second derivation is a second chance for the two to
+    disagree. `modelIdToSend` only ever chooses between two ids the machine advertised, so a stored
+    preference of `true` cannot produce a suffix for a model that has no 1M variant.
+  */
+  const selectedModel = models.find((option) => option.id === model);
+  const modelToSend = selectedModel === undefined ? undefined : modelIdToSend(selectedModel, longContext);
   const runIn = resolveRunIn(draft?.runIn, worktrees);
   const availability = vendorAvailability(machine, draft?.vendor ?? "claude");
   const blocker = draftBlocker(draft, {
@@ -421,7 +433,10 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   }
 
   async function send() {
-    if (draft === undefined || folder === undefined || model === undefined || blocker !== undefined) return;
+    // `modelToSend` rather than `model`: the two are defined together by construction (the option is
+    // found by the resolved id), and naming the one that is actually sent is what keeps the guard and
+    // the payload the same fact rather than two.
+    if (draft === undefined || folder === undefined || modelToSend === undefined || blocker !== undefined) return;
     /**
      * `finished` **before the await**, and that ordering is the whole fix.
      *
@@ -449,7 +464,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         machineId,
         draft,
         folder,
-        model,
+        model: modelToSend,
         runIn,
         orgProject: active?.orgProject,
         text: withAttachmentPaths(text.trim(), staged),
@@ -536,6 +551,8 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                 worktrees={worktrees}
                 models={models}
                 model={model}
+                longContext={longContext}
+                onLongContext={setLongContext}
                 runIn={runIn}
                 machine={machine}
                 /*

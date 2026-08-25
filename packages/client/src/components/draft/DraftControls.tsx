@@ -15,6 +15,7 @@ import type { ModelOption } from "../useAvailableModels.js";
 import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
+import { LongContextToggle } from "../LongContextToggle.js";
 import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 import {
@@ -67,6 +68,7 @@ export function DraftControls({
   worktrees,
   models,
   model,
+  longContext,
   runIn,
   machine,
   disabled = false,
@@ -74,6 +76,7 @@ export function DraftControls({
   onPatch,
   onPickFolder,
   onAddFolder,
+  onLongContext,
 }: {
   draft: DraftChat;
   /** Every folder on every machine, grouped by the one that holds it. See `machineFolderGroups`. */
@@ -92,6 +95,8 @@ export function DraftControls({
   worktrees: readonly WorktreeInfo[];
   models: readonly ModelOption[];
   model: string | undefined;
+  /** The stored preference. What it *means* for the chosen model is the switch's own business. */
+  longContext: boolean;
   runIn: string;
   machine: MachineAdvertisement | undefined;
   /** True while a send is in flight: the spawn carries the render it was pressed in. */
@@ -108,11 +113,23 @@ export function DraftControls({
   onPickFolder: (machineId: string, path: string) => void;
   /** Opens the route that registers a folder. See `DraftPanel` for where that goes and why. */
   onAddFolder: () => void;
+  /** The 1M switch was flipped. A stored preference rather than a draft field; see the store. */
+  onLongContext: (on: boolean) => void;
 }) {
   const t = useT();
   const thisMachineId = useThisMachineId();
   const project = folder?.project;
   const showWorktree = folderHasIsolation(folder);
+  const selectedModel = models.find((option) => option.id === model);
+  /*
+    Hidden entirely for a vendor with no 1M model anywhere in its list, rather than drawn dead.
+
+    Not a contradiction of this file's "disabled rather than absent" rule for the provider: that rule
+    is about a control whose subject exists and is currently out of reach. Codex has never served a
+    `[1m]` id at all, so the switch there would name a concept that does not exist for it - and this
+    row already reflows onto a second line at four controls.
+  */
+  const offersLongContext = models.some((option) => option.longContextId !== undefined);
   /*
     The value the trigger reads back, and it names the *draft's* machine rather than the group the
     option was picked from. A path only ever belongs to the machine whose draft holds it: choosing one
@@ -255,6 +272,19 @@ export function DraftControls({
           ))}
         </SelectContent>
       </Select>
+
+      {/*
+        The modifier, beside the model it modifies. See `LongContextToggle` for why it is here at all
+        and what it is allowed to send.
+      */}
+      {offersLongContext ? (
+        <LongContextToggle
+          option={selectedModel}
+          on={longContext}
+          disabled={disabled}
+          onChange={onLongContext}
+        />
+      ) : null}
 
       {/*
         The fourth control, and only for a folder whose VCS reports isolation (D9). Absent for a

@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { MachineModel, Vendor } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
+import { longContextIdFor, splitModifier } from "./modelIdentity.js";
 
 /** One entry in a model dropdown. */
 export interface ModelOption {
@@ -15,6 +16,23 @@ export interface ModelOption {
    */
   source: "default" | "advertised" | "custom";
   description?: string;
+  /**
+   * What a **1M-context** run of this model sends, when anything says one exists.
+   *
+   * Absent means no evidence — the vendor advertised no `[1m]` sibling and CADRE's own floor claims
+   * none — and the switch beside the picker is then unavailable rather than merely off. Computed by
+   * {@link longContextIdFor}, which is the only place in the client that produces the suffix.
+   */
+  longContextId?: string;
+  /**
+   * True when this option's own id **is** the 1M form and no plain sibling was advertised, so 1M is
+   * not a thing that can be turned off here.
+   *
+   * `claude-opus-5[1m]` on a live machine: a custom model whose id carries the modifier, with no
+   * `claude-opus-5` beside it. Stripping the suffix to build an "off" state would name an id nobody
+   * has claimed exists.
+   */
+  longContextOnly?: true;
 }
 
 export const DEFAULT_MODEL_OPTION: ModelOption = { id: "default", label: "Default", source: "default" };
@@ -44,21 +62,55 @@ const NONE: readonly ModelOption[] = Object.freeze([]);
  * - **The vendor's order is preserved.** Claude lists its models best-first, and the daemon sorts by
  *   id only where it must de-duplicate across two executables. Re-sorting here would replace a
  *   deliberate order with an alphabetical one.
+ *
+ * And one rule the composers' switch added:
+ *
+ * - **`[1m]` is a modifier, not a model** (#408), so a sibling whose plain form is also advertised is
+ *   folded away and comes back as {@link ModelOption.longContextId} on the row it modifies. A picker
+ *   holding `sonnet` and `sonnet[1m]` beside a 1M switch offers the same decision twice and lets the
+ *   two disagree. A `[1m]` id with **no** plain sibling is a model in its own right and stays —
+ *   `claude-opus-5[1m]` is what a live CLI reports as a custom model, and there is no
+ *   `claude-opus-5` to fold it into.
  */
 export function modelOptionsFor(models: readonly MachineModel[], vendor: Vendor): ModelOption[] {
-  return models
-    .filter((model) => model.vendor === vendor)
-    .map((model) => ({
-      id: model.id,
-      label: model.label,
-      source:
-        model.id === DEFAULT_MODEL_OPTION.id
-          ? ("default" as const)
-          : model.source === "custom"
-            ? ("custom" as const)
-            : ("advertised" as const),
-      ...(model.description === undefined ? {} : { description: model.description }),
-    }));
+  const forVendor = models.filter((model) => model.vendor === vendor);
+  const advertised = forVendor.map((model) => model.id);
+  return forVendor
+    // Folded, not merged: the row that survives is the *plain* one, so what a spawn sends when the
+    // switch is off is the string the vendor advertised for the model rather than a stripped suffix.
+    .filter((model) => {
+      const parts = splitModifier(model.id);
+      return !parts.longContext || !advertised.includes(parts.base);
+    })
+    .map((model) => {
+      const longContextId = longContextIdFor(vendor, model.id, advertised);
+      return {
+        id: model.id,
+        label: model.label,
+        source:
+          model.id === DEFAULT_MODEL_OPTION.id
+            ? ("default" as const)
+            : model.source === "custom"
+              ? ("custom" as const)
+              : ("advertised" as const),
+        ...(model.description === undefined ? {} : { description: model.description }),
+        ...(longContextId === undefined ? {} : { longContextId }),
+        ...(longContextId === model.id ? { longContextOnly: true as const } : {}),
+      };
+    });
+}
+
+/**
+ * The id a spawn or a `session.setModel` sends for this option, given the 1M switch.
+ *
+ * Trivial by construction, and that is the point: the suffix was already decided by
+ * {@link longContextIdFor} when the option was built, so this is a *choice between two strings the
+ * machine advertised* rather than string surgery at the call site. An option with no
+ * {@link ModelOption.longContextId} cannot produce a suffixed id however the switch is set, which is
+ * what makes "on by default" safe on a model that has no 1M variant.
+ */
+export function modelIdToSend(option: ModelOption, longContext: boolean): string {
+  return longContext && option.longContextId !== undefined ? option.longContextId : option.id;
 }
 
 /**
