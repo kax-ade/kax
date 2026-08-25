@@ -611,10 +611,14 @@ moves and none of them is a fix:
    build could not have written - anything that is not
    `ws/<workspace>/sess/<session>/<keyId>[-e<epoch>]-<index>.bin` - is counted as
    unrecognised and skipped, so a bucket CADRE shares with something else is safe to point
-   it at. And the rows are read **after** the listing finishes, never before, so a chunk
-   slot claimed while the bucket was being enumerated is still seen: a chunk row is always
-   committed before the presigned PUT that fills it exists, which is what makes the diff
-   sound in that order and unsound in the other.
+   it at. And the rows are read **after** the listing finishes and in a single statement, so
+   a chunk slot claimed while the bucket was being enumerated is still seen: a chunk row is
+   always committed before the presigned PUT that fills it exists, which is what makes the
+   diff sound in that order and unsound in the other.
+
+   What that does **not** cover is a row written after the scan. The report is a statement
+   about one instant, which is the reason it is a report and not a timer with a `DELETE` on
+   the end - see move 2.
 
    On a deployment where the number is a rounding error, the honest answer is to accept it
    and stop. `size` summed over confirmed `ArchiveChunk` rows against the bucket total is a

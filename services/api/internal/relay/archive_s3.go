@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -267,13 +268,55 @@ func (s *S3ArchiveStorage) DeleteObject(ctx context.Context, objectKey string) e
 	case response.StatusCode == http.StatusNotFound:
 		return nil
 	default:
-		// The status and a bounded excerpt: an operator debugging a stuck sweep needs to tell
-		// "403, the credentials cannot delete" from "503, try later", and neither is derivable
-		// from the code alone.
+		// The status and a bounded, redacted excerpt: an operator debugging a stuck sweep needs to
+		// tell "403, the credentials cannot delete" from "503, try later", and neither is derivable
+		// from the code alone. See safeExcerpt for what is stripped and why quoting a peer's error
+		// document verbatim was a leak.
 		return fmt.Errorf("relay: deleting archive object %q: the object store answered %d: %s",
-			objectKey, response.StatusCode, strings.TrimSpace(string(body)))
+			objectKey, response.StatusCode, s.safeExcerpt(body))
 	}
 }
+
+// credentialQueryParameter matches the query parameters of a presigned URL that must never be
+// logged: the access key id and the signature itself.
+//
+// Terminated on the characters that end a value in a URL, an XML attribute or an HTML page, because
+// what is being scanned is a *peer's* document rather than a URL this code parsed.
+var credentialQueryParameter = regexp.MustCompile(
+	`(?i)X-Amz-(?:Credential|Signature|Security-Token)=[^&\s"'<>]*`)
+
+// safeExcerpt bounds and redacts an object store's error document before it reaches an error.
+//
+// # Why a peer's error body cannot be quoted verbatim
+//
+// The body is worth keeping: "403, the credentials cannot list" and "503, try later" are the same
+// status class to this code and completely different to an operator, and only the store can tell
+// them apart. But a gateway in front of S3 -- nginx, a corporate proxy, MinIO behind a load
+// balancer -- routinely echoes the request URI it refused, and that URI is the *presigned* one. Its
+// query carries `X-Amz-Credential` (which contains the access key id) and `X-Amz-Signature`. These
+// errors are printed straight to the relay log, so an unredacted excerpt writes both into a file
+// that outlives the request.
+//
+// So: the parameters are stripped by pattern, and the configured access key id is replaced
+// wherever else it appears, on the assumption that a document echoing it once may echo it twice.
+// Found by an independent review of the listing path; the deletion path had had the same shape
+// since it was written.
+func (s *S3ArchiveStorage) safeExcerpt(body []byte) string {
+	excerpt := strings.TrimSpace(string(body))
+	if len(excerpt) > archiveErrorExcerptLimit {
+		excerpt = excerpt[:archiveErrorExcerptLimit]
+	}
+	excerpt = credentialQueryParameter.ReplaceAllString(excerpt, "[redacted]")
+	// Guarded: NewS3ArchiveStorage refuses an empty access key, and ReplaceAll of an empty string
+	// would splice the marker between every character.
+	if s.cfg.AccessKeyID != "" {
+		excerpt = strings.ReplaceAll(excerpt, s.cfg.AccessKeyID, "[redacted]")
+	}
+	return excerpt
+}
+
+// archiveErrorExcerptLimit bounds how much of a peer's error document reaches a log line.
+const archiveErrorExcerptLimit = 512
 
 // archiveListMaxKeys is how many keys one page of a bucket listing asks for. S3's own ceiling.
 const archiveListMaxKeys = 1000
@@ -358,12 +401,8 @@ func (s *S3ArchiveStorage) ListObjects(ctx context.Context, prefix, cursor strin
 		return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: reading the answer failed", s.cfg.Bucket)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		excerpt := strings.TrimSpace(string(body))
-		if len(excerpt) > 512 {
-			excerpt = excerpt[:512]
-		}
 		return ArchiveObjectPage{}, fmt.Errorf("relay: listing bucket %q: the object store answered %d: %s",
-			s.cfg.Bucket, response.StatusCode, excerpt)
+			s.cfg.Bucket, response.StatusCode, s.safeExcerpt(body))
 	}
 
 	var parsed listBucketResult

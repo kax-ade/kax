@@ -69,8 +69,8 @@ func (p *pagedLister) ListObjects(_ context.Context, _ string, cursor string) (A
 // keySetStore is the row half: the object keys some `ArchiveChunk` names right now.
 type keySetStore struct {
 	keys []string
-	// listedFirst records whether the bucket listing had finished when the rows were read. The
-	// audit must read rows *after* the listing, so that a row written while the bucket was being
+	// readAfter records whether the bucket listing had finished when the rows were read. The audit
+	// must read rows *after* the listing, so that a row written while the bucket was being
 	// enumerated is still seen -- read them first and that row's object is reported as an orphan
 	// while it is live.
 	lister    *pagedLister
@@ -79,30 +79,18 @@ type keySetStore struct {
 	err       error
 }
 
-func (k *keySetStore) ListReferencedObjectKeys(_ context.Context, after string, limit int) ([]string, error) {
+func (k *keySetStore) EachReferencedObjectKey(_ context.Context, visit func(key string)) error {
 	if k.err != nil {
-		return nil, k.err
+		return k.err
 	}
 	if k.reads == 0 && k.lister != nil {
 		k.readAfter = k.lister.finished
 	}
 	k.reads++
-	out := []string{}
 	for _, key := range k.keys {
-		if key > after {
-			out = append(out, key)
-		}
+		visit(key)
 	}
-	// Sorted ascending, as the SQL's ORDER BY promises, then cut to the page size.
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return nil
 }
 
 func auditKeys(report ArchiveOrphanReport) []string {
@@ -243,9 +231,15 @@ func TestTheOrphanAuditIgnoresKeysThatAreNotChunkObjects(t *testing.T) {
 	}
 }
 
-// Pagination on both halves, because a deployment with one page of each proves nothing about one
-// with a thousand.
-func TestTheOrphanAuditWalksEveryPageOfBothHalves(t *testing.T) {
+// The bucket is paged; the rows are **not**, and the asymmetry is the point.
+//
+// A deployment with one page of objects proves nothing about one with a thousand, so the listing
+// walks its continuation tokens. The row side is the opposite: it is asked exactly once, because a
+// paged read of a table nothing is holding still is not a snapshot. Two ways a keyset walk loses a
+// row -- a row committed after a short page ends the walk, and a row inserted with a key that sorts
+// *behind* the cursor -- and either one leaves a live object looking unreferenced. One statement
+// has neither, which is why the interface takes a visitor rather than an offset.
+func TestTheOrphanAuditPagesTheBucketAndReadsTheRowsInOneStatement(t *testing.T) {
 	lister := &pagedLister{pages: [][]ArchiveObject{
 		{listedObject("ws/ws-1/sess/s-1/0-e1-0.bin", 1, 40*time.Hour)},
 		{listedObject("ws/ws-1/sess/s-1/0-e1-1.bin", 1, 40*time.Hour)},
@@ -256,7 +250,7 @@ func TestTheOrphanAuditWalksEveryPageOfBothHalves(t *testing.T) {
 	}}
 
 	report, err := AuditArchiveOrphans(context.Background(), ArchiveOrphanAuditConfig{
-		Objects: lister, Chunks: store, Now: auditClock(), RowPageSize: 1,
+		Objects: lister, Chunks: store, Now: auditClock(),
 	})
 	if err != nil {
 		t.Fatalf("AuditArchiveOrphans: %v", err)
@@ -264,8 +258,9 @@ func TestTheOrphanAuditWalksEveryPageOfBothHalves(t *testing.T) {
 	if lister.calls != 3 {
 		t.Errorf("the lister was called %d times, want one call per page", lister.calls)
 	}
-	if store.reads < 2 {
-		t.Errorf("the rows were read in %d call(s); a one-row page size must be followed", store.reads)
+	if store.reads != 1 {
+		t.Errorf("the rows were read in %d calls, want exactly 1. Several reads are several "+
+			"snapshots, and a row committed between two of them can be missed entirely", store.reads)
 	}
 	if got := auditKeys(report); !reflect.DeepEqual(got, []string{"ws/ws-1/sess/s-1/0-e1-1.bin"}) {
 		t.Errorf("the audit reported %v, want the middle page's unreferenced object", got)
@@ -308,8 +303,8 @@ func TestTheOrphanAuditSeamCannotDeleteOrWriteAnything(t *testing.T) {
 			"holds and the audit does not")
 	}
 	storeType := reflect.TypeOf((*ArchiveOrphanStore)(nil)).Elem()
-	if storeType.NumMethod() != 1 || storeType.Method(0).Name != "ListReferencedObjectKeys" {
-		t.Errorf("ArchiveOrphanStore grew a method beyond ListReferencedObjectKeys")
+	if storeType.NumMethod() != 1 || storeType.Method(0).Name != "EachReferencedObjectKey" {
+		t.Errorf("ArchiveOrphanStore grew a method beyond EachReferencedObjectKey")
 	}
 	configType := reflect.TypeOf(ArchiveOrphanAuditConfig{})
 	for i := 0; i < configType.NumField(); i++ {

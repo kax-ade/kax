@@ -539,9 +539,49 @@ func TestARefusedListingIsAnError(t *testing.T) {
 	if !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "AccessDenied") {
 		t.Errorf("the error was %q; an operator needs the status and the store's own reason", err)
 	}
-	// The signed URL carries a credential id in its query, so it must not reach a log line.
-	if strings.Contains(err.Error(), "X-Amz-Credential") {
-		t.Errorf("the error leaked the signed URL: %q", err)
+}
+
+// The store's own error document is quoted into the error, and it is **not** trusted with a
+// credential.
+//
+// A gateway in front of S3 -- nginx, a corporate proxy, MinIO behind a load balancer -- routinely
+// echoes the request URI it refused. That URI is the *presigned* one, so its query carries
+// `X-Amz-Credential` (the access key id) and `X-Amz-Signature`. `main` prints this error straight
+// to the log, so an unredacted excerpt writes both into a file that outlives the request. Found by
+// an independent review of the listing path; the deletion path had the same shape and is fixed
+// with it.
+func TestAnErrorDocumentCannotCarryACredentialIntoTheLog(t *testing.T) {
+	var echoed string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		echoed = r.URL.String()
+		w.WriteHeader(http.StatusBadGateway)
+		// What a proxy does: quote the request it refused, verbatim.
+		_, _ = io.WriteString(w, "<html><body>502 Bad Gateway: upstream refused "+echoed+"</body></html>")
+	}))
+	defer server.Close()
+
+	storage := testStorage(t, server.URL)
+	ctx := context.Background()
+
+	_, listErr := storage.ListObjects(ctx, "ws/", "")
+	deleteErr := storage.DeleteObject(ctx, "ws/ws-1/sess/s-1/0-e1-0.bin")
+	if listErr == nil || deleteErr == nil {
+		t.Fatalf("a 502 was reported as success (list %v, delete %v)", listErr, deleteErr)
+	}
+	if !strings.Contains(echoed, "X-Amz-Signature") {
+		t.Fatalf("the fake proxy never saw a signed URL (%q); the rest of this proves nothing", echoed)
+	}
+	for name, err := range map[string]error{"ListObjects": listErr, "DeleteObject": deleteErr} {
+		for _, secret := range []string{"X-Amz-Signature", "X-Amz-Credential", "AKIAIOSFODNN7EXAMPLE"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s quoted %s out of the store's error document: %q", name, secret, err)
+			}
+		}
+		// Redacted, not truncated: the operator still has to be able to tell "403, the credentials
+		// cannot list" from "503, try later".
+		if !strings.Contains(err.Error(), "502") {
+			t.Errorf("%s dropped the status along with the secret: %q", name, err)
+		}
 	}
 }
 
