@@ -15,6 +15,20 @@ export const machine = {
     permissions: "Permissions",
   },
 
+  /**
+   * The badge under every machine name: what *you* may do on that box.
+   *
+   * Its own group rather than keys under `permissions`, which is the owner's editor -- these are
+   * read by everybody, on three surfaces, and none of them is that modal. Whole sentences rather
+   * than the editor's one-word labels (`Read`, `Write`) because there is no visible text beside the
+   * glyph: this string *is* the explanation, for a screen reader and for a hover alike.
+   */
+  access: {
+    write: "You can run and type here",
+    read: "You can watch here, but not type",
+    none: "You have no access to this machine",
+  },
+
   permissions: {
     lead: "Who may use {{machine}}, and what they may do.",
     loading: "Reading this machine's permissions…",

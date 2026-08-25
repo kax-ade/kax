@@ -1,6 +1,7 @@
 import type {
   FileStatusEntry,
   MachineInfo,
+  MachinePermission,
   OrgTree,
   PresenceViewer,
   ProjectInfo,
@@ -80,6 +81,25 @@ export interface RelayContext {
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineRow>;
+  /**
+   * What *this* user may do on each machine, straight from `GET /machines/access`.
+   *
+   * Kept apart from {@link MachineRow} on purpose. A row is what the relay says about the machine
+   * and reaches every viewer in the same broadcast; this is what the relay says about the viewer,
+   * and folding it into the row would mean either a per-viewer broadcast payload or a field that is
+   * true only for whoever received the frame first.
+   *
+   * A machine absent from the map is one whose access has not been fetched, which is why the badge
+   * renders nothing rather than "no access" for it: the local context never fetches at all, and a
+   * reconnect has a window before the answer lands. Guessing `none` there would put a "no access"
+   * badge on every machine for a moment on every connect, and permanently on the machine the user
+   * is sitting at.
+   *
+   * Never cleared by a failed refresh. A fetch that fails is not evidence the answer changed, and
+   * the last known permission is a better badge than none -- the same reasoning `refreshOrgTree`
+   * records for keeping a stale tree.
+   */
+  machineAccess: Map<string, MachinePermission>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -201,6 +221,8 @@ export interface ActiveProjection {
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineRow>;
+  /** See {@link RelayContext.machineAccess}. */
+  machineAccess: Map<string, MachinePermission>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -219,6 +241,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     worktreeStatuses: new Map<string, WorktreeStatus>(),
     worktreeFiles: new Map<string, FileStatusEntry[]>(),
     machines: new Map<string, MachineRow>(),
+    machineAccess: new Map<string, MachinePermission>(),
     presence: new Map<string, PresenceViewer[]>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
@@ -239,6 +262,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       worktreeStatuses: new Map<string, WorktreeStatus>(),
       worktreeFiles: new Map<string, FileStatusEntry[]>(),
       machines: new Map<string, MachineRow>(),
+      machineAccess: new Map<string, MachinePermission>(),
       presence: new Map<string, PresenceViewer[]>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),
@@ -257,6 +281,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     worktreeStatuses: context.worktreeStatuses,
     worktreeFiles: context.worktreeFiles,
     machines: context.machines,
+    machineAccess: context.machineAccess,
     presence: context.presence,
     turns: context.turns,
     transcripts: context.transcripts,

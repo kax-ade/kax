@@ -15,6 +15,7 @@ import type { ModelOption } from "../useAvailableModels.js";
 import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
+import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 import {
   DRAFT_VENDORS,
@@ -155,16 +156,24 @@ export function DraftControls({
                 the offline marker around it is, which is why that is a whole key rather than a word
                 glued to the end of the name.
               */}
-              <SelectLabel className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <span className="min-w-0 truncate">
-                  {group.online ? group.name : t("spawn.draft.machineOffline", { machine: group.name })}
+              <SelectLabel className="text-[11px] font-medium text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <span className="min-w-0 truncate">
+                    {group.online ? group.name : t("spawn.draft.machineOffline", { machine: group.name })}
+                  </span>
+                  {/*
+                    The one list where this badge earns the most: these headings are the reader deciding
+                    *where to run something*, and a folder under the wrong heading moves the whole draft
+                    to another box.
+                  */}
+                  {group.machineId === thisMachineId ? <ThisMachineBadge /> : null}
                 </span>
                 {/*
-                  The one list where this badge earns the most: these headings are the reader deciding
-                  *where to run something*, and a folder under the wrong heading moves the whole draft
-                  to another box.
+                  And the one list where the access icon earns the most, for the same reason: picking a
+                  folder here is picking the box the work runs on, so "you can only watch this one" is
+                  worth knowing *before* the draft is sent rather than after it is refused.
                 */}
-                {group.machineId === thisMachineId ? <ThisMachineBadge /> : null}
+                <MachinePermissionIcon machineId={group.machineId} />
               </SelectLabel>
               {group.folders.map((option) => (
                 <SelectItem

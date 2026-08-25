@@ -2427,6 +2427,47 @@ function seedOrgVirtualProject(store: StoreApi<SessionState>): void {
 }
 
 /**
+ * All three access answers at once, under three machine names in the chat list.
+ *
+ * A fresh project with no checkouts is the fixture that makes this readable: with nothing checked
+ * out, the sidebar lists *every* machine in the workspace as its own host group, so the three
+ * badges land one under another and can be compared without scrolling.
+ *
+ * The three states are the whole point of the shot. `write` is the box you can drive, `read` is one
+ * you can watch and not type into, and `none` is one whose name you can see and whose sessions you
+ * cannot open -- a distinction that used to reach the user only as a red workbench notice after the
+ * fact, and only for the last of the three.
+ */
+function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
+  activateServer(store);
+  seedMachines(store, MACHINES);
+  store.getState().setOrgTree({
+    workspaces: [{
+      workspaceId: "workspace-core",
+      name: "Core",
+      role: "member",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-fresh",
+        workspaceId: "workspace-core",
+        name: "ingest-rewrite",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [],
+      }],
+    }],
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+  store.getState().setActiveProjectKey("org:org-project-fresh");
+  // What `GET /machines/access` would have answered. Seeded directly rather than through a fetch
+  // seam, because the shot is of the badge and not of the round trip that fills it.
+  store.getState().setMachineAccess(new Map([
+    ["machine-studio", "write"],
+    ["machine-laptop", "read"],
+    ["machine-lab", "none"],
+  ]), RELAY_USER.serverId);
+}
+
+/**
  * The reported symptom (#51): joined a server, joined a workspace, and the roster is **empty**.
  *
  * No machines, because that is the state a new member is in - signing in registered a credential, and
@@ -6190,6 +6231,16 @@ export const SCENARIOS: Scenario[] = [
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true, "0.0.9")),
       );
+    },
+  },
+  {
+    id: "machine-access-icons",
+    title: "Machine Access Icons",
+    description: "The three per-machine access badges - can type, can only watch, no access - under three machine names.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
+      seedMachineAccessIcons(store);
+      return renderComponent(store, controller, sidebarFrame());
     },
   },
   {

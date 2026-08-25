@@ -10,6 +10,12 @@ export const machine: Catalog["machine"] = {
     permissions: "权限",
   },
 
+  access: {
+    write: "你可以在这台机器上运行和输入",
+    read: "你只能查看这台机器，不能输入",
+    none: "你无权访问这台机器",
+  },
+
   permissions: {
     lead: "谁可以使用 {{machine}}，以及可以做什么。",
     loading: "正在读取这台机器的权限……",
