@@ -110,6 +110,14 @@ export const session = {
     noSessions: "No sessions in this project",
     machineOnline: "machine online",
     machineOffline: "machine offline",
+    /**
+     * The third dot state, and deliberately not a shade of the second.
+     *
+     * A machine you may not use is usually *running* -- somebody else is working on it -- so
+     * "offline" would be a false statement about the box and a useless one about the reader. This
+     * says what is actually true: it is there, and it is not yours to drive.
+     */
+    machineNoAccess: "no access to this machine",
     collapseAria: "collapse {{machine}}",
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",

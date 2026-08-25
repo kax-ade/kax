@@ -14,6 +14,7 @@ export const machine: Catalog["machine"] = {
     write: "你可以在这台机器上运行和输入",
     read: "你只能查看这台机器，不能输入",
     none: "你无权访问这台机器",
+    noneBadge: "无权访问",
   },
 
   permissions: {

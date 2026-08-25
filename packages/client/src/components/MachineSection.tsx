@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useT } from "../i18n/index.js";
-import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachinePermissionIcon, useMachinePermission } from "./MachinePermissionIcon.js";
+import { MachineStatusDot, NoAccessBadge } from "./MachineRowMarks.js";
 import { MachineSettingsButton } from "./MachineSettingsButton.js";
 import { ThisMachineBadge, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
@@ -59,31 +59,15 @@ export function MachineSection({
             <ChevronDown className="h-3 w-3" aria-hidden />
           )}
         </button>
-        {/* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role is
-            `generic`, which assistive tech may ignore entirely - and this dot is the only thing that
-            says whether the machine is reachable. `VendorIcon` already does it this way. */}
-        <span
-          role="img"
-          /* A pending row is not an offline machine, and calling it one is a lie the user would act
-             on: "offline" says a box that belongs here is unreachable, when the truth is that this
-             box has never been added. Same dot, different sentence. */
-          aria-label={t(
-            host.pending
-              ? "session.chatList.thisMachineNotAdded"
-              : host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline",
-          )}
-          className={cn(
-            "h-1.5 w-1.5 shrink-0 rounded-full",
-            /* Hollow rather than grey while pending. The label already said "not on this server yet",
-               but the dot was painted `bg-muted-foreground` - the *offline* swatch - so the row was
-               read as an unreachable machine by anyone looking at it rather than listening to it,
-               which is exactly how it got reported. */
-            host.pending ? "border border-muted-foreground" : host.online ? "bg-ok" : "bg-muted-foreground",
-          )}
-        />
+        {/* Liveness *and* access, in one swatch and one sentence - see `MachineRowMarks`. The three
+            states were two here, so a machine the relay will refuse drew the same green dot as one
+            you can drive. */}
+        <MachineStatusDot machineId={host.machineId} online={host.online} pending={host.pending} />
         <span className="min-w-0 flex-1 truncate">{host.name}</span>
-        {/* After the name, before the count: the badge qualifies *which machine this is*, and a
-            reader scanning names should meet it as a suffix rather than as something to read past. */}
+        {/* After the name, before the count: the badges qualify *which machine this is*, and a
+            reader scanning names should meet them as a suffix rather than as something to read past.
+            Access first, because it is the one that decides whether the row is worth reading on. */}
+        <NoAccessBadge machineId={host.machineId} />
         {host.machineId === thisMachineId ? <ThisMachineBadge /> : null}
         {/* Only while folded, and only when there is something to count. A collapsed machine that
             said nothing would be indistinguishable from an empty one, which is the whole thing a

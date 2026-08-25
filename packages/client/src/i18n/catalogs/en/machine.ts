@@ -27,6 +27,15 @@ export const machine = {
     write: "You can run and type here",
     read: "You can watch here, but not type",
     none: "You have no access to this machine",
+    /**
+     * The two-word form, for the badge beside the machine's name.
+     *
+     * Short because it sits on a row that already carries a name, a dot, a count and two buttons --
+     * badges are small in all places -- and lower case because the badge itself is `uppercase`.
+     * Deliberately not a fragment of {@link none}: this is a label and that is an explanation, and a
+     * language may not build one out of the other.
+     */
+    noneBadge: "no access",
   },
 
   permissions: {
