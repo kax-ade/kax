@@ -99,9 +99,9 @@ describe("ProjectSwitcher add project", () => {
 
     screen.getByLabelText("active workspace").focus();
     await user.keyboard("{Enter}");
-    // One entry, then Workspace settings, then Add project. Invite people is not in the way here:
-    // this is a local context, which has no workspace to invite anybody to.
-    await user.keyboard("{ArrowDown}{ArrowDown}");
+    // One entry, then Project settings, then Workspace settings, then Add project. Invite people is
+    // not in the way here: this is a local context, which has no workspace to invite anybody to.
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "add project" }));
     // Spec §10.3: a distinct item, separated from the entries above it.
     expect(screen.getAllByRole("separator").length).toBeGreaterThan(0);
@@ -382,6 +382,40 @@ describe("ProjectSwitcher add project", () => {
     await act(async () => { settleFirst!(); await Promise.resolve(); });
 
     expect(screen.getByRole("dialog")).toBeDefined();
+  });
+
+  /*
+    Project settings, which is the switcher's job for the same reason every other project-level
+    action is: this menu is where they live.
+
+    The item is offered whenever there is a project to configure, **including a local folder**, whose
+    one page explains why it has no name of its own. Gating it on a relay project would leave the
+    local case with a settings surface that exists and cannot be reached, and a reader with no answer
+    to "why can I not rename this".
+
+    Held outside the menu content, like every other dialog here: Radix unmounts that content the
+    moment an item is selected, so state owned inside it dies in the same tick it is set.
+  */
+  it("opens project settings for the active project, seeded with its name", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    mount(store);
+
+    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByRole("menuitem", { name: "project settings" }));
+
+    const nav = await screen.findByLabelText("project settings sections");
+    expect(nav.textContent).toContain("cadre");
+    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
+  });
+
+  it("offers no project settings when there is no project", async () => {
+    const user = userEvent.setup();
+    mount();
+
+    await user.click(screen.getByLabelText("active workspace"));
+    expect(screen.queryByRole("menuitem", { name: "project settings" })).toBeNull();
   });
 
   // The dialog opens from a dropdown item that unmounts in the same tick, so Radix's focus restore
