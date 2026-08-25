@@ -48,9 +48,10 @@ import (
 //
 // There is no single ladder here. Four routes have a **self-machine bypass** and `keys` deliberately
 // does not; `shares` writes are **machine-owner-only** and a workspace admin is not sufficient;
-// `keys` admits owner-or-sharee and specifically not workspace members; `key-grants` needs `CanWrite`
-// on the *workspace* and separately that the caller is the grantee or a manager; `GET /machines`
-// filters per row and collapses to self for a machine principal. The authorization matrix §1.6 is the
+// `keys` resolves the lattice like `sessions` does, but only for a *user* principal; `key-grants`
+// needs `CanWrite` on the *workspace* and separately that the caller is the grantee or a manager;
+// `GET /machines` and `GET /machines/access` filter per row and collapse to self for a machine
+// principal. The authorization matrix §1.6 is the
 // specification, with the corrections its own header records -- and where the matrix and the current
 // `app.ts` disagree, the source won, because two of those disagreements were fixes that landed after
 // the matrix was written.
@@ -203,6 +204,9 @@ func (m *MachineRoutes) register(mux *http.ServeMux) {
 	}
 
 	mux.Handle("GET /machines", bearer(m.listMachines))
+	// Two segments, so this cannot collide with `/machines/{id}/...`; and `GET /machines/{id}` is
+	// not a route, so no machine whose id is literally "access" can shadow it either.
+	mux.Handle("GET /machines/access", bearer(m.listAccess))
 	mux.Handle("GET /machines/{id}/sessions", bearer(m.listSessions))
 	mux.Handle("GET /machines/{id}/keys", user(m.listKeyGrants))
 	mux.Handle("POST /machines/{id}/key-grants", user(m.putKeyGrant))
@@ -331,18 +335,98 @@ func (m *MachineRoutes) toInfo(machine Machine) MachineInfo {
 	return toMachineInfo(machine, m.deps.Liveness.advertisement(machine.ID), m.deps.Liveness.online(machine.ID))
 }
 
+// ---- GET /machines/access ----
+
+// listAccess serves what the **caller** may do on each machine they can see.
+//
+// # Why this is a route and not a field
+//
+// The obvious place for it is `MachineInfo`, and that place is wrong: the same struct is the payload
+// of the `registry.machine.online`/`offline` broadcasts (see toMachineInfo), which go to every
+// viewer of a room at once. A per-caller field on a broadcast payload is either a lie for everyone
+// but the first recipient or a fan-out of one frame per viewer. `/org` was the other candidate and
+// carries no machines. So: its own route, answered per caller, with the same shape for every kind.
+//
+// # It must not become a fourth opinion about access
+//
+// The permission is derived from `EffectiveRole` and nothing else, through the same two predicates
+// the enforcement paths use -- `CanWrite` gates the daemon's writes, `CanRead` gates `/sessions` and
+// `/keys`. It deliberately does *not* re-read the grid, union the sections, or consult
+// `computeMachineShares`: that would be a second derivation of one answer, which is #164 and the
+// blank-pane bug both. If this route ever disagrees with what the user can actually do, the bug is
+// that somebody enforced something without asking the lattice.
+//
+// The row set is `ListMachinesForUser`, byte for byte what `GET /machines` lists, so a client can
+// join the two by id without a machine appearing in one and not the other. A machine principal gets
+// its own row and `write`: it is not a person, it holds no role anywhere, and asking the lattice
+// about a machine id in the position of a user id would answer `none` for a host acting on itself.
+func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	if !principal.IsUser() {
+		if _, err := m.deps.Store.FindMachine(ctx, principal.ID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				writeJSON(w, http.StatusOK, []MachineAccess{})
+				return
+			}
+			m.storeFailure(w, err, "a machine principal's own row")
+			return
+		}
+		writeJSON(w, http.StatusOK, []MachineAccess{{MachineID: principal.ID, Permission: PermissionWrite}})
+		return
+	}
+
+	machines, err := m.deps.Store.ListMachinesForUser(ctx, principal.ID)
+	if err != nil {
+		m.storeFailure(w, err, "the machines visible to a user")
+		return
+	}
+	access := make([]MachineAccess, 0, len(machines))
+	for _, machine := range machines {
+		role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machine.ID})
+		if err != nil {
+			m.storeFailure(w, err, "the role behind a machine's access")
+			return
+		}
+		access = append(access, MachineAccess{MachineID: machine.ID, Permission: permissionOfRole(role)})
+	}
+	writeJSON(w, http.StatusOK, access)
+}
+
+// MachineAccess is one row of that answer. `packages/protocol/src/relay.ts` holds the schema.
+type MachineAccess struct {
+	MachineID  string     `json:"machineId"`
+	Permission Permission `json:"permission"`
+}
+
+// permissionOfRole projects a resolved role onto the policy vocabulary.
+//
+// The order matters and the fall-through is the point: `write` is `CanWrite`, `read` is everything
+// else that is `CanRead`, `none` is the rest. Spelling it as the two predicates rather than as a
+// switch over the four roles means a fifth role, or a change to what `member` may do, moves this
+// with it instead of leaving a stale arm behind.
+func permissionOfRole(role Role) Permission {
+	switch {
+	case CanWrite(role):
+		return PermissionWrite
+	case CanRead(role):
+		return PermissionRead
+	default:
+		return PermissionNone
+	}
+}
+
 // ---- GET /machines/{id}/sessions ----
 
 // listSessions serves a machine's session list.
 //
-// # The ladder here is wider than `/keys`, deliberately
+// # The ladder is `canRead`, and `/keys` now matches it
 //
 // `canRead(effectiveRole(..., {machineId}))`, which reaches workspace membership through the machine
-// layer's fall-through -- plus the machine's own principal for itself. `/keys` admits only the owner
-// and explicit sharees. So a workspace `admin` who is neither gets 200 here and 401 there, and issue
-// #104 item 4 records why that is intended rather than an inconsistency: a key grant is a *person's*
-// copy of a session key and cannot be inherited from a role, while a session id and its live status
-// are what a workspace member needs to find the work. The payload behind the id stays sealed.
+// layer's fall-through -- plus the machine's own principal for itself. This route and `/keys` used to
+// disagree on purpose (see the note on listKeyGrants for why they stopped), and while they did, a
+// workspace member could reach a session id here and never the key that decrypts what is behind it:
+// the list rendered and the pane stayed blank. Two routes answering one question differently is the
+// failure `role_agreement_test.go` exists for, and this was that failure across a plane boundary.
 //
 // The machine's existence is never checked. An unknown id with no grants is 401 and the self-bypass
 // path would answer `[]` -- which is the concealment rule working: a caller must not be able to tell
@@ -383,8 +467,26 @@ func (m *MachineRoutes) selfMachine(principal auth.Principal, machineID string) 
 // listKeyGrants serves the caller's **own** grants on a machine.
 //
 // User kind only -- a machine is refused even for itself, which is the one route the self-machine
-// rule does not cover. Admission is machine-owner **or** explicit sharee, computed by hand rather
-// than through the lattice, so workspace membership grants nothing here.
+// rule does not cover, and the only part of this route's admission that is still hand-written.
+//
+// # This used to be owner-or-sharee, and the reason it no longer is
+//
+// Issue #104 item 4 argued that a key grant is a *person's* copy of a session key and so cannot be
+// inherited from a role, which is why this route once computed `owner || FindShare(...)` by hand and
+// `/sessions` resolved the lattice. That reasoning predates the per-machine role grid. When it was
+// written, machine access was inherited from *workspace* membership, so "inherited from a role"
+// meant a grant made by whoever administers the workspace rather than by whoever owns the host --
+// which is precisely what #391 removed. The grid is machine-owner-controlled, so `member: read` is
+// now the host owner's own decision about their own machine, and there is nothing left for this
+// route to protect the owner from. An owner who wants a role shut out sets that row to `none`.
+//
+// So admission is `CanRead(EffectiveRole(...))`, identical to `/sessions`. Two consequences worth
+// naming, because the old ladder had neither:
+//
+//   - A `denied` override is now honoured. `FindShare` returning a row was previously read as
+//     admission whatever the row *said*, so the one value that means "no access" granted it.
+//   - Existence is never probed, matching `/sessions`: an unknown id resolves to RoleNone and
+//     conceals, so a caller cannot tell "exists but not yours" from "does not exist".
 //
 // The row filtering is the store's: `ListKeyGrants(id, principal.id)` returns only the grants
 // addressed to the caller, ordered by `keyId` ascending -- an ordering clients depend on to keep one
@@ -392,24 +494,14 @@ func (m *MachineRoutes) selfMachine(principal auth.Principal, machineID string) 
 func (m *MachineRoutes) listKeyGrants(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 	ctx := r.Context()
 	machineID := r.PathValue("id")
-	machine, err := m.deps.Store.FindMachine(ctx, machineID)
-	if errors.Is(err, ErrNotFound) {
+	role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machineID})
+	if err != nil {
+		m.storeFailure(w, err, "the role behind a key-grant listing")
+		return
+	}
+	if !CanRead(role) {
 		conceal(w)
 		return
-	}
-	if err != nil {
-		m.storeFailure(w, err, "the machine behind a key-grant listing")
-		return
-	}
-	if machine.OwnerUserID != principal.ID {
-		if _, err := m.deps.Store.FindShare(ctx, machine.ID, principal.ID); err != nil {
-			if !errors.Is(err, ErrNotFound) {
-				m.storeFailure(w, err, "the share behind a key-grant listing")
-				return
-			}
-			conceal(w)
-			return
-		}
 	}
 	grants, err := m.deps.Grants.ListKeyGrants(ctx, machineID, principal.ID)
 	if err != nil {

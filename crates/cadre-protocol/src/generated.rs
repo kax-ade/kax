@@ -2406,6 +2406,19 @@ pub struct LogoutRequest {
     pub refresh_token: String,
 }
 
+/// `#/$defs/MachineAccess`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineAccess {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub permission: MachinePermission,
+}
+
+/// `#/$defs/MachineAccessResponse`
+pub type MachineAccessResponse = Vec<MachineAccess>;
+
 /// `#/$defs/MachineCapabilitiesField`
 pub type MachineCapabilitiesField = Vec<MachineCapability>;
 

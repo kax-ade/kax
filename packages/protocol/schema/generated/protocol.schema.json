@@ -2762,6 +2762,28 @@
       ],
       "additionalProperties": true
     },
+    "MachineAccess": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "permission": {
+          "$ref": "#/$defs/MachinePermission"
+        }
+      },
+      "required": [
+        "machineId",
+        "permission"
+      ],
+      "additionalProperties": true
+    },
+    "MachineAccessResponse": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MachineAccess"
+      }
+    },
     "MachineCapabilitiesField": {
       "anyOf": [
         {

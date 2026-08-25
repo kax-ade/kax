@@ -367,7 +367,7 @@ func (s *FixtureRegistryStore) sharesForUser(userID string) []string {
 // A read on the write side, and the exception to the note on `listKeyGrants` above: that note said
 // nothing in this relay reads a grant back, which stopped being true when the machine plane arrived.
 // It is not on RegistryStore -- it satisfies KeyGrantReader, which the Postgres deployment answers
-// from `PostgresArchiveStore` instead, so a fixture relay serves all ten machine routes rather than
+// from `PostgresArchiveStore` instead, so a fixture relay serves every machine route rather than
 // nine.
 func (s *FixtureRegistryStore) ListKeyGrants(_ context.Context, machineID, granteeUserID string) ([]KeyGrant, error) {
 	return s.listKeyGrants(machineID, granteeUserID), nil

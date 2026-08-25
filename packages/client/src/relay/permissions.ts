@@ -14,6 +14,7 @@
  */
 import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
 import type {
+  MachineAccess,
   MachinePermission,
   MachinePermissionSetting,
   MachineRoleGrid,
@@ -42,6 +43,33 @@ export interface MachinePermissions {
 
 async function bearer(relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch): Promise<string> {
   return relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+}
+
+/**
+ * What *this* caller may do on each machine they can see — the badge under every machine name.
+ *
+ * # Not owner-only, so 401 is not {@link NotOwnerError} here
+ *
+ * Every other call in this file is the owner's editor and treats 401 as "you are not the owner",
+ * which is a state the pane renders rather than an error. This one is readable by anybody with a
+ * relay token, so a 401 means the token itself is bad and belongs in `relayFailure` with the rest.
+ *
+ * # Nothing here derives the permission
+ *
+ * The relay resolves it through the same predicates that gate its own reads and the daemon's
+ * writes. Recomputing it from the grid in the browser would be a second answer to one question,
+ * and the badge would then confidently describe a machine the user cannot actually reach — which
+ * is the bug this route exists to close, reintroduced one layer up.
+ */
+export async function readMachineAccess(
+  relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch = fetch,
+): Promise<MachineAccess[]> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/machines/access`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await relayFailure("reading what you may do on each machine", res);
+  return (await res.json()) as MachineAccess[];
 }
 
 export async function readMachinePermissions(

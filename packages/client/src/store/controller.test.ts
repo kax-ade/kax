@@ -5,7 +5,7 @@ import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
 import {
   LOCAL_MACHINE, ORG_TREE_UNAVAILABLE,
-  createController, keyAccessHandlers, machineKeysRefused, machineKeysUnavailable,
+  createController, keyAccessHandlers,
 } from "./controller.js";
 import { selectActiveServer } from "./context.js";
 import type { Engine } from "../engine/engine.js";
@@ -2528,107 +2528,174 @@ describe("switching a live session's model", () => {
 });
 
 /*
- * The relay hands a machine's keys to its owner or an explicit sharee and to nobody else - a
- * workspace member is admitted to the machine's *room* and refused its *keys*, deliberately
- * (`services/api/internal/relay/machines.go`). So "connected, online, and unable to decrypt a
- * single frame" is a state the product reaches on purpose; what it must not do is reach it in
- * silence, which is what a user hit when their colleague's machine answered 401.
+ * Key-access failures used to raise a workbench notice per machine, because "connected, online and
+ * unable to decrypt a single frame" was reachable in silence. It is not any more: the relay resolves
+ * `/keys` through the same lattice as `/sessions`, and a machine the user genuinely may not read
+ * says so through the badge under its name. What is left of the seam is diagnosis.
  */
 describe("a machine whose keys the relay will not release", () => {
-  function recorder(names: Record<string, string> = { "m-9": "dev-box", "m-8": "laptop" }) {
-    const reported: Array<{ what: string; detail: string }> = [];
-    const resolved: string[] = [];
-    const handlers = keyAccessHandlers(
-      (what, detail) => reported.push({ what, detail }),
-      (what) => resolved.push(what),
-      (machineId) => names[machineId] ?? machineId,
-    );
-    // Mutable, because the roster arrives *after* a refusal reported during `connect` does.
-    return { reported, resolved, handlers, names };
+  function recorder() {
+    const logged: string[] = [];
+    return { logged, handlers: keyAccessHandlers((line) => logged.push(line)) };
   }
 
-  it("asks the user to get the machine shared when the refusal is final", () => {
+  it("records which machine and why, on both kinds of failure", () => {
     const r = recorder();
 
     r.handlers.onKeyAccessFailure({
       machineId: "m-9", status: 401, reason: "the relay refused the key grants (401)", permanent: true,
     });
-
-    expect(r.reported).toEqual([{
-      what: "dev-box has not been shared with you",
-      // Which machine, always: over a fan-out this failure can come from any of several, and that
-      // is the one thing the person reading it needs.
-      detail: "m-9: the relay refused the key grants (401)",
-    }]);
-  });
-
-  it("says something a user can wait out when it might pass", () => {
-    const r = recorder();
-
     r.handlers.onKeyAccessFailure({
-      machineId: "m-9", status: 503, reason: "the relay refused the key grants (503)", permanent: false,
+      machineId: "m-8", status: 503, reason: "the relay refused the key grants (503)", permanent: false,
     });
-
-    expect(r.reported[0]!.what).toBe(machineKeysUnavailable("dev-box"));
-  });
-
-  it("falls back to the id when the roster has not named the machine yet", () => {
-    // The transport fetches grants during `connect`, which is earlier than the `/machines`
-    // snapshot: a refusal can be reported before any name for it exists.
-    const r = recorder();
-
-    r.handlers.onKeyAccessFailure({
-      machineId: "m-unknown", status: 401, reason: "refused", permanent: true,
-    });
-
-    expect(r.reported[0]!.what).toBe(machineKeysRefused("m-unknown"));
-  });
-
-  it("takes both of that machine's headlines down on recovery, and only that machine's", () => {
-    const r = recorder();
-
     r.handlers.onKeyAccessRestored("m-9");
 
-    // Both, because an outage that follows a refusal replaces neither - they are keyed apart on
-    // purpose, and nothing on the problem surface expires by itself.
-    expect(r.resolved).toEqual([machineKeysRefused("dev-box"), machineKeysUnavailable("dev-box")]);
-    // And nothing belonging to the other machine, whose refusal may still be perfectly true. One
-    // shared headline for every machine meant the first recovery cleared the lot.
-    expect(r.resolved).not.toContain(machineKeysRefused("laptop"));
-    expect(r.resolved).not.toContain(machineKeysUnavailable("laptop"));
-  });
-
-  it("takes down the headline it actually said, not the one it would say now", () => {
-    // The order a real refusal arrives in: the transport fetches grants during `connect`, which is
-    // before the `/machines` snapshot lands, so the notice is keyed by the id. The name turns up
-    // afterwards - and a recovery keyed by the *name* left the id-keyed notice up for good, because
-    // a problem is keyed by its headline and nothing on that surface expires by itself.
-    const r = recorder({});
-
-    r.handlers.onKeyAccessFailure({ machineId: "m-9", status: 401, reason: "refused", permanent: true });
-    r.names["m-9"] = "dev-box";
-    r.handlers.onKeyAccessRestored("m-9");
-
-    expect(r.reported[0]!.what).toBe(machineKeysRefused("m-9"));
-    expect(r.resolved).toContain(machineKeysRefused("m-9"));
-    // The current name's pair goes too, so a notice left by something outside this closure - the
-    // client discarded when a connect-time refusal failed the connection - still comes down.
-    expect(r.resolved).toContain(machineKeysRefused("dev-box"));
-  });
-
-  it("forgets a machine once its notices are down, so a later outage is said again", () => {
-    const r = recorder();
-
-    r.handlers.onKeyAccessFailure({ machineId: "m-9", status: 503, reason: "blip", permanent: false });
-    r.handlers.onKeyAccessRestored("m-9");
-    r.resolved.length = 0;
-    // A second, unrelated outage much later: nothing from the first should still be remembered.
-    r.handlers.onKeyAccessFailure({ machineId: "m-9", status: 401, reason: "refused", permanent: true });
-    r.handlers.onKeyAccessRestored("m-9");
-
-    expect(r.reported.map((entry) => entry.what)).toEqual([
-      machineKeysUnavailable("dev-box"), machineKeysRefused("dev-box"),
+    // The id, always: over a fan-out this can come from any of several machines, and the roster may
+    // not have named it yet -- the transport fetches grants during `connect`, before `/machines`.
+    expect(r.logged).toEqual([
+      "key access failed for m-9: the relay refused the key grants (401) (permanent)",
+      "key access failed for m-8: the relay refused the key grants (503)",
+      "key access restored for m-9",
     ]);
-    expect(r.resolved).toEqual([machineKeysRefused("dev-box"), machineKeysUnavailable("dev-box")]);
+  });
+
+  it("drops the line when nobody is listening", () => {
+    // Absent `onKeyAccessLog` is the default, and it must be a no-op rather than a throw: a
+    // controller in a test, and the app itself, wire nothing here. The point of the case is that
+    // there is no *other* path out of these handlers -- the signature takes one log seam and no
+    // problem reporter, so a refusal cannot reach the workbench however it is constructed.
+    const handlers = keyAccessHandlers(() => {});
+    expect(() => {
+      handlers.onKeyAccessFailure({ machineId: "m-9", status: 401, reason: "refused", permanent: true });
+      handlers.onKeyAccessRestored("m-9");
+    }).not.toThrow();
+  });
+});
+
+/*
+ * The badge under every machine name is fetched from `GET /machines/access`, on the org tree's own
+ * triggers and immediately after it. Two things about that are easy to break without noticing,
+ * because the call is fire-and-forget: it must land in the store at all, and it must fail quietly.
+ */
+describe("what this caller may do on each machine", () => {
+  const workspace = { workspaceId: "ws-1", name: "Core", role: "owner", createdAt: "2026-08-08T00:00:00.000Z" };
+  const orgRoutes = {
+    "/workspaces": () => ({ body: workspace }),
+    "/org": () => ({ body: { workspaces: [{ ...workspace, projects: [] }] } }),
+  };
+
+  it("fills the map from the relay once the org tree lands", async () => {
+    const store = createSessionStore();
+    activateRelayServer(store);
+    const fetchImpl = fakeRelayFetch({
+      ...orgRoutes,
+      "/machines/access": () => ({
+        body: [
+          { machineId: "m-write", permission: "write" },
+          { machineId: "m-read", permission: "read" },
+          { machineId: "m-none", permission: "none" },
+        ],
+      }),
+    });
+    const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+    await controller.createWorkspace("Core");
+
+    // `refreshMachineAccess` is `void`-called after `setOrgTree`, so the answer arrives a few
+    // microtasks behind the tree rather than with it.
+    await vi.waitFor(() =>
+      expect([...store.getState().machineAccess]).toEqual([
+        ["m-write", "write"],
+        ["m-read", "read"],
+        ["m-none", "none"],
+      ]),
+    );
+
+    controller.dispose?.();
+  });
+
+  it("keeps the answer it already had when the fetch refuses", async () => {
+    // No retry and no notice by design - but "quietly" must not mean "clears the badges". A relay
+    // that 500s for one refresh is not evidence that anybody's access changed, and every machine
+    // silently losing its icon reads as a permission change that did not happen.
+    const store = createSessionStore();
+    const server = activateRelayServer(store);
+    const access = { count: 0 };
+    const fetchImpl = fakeRelayFetch({
+      ...orgRoutes,
+      "/machines/access": () => {
+        access.count += 1;
+        return access.count > 1 ? { status: 503, body: { error: "down" } } : { body: [{ machineId: "m-read", permission: "read" }] };
+      },
+    });
+    const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+    await controller.createWorkspace("Core");
+    await vi.waitFor(() => expect(store.getState().machineAccess.get("m-read")).toBe("read"));
+
+    await controller.createWorkspace("Core");
+    await vi.waitFor(() => expect(access.count).toBe(2));
+    expect(store.getState().machineAccess.get("m-read")).toBe("read");
+    // And the org tree is unharmed: the badge fetch has its own catch precisely so a failure here
+    // cannot become the reason the sidebar is empty.
+    expect(store.getState().contexts.get(server.serverId)?.org?.workspaces).toHaveLength(1);
+
+    controller.dispose?.();
+  });
+
+  it("lets a newer answer stand when an older one lands after it", async () => {
+    /*
+     * Two refreshes of the *same* relay can overlap - a `connect` and an inbound `org` event a
+     * moment apart - and the network does not promise to return them in the order they were sent.
+     * Without a stamp, the older reply landing second repaints a permission that has since changed,
+     * and the badge is then confidently wrong until something else happens to ask again. This holds
+     * the first access fetch open, lets the second one answer, and then releases the first.
+     */
+    const store = createSessionStore();
+    activateRelayServer(store);
+    let releaseStale: (() => void) | undefined;
+    const staleHeld = new Promise<void>((resolve) => { releaseStale = resolve; });
+    let staleRequested: (() => void) | undefined;
+    const staleInFlight = new Promise<void>((resolve) => { staleRequested = resolve; });
+    let accessCalls = 0;
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+      if (url.endsWith("/org")) return { ok: true, status: 200, json: async () => ({ workspaces: [{ ...workspace, projects: [] }] }) };
+      if (url.endsWith("/machines/access")) {
+        accessCalls += 1;
+        if (accessCalls === 1) {
+          staleRequested?.();
+          await staleHeld;
+          return { ok: true, status: 200, json: async () => [{ machineId: "m-1", permission: "write" }] };
+        }
+        return { ok: true, status: 200, json: async () => [{ machineId: "m-1", permission: "read" }] };
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as unknown as typeof fetch;
+
+    const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+    await controller.createWorkspace("Core");
+    await staleInFlight;
+
+    // The owner has since demoted this machine to read-only, and the second refresh says so.
+    await controller.createWorkspace("Core");
+    await vi.waitFor(() => expect(store.getState().machineAccess.get("m-1")).toBe("read"));
+
+    releaseStale?.();
+    // The stale reply still has its `res.json()` and its store write ahead of it, so this has to
+    // give it room to land: asserting straight after the release would pass without a stamp at all.
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(accessCalls).toBe(2);
+    expect(store.getState().machineAccess.get("m-1")).toBe("read");
+
+    controller.dispose?.();
   });
 });

@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair, b64 } from "@cadre/crypto";
 import { NotOwnerError } from "./shares.js";
-import { readMachinePermissions, writeMachineRoleGrid, writeMachineUserPermission } from "./permissions.js";
+import {
+  readMachineAccess,
+  readMachinePermissions,
+  writeMachineRoleGrid,
+  writeMachineUserPermission,
+} from "./permissions.js";
 
 const identity = (() => {
   const kp = generateSigningKeyPair();
@@ -121,5 +126,65 @@ describe("machine permissions REST", () => {
     await expect(
       writeMachineUserPermission("http://relay.test", identity, "m-1", "u-2", "write", refused),
     ).rejects.toThrow("saving this person's permission failed (400): bad request");
+  });
+});
+
+/**
+ * The per-caller route behind the badge under every machine name.
+ *
+ * Its own block rather than a case in the one above, because it is the one call in this file that is
+ * *not* the owner's editor: it is readable by anybody with a relay token, and that difference is the
+ * whole reason 401 must not become {@link NotOwnerError} here.
+ */
+describe("what this caller may do on each machine", () => {
+  it("reads the relay's own answer for every machine it can see", async () => {
+    let auth: string | undefined;
+    const fetchImpl = fakeFetch({
+      "/machines/access": (init) => {
+        auth = (init?.headers as Record<string, string>)?.authorization;
+        return {
+          body: [
+            { machineId: "m-1", permission: "write" },
+            { machineId: "m-2", permission: "read" },
+            { machineId: "m-3", permission: "none" },
+          ],
+        };
+      },
+    });
+    const access = await readMachineAccess("http://relay.test", identity, fetchImpl);
+    expect(auth).toBe("Bearer tok-1");
+    // All three states survive the wrapper. `none` in particular: a machine the caller can see the
+    // name of and cannot open is exactly what the badge exists to say, so dropping it would leave
+    // that row looking like one that had not been answered yet.
+    expect(access).toEqual([
+      { machineId: "m-1", permission: "write" },
+      { machineId: "m-2", permission: "read" },
+      { machineId: "m-3", permission: "none" },
+    ]);
+  });
+
+  /*
+   * The distinguishing property. Everywhere else in this file a 401 means "you are not the owner"
+   * and the pane renders it as a state; here the route is not owner-only, so a 401 is a bad token
+   * and belongs with every other failure. Throwing `NotOwnerError` would send the caller down a
+   * branch that renders an explanation of a rule this route does not have.
+   */
+  it("treats 401 as an ordinary failure, not as `NotOwnerError`", async () => {
+    const denied = fakeFetch({
+      "/machines/access": () => ({ status: 401, body: { error: "unauthorized" } }),
+    });
+    const failure = await readMachineAccess("http://relay.test", identity, denied).catch((e: unknown) => e);
+    expect(failure).not.toBeInstanceOf(NotOwnerError);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("reading what you may do on each machine failed (401)");
+  });
+
+  it("carries the relay's own explanation for anything else", async () => {
+    const down = fakeFetch({
+      "/machines/access": () => ({ status: 503, body: { error: "role store unavailable" } }),
+    });
+    await expect(readMachineAccess("http://relay.test", identity, down)).rejects.toThrow(
+      "role store unavailable",
+    );
   });
 });
