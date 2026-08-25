@@ -473,6 +473,43 @@ impl AgentSession for ClaudeSdkSession {
 mod tests {
     use super::*;
 
+    /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
+    /// into something a client can read.
+    ///
+    /// **Not** the timeout itself: reaching that arm needs a `claude` that accepts a session and
+    /// then never answers `control_request/initialize`, and this adapter has no scripted transport
+    /// to fake one with (the codex driver does, which is why its two failure paths *are* covered end
+    /// to end here). What that arm does once reached — file an outcome without disturbing the list —
+    /// is `crate::models`'s
+    /// `a_failure_is_recorded_without_touching_the_list_it_could_not_replace`.
+    #[test]
+    fn the_adapter_reports_whatever_the_catalog_last_recorded() {
+        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let adapter = ClaudeAdapter::with_executable("/usr/bin/claude")
+            .with_models(Arc::clone(&catalog));
+        assert!(adapter.harvest().is_none(), "nothing attempted is nothing to report");
+
+        catalog.record_outcome(
+            Vendor::Claude,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut,
+            Some("no initialize inside 30s".to_string()),
+        );
+        let harvest = adapter.harvest().expect("a filed outcome must reach the advertisement");
+        assert_eq!(harvest.vendor, Vendor::Claude);
+        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::TimedOut);
+
+        // And it does not bleed across vendors: one catalog serves both, keyed by vendor.
+        catalog.record_outcome(
+            Vendor::Codex,
+            cadre_protocol::generated::ModelHarvestOutcome::Ok,
+            None,
+        );
+        assert_eq!(
+            adapter.harvest().expect("still claude's").outcome,
+            cadre_protocol::generated::ModelHarvestOutcome::TimedOut
+        );
+    }
+
     #[tokio::test]
     async fn a_missing_executable_is_reported_as_unavailable_with_the_resolvers_message() {
         // Nothing is spawned: the failure has to name the fix before a process exists, because

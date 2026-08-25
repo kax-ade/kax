@@ -1023,6 +1023,32 @@ mod tests {
         driver.await.unwrap();
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
         assert!(adapter.models().is_empty(), "a refusal must not become a model");
+
+        // **And it must not become a silence either**, which is what it used to be: the error broke
+        // the pagination loop, the pages were discarded, and the empty `Vec` that reached the
+        // catalog was indistinguishable from a codex nobody had ever asked. The list stays empty;
+        // the *reason* is now readable.
+        let harvest = spin_for(|| adapter.harvest()).await.expect("the refusal must be reported");
+        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
+        assert!(
+            harvest.detail.as_deref().is_some_and(|d| d.contains("model/list")),
+            "the reason must name what was asked: {:?}",
+            harvest.detail
+        );
+    }
+
+    /// Poll a detached task's effect into view, or give up.
+    ///
+    /// The harvest runs in a `tokio::spawn` that nothing awaits — by design, since §5.1 forbids
+    /// putting a vendor round trip on the spawn path — so a test that read once would be racing it.
+    async fn spin_for<T>(read: impl Fn() -> Option<T>) -> Option<T> {
+        for _ in 0..200 {
+            if let Some(value) = read() {
+                return Some(value);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        read()
     }
 
     /// A pagination that does not finish is a **failure**, so it cannot replace a complete list
@@ -1082,6 +1108,12 @@ mod tests {
             models[0].id, "already-known",
             "a half-read pagination replaced a complete list"
         );
+
+        // The good list surviving is only half the answer. Without the other half, a client sees a
+        // one-entry menu and no hint that the machine just tried and failed to refresh it -- so it
+        // says "start a session to fill this in", which is exactly what did just happen.
+        let harvest = spin_for(|| adapter.harvest()).await.expect("the failure must be reported");
+        assert_eq!(harvest.outcome, cadre_protocol::generated::ModelHarvestOutcome::VendorError);
     }
 
     #[tokio::test]

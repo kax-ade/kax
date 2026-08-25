@@ -329,6 +329,12 @@ pub struct FakeAdapterOptions {
     ///
     /// Empty by default, matching the trait: an adapter with nothing harvested says nothing.
     pub models: Arc<Mutex<Vec<cadre_protocol::generated::MachineModel>>>,
+
+    /// What became of the last harvest, settable after registration for the same reason
+    /// [`Self::models`] is: an outcome appears when an attempt happens, not when the registry is
+    /// built. `None` by default, matching the trait — a fake that harvests nothing has attempted
+    /// nothing, which is a different state from having attempted and failed.
+    pub harvest: Arc<Mutex<Option<cadre_protocol::generated::MachineModelHarvest>>>,
 }
 
 pub struct FakeAdapter {
@@ -417,6 +423,10 @@ impl AgentAdapter for FakeAdapter {
 
     fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
         self.options.models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn harvest(&self) -> Option<cadre_protocol::generated::MachineModelHarvest> {
+        self.options.harvest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError> {
