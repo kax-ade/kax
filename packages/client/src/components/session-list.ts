@@ -708,6 +708,26 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * how to reach. Those groups always carry sessions, so they are still listed by the first arm.
    */
   const roster = new Set(machines.map((machine) => machine.machineId));
+  /**
+   * What the roster calls each machine, so a row can be named without being one of its groups.
+   *
+   * The two uses below are the same rule read from either end: a machine the roster names is called
+   * that, and a machine only the *tree* names is called by its id. Neither is ever "Unknown machine"
+   * -- that label belongs to a `machineId` nothing but a session has ever mentioned, and an org
+   * checkout is something else mentioning it.
+   */
+  const rosterNames = new Map(machines.map((machine) => [machine.machineId, machine.name]));
+  /**
+   * What to call one host row.
+   *
+   * The roster's name wins, because it is the only real one. A checkout's machine that is missing
+   * from the roster falls back to its **id** rather than to the group's own label: the id is what
+   * every other surface falls back to (`ProjectActions.machineName`), it is what the permissions
+   * dialog is keyed on, and it is a great deal more use than a row that says the machine is unknown
+   * when the workspace tree has just said where the project is checked out on it.
+   */
+  const nameFor = (machineId: string, fallback: string): string =>
+    rosterNames.get(machineId) ?? (candidates.has(machineId) ? machineId : fallback);
 
   /** sessions of the active entry, per machine, in machine order. */
   const hosts: HostGroup[] = [];
@@ -792,7 +812,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     if (listed) {
       hosts.push({
         machineId: group.machine.machineId,
-        name: group.machine.name,
+        name: nameFor(group.machine.machineId, group.machine.name),
         online: group.machine.online,
         known: roster.has(group.machine.machineId),
         sessions: matched.sort((a, b) => {
@@ -815,6 +835,35 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         paths,
       });
     }
+  }
+
+  /*
+    And a row for every machine the active project is checked out on that the walk above never
+    reached.
+
+    `groups` is the roster plus whatever a session names, so a checkout on a machine that is in
+    neither had no row at all: the tree said the project lives on some machine and the sidebar showed
+    nowhere, which is the "hidden" half of the same defect as the "Unknown machine" label. The relay
+    lists a machine to every member of its workspace whatever the role grid says they may *do* there,
+    so this is not the usual case -- but a machine can be missing for reasons that have nothing to do
+    with permission (a roster fetch that predates an enrolment, a machine moved to another
+    workspace), and the honest answer to "I have a path and a machine id and no name" is to say so
+    rather than to drop the project's only checkout.
+
+    `known` is false, so `MachineSpawnButton` refuses with the sentence it already has for a machine
+    the workspace list does not carry. Offline for the same reason the pending row is: liveness is the
+    relay's statement, and there is no row here making one.
+  */
+  for (const [machineId, paths] of candidates) {
+    if (hosts.some((host) => host.machineId === machineId)) continue;
+    hosts.push({
+      machineId,
+      name: nameFor(machineId, machineId),
+      online: false,
+      known: roster.has(machineId),
+      sessions: [],
+      paths,
+    });
   }
 
   /*

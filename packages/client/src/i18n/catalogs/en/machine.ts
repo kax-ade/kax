@@ -13,6 +13,23 @@ export const machine = {
     folders: "Local folders",
     models: "Models",
     permissions: "Permissions",
+    /**
+     * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
+     * no sentence beside it reads as a bug rather than as a permission.
+     *
+     * It names the *access*, not the person to ask: the relay answers "you may read here" and does
+     * not say who could change that, so naming an owner or an admin would be this page guessing. The
+     * Permissions page is where that question is answered, and it is one click away in the rail.
+     */
+    readOnly: "Your access to this machine is read-only, so its settings cannot be changed here.",
+    /**
+     * And the other refusal, said as itself.
+     *
+     * Telling somebody with *no* access that their access is "read-only" describes a permission the
+     * relay did not grant, and contradicts the badge on the machine's own row. Two keys rather than
+     * one with a placeholder, because they are two sentences rather than one with a word swapped.
+     */
+    noAccess: "You have no access to this machine, so nothing here can be changed.",
   },
 
   /**
@@ -27,6 +44,15 @@ export const machine = {
     write: "You can run and type here",
     read: "You can watch here, but not type",
     none: "You have no access to this machine",
+    /**
+     * The two-word form, for the badge beside the machine's name.
+     *
+     * Short because it sits on a row that already carries a name, a dot, a count and two buttons --
+     * badges are small in all places -- and lower case because the badge itself is `uppercase`.
+     * Deliberately not a fragment of {@link none}: this is a label and that is an explanation, and a
+     * language may not build one out of the other.
+     */
+    noneBadge: "no access",
   },
 
   permissions: {

@@ -88,3 +88,48 @@ export function MachinePermissionIcon({ machineId, className }: { machineId: str
 export function useMachinePermission(machineId: string): MachinePermission | undefined {
   return useSessionState((s) => s.machineAccess.get(machineId));
 }
+
+/**
+ * **Whether this caller may change anything on a machine** -- what makes machine settings editable.
+ *
+ * # It reads the answer, it does not compute one
+ *
+ * The relay resolves `write` through `EffectiveRole`/`CanWrite`, the same predicate that gates the
+ * daemon's own writes, so the machine's owner and a workspace admin arrive here as `write` because
+ * the lattice says they do. That is deliberately *not* re-derived from ownership plus a workspace
+ * role: `relay/permissions.ts` states the rule this file obeys --
+ *
+ * > Note what is *not* here: nothing computes `effective`. The rule -- a denial beats everything,
+ * > then the grid and the grant union -- is authorization, it is implemented in the relay's role
+ * > lattice, and a second implementation in the browser would disagree the moment either moved.
+ *
+ * -- and a page that locked its own controls on a rule it invented would be exactly that
+ * disagreement, with the lock on it: it would refuse an owner the relay would have allowed.
+ *
+ * # `undefined` is editable, and that is the safe direction
+ *
+ * Absent means "nobody has answered", which happens in two ordinary ways: the first
+ * `GET /machines/access` has not landed, and a **local** context has no relay to ask at all. So
+ * silence keeps the page exactly as it was before this gate existed. The alternative -- locking on
+ * no evidence -- makes machine settings unusable for every local-only user, to protect a write the
+ * daemon and the relay both refuse anyway. This gate is an honest UI, not the enforcement.
+ */
+export function useMachineWritable(machineId: string): boolean {
+  const permission = useMachinePermission(machineId);
+  return permission !== "read" && permission !== "none";
+}
+
+/**
+ * Why a page is read-only, as the key of the sentence that says so. `undefined` when it is not.
+ *
+ * Two sentences rather than one, because `read` and `none` are two different refusals: telling
+ * somebody with no access that their access is "read-only" describes a permission the relay did not
+ * grant and contradicts the badge on that machine's own row. Here rather than at the call sites so
+ * the two settings pages cannot drift on which one they say. (Raised by an independent review.)
+ */
+export function useMachineReadOnlyReason(machineId: string): MessageKey | undefined {
+  const permission = useMachinePermission(machineId);
+  if (permission === "read") return "machine.settings.readOnly";
+  if (permission === "none") return "machine.settings.noAccess";
+  return undefined;
+}
