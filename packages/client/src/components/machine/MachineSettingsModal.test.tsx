@@ -84,10 +84,10 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
 function stubController(over: Partial<Controller> = {}): Controller {
   return {
     removeProject: vi.fn(),
-    readMachineModels: vi.fn(async () => [] as MachineModel[]),
-    writeMachineModels: vi.fn(async () => [] as MachineModel[]),
-    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [] })),
-    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [] })),
+    readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
+    writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
+    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [] })),
+    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [] })),
     addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: "p-new", path })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
@@ -215,8 +215,18 @@ const PROVIDERS: MachineProvider[] = [
   { vendor: "gemini", mode: "cli", profiles: [] },
 ];
 
+/**
+ * The tokens a current daemon answers a read with (#370). Named rather than inline because the
+ * assertions below check that the *claude* one is what a claude write carries back.
+ */
+const VERSIONS = [
+  { vendor: "claude" as const, version: "v-claude-1" },
+  { vendor: "codex" as const, version: "v-codex-1" },
+  { vendor: "gemini" as const, version: "v-gemini-1" },
+];
+
 function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvidersSnapshot {
-  return { providers: PROVIDERS, models: MODELS, harvest: HARVEST, ...over };
+  return { providers: PROVIDERS, models: MODELS, harvest: HARVEST, modelVersions: VERSIONS, ...over };
 }
 
 describe("MachineSettingsButton", () => {
@@ -774,7 +784,10 @@ describe("MachineSettingsModal - providers", () => {
       readMachineProviders: vi.fn(async () => snapshot({ models: ADVERTISED, harvest: [{ vendor: "claude", outcome: "ok" }] })),
       // The daemon's answer after the first add, so the second attempt runs against a real state
       // rather than against the default stub's empty list.
-      writeMachineModels: vi.fn(async () => [...ADVERTISED, model({ vendor: "claude", id: "claude-sonnet-5", source: "custom" })]),
+      writeMachineModels: vi.fn(async () => ({
+        models: [...ADVERTISED, model({ vendor: "claude", id: "claude-sonnet-5", source: "custom" })],
+        modelVersions: VERSIONS,
+      })),
     });
     renderProviders(seed(), controller);
     // The row is displayed under the complete id...
@@ -783,7 +796,7 @@ describe("MachineSettingsModal - providers", () => {
     await userEvent.click(screen.getByLabelText("add the Claude model id"));
     // ...and the machine has still never advertised that string, so adding it is a real change.
     await waitFor(() =>
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-sonnet-5"]),
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-sonnet-5"], "v-claude-1"),
     );
     // The string the vendor really sent is still refused, because the daemon would drop it.
     await userEvent.type(screen.getByLabelText("add a Claude model id"), "sonnet");
@@ -801,7 +814,10 @@ describe("MachineSettingsModal - providers", () => {
 
   it("adds a model id by sending the whole custom list for that vendor", async () => {
     const controller = withProviders({
-      writeMachineModels: vi.fn(async () => [...MODELS, model({ vendor: "claude", id: "claude-next-2", source: "custom" })]),
+      writeMachineModels: vi.fn(async () => ({
+        models: [...MODELS, model({ vendor: "claude", id: "claude-next-2", source: "custom" })],
+        modelVersions: VERSIONS,
+      })),
     });
     renderProviders(seed(), controller);
     await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-next-2");
@@ -810,7 +826,7 @@ describe("MachineSettingsModal - providers", () => {
     // The existing custom id travels with the new one: the command replaces, so sending only the new
     // one would delete the old.
     await waitFor(() =>
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-next-2"]),
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-next-2"], "v-claude-1"),
     );
     // Rendered from the daemon's answer rather than from what was sent — and the auth half survives
     // a models write rather than being blanked by it.
@@ -819,10 +835,14 @@ describe("MachineSettingsModal - providers", () => {
   });
 
   it("removes a model id by sending the list without it", async () => {
-    const controller = withProviders({ writeMachineModels: vi.fn(async () => MODELS) });
+    const controller = withProviders({
+      writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: VERSIONS })),
+    });
     renderProviders(seed(), controller);
     await userEvent.click(await screen.findByLabelText("remove claude-next-preview from Claude"));
-    await waitFor(() => expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", []));
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", [], "v-claude-1"),
+    );
   });
 
   it("says so rather than re-adding an id that is already listed, in any of the three groups", async () => {
@@ -862,6 +882,55 @@ describe("MachineSettingsModal - providers", () => {
     expect(await screen.findByText("The change was not saved: owner role is required")).toBeTruthy();
     // Not optimistic: the row is still there, because the daemon never confirmed it was gone.
     expect(screen.getByLabelText("remove claude-next-preview from Claude")).toBeTruthy();
+  });
+
+  /**
+   * **#370, from the page's side.** A refused write must leave the page able to try again.
+   *
+   * The daemon refuses a replace computed from a list somebody else has moved. If the page kept the
+   * list — and with it the token — that refusal was about, every retry would carry the same stale
+   * token and be refused again: the user would be locked out of a setting by a race they have
+   * already lost. So a failed write re-reads, and the second attempt carries the token the machine
+   * answered with.
+   */
+  it("re-reads after a refused write, so the next attempt is not built on the list that was refused", async () => {
+    const moved = [...MODELS, model({ vendor: "claude", id: "somebody-elses", source: "custom" })];
+    const readMachineProviders = vi
+      .fn<[string], Promise<MachineProvidersSnapshot>>()
+      .mockResolvedValueOnce(snapshot())
+      // What the machine really holds: another editor's id, under a token this page never had.
+      .mockResolvedValue(
+        snapshot({ models: moved, modelVersions: [{ vendor: "claude", version: "v-claude-2" }] }),
+      );
+    const controller = withProviders({
+      readMachineProviders,
+      writeMachineModels: vi.fn(async () => {
+        throw new Error("this machine's model list changed while you were editing it");
+      }),
+    });
+    renderProviders(seed(), controller);
+
+    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "mine");
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    expect(
+      await screen.findByText(/The change was not saved: this machine's model list changed/),
+    ).toBeTruthy();
+    // The other editor's id is on screen, which is the whole point of the re-read: the refusal is
+    // only actionable if the reader can see what they are now editing against.
+    expect(await screen.findByLabelText("remove somebody-elses from Claude")).toBeTruthy();
+    expect(readMachineProviders).toHaveBeenCalledTimes(2);
+
+    // And the retry carries the *new* token, not the one that was refused.
+    await userEvent.type(screen.getByLabelText("add a Claude model id"), "mine");
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenLastCalledWith(
+        "m-1",
+        "claude",
+        ["claude-next-preview", "somebody-elses", "mine"],
+        "v-claude-2",
+      ),
+    );
   });
 
   it("reports a refused auth change with the daemon's own sentence", async () => {

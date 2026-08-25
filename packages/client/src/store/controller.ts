@@ -5,6 +5,7 @@ import type {
   MachineInfo,
   MachineModel,
   MachineModelHarvest,
+  MachineModelVersion,
   MachineProvider,
   OrgCheckoutInfo,
   OrgEvent,
@@ -71,6 +72,35 @@ export interface MachineProvidersSnapshot {
   providers: readonly MachineProvider[];
   models: readonly MachineModel[];
   harvest: readonly MachineModelHarvest[] | undefined;
+  /** See {@link MachineModelsSnapshot.modelVersions}. */
+  modelVersions: readonly MachineModelVersion[] | undefined;
+}
+
+/**
+ * One machine's model advertisement, and the token that says which edit of it this is.
+ *
+ * `modelVersions` is `undefined` **only** for a daemon that does not offer the check — one built
+ * before #370. A caller with no token sends none, and such a daemon writes unconditionally, which is
+ * exactly the behaviour that shipped before the field existed: the older peer loses the refusal, not
+ * the write.
+ */
+export interface MachineModelsSnapshot {
+  models: readonly MachineModel[];
+  modelVersions: readonly MachineModelVersion[] | undefined;
+}
+
+/**
+ * The token to send back with the next write of `vendor`, or `undefined` when there is not one.
+ *
+ * A free function rather than a method on the snapshot so the two surfaces that hold a snapshot —
+ * the Providers page and anything that reads models directly — cannot disagree about how a vendor is
+ * looked up in it.
+ */
+export function modelVersionFor(
+  versions: readonly MachineModelVersion[] | undefined,
+  vendor: Vendor,
+): string | undefined {
+  return versions?.find((entry) => entry.vendor === vendor)?.version;
 }
 
 export interface Controller {
@@ -284,7 +314,7 @@ export interface Controller {
    * answers nothing at all, so the only thing that distinguishes "not supported here" from "slow" is
    * the timeout.
    */
-  readMachineModels(machineId: string): Promise<readonly MachineModel[]>;
+  readMachineModels(machineId: string): Promise<MachineModelsSnapshot>;
   /**
    * Replace the user-added ids for one vendor on one machine, and return the state after the write.
    *
@@ -293,11 +323,26 @@ export interface Controller {
    * a list it did not last write, and a replace is idempotent across a relay retry. A caller removing
    * one id therefore sends the other ones back.
    *
+   * `expectedVersion` is what makes the replace *conditional* rather than incremental (#370): pass
+   * the token that came beside the list this replace was computed from — `modelVersionFor(snapshot
+   * .modelVersions, vendor)` — and the daemon refuses instead of overwriting a list somebody else
+   * has moved. **The rejection is the point**, so a caller must show it and re-read rather than
+   * retrying with the same token; retrying an unchanged write is safe, retrying a changed one is
+   * asking to lose the other edit after all.
+   *
+   * Omitting it writes unconditionally, which is what a caller with no token from an older daemon
+   * has to do.
+   *
    * The resolved value is the daemon's own answer rather than the caller's `ids`, so two clients
    * editing one machine converge on what the daemon holds -- and so a vendor id the daemon dropped
    * from the custom list (because the vendor already reported it) is not shown as custom here.
    */
-  writeMachineModels(machineId: string, vendor: Vendor, ids: readonly string[]): Promise<readonly MachineModel[]>;
+  writeMachineModels(
+    machineId: string,
+    vendor: Vendor,
+    ids: readonly string[],
+    expectedVersion?: string,
+  ): Promise<MachineModelsSnapshot>;
   /**
    * Everything the machine-settings **Providers** page renders, in one round trip.
    *
@@ -1378,7 +1423,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     string,
     // Carries its `machineId` because the result does not: `machine.models.result` is `{requestId,
     // models}`, so the only record of which machine answered is the request this client made.
-    Pending<readonly MachineModel[]> & { machineId: string; seq: number }
+    Pending<MachineModelsSnapshot> & { machineId: string; seq: number }
   >();
 
   /**
@@ -1406,10 +1451,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * fan-out one client holds a connection per machine: settling the oldest pending entry would answer
    * a read of machine A with machine B's model list, which is worse than the timeout it avoids.
    */
-  function settleModels(requestId: string | undefined, models: readonly MachineModel[]) {
+  function settleModels(requestId: string | undefined, snapshot: MachineModelsSnapshot) {
     if (requestId === undefined) return;
     const entry = pendingModels.get(requestId);
     if (!entry) return;
+    const models = snapshot.models;
     pendingModels.delete(requestId);
     clearTimeout(entry.timer);
     /*
@@ -1428,7 +1474,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       modelsApplied.set(entry.machineId, entry.seq);
       store.getState().setMachineModels(entry.machineId, [...models]);
     }
-    entry.resolve(models);
+    entry.resolve(snapshot);
   }
 
   /**
@@ -1466,8 +1512,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     machineId: string,
     what: string,
     command: (requestId: string) => ClientCommandMsg,
-  ): Promise<readonly MachineModel[]> {
-    return new Promise<readonly MachineModel[]>((resolve, reject) => {
+  ): Promise<MachineModelsSnapshot> {
+    return new Promise<MachineModelsSnapshot>((resolve, reject) => {
       const requestId = nextRequestId();
       const timer = setTimeout(() => {
         pendingModels.delete(requestId);
@@ -1559,12 +1605,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
     }
-    if (event.type === "machine.models.result") settleModels(event.requestId, event.models);
+    if (event.type === "machine.models.result") {
+      settleModels(event.requestId, { models: event.models, modelVersions: event.modelVersions });
+    }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
         providers: event.providers,
         models: event.models,
         harvest: event.harvest,
+        modelVersions: event.modelVersions,
       });
     }
     if (event.type === "project.list.result") {
@@ -2573,14 +2622,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
     },
-    writeMachineModels(machineId, vendor, ids) {
+    writeMachineModels(machineId, vendor, ids, expectedVersion) {
       // `[...ids]`, because the command is validated as a mutable array and the caller's list is
       // `readonly` by signature -- and because a caller must not be able to change what was sent
       // after the frame is queued.
       return askModels(
         machineId,
         `machine.models.write ${machineId}`,
-        (requestId) => ({ type: "machine.models.write", machineId, vendor, ids: [...ids], requestId }),
+        (requestId) => ({
+          type: "machine.models.write",
+          machineId,
+          vendor,
+          ids: [...ids],
+          // Spread rather than always-present: the field is `.optional()` on the command, and
+          // sending `expectedVersion: undefined` through a transport that serialises `undefined` as
+          // `null` would fail the daemon's parse rather than mean "no token".
+          ...(expectedVersion === undefined ? {} : { expectedVersion }),
+          requestId,
+        }),
       );
     },
     readMachineProviders(machineId) {

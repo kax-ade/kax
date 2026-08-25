@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createSessionStore } from "./store.js";
-import { createController } from "./controller.js";
+import { createController, modelVersionFor } from "./controller.js";
 
 /**
  * `machine.models.read` / `.write`, the pair machine settings edits a model list through.
@@ -57,7 +57,7 @@ describe("controller machine.models", () => {
     expect(cmd.machineId).toBe("m-1");
     expect(typeof cmd.requestId).toBe("string");
     engine.emit({ type: "machine.models.result", requestId: cmd.requestId, models: [OPUS, CUSTOM] });
-    await expect(p).resolves.toEqual([OPUS, CUSTOM]);
+    await expect(p).resolves.toEqual({ models: [OPUS, CUSTOM], modelVersions: undefined });
   });
 
   /*
@@ -133,7 +133,7 @@ describe("controller machine.models", () => {
 
     expect(store.getState().machines.get("m-1")!.models).toEqual([OPUS, CUSTOM]);
     // The superseded answer is still a fine reply to the question it was asked.
-    await expect(read).resolves.toEqual([OPUS]);
+    await expect(read).resolves.toEqual({ models: [OPUS], modelVersions: undefined });
   });
 
   it("keeps two machines' concurrent answers on their own rows", async () => {
@@ -173,7 +173,60 @@ describe("controller machine.models", () => {
     // Deliberately *not* what was sent: the daemon drops a custom id the vendor already reported, so
     // a caller that echoed its own request would render a row the machine does not hold.
     engine.emit({ type: "machine.models.result", requestId: cmd.requestId, models: [OPUS] });
-    await expect(p).resolves.toEqual([OPUS]);
+    await expect(p).resolves.toEqual({ models: [OPUS], modelVersions: undefined });
+  });
+
+  /*
+    #370. The token is how a client says "this replace was computed from *that* list"; without it on
+    the frame the daemon writes unconditionally and the second of two editors silently drops the
+    first one's addition.
+  */
+  it("carries the version token a caller was given onto the write", async () => {
+    const { controller, engine, sent } = harness();
+    const read = controller.readMachineModels("m-1");
+    engine.emit({
+      type: "machine.models.result",
+      requestId: sent().requestId,
+      models: [CUSTOM],
+      modelVersions: [{ vendor: "claude", version: "v-1" }, { vendor: "codex", version: "v-2" }],
+    });
+    const snapshot = await read;
+    expect(modelVersionFor(snapshot.modelVersions, "claude")).toBe("v-1");
+
+    void controller.writeMachineModels("m-1", "claude", ["claude-next"], "v-1");
+    expect(sent().expectedVersion).toBe("v-1");
+  });
+
+  /*
+    A daemon older than the field answers no `modelVersions`, so the caller has no token to send --
+    and the key must then be **absent** rather than `undefined`. A JSON round trip turns the second
+    into `null`, which fails the daemon's parse of the whole command: the client would report a
+    timeout for a frame that arrived and was rejected.
+  */
+  it("omits the token entirely rather than sending an empty one", async () => {
+    const { controller, engine, sent } = harness();
+    const read = controller.readMachineModels("m-1");
+    engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [CUSTOM] });
+    const snapshot = await read;
+    expect(modelVersionFor(snapshot.modelVersions, "claude")).toBeUndefined();
+
+    void controller.writeMachineModels("m-1", "claude", ["claude-next"], undefined);
+    expect("expectedVersion" in sent()).toBe(false);
+    expect(JSON.stringify(sent())).not.toContain("expectedVersion");
+  });
+
+  /* The write's own answer is what authorises the next edit; a caller that could not read it back
+     would be able to make exactly one conditional change per read. */
+  it("hands back the token for the state a write produced", async () => {
+    const { controller, engine, sent } = harness();
+    const p = controller.writeMachineModels("m-1", "claude", ["claude-next"], "v-1");
+    engine.emit({
+      type: "machine.models.result",
+      requestId: sent().requestId,
+      models: [CUSTOM],
+      modelVersions: [{ vendor: "claude", version: "v-2" }],
+    });
+    await expect(p).resolves.toEqual({ models: [CUSTOM], modelVersions: [{ vendor: "claude", version: "v-2" }] });
   });
 
   it("ignores a result that echoes a different request", async () => {
@@ -279,7 +332,7 @@ describe("controller machine.models", () => {
       engine.emit({ type: "session.event", sessionId: "vcs", seq: 0, ts: "", event: { kind: "error", data: { message: "not a repository" } } });
       engine.emit({ type: "machine.models.result", requestId, models: [OPUS] });
       vi.advanceTimersByTime(100);
-      await expect(p).resolves.toEqual([OPUS]);
+      await expect(p).resolves.toEqual({ models: [OPUS], modelVersions: undefined });
     } finally { vi.useRealTimers(); }
   });
 });

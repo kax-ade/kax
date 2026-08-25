@@ -10,7 +10,7 @@ import {
 } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
-import type { MachineProvidersSnapshot } from "../../store/controller.js";
+import { modelVersionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
 import { modelIdentity } from "../modelIdentity.js";
 import { Button } from "../ui/button.js";
@@ -251,10 +251,14 @@ export function harvestNotice(
  *
  * Every write is a **whole-list replace** of one vendor's configuration, because that is the
  * command's contract rather than a simplification here -- the file is hand-editable and a relay may
- * retry, so an incremental edit could double an entry and a replace cannot. The documented cost is
- * the old Models section's and is unchanged: a replace built from the list this page last read drops
- * a change a second editor made in between. What is done about it is convergence -- the daemon
- * answers a write with the state *after* it, and that answer replaces the whole page state.
+ * retry, so an incremental edit could double an entry and a replace cannot.
+ *
+ * The cost of a replace is that one built from the list this page last read would drop a change a
+ * second editor made in between. **The models half no longer pays it** (#370): the write carries
+ * `modelVersions`' token for that vendor, and the daemon refuses rather than overwriting a list that
+ * has moved, after which this page re-reads. The auth half still pays it, and convergence is still
+ * what it relies on -- the daemon answers a write with the state *after* it, and that answer
+ * replaces the whole page state.
  *
  * The token is the one field that does not round-trip, and it must not: the read shape has no
  * `token` at all, so a profile sent back without one keeps whatever the machine stored.
@@ -341,14 +345,37 @@ export function ProvidersSection({
       setNotice(undefined);
       setBusy(true);
       const mine = ++generation.current;
+      /*
+        **The token that came with the list this replace was computed from** (#370).
+
+        Without it the daemon writes unconditionally and the second of two people editing one
+        machine silently drops the first one's addition. With it that write is refused, and the
+        `catch` below re-reads — which is what makes the refusal recoverable rather than a state a
+        page can never get out of: the next attempt is computed from, and carries the token of, what
+        the machine actually holds.
+
+        `undefined` against a daemon older than the field, which then behaves exactly as it did
+        before it existed.
+      */
+      const expected = modelVersionFor(loaded.snapshot?.modelVersions, forVendor);
       try {
-        const models = await controller.writeMachineModels(machineId, forVendor, ids);
+        const written = await controller.writeMachineModels(machineId, forVendor, ids, expected);
         // The daemon's answer, not the `ids` that were sent: it drops a custom id the vendor already
         // reported, so echoing the request would show a row the machine does not hold. The auth half
         // is untouched by a models write, so it is carried over rather than re-read.
         if (generation.current === mine) {
           setLoaded((current) =>
-            current.snapshot === undefined ? current : { snapshot: { ...current.snapshot, models } },
+            current.snapshot === undefined
+              ? current
+              : {
+                  snapshot: {
+                    ...current.snapshot,
+                    models: written.models,
+                    // Carried across with the list, or the next edit on this page would echo the
+                    // token of the state this write replaced and be refused by its own predecessor.
+                    modelVersions: written.modelVersions,
+                  },
+                },
           );
         }
       } catch (err) {
@@ -359,6 +386,20 @@ export function ProvidersSection({
             }),
           );
         }
+        /*
+          **Re-read after any failed write**, and unconditionally rather than only on a conflict.
+
+          A refusal is the daemon saying the page is looking at a list the machine no longer holds,
+          so leaving that list on screen would show the user the state their edit was rejected for
+          disagreeing with — and every retry from it would carry the same stale token and be refused
+          again. Not narrowed to the conflict because nothing on the wire distinguishes one refusal
+          from another (they are all `session.event{kind: error}` with a sentence), and re-reading
+          after a permission refusal or an unwritable file costs one round trip and tells the truth
+          either way.
+
+          After the notice, deliberately: `read` bumps the generation, which the guard above reads.
+        */
+        read();
       } finally {
         // Unconditionally and **outside** the generation guard, on purpose: `busy` is a local latch
         // on the controls rather than data from the daemon, so skipping the reset when a newer
@@ -367,7 +408,7 @@ export function ProvidersSection({
         setBusy(false);
       }
     },
-    [writable, controller, machineId, t],
+    [writable, controller, machineId, t, loaded.snapshot?.modelVersions, read],
   );
 
   const writeProviders = useCallback(
