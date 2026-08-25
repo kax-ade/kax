@@ -1,9 +1,9 @@
-import type { MachineModel, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
-import type { Controller } from "../../store/controller.js";
+import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { MachineSettingsModal, type MachineSection } from "./MachineSettingsModal.js";
 
@@ -28,6 +28,22 @@ const MODELS: MachineModel[] = [
   { vendor: "claude", id: "claude-opus-4", label: "Opus 4", source: "vendor" },
   { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
 ];
+
+/** One vendor already configured with a profile, so the auth half has controls to lock too. */
+const PROVIDERS: MachineProvider[] = [
+  {
+    vendor: "claude",
+    mode: "cli",
+    profiles: [{ id: "p1", name: "Proxy", baseUrl: "https://x/v1", hasToken: true, models: [] }],
+    reference: { path: "/home/u/.claude.json", entries: [{ key: "account.email", value: "a@example.com" }] },
+  },
+];
+
+const SNAPSHOT: MachineProvidersSnapshot = {
+  providers: PROVIDERS,
+  models: MODELS,
+  harvest: [{ vendor: "claude", outcome: "ok" }],
+};
 
 function project(): ProjectInfo {
   return {
@@ -68,6 +84,8 @@ function stubController(): Controller {
     addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
     readMachineModels: vi.fn(async () => MODELS),
     writeMachineModels: vi.fn(async () => MODELS),
+    readMachineProviders: vi.fn(async () => SNAPSHOT),
+    writeMachineProviders: vi.fn(async () => SNAPSHOT),
     browseRoots: vi.fn(async () => ({ home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/" })),
     browseDir: vi.fn(async (_m: string, path: string) => ({ machineId: "m-1", path, parent: null, entries: [] })),
   } as unknown as Controller;
@@ -147,7 +165,7 @@ describe("machine settings, read-only", () => {
   });
 
   it("disables the model editor at read, and leaves the list readable", async () => {
-    mount("models", "read");
+    mount("providers", "read");
     await screen.findByLabelText("remove claude-next-preview from Claude");
     expect(disabled("remove claude-next-preview from Claude")).toBe(true);
     expect(disabled("add the Claude model id")).toBe(true);
@@ -157,18 +175,48 @@ describe("machine settings, read-only", () => {
     expect(screen.getByText("Opus 4")).toBeTruthy();
   });
 
+  /**
+   * The auth half, which is the new surface and the one where a missed `disabled` would be worst: a
+   * clickable radio on a machine somebody may only read is an offer to change **credentials**.
+   */
+  it("disables every auth control at read, and still shows what the vendor has", async () => {
+    mount("providers", "read");
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    for (const radio of modes.querySelectorAll("input[type=radio]")) {
+      expect((radio as HTMLInputElement).disabled).toBe(true);
+    }
+    expect((screen.getByLabelText("use the Proxy profile for Claude") as HTMLInputElement).disabled).toBe(true);
+    expect(disabled("remove the Proxy profile from Claude")).toBe(true);
+    expect(disabled("add a Claude profile")).toBe(true);
+    for (const field of ["Name", "Base URL", "Token", "Model ids"]) {
+      expect((screen.getByLabelText(field) as HTMLInputElement).disabled).toBe(true);
+    }
+    // And the read-only half is still there: this is the account the machine is actually using.
+    expect(screen.getByText("a@example.com")).toBeTruthy();
+  });
+
   it("leaves the model editor alone at write", async () => {
-    mount("models", "write");
+    mount("providers", "write");
     await screen.findByLabelText("remove claude-next-preview from Claude");
     expect(disabled("remove claude-next-preview from Claude")).toBe(false);
     expect((screen.getByLabelText("add a Claude model id") as HTMLInputElement).disabled).toBe(false);
+    expect(disabled("remove the Proxy profile from Claude")).toBe(false);
   });
 
   it("does not send a model write from a read-only page", async () => {
-    const controller = mount("models", "none");
+    const controller = mount("providers", "none");
     await screen.findByLabelText("remove claude-next-preview from Claude");
     await userEvent.click(screen.getByLabelText("remove claude-next-preview from Claude"));
-    await waitFor(() => expect(controller.readMachineModels).toHaveBeenCalled());
+    await waitFor(() => expect(controller.readMachineProviders).toHaveBeenCalled());
     expect(controller.writeMachineModels).not.toHaveBeenCalled();
+  });
+
+  it("does not send an auth write from a read-only page", async () => {
+    const controller = mount("providers", "none");
+    await screen.findByLabelText("use the Proxy profile for Claude");
+    await userEvent.click(screen.getByLabelText("use the Proxy profile for Claude"));
+    await userEvent.click(screen.getByLabelText("remove the Proxy profile from Claude"));
+    await waitFor(() => expect(controller.readMachineProviders).toHaveBeenCalled());
+    expect(controller.writeMachineProviders).not.toHaveBeenCalled();
   });
 });

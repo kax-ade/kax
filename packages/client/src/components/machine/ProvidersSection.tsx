@@ -1,0 +1,923 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BUILTIN_MODELS,
+  type MachineModel,
+  type MachineModelHarvest,
+  type MachineProvider,
+  type ProviderAuthMode,
+  type ProviderProfile,
+  type Vendor,
+} from "@cadre/protocol";
+import { useController, useSessionState } from "../../react/context.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
+import type { MachineProvidersSnapshot } from "../../store/controller.js";
+import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
+import { Button } from "../ui/button.js";
+import { Input } from "../ui/input.js";
+import { cn } from "../../lib/utils.js";
+
+/**
+ * Every vendor CADRE supports, in the order the composer offers them, and *all three* even where a
+ * machine cannot run one.
+ *
+ * The page is not filtered by `capabilities`, deliberately. A profile or a custom id is exactly
+ * what somebody configures **before** the vendor has ever run here -- that is the whole reason the
+ * config file exists -- so hiding gemini on a machine that has not launched it would hide the only
+ * surface that could make it launchable at all.
+ */
+const VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
+
+/**
+ * Untranslated, for the reason `SessionPanel` gives about the same map: these are product names, and
+ * they are spelled the same in every language.
+ */
+const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+
+/**
+ * Which auth modes each vendor offers, **and it is a list rather than a toggle for claude**.
+ *
+ * Claude really has three: the CLI's own OAuth session, the settings file the CLI already keeps, and
+ * a profile CADRE owns. The other two have no second file worth naming, so offering them a
+ * "settings file" row would be offering a choice with no meaning. The restriction lives here rather
+ * than in the schema because it is a property of the vendors as they stand today, and a wire enum
+ * that has to be renegotiated when Codex grows a settings file is a worse trade.
+ */
+const MODES_FOR: Record<Vendor, readonly ProviderAuthMode[]> = {
+  claude: ["cli", "settings-file", "profile"],
+  codex: ["cli", "profile"],
+  gemini: ["cli", "profile"],
+};
+
+/** The label and hint for a mode CADRE knows. An unknown one is named as itself instead. */
+const MODE_KEYS: Record<string, { label: MessageKey; hint: MessageKey }> = {
+  cli: { label: "machine.providers.auth.modeCli", hint: "machine.providers.auth.modeCliHint" },
+  "settings-file": {
+    label: "machine.providers.auth.modeSettingsFile",
+    hint: "machine.providers.auth.modeSettingsFileHint",
+  },
+  profile: { label: "machine.providers.auth.modeProfile", hint: "machine.providers.auth.modeProfileHint" },
+};
+
+/** The reference keys a daemon reports today. Anything else is rendered with its raw key. */
+const REFERENCE_KEYS: Record<string, MessageKey> = {
+  "account.email": "machine.providers.auth.keyAccountEmail",
+  "account.name": "machine.providers.auth.keyAccountName",
+  "account.organization": "machine.providers.auth.keyAccountOrganization",
+  "provider.name": "machine.providers.auth.keyProviderName",
+  "provider.baseUrl": "machine.providers.auth.keyProviderBaseUrl",
+  "provider.envKey": "machine.providers.auth.keyProviderEnvKey",
+};
+
+/** What the read is currently telling us. `undefined` means "not answered yet". */
+interface Loaded {
+  snapshot: MachineProvidersSnapshot | undefined;
+  error?: string;
+}
+
+/**
+ * One vendor's models, split into the three groups the page shows.
+ *
+ * **The floor and the harvest cannot be de-duplicated against each other, and that is measured
+ * rather than assumed.** A real `claude 2.1.218` harvest reports CLI aliases -- `default`,
+ * `sonnet`, `opus[1m]`, `claude-opus-5[1m]` -- while `BUILTIN_MODELS` holds API-form ids
+ * (`claude-sonnet-5`, `claude-opus-4-8`). They name the same models and never collide as strings,
+ * so a naive union puts about eleven claude rows on screen with `sonnet` and `claude-sonnet-5` both
+ * present and nothing to say they are the same thing.
+ *
+ * So the rule is: **the floor is a separate, labelled group, and it only exists while the vendor has
+ * not spoken.** `merge_builtin_floor` in the daemon already drops the floor entirely for a vendor
+ * whose last harvest was `ok`, so under `ok` every non-custom row here really is the vendor's. Below
+ * `ok` the two arrive mixed in one field -- `source` is `"vendor"` for both by design -- and the
+ * only thing that can tell them apart is the floor table itself, which the client has. Hence the
+ * membership test, applied only when the harvest did not succeed.
+ *
+ * Its worst case is benign: a *harvested* id that happens to equal a floor id, under a non-`ok`
+ * harvest, is filed under "built in". Both rows would be the same id and the same model, so the
+ * label is wrong about provenance and right about everything a user acts on.
+ */
+export interface VendorModelGroups {
+  vendor: MachineModel[];
+  floor: MachineModel[];
+  custom: MachineModel[];
+}
+
+export function groupModels(
+  models: readonly MachineModel[],
+  vendor: Vendor,
+  harvest: readonly MachineModelHarvest[] | undefined,
+): VendorModelGroups {
+  const spoke = harvest?.some((entry) => entry.vendor === vendor && entry.outcome === "ok") ?? false;
+  const floorIds = new Set(BUILTIN_MODELS[vendor].map((model) => model.id));
+  const groups: VendorModelGroups = { vendor: [], floor: [], custom: [] };
+  for (const model of models) {
+    if (model.vendor !== vendor) continue;
+    if (model.source === "custom") groups.custom.push(model);
+    else if (!spoke && floorIds.has(model.id)) groups.floor.push(model);
+    else groups.vendor.push(model);
+  }
+  return groups;
+}
+
+/**
+ * What to say about the last harvest, or `undefined` when it succeeded and there is nothing to say.
+ *
+ * **Three silences, three sentences**, which is the whole point of `MachineModelHarvest` and the lie
+ * this page finally stops telling. The field absent means *this daemon does not report harvest
+ * state*; a vendor absent from a present array means *no harvest has been attempted*; a vendor
+ * present with a non-`ok` outcome means *one was attempted and it failed*. Before this they were
+ * rendered identically, as "Nothing harvested yet…", which is false in two of the three cases.
+ */
+export function harvestNotice(
+  harvest: readonly MachineModelHarvest[] | undefined,
+  vendor: Vendor,
+): { key: MessageKey; outcome?: string; detail?: string } | undefined {
+  if (harvest === undefined) return { key: "machine.providers.models.harvestUnknown" };
+  const entry = harvest.find((row) => row.vendor === vendor);
+  if (entry === undefined) return { key: "machine.providers.models.harvestNever" };
+  const detail = entry.detail;
+  switch (entry.outcome) {
+    case "ok":
+      return undefined;
+    case "empty":
+      return { key: "machine.providers.models.harvestEmpty", detail };
+    case "timed-out":
+      return { key: "machine.providers.models.harvestTimedOut", detail };
+    case "vendor-error":
+      return { key: "machine.providers.models.harvestVendorError", detail };
+    case "unsupported":
+      return { key: "machine.providers.models.harvestUnsupported", detail };
+    default:
+      // An outcome a newer daemon invented. Named rather than swallowed: the *attempt* is the part
+      // that carries meaning, and "it failed, and here is what it called the failure" is strictly
+      // more than this page could say before.
+      return { key: "machine.providers.models.harvestOther", outcome: entry.outcome, detail };
+  }
+}
+
+/**
+ * "How this machine signs in to each agent, and what that gets you" -- the Providers page.
+ *
+ * It replaces the Models page rather than sitting beside it, because a model list is not a setting
+ * of its own: **which ids work is a property of the endpoint**, not of the machine. Measured on
+ * 2026-08-25 against a proxy `ANTHROPIC_BASE_URL`: `claude-fable-5` worked, `claude-opus-4-8` was
+ * rejected as "may not exist or you may not have access", and so was `sonnet` -- an id the vendor's
+ * own menu had offered seconds earlier. So auth comes first on each tab and models come second,
+ * under it, with the endpoint named.
+ *
+ * # The rule this page keeps
+ *
+ * **CADRE reads vendor configuration and never writes it.** The read-only card at the top of each
+ * tab is a display of `~/.claude.json` or `~/.codex/config.toml`; every editable control below it
+ * writes only to CADRE's own `~/.cadre/providers.json`. The two reasons are in
+ * `crates/cadred/src/providers.rs`, and the fence is a test there rather than a promise here.
+ *
+ * # What a write costs
+ *
+ * Every write is a **whole-list replace** of one vendor's configuration, because that is the
+ * command's contract rather than a simplification here -- the file is hand-editable and a relay may
+ * retry, so an incremental edit could double an entry and a replace cannot. The documented cost is
+ * the old Models section's and is unchanged: a replace built from the list this page last read drops
+ * a change a second editor made in between. What is done about it is convergence -- the daemon
+ * answers a write with the state *after* it, and that answer replaces the whole page state.
+ *
+ * The token is the one field that does not round-trip, and it must not: the read shape has no
+ * `token` at all, so a profile sent back without one keeps whatever the machine stored.
+ */
+export function ProvidersSection({
+  machineId,
+  machineName,
+  initialVendor = "claude",
+}: {
+  machineId: string;
+  machineName: string;
+  /**
+   * Which tab to open on.
+   *
+   * The screenshot scenarios are its only caller today -- three of the four states worth
+   * photographing live on the codex and gemini tabs -- but it is the prop a caller arriving from a
+   * vendor-specific failure would want, which is why it is here rather than a test-only hook.
+   */
+  initialVendor?: Vendor;
+}) {
+  const t = useT();
+  const controller = useController();
+  /**
+   * Whether the *editing* half of this page is offered. The reading half always is: `read` access is
+   * read access, and hiding the list would be a larger refusal than the one the relay made.
+   *
+   * The relay's own `write`, never a rule this component derives -- see {@link useMachineWritable}.
+   */
+  const writable = useMachineWritable(machineId);
+  /** Which refusal it is, for the one sentence this page shows above its disabled controls. */
+  const readOnlyReason = useMachineReadOnlyReason(machineId);
+  const online = useSessionState((s) => s.machines.get(machineId)?.online);
+  /**
+   * Offline only when the roster **says** offline. A machine the roster does not name at all is not
+   * evidence of anything, so `undefined` is read as "ask and find out" -- the read has its own
+   * timeout, which is a far better answer than a refusal based on a row that may not have arrived.
+   */
+  const offline = online === false;
+
+  const [loaded, setLoaded] = useState<Loaded>({ snapshot: undefined });
+  const [vendor, setVendor] = useState<Vendor>(initialVendor);
+  /**
+   * One flag for the whole page rather than one per vendor, and that is the conservative reading of
+   * a whole-list replace: each write is computed from the state currently on screen, so two in
+   * flight at once would both be built from the pre-write state and the second would undo the first.
+   */
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | undefined>();
+  /** Guards a `setState` after unmount and -- more importantly -- a *stale* one. */
+  const generation = useRef(0);
+
+  const read = useCallback(() => {
+    if (offline) return;
+    const mine = ++generation.current;
+    setLoaded({ snapshot: undefined });
+    void controller
+      .readMachineProviders(machineId)
+      .then((snapshot) => {
+        if (generation.current === mine) setLoaded({ snapshot });
+      })
+      .catch((err: unknown) => {
+        if (generation.current !== mine) return;
+        setLoaded({ snapshot: undefined, error: err instanceof Error ? err.message : String(err) });
+      });
+  }, [controller, machineId, offline]);
+
+  useEffect(() => {
+    read();
+    // Invalidate whatever is in flight on the way out, so a late answer cannot write into an
+    // unmounted component.
+    return () => {
+      generation.current += 1;
+    };
+  }, [read]);
+
+  const snapshot = loaded.snapshot;
+
+  const writeModels = useCallback(
+    async (forVendor: Vendor, ids: readonly string[]) => {
+      // Belt as well as braces, the same guard `LocalFoldersSection.add` carries: every control that
+      // reaches this is disabled, so arriving here means an access answer changed under a form that
+      // was already open.
+      if (!writable) return;
+      setNotice(undefined);
+      setBusy(true);
+      const mine = ++generation.current;
+      try {
+        const models = await controller.writeMachineModels(machineId, forVendor, ids);
+        // The daemon's answer, not the `ids` that were sent: it drops a custom id the vendor already
+        // reported, so echoing the request would show a row the machine does not hold. The auth half
+        // is untouched by a models write, so it is carried over rather than re-read.
+        if (generation.current === mine) {
+          setLoaded((current) =>
+            current.snapshot === undefined ? current : { snapshot: { ...current.snapshot, models } },
+          );
+        }
+      } catch (err) {
+        if (generation.current === mine) {
+          setNotice(
+            t("machine.providers.models.writeFailed", {
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+      } finally {
+        // Unconditionally and **outside** the generation guard, on purpose: `busy` is a local latch
+        // on the controls rather than data from the daemon, so skipping the reset when a newer
+        // operation has claimed the generation would leave it stuck at `true` with nothing left to
+        // clear it, and the page would be silently read-only until the modal was reopened.
+        setBusy(false);
+      }
+    },
+    [writable, controller, machineId, t],
+  );
+
+  const writeProviders = useCallback(
+    async (forVendor: Vendor, config: Parameters<typeof controller.writeMachineProviders>[2]) => {
+      if (!writable) return;
+      setNotice(undefined);
+      setBusy(true);
+      const mine = ++generation.current;
+      try {
+        const next = await controller.writeMachineProviders(machineId, forVendor, config);
+        if (generation.current === mine) setLoaded({ snapshot: next });
+      } catch (err) {
+        if (generation.current === mine) {
+          setNotice(
+            t("machine.providers.auth.saveFailed", {
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [writable, controller, machineId, t],
+  );
+
+  if (offline) {
+    return (
+      <div className="flex flex-col gap-4 text-sm">
+        <p className="text-xs text-muted-foreground">{t("machine.providers.lead", { machine: machineName })}</p>
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("machine.providers.offline", { machine: machineName })}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <div className="flex flex-col text-xs text-muted-foreground">
+        <p>{t("machine.providers.lead", { machine: machineName })}</p>
+        {/* Once for the whole page when none of it can be changed: a greyed-out control with no
+            sentence beside it reads as a bug rather than as a permission. */}
+        {readOnlyReason === undefined ? null : <p role="status">{t(readOnlyReason)}</p>}
+      </div>
+
+      {/*
+        A tab strip rather than three stacked sections, copied from the reference implementation's
+        Providers page: each vendor now carries an auth card, a mode list, a profile list and three
+        model groups, and three of those down one column would put gemini -- the tab with the one
+        thing a reader has to be told -- several screens below the fold.
+      */}
+      <div role="tablist" aria-label={t("machine.providers.tabsAria")} className="flex gap-1">
+        {VENDORS.map((candidate) => (
+          <button
+            key={candidate}
+            type="button"
+            role="tab"
+            id={`provider-tab-${candidate}`}
+            aria-selected={candidate === vendor}
+            aria-controls={`provider-panel-${candidate}`}
+            className={cn(
+              "rounded-md px-3 py-1 text-xs",
+              candidate === vendor ? "bg-accent font-medium" : "hover:bg-accent/60",
+            )}
+            onClick={() => setVendor(candidate)}
+          >
+            {VENDOR_LABELS[candidate]}
+          </button>
+        ))}
+      </div>
+
+      {snapshot === undefined ? (
+        loaded.error === undefined ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t("machine.providers.loading")}
+          </p>
+        ) : (
+          /*
+            A failed read, with the daemon's own sentence and the likeliest cause named. The retry is
+            here rather than only in the modal's close-and-reopen, because the commonest failure is a
+            timeout and a timeout is exactly the thing worth trying once more.
+          */
+          <div role="alert" className="flex flex-col items-start gap-1">
+            <p className="text-xs text-destructive">{t("machine.providers.readFailed", { message: loaded.error })}</p>
+            <p className="text-xs text-muted-foreground">{t("machine.providers.readFailedHint")}</p>
+            <Button variant="outline" size="sm" onClick={read}>
+              {t("machine.providers.retry")}
+            </Button>
+          </div>
+        )
+      ) : (
+        <div
+          role="tabpanel"
+          id={`provider-panel-${vendor}`}
+          aria-labelledby={`provider-tab-${vendor}`}
+          className="flex flex-col gap-5"
+        >
+          <AuthGroup
+            vendor={vendor}
+            provider={snapshot.providers.find((entry) => entry.vendor === vendor)}
+            busy={busy}
+            readOnly={!writable}
+            onNotice={setNotice}
+            onWrite={writeProviders}
+          />
+          <ModelsGroup
+            vendor={vendor}
+            machineName={machineName}
+            groups={groupModels(snapshot.models, vendor, snapshot.harvest)}
+            notice={harvestNotice(snapshot.harvest, vendor)}
+            busy={busy}
+            readOnly={!writable}
+            onNotice={setNotice}
+            onWrite={writeModels}
+          />
+        </div>
+      )}
+
+      {notice ? (
+        <p role="status" className="text-xs text-destructive">
+          {notice}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** One vendor's auth: what its CLI already has, how sessions authenticate, and CADRE's profiles. */
+function AuthGroup({
+  vendor,
+  provider,
+  busy,
+  readOnly,
+  onNotice,
+  onWrite,
+}: {
+  vendor: Vendor;
+  /** Absent when a daemon answered with no row for this vendor. Read as "nothing configured". */
+  provider: MachineProvider | undefined;
+  busy: boolean;
+  readOnly: boolean;
+  onNotice: (message: string | undefined) => void;
+  onWrite: (
+    vendor: Vendor,
+    config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfile[] },
+  ) => Promise<void>;
+}) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const mode = provider?.mode ?? "cli";
+  const profiles = useMemo(() => provider?.profiles ?? [], [provider]);
+  const activeProfileId = provider?.activeProfileId;
+  const [draft, setDraft] = useState({ name: "", baseUrl: "", token: "", models: "" });
+
+  /**
+   * Every write resends the whole profile list -- **without tokens**, which is exactly what the
+   * absent-means-keep rule on `ProviderProfileInput` exists for. This page has never held a secret,
+   * so it could not send one back even if the shape allowed it.
+   */
+  const send = (next: {
+    mode?: ProviderAuthMode;
+    activeProfileId?: string;
+    profiles?: readonly ProviderProfile[];
+  }) => {
+    const list = next.profiles ?? profiles;
+    const chosen = next.activeProfileId ?? activeProfileId;
+    void onWrite(vendor, {
+      mode: next.mode ?? mode,
+      ...(chosen === undefined || chosen === "" ? {} : { activeProfileId: chosen }),
+      profiles: list,
+    });
+  };
+
+  const addProfile = () => {
+    const name = draft.name.trim();
+    if (name === "") {
+      onNotice(t("machine.providers.auth.nameRequired"));
+      return;
+    }
+    if (profiles.some((profile) => profile.name === name)) {
+      onNotice(t("machine.providers.auth.duplicate", { vendor: label, name }));
+      return;
+    }
+    onNotice(undefined);
+    // The id is minted here and never shown: `activeProfileId` points at it, so it has to survive a
+    // rename, which a name-derived id could not.
+    const id = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const token = draft.token;
+    const added: ProviderProfile = {
+      id,
+      name,
+      ...(draft.baseUrl.trim() === "" ? {} : { baseUrl: draft.baseUrl.trim() }),
+      hasToken: token !== "",
+      models: draft.models
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== ""),
+    };
+    setDraft({ name: "", baseUrl: "", token: "", models: "" });
+    // The one place a token is ever sent, and it is sent once: the answer carries `hasToken` back
+    // and nothing else, so this component never holds it again.
+    void onWrite(vendor, {
+      mode,
+      ...(activeProfileId === undefined ? {} : { activeProfileId }),
+      profiles: [...profiles, { ...added, ...(token === "" ? {} : { token }) }],
+    });
+  };
+
+  const modes = MODES_FOR[vendor];
+  // A mode a newer build wrote is offered *as well*, so selecting anything else does not silently
+  // discard it and re-selecting it stays possible.
+  const offered = modes.includes(mode) ? modes : [...modes, mode];
+
+  return (
+    <section className="flex flex-col gap-3">
+      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {t("machine.providers.auth.heading")}
+      </h4>
+
+      <div className="flex flex-col gap-1 rounded bg-accent px-3 py-2">
+        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          {t("machine.providers.auth.referenceHeading", { vendor: label })}
+        </p>
+        <ProviderReferenceCard vendor={vendor} provider={provider} />
+      </div>
+
+      <div
+        role="radiogroup"
+        aria-label={t("machine.providers.auth.modeAria", { vendor: label })}
+        className="flex flex-col gap-1"
+      >
+        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          {t("machine.providers.auth.modeHeading")}
+        </p>
+        {offered.map((candidate) => {
+          const keys = MODE_KEYS[candidate];
+          const name =
+            keys === undefined ? t("machine.providers.auth.modeUnknown", { mode: candidate }) : t(keys.label);
+          // "Profile" with no profile to point at would store a mode that names nothing, so it is
+          // offered and refused with a reason rather than hidden.
+          const blocked = candidate === "profile" && profiles.length === 0;
+          return (
+            <label key={candidate} className="flex items-start gap-2 text-xs">
+              <input
+                type="radio"
+                className="mt-0.5"
+                name={`provider-mode-${vendor}`}
+                value={candidate}
+                checked={candidate === mode}
+                disabled={busy || readOnly || blocked}
+                onChange={() => send({ mode: candidate })}
+              />
+              <span className="flex min-w-0 flex-col">
+                <span className="font-medium">{name}</span>
+                <span className="text-[10px] text-muted-foreground">
+                  {blocked
+                    ? t("machine.providers.auth.modeProfileNeedsOne")
+                    : keys === undefined
+                      ? null
+                      : t(keys.hint, { vendor: label })}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          {t("machine.providers.auth.profilesHeading")}
+        </p>
+        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
+        {profiles.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("machine.providers.auth.profilesEmpty", { vendor: label })}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {profiles.map((profile) => (
+              <li key={profile.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+                <input
+                  type="radio"
+                  name={`provider-profile-${vendor}`}
+                  aria-label={t("machine.providers.auth.selectAria", { vendor: label, name: profile.name })}
+                  checked={profile.id === activeProfileId}
+                  disabled={busy || readOnly}
+                  onChange={() => send({ activeProfileId: profile.id })}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="truncate font-medium">{profile.name}</span>
+                    <span className="truncate text-[10px] text-muted-foreground">{profile.baseUrl}</span>
+                  </span>
+                  <span className="block truncate text-[10px] text-muted-foreground">
+                    {/* Whether a token is stored, which is the whole of what a client is told: the
+                        secret itself has no field on the read shape at all. Its own element rather
+                        than a sibling text node, so it is addressable on its own. */}
+                    <span>
+                      {profile.hasToken
+                        ? t("machine.providers.auth.tokenSet")
+                        : t("machine.providers.auth.tokenMissing")}
+                    </span>
+                    {" · "}
+                    <span>
+                      {profile.models.length === 0
+                        ? t("machine.providers.auth.profileModelsNone")
+                        : t("machine.providers.auth.profileModels", { models: profile.models.join(", ") })}
+                    </span>
+                  </span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy || readOnly}
+                  aria-label={t("machine.providers.auth.removeAria", { vendor: label, name: profile.name })}
+                  onClick={() =>
+                    // The whole list minus this one, which *is* the removal: the command replaces.
+                    send({
+                      profiles: profiles.filter((other) => other.id !== profile.id),
+                      ...(profile.id === activeProfileId ? { activeProfileId: "" } : {}),
+                    })
+                  }
+                >
+                  {t("machine.providers.auth.remove")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <form
+        className="flex flex-col gap-1"
+        onSubmit={(event) => {
+          event.preventDefault();
+          addProfile();
+        }}
+      >
+        <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          {t("machine.providers.auth.addHeading")}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Input
+            value={draft.name}
+            disabled={busy || readOnly}
+            aria-label={t("machine.providers.auth.nameLabel")}
+            placeholder={t("machine.providers.auth.namePlaceholder")}
+            className="h-7 w-32 text-xs"
+            onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))}
+          />
+          <Input
+            value={draft.baseUrl}
+            disabled={busy || readOnly}
+            aria-label={t("machine.providers.auth.baseUrlLabel")}
+            placeholder={t("machine.providers.auth.baseUrlPlaceholder")}
+            className="h-7 w-44 text-xs"
+            onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
+          />
+          <Input
+            // `type="password"`, because the one field on this page that takes a secret is the one
+            // field a screenshot, a screen share or a shoulder must not carry.
+            type="password"
+            value={draft.token}
+            disabled={busy || readOnly}
+            aria-label={t("machine.providers.auth.tokenLabel")}
+            placeholder={t("machine.providers.auth.tokenPlaceholder")}
+            className="h-7 w-40 text-xs"
+            onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
+          />
+          <Input
+            value={draft.models}
+            disabled={busy || readOnly}
+            aria-label={t("machine.providers.auth.modelsLabel")}
+            placeholder={t("machine.providers.auth.modelsPlaceholder")}
+            className="h-7 w-52 text-xs"
+            onChange={(event) => setDraft((d) => ({ ...d, models: event.target.value }))}
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            disabled={busy || readOnly || draft.name.trim() === ""}
+            aria-label={t("machine.providers.auth.addAria", { vendor: label })}
+          >
+            {t("machine.providers.auth.add")}
+          </Button>
+        </div>
+        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.tokenHint")}</p>
+        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
+      </form>
+
+      {/* The honest sentence about what is stored but not yet acted on. */}
+      <p role="note" className="text-[10px] text-muted-foreground">
+        {t("machine.providers.auth.notInjected", { vendor: label })}
+      </p>
+    </section>
+  );
+}
+
+/** The read-only card: what the vendor's own installation says, and where CADRE read it. */
+function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider: MachineProvider | undefined }) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+  const reference = provider?.reference;
+  if (reference === undefined) {
+    // Two different silences. A daemon that reads nothing for gemini is not a daemon too old to
+    // report -- saying "your daemon does not report this" about gemini would send somebody off to
+    // upgrade a daemon that is behaving correctly.
+    return (
+      <p className="text-xs text-muted-foreground">
+        {vendor === "gemini"
+          ? t("machine.providers.auth.referenceNone")
+          : t("machine.providers.auth.referenceUnknown", { vendor: label })}
+      </p>
+    );
+  }
+  if (reference.entries.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {reference.detail === undefined
+          ? t("machine.providers.auth.referenceEmpty", { vendor: label })
+          : t("machine.providers.auth.referenceUnreadable", { vendor: label, detail: reference.detail })}
+      </p>
+    );
+  }
+  return (
+    <>
+      <dl className="flex flex-col gap-0.5 text-xs">
+        {reference.entries.map((entry) => {
+          const key = REFERENCE_KEYS[entry.key];
+          return (
+            <div key={entry.key} className="flex min-w-0 items-baseline gap-2">
+              {/* An unrecognised key is shown verbatim rather than dropped: a newer daemon may
+                  report one, and hiding it would lose a fact this page exists to show. */}
+              <dt className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
+                {key === undefined ? entry.key : t(key)}
+              </dt>
+              <dd className="min-w-0 truncate font-medium">{entry.value}</dd>
+            </div>
+          );
+        })}
+      </dl>
+      {reference.path === undefined ? null : (
+        <p className="truncate text-[10px] text-muted-foreground" title={reference.path}>
+          {t("machine.providers.auth.referencePath", { path: reference.path })}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * One vendor's models: what it reported, what CADRE ships as a floor, and what the user added.
+ *
+ * Its own component because the add field is per-vendor *state*, and because the three groups it
+ * renders are the visible half of {@link groupModels}'s rule.
+ */
+function ModelsGroup({
+  vendor,
+  machineName,
+  groups,
+  notice,
+  busy,
+  readOnly,
+  onNotice,
+  onWrite,
+}: {
+  vendor: Vendor;
+  machineName: string;
+  groups: VendorModelGroups;
+  notice: ReturnType<typeof harvestNotice>;
+  busy: boolean;
+  /**
+   * Kept separate from `busy` although both disable the same controls, because they are different
+   * facts with different lifetimes: `busy` is a latch that clears in a round trip, and this is a
+   * standing statement about the machine. Folding them would make a read-only page indistinguishable
+   * from one that is permanently mid-write.
+   */
+  readOnly: boolean;
+  onNotice: (message: string | undefined) => void;
+  onWrite: (vendor: Vendor, ids: readonly string[]) => Promise<void>;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState("");
+  const label = VENDOR_LABELS[vendor];
+
+  const submit = () => {
+    const id = draft.trim();
+    if (id === "") return;
+    /*
+      A duplicate is not an error and is not sent. All three lists are checked, not just the custom
+      one: an id the vendor already reported is one the daemon would drop from the custom list anyway
+      (`crates/cadred/src/models.rs`), so adding it would look like a change that silently did nothing.
+    */
+    if ([...groups.vendor, ...groups.floor, ...groups.custom].some((model) => model.id === id)) {
+      onNotice(t("machine.providers.models.duplicate", { id, vendor: label }));
+      return;
+    }
+    onNotice(undefined);
+    setDraft("");
+    void onWrite(vendor, [...groups.custom.map((model) => model.id), id]);
+  };
+
+  return (
+    <section className="flex flex-col gap-1">
+      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {t("machine.providers.models.heading")}
+      </h4>
+      <p className="text-[10px] text-muted-foreground">
+        {t("machine.providers.models.lead", { machine: machineName, vendor: label })}
+      </p>
+      {/* Never a validity claim. `set_model` answers success for an id that does not exist, so the
+          turn is where a wrong pick surfaces -- and an id is accepted or refused per *endpoint*. */}
+      <p className="text-[10px] text-muted-foreground">{t("machine.providers.models.notValidated")}</p>
+
+      {notice === undefined ? null : (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t(notice.key, { vendor: label, ...(notice.outcome === undefined ? {} : { outcome: notice.outcome }) })}
+          {notice.detail === undefined
+            ? null
+            : ` ${t("machine.providers.models.harvestDetail", { detail: notice.detail })}`}
+        </p>
+      )}
+
+      {groups.vendor.length === 0 ? null : (
+        <>
+          <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+            {t("machine.providers.models.vendorHeading", { vendor: label })}
+          </p>
+          <ModelRows models={groups.vendor} badge={t("machine.providers.models.vendorBadge", { vendor: label })} />
+        </>
+      )}
+
+      {groups.floor.length === 0 ? null : (
+        <>
+          <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+            {t("machine.providers.models.floorHeading")}
+          </p>
+          <p className="text-[10px] text-muted-foreground">
+            {t("machine.providers.models.floorLead", { vendor: label })}
+          </p>
+          <ModelRows models={groups.floor} badge={t("machine.providers.models.floorBadge")} />
+        </>
+      )}
+
+      <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+        {t("machine.providers.models.customHeading")}
+      </p>
+      {groups.custom.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t("machine.providers.models.customEmpty", { vendor: label })}</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {groups.custom.map((model) => (
+            <li key={model.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <span className="min-w-0 flex-1 break-all font-medium">{model.id}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy || readOnly}
+                aria-label={t("machine.providers.models.removeAria", { id: model.id, vendor: label })}
+                onClick={() =>
+                  void onWrite(vendor, groups.custom.filter((other) => other.id !== model.id).map((other) => other.id))
+                }
+              >
+                {t("machine.providers.models.remove")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-[10px] text-muted-foreground">{t("machine.providers.models.customLead")}</p>
+
+      <form
+        className="mt-1 flex items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <Input
+          value={draft}
+          disabled={busy || readOnly}
+          aria-label={t("machine.providers.models.addAria", { vendor: label })}
+          placeholder={t("machine.providers.models.addPlaceholder")}
+          className="h-7 flex-1 text-xs"
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        {/*
+          An `aria-label`, because the visible word is "Add" on more than one form on this page: a
+          screen reader's button list would otherwise hold two controls with one name and no way to
+          tell which of them belongs to the model field.
+        */}
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          disabled={busy || readOnly || draft.trim() === ""}
+          aria-label={t("machine.providers.models.addSubmitAria", { vendor: label })}
+        >
+          {t("machine.providers.models.add")}
+        </Button>
+      </form>
+    </section>
+  );
+}
+
+/** The rows of one read-only model group. No Remove, and the badge is why: this is not a setting. */
+function ModelRows({ models, badge }: { models: readonly MachineModel[]; badge: string }) {
+  return (
+    <ul className="flex flex-col gap-1">
+      {models.map((model) => (
+        <li key={model.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+          <span className="min-w-0 flex-1">
+            {/* Label and id on one line, because both are short and the page is already deep. */}
+            <span className="flex min-w-0 items-baseline gap-2">
+              <span className="truncate font-medium">{model.label}</span>
+              <span className="truncate text-[10px] text-muted-foreground">{model.id}</span>
+            </span>
+            {model.description ? (
+              <span className="block truncate text-[10px] text-muted-foreground">{model.description}</span>
+            ) : null}
+          </span>
+          <span className="shrink-0 text-[10px] text-muted-foreground">{badge}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
