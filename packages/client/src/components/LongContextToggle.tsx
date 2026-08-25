@@ -64,21 +64,28 @@ export function LongContextToggle({
 
   const locked = option?.longContextOnly === true;
   const available = option?.longContextId !== undefined && !locked;
-  const why = disabledWhy
-    ?? (option === undefined
-      ? undefined
-      : option.id === DEFAULT_MODEL_ID
-        ? t("session.transcript.longContextDefaultWhy")
-        : locked
-          ? t("session.transcript.longContextLockedWhy", { model: option.label })
-          : available
-            ? undefined
-            : t("session.transcript.longContextUnsupportedWhy", { model: option.label }));
+  /**
+   * This control's **own** reason, which is a fact about the chosen model.
+   *
+   * Kept apart from `disabledWhy` because that one is the surface's, is already on screen beside this
+   * control (the picker states it), and saying it twice is what a reader traversing the composer
+   * would hear. The pointer still gets it through `title`, where a duplicate costs nothing.
+   */
+  const ownWhy = option === undefined
+    ? undefined
+    : option.id === DEFAULT_MODEL_ID
+      ? t("session.transcript.longContextDefaultWhy")
+      : locked
+        ? t("session.transcript.longContextLockedWhy", { model: option.label })
+        : available
+          ? undefined
+          : t("session.transcript.longContextUnsupportedWhy", { model: option.label });
+  const title = disabledWhy ?? ownWhy;
 
   return (
     <span
       className="flex h-7 items-center gap-1.5 rounded-full px-2.5"
-      {...(why === undefined ? {} : { title: why })}
+      {...(title === undefined ? {} : { title })}
     >
       <Toggle
         id={id}
@@ -86,7 +93,7 @@ export function LongContextToggle({
         // default" must never render as on for a model that cannot take it.
         checked={locked || (available && on)}
         disabled={disabled || !available}
-        {...(why === undefined ? {} : { "aria-describedby": whyId })}
+        {...(ownWhy === undefined ? {} : { "aria-describedby": whyId })}
         onChange={onChange}
       />
       <label
@@ -95,9 +102,9 @@ export function LongContextToggle({
       >
         {t("session.transcript.longContextLabel")}
       </label>
-      {why === undefined ? null : (
+      {ownWhy === undefined ? null : (
         <span id={whyId} className="sr-only">
-          {why}
+          {ownWhy}
         </span>
       )}
     </span>
