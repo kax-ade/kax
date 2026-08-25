@@ -2621,6 +2621,58 @@ function seedNoAccessMachines(store: StoreApi<SessionState>): void {
 }
 
 /**
+ * The other half of the same defect: a machine only a **session** names, inside a project.
+ *
+ * `seedNoAccessMachines` covers the machine an org *checkout* names, which is the half #404 fixed.
+ * This is the half it missed. `DESKTOP-2ULEA0L` is in the roster of nobody looking at this window:
+ * `GET /machines` is ownership OR share OR workspace membership (`relay/pgstore.go`), and a box in
+ * none of the three is genuinely absent -- so the id a session carries is the only identity there
+ * is. It used to be thrown away and the row drawn as "Unknown machine", which told the reader
+ * nothing about a machine the client could name perfectly well.
+ *
+ * No checkout mentions it, deliberately: that is what puts it outside the path #404 repaired.
+ *
+ * Three states in one shot, which is the point of doing it here rather than in a unit test:
+ *
+ * - **Studio Workstation** -- roster row, online, writable. A green dot and a name.
+ * - **DESKTOP-2ULEA0L** -- named by its id, with a *hollow* dot: nobody has said whether it is up,
+ *   and drawing the offline swatch would report a machine down on no evidence. Its `+` is refused,
+ *   because there is nothing to spawn against.
+ * - The access map answers for the roster machine only. `DESKTOP-2ULEA0L` is absent from it too, so
+ *   no "no access" badge is invented either -- an unanswered question is not a refusal.
+ */
+function seedOffRosterSessionMachine(store: StoreApi<SessionState>): void {
+  activateServer(store);
+  seedMachines(store, [MACHINES[0]!]);
+  store.getState().setOrgTree({
+    workspaces: [{
+      workspaceId: "workspace-core",
+      name: "Core",
+      role: "member",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-cadre",
+        workspaceId: "workspace-core",
+        name: "cadre",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [
+          { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+        ],
+      }],
+    }],
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+  store.getState().setActiveProjectKey("org:org-project-cadre");
+  seedSession(store, claudeSession("chat-studio", "C:/work/cadre", {
+    machineId: "machine-studio", name: "Trim the archive manifest", startedAt: minutesAgo(6), lastSeq: 7,
+  }));
+  seedSession(store, claudeSession("chat-off-roster", "C:/work/cadre", {
+    machineId: "DESKTOP-2ULEA0L", vendor: "codex", name: "Rebuild the ingest index", startedAt: minutesAgo(23), lastSeq: 3,
+  }));
+  store.getState().setMachineAccess(new Map([["machine-studio", "write"]]), RELAY_USER.serverId);
+}
+
+/**
  * The reported symptom (#51): joined a server, joined a workspace, and the roster is **empty**.
  *
  * No machines, because that is the state a new member is in - signing in registered a credential, and
@@ -6589,6 +6641,16 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
       seedNoAccessMachines(store);
+      return renderComponent(store, withoutRelayDial(controller), sidebarFrame());
+    },
+  },
+  {
+    id: "machine-off-roster-session",
+    title: "A Machine Only A Session Names",
+    description: "A session in the project running on a machine the roster never supplied: named by its id, liveness left unstated.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
+      seedOffRosterSessionMachine(store);
       return renderComponent(store, withoutRelayDial(controller), sidebarFrame());
     },
   },
