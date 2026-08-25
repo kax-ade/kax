@@ -879,6 +879,31 @@ impl SessionManager {
             state.origins.get(id) == Some(&Origin::Spawned)
                 || state.claimed_native_ids.contains(id)
                 || state.taken_over.contains(id)
+                /*
+                    The live agents, asked rather than remembered.
+
+                    `claimed_native_ids` is written once, in `ops::spawn`, from
+                    `vendor_session_id()` read the instant the agent starts -- and a vendor that
+                    mints its id *after* start returns `None` there. Codex always does; Claude does
+                    until its first message. So the set is empty for exactly the sessions this needs
+                    to protect, and discovery then adopts our own transcript as a second session:
+                    one row CADRE spawned, one row CADRE found, the same conversation twice.
+
+                    Asking the agents closes it because of how the file is named. A transcript is
+                    `<native id>.jsonl`, so discovery cannot see one before the id exists -- and
+                    once it exists, the agent that minted it can be asked. What remains is the
+                    sliver between the vendor writing the file and our adapter observing the id,
+                    which is a race between two reads of the same fact rather than a window with no
+                    fact in it.
+
+                    A scan rather than an index: `sessions` is bounded by what one machine runs, and
+                    an index would be a second copy of the answer with its own staleness -- which is
+                    precisely what `claimed_native_ids` turned out to be.
+                */
+                || state
+                    .sessions
+                    .values()
+                    .any(|session| session.vendor_session_id().as_deref() == Some(id))
         })
     }
 
