@@ -2595,7 +2595,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ...(config.activeProfileId === undefined ? {} : { activeProfileId: config.activeProfileId }),
         // Copied, for the reason `writeMachineModels` copies its ids: the command is validated as a
         // mutable array, and a caller must not be able to change what was sent after it is queued.
-        profiles: config.profiles.map((profile) => ({ ...profile })),
+        // **Including the nested `models`**, which a spread does not reach — an independent review
+        // caught the shallow version promising a stability it did not have.
+        profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
         requestId,
       }));
     },

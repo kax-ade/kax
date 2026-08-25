@@ -658,6 +658,61 @@ describe("MachineSettingsModal - providers", () => {
     expect(config.profiles[0].token).toBeUndefined();
   });
 
+  it("picks a profile in the same write that picks profile mode", async () => {
+    /*
+      Reachable and easy: add the first profile while still on CLI login, then choose "CADRE
+      profile". Without this the machine stores a mode pointing at nothing, which is a state nobody
+      asked for and the page can only render as emptiness. (Raised by an independent review.)
+    */
+    const oneProfile = PROVIDERS.map((p) =>
+      p.vendor === "claude"
+        ? { ...p, mode: "cli" as const, activeProfileId: undefined, profiles: [{ id: "p9", name: "Proxy", hasToken: true, models: [] }] }
+        : p,
+    );
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () => snapshot({ providers: oneProfile })),
+      writeMachineProviders: vi.fn(async () => snapshot({ providers: oneProfile })),
+    });
+    renderProviders(seed(), controller);
+    await userEvent.click(await screen.findByRole("radio", { name: /CADRE profile/ }));
+    await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
+    const [, , config] = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(config.mode).toBe("profile");
+    expect(config.activeProfileId).toBe("p9");
+  });
+
+  it("lets a user pin the complete id even though a row is already called that", async () => {
+    /*
+      `claude-sonnet-5` is what this page *calls* the row the vendor advertised as `sonnet`. Pinning
+      it as a custom id is exactly what somebody wants — an alias is a pointer that can be repointed
+      — so refusing it as a duplicate refuses the feature. Checked against advertised strings only.
+      (Raised by an independent review, which was right that the first version refused it.)
+    */
+    const ADVERTISED = [
+      model({ vendor: "claude", id: "sonnet", label: "Sonnet" }),
+      model({ vendor: "claude", id: "claude-next-preview", source: "custom" }),
+    ];
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () => snapshot({ models: ADVERTISED, harvest: [{ vendor: "claude", outcome: "ok" }] })),
+      // The daemon's answer after the first add, so the second attempt runs against a real state
+      // rather than against the default stub's empty list.
+      writeMachineModels: vi.fn(async () => [...ADVERTISED, model({ vendor: "claude", id: "claude-sonnet-5", source: "custom" })]),
+    });
+    renderProviders(seed(), controller);
+    // The row is displayed under the complete id...
+    expect(await screen.findByText("claude-sonnet-5")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("add a Claude model id"), "claude-sonnet-5");
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    // ...and the machine has still never advertised that string, so adding it is a real change.
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-sonnet-5"]),
+    );
+    // The string the vendor really sent is still refused, because the daemon would drop it.
+    await userEvent.type(screen.getByLabelText("add a Claude model id"), "sonnet");
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    expect(await screen.findByText("sonnet is already listed for Claude.")).toBeTruthy();
+  });
+
   it("will not select profile mode for a vendor with no profile to point at", async () => {
     renderProviders(seed(), withProviders());
     const claudeModes = await screen.findByLabelText("how Claude sessions authenticate");

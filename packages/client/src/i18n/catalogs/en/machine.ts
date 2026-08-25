@@ -192,7 +192,13 @@ export const machine = {
       modeCli: "CLI login",
       modeCliHint: "Whatever {{vendor}}'s own command line is signed in to.",
       modeSettingsFile: "Settings file",
-      modeSettingsFileHint: "The settings file the CLI already has here. CADRE reads it and never writes it.",
+      /**
+       * Worded as *credentials from* the file rather than "hand the file to the CLI", because the
+       * second is something CADRE deliberately prevents: `cadre-claude-sdk` passes an empty
+       * `--setting-sources` so an ambient `"defaultMode": "bypassPermissions"` cannot ungate
+       * approvals. What this mode will do is read the credentials out and inject those.
+       */
+      modeSettingsFileHint: "Credentials from the settings file the CLI already keeps here. CADRE reads that file and never writes it.",
       modeProfile: "CADRE profile",
       modeProfileHint: "An endpoint and a token kept by CADRE, not by {{vendor}}.",
       modeProfileNeedsOne: "Add a profile below first.",
@@ -242,7 +248,7 @@ export const machine = {
        * environment allowlist that keeps `ANTHROPIC_API_KEY` out of child processes. Saying so is
        * the alternative to a setting that silently achieves nothing.
        */
-      notInjected: "Stored, but not yet in use: CADRE does not hand a profile to a session yet, so sessions still authenticate the way {{vendor}}'s own CLI does.",
+      notInjected: "Stored, but not yet in use: CADRE does not hand these credentials to a session yet, so sessions still authenticate the way {{vendor}}'s own CLI does.",
       saveFailed: "That change was not saved: {{message}}",
     },
 

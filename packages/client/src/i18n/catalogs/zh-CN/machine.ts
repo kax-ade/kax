@@ -111,7 +111,7 @@ export const machine: Catalog["machine"] = {
       modeCli: "CLI 登录",
       modeCliHint: "{{vendor}} 自己的命令行当前登录的身份。",
       modeSettingsFile: "设置文件",
-      modeSettingsFileHint: "CLI 在这台机器上已有的设置文件。CADRE 只读取它，从不写入。",
+      modeSettingsFileHint: "从 CLI 在这台机器上已有的设置文件里读取的凭据。CADRE 只读取那个文件，从不写入。",
       modeProfile: "CADRE 配置档",
       modeProfileHint: "由 CADRE 而不是 {{vendor}} 保存的接入地址和令牌。",
       modeProfileNeedsOne: "请先在下面添加一个配置档。",
@@ -145,7 +145,7 @@ export const machine: Catalog["machine"] = {
       duplicate: "{{vendor}} 已经有一个叫 {{name}} 的配置档了。",
       nameRequired: "配置档需要一个名称。",
 
-      notInjected: "已保存，但尚未生效：CADRE 还不会把配置档交给会话使用，所以会话仍然按 {{vendor}} 自己的 CLI 方式认证。",
+      notInjected: "已保存，但尚未生效：CADRE 还不会把这些凭据交给会话使用，所以会话仍然按 {{vendor}} 自己的 CLI 方式认证。",
       saveFailed: "这项更改未能保存：{{message}}",
     },
 

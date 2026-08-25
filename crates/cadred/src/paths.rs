@@ -251,25 +251,45 @@ pub fn write_stored_provider(
     provider: &StoredProvider,
 ) -> std::io::Result<PathBuf> {
     let path = providers_path(state_dir);
-    let mut file = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<ProvidersFile>(&raw).map_err(|err| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} is not valid ({err}); fix it by hand and try again", path.display()),
-            )
-        })?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProvidersFile::default(),
+    let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+    /*
+      Parsed as a `Value` and patched one key deep, exactly as [`patch_config`] does and for the
+      same reason: a typed round trip through `ProvidersFile` would silently delete every key this
+      build does not know about — including keys belonging to vendors this write does not touch.
+      What a newer daemon might put there is a credential, so "dropped on the next write by an older
+      build" is not an acceptable failure. (Raised by an independent review.)
+    */
+    let mut document = match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|err| invalid(format!("{} is not valid JSON ({err}); fix it by hand and try again", path.display())))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Object(serde_json::Map::new()),
         Err(err) => return Err(err),
     };
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| invalid(format!("{} is not a JSON object; fix it by hand and try again", path.display())))?;
+    let providers = root
+        .entry("providers")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            invalid(format!("{} has a `providers` key that is not an object; fix it by hand and try again", path.display()))
+        })?;
     // An empty configuration is the same statement as no entry at all, and leaving the husk behind
     // makes a hand-edited file accumulate them — the rule `patch_config` applies to its sections.
     if provider.mode.is_none() && provider.active_profile_id.is_none() && provider.profiles.is_empty() {
-        file.providers.remove(vendor);
+        providers.remove(vendor);
     } else {
-        file.providers.insert(vendor.to_string(), provider.clone());
+        providers.insert(
+            vendor.to_string(),
+            serde_json::to_value(provider).map_err(|err| invalid(err.to_string()))?,
+        );
+    }
+    if providers.is_empty() {
+        root.remove("providers");
     }
     std::fs::create_dir_all(state_dir)?;
-    write_private_json(&path, &file)?;
+    write_private_json(&path, &document)?;
     Ok(path)
 }
 

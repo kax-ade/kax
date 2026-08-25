@@ -546,9 +546,22 @@ function AuthGroup({
     profiles?: readonly ProviderProfile[];
   }) => {
     const list = next.profiles ?? profiles;
-    const chosen = next.activeProfileId ?? activeProfileId;
+    let chosen = next.activeProfileId ?? activeProfileId;
+    const wanted = next.mode ?? mode;
+    /*
+      **Choosing `profile` chooses a profile**, in the same write.
+
+      Reachable and easy: add the first profile while still on CLI login, then pick "CADRE profile".
+      Without this the machine stores `mode: profile` with no selection — a state nobody asked for,
+      that names nothing, and that the page can only render as a mode pointing at emptiness. The
+      first profile is the only defensible default, and it is the one the user just created.
+      (Raised by an independent review.)
+    */
+    if (wanted === "profile" && (chosen === undefined || !list.some((profile) => profile.id === chosen))) {
+      chosen = list[0]?.id;
+    }
     void onWrite(vendor, {
-      mode: next.mode ?? mode,
+      mode: wanted,
       ...(chosen === undefined || chosen === "" ? {} : { activeProfileId: chosen }),
       profiles: list,
     });
@@ -902,12 +915,18 @@ function ModelsGroup({
     const id = draft.trim();
     if (id === "") return;
     /*
-      A duplicate is not an error and is not sent. Checked against every *advertised* string rather
-      than against the rows' display ids, because those are the strings the daemon compares: an id
-      the vendor already reported is one it would drop from the custom list anyway
-      (`crates/cadred/src/models.rs`), so adding it would look like a change that silently did nothing.
+      A duplicate is not an error and is not sent. Checked against every **advertised string**, and
+      pointedly *not* against a row's display id.
+
+      The strings are what the daemon compares: an id the vendor already reported is one it would
+      drop from the custom list anyway (`crates/cadred/src/models.rs`), so adding it would look like
+      a change that silently did nothing. A display id is a different thing — `claude-sonnet-5` is
+      what this page *calls* the row the vendor advertised as `sonnet`, and refusing it would refuse
+      exactly the pin somebody wants: an alias is a pointer that can be repointed, and writing the
+      complete id into `config.json` is how you stop it moving. (Raised by an independent review,
+      which was right that the first version refused it.)
     */
-    const known = [...rows.offered.flatMap((row) => [row.id, ...row.advertisedIds]), ...rows.custom.map((row) => row.id)];
+    const known = [...rows.offered.flatMap((row) => row.advertisedIds), ...rows.custom.map((row) => row.id)];
     if (known.includes(id)) {
       onNotice(t("machine.providers.models.duplicate", { id, vendor: label }));
       return;
