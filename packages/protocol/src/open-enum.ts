@@ -115,6 +115,7 @@ export const OPEN_ENUM_EXPORTS = [
   "PermissionWithdrawalCause",
   "PlanEntryPriority",
   "PlanEntryStatus",
+  "ProviderAuthMode",
   "SessionActivityState",
   "StopReason",
   "ToolCallStatus",
