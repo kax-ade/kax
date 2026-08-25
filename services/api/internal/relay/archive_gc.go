@@ -24,9 +24,15 @@ import (
 //
 // Every other behaviour the migration moves is reachable from an HTTP path or a WebSocket frame,
 // so a missing one shows up as a 404 or an unanswered event. This one is a background timer. Its
-// absence produces no error anywhere: retention silently stops being a promise and orphaned
-// objects are never reclaimed. That is why the *disabled* state below is on the startup line and
+// absence produces no error anywhere: retention silently stops being a promise and abandoned chunk
+// slots are never reclaimed. That is why the *disabled* state below is on the startup line and
 // in `/health` rather than being merely the default.
+//
+// Neither sweep collects an **orphan** -- an object no row names any more -- and no sweep ever
+// will while both delete by the `objectKey` read off a row. That leak is real, bounded and
+// uncollected; `cadre-relay archive-audit` reports one (internal/relay/archive_orphans.go), and
+// deploy/README.md's "Orphaned archive objects" section is where an operator is told what it costs
+// and what the three moves are.
 //
 // # Why it ships disabled, and what the flag replaces
 //
@@ -68,8 +74,12 @@ import (
 //
 //   - **Row first.** A crash, or an object store that refuses, between the row delete and the
 //     object delete leaves an object whose row is gone. The row was the only record of that
-//     object's key, so no later sweep can ever find it: the leak is permanent and invisible, and
-//     only a bucket lifecycle rule can reclaim it.
+//     object's key, so no later sweep can ever find it: the leak is permanent, and reclaiming it
+//     takes something outside this file -- `cadre-relay archive-audit` names such an object by
+//     diffing the bucket against the rows (archive_orphans.go), and the deletion is then an
+//     operator's, by hand. A bucket lifecycle rule is **not** the answer and deploy/README.md
+//     says why: an orphan carries no marker separating it from live ciphertext at the same prefix
+//     and any age, so an age-based expiry deletes archives people still expect to open.
 //   - **Objects first.** The same interruption leaves a row whose objects are gone. That state is
 //     *self-healing*: the archive is still past its retention, so the next sweep lists it again,
 //     re-deletes the objects (all 404, all tolerated) and completes the row delete. Nothing is

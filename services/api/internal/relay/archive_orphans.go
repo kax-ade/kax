@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -324,4 +325,48 @@ func AuditArchiveOrphans(ctx context.Context, config ArchiveOrphanAuditConfig) (
 	}
 	sort.Slice(report.Orphans, func(i, j int) bool { return report.Orphans[i].Key < report.Orphans[j].Key })
 	return report, nil
+}
+
+// FormatArchiveOrphanReport renders one report for a terminal.
+//
+// Every number is qualified rather than left to be read as a verdict: an operator who takes
+// "unreferenced" for "safe to delete" is the failure mode this whole file is arranged around, so
+// the output says what was *not* checked and states outright that nothing was deleted. `withKeys`
+// prints the key list, which is what makes a by-hand reclaim possible -- and is why the caveat is
+// printed above it rather than in the manual.
+func FormatArchiveOrphanReport(report ArchiveOrphanReport, withKeys bool) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "archive orphan audit -- nothing was deleted, this is a report\n\n")
+	fmt.Fprintf(&out, "  bucket listed      %s .. %s\n",
+		report.ListStartedAt.Format(time.RFC3339), report.ListEndedAt.Format(time.RFC3339))
+	fmt.Fprintf(&out, "  rows read at       %s (after the listing, deliberately)\n",
+		report.RowsReadAt.Format(time.RFC3339))
+	fmt.Fprintf(&out, "  objects listed     %d (%d bytes)\n", report.ObjectsListed, report.BytesListed)
+	fmt.Fprintf(&out, "  not chunk objects  %d (%d bytes) -- skipped, never named below\n",
+		report.Unrecognised, report.UnrecognisedBytes)
+	fmt.Fprintf(&out, "  keys named by rows %d\n", report.Referenced)
+	fmt.Fprintf(&out, "  held back as young %d (%d bytes) -- newer than the %s floor\n",
+		report.Recent, report.RecentBytes, report.MinAge)
+	fmt.Fprintf(&out, "  unreferenced       %d (%d bytes)\n", len(report.Orphans), report.OrphanBytes)
+	if report.Truncated {
+		fmt.Fprintf(&out, "\n  the listing was truncated at the object limit, so the totals above are a "+
+			"partial\n  view of the bucket. The keys named are still unreferenced; there may be more.\n")
+	}
+	if !withKeys {
+		if len(report.Orphans) > 0 {
+			fmt.Fprintf(&out, "\nRe-run with -keys to print them.\n")
+		}
+		return out.String()
+	}
+	if len(report.Orphans) == 0 {
+		return out.String()
+	}
+	fmt.Fprintf(&out, "\nThe keys below were in the bucket and in no chunk row when this ran. CADRE "+
+		"does not\ndelete them and cannot: nothing in the relay knows their keys any more. Before "+
+		"deleting\nany of them by hand, know that this is a report from one instant -- a row written "+
+		"since\nthe scan above could name one of these.\n\n")
+	for _, object := range report.Orphans {
+		fmt.Fprintf(&out, "%s\t%d\t%s\n", object.Key, object.Size, object.LastModified.Format(time.RFC3339))
+	}
+	return out.String()
 }

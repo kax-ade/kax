@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -318,6 +319,44 @@ func TestTheOrphanAuditSeamCannotDeleteOrWriteAnything(t *testing.T) {
 				"deleter reachable from it is the half-safe reaper issue #157 says not to ship",
 				field.Name)
 		}
+	}
+}
+
+// The report an operator actually reads.
+//
+// Two things it must never do: imply that something was deleted, and print a key list an operator
+// could pipe into a delete without having been told what the list is worth.
+func TestTheOrphanReportSaysWhatItIsAndWhatItIsNot(t *testing.T) {
+	report := ArchiveOrphanReport{
+		ListStartedAt: auditNow.Add(-2 * time.Minute), ListEndedAt: auditNow.Add(-time.Minute),
+		RowsReadAt: auditNow, ObjectsListed: 9, BytesListed: 900, Unrecognised: 1,
+		UnrecognisedBytes: 100, Referenced: 6, Recent: 1, RecentBytes: 50, MinAge: 24 * time.Hour,
+		Orphans: []ArchiveObject{
+			{Key: "ws/ws-1/sess/s-1/0-e1-0.bin", Size: 200, LastModified: auditNow.Add(-72 * time.Hour)},
+		},
+		OrphanBytes: 200,
+	}
+
+	summary := FormatArchiveOrphanReport(report, false)
+	for _, want := range []string{"9", "unreferenced", "200", "nothing was deleted"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary does not mention %q:\n%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "ws/ws-1/sess/s-1/0-e1-0.bin") {
+		t.Errorf("the summary printed a key without -keys being asked for:\n%s", summary)
+	}
+
+	full := FormatArchiveOrphanReport(report, true)
+	if !strings.Contains(full, "ws/ws-1/sess/s-1/0-e1-0.bin") {
+		t.Errorf("the key list omitted the one orphan:\n%s", full)
+	}
+
+	// A truncated listing must not read as a complete one: the totals are then a partial view of
+	// the bucket, and an operator comparing them against a bill would be comparing the wrong thing.
+	report.Truncated = true
+	if !strings.Contains(FormatArchiveOrphanReport(report, false), "truncated") {
+		t.Errorf("a truncated listing was reported as a complete one")
 	}
 }
 
