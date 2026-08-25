@@ -296,7 +296,71 @@ describe("MachineSettingsModal - local folders", () => {
     expect(await screen.findByText("Registered repo (/home/u/repo), the repository that contains /home/u.")).toBeTruthy();
   });
 
-  it("confirms before moving a folder another project holds, and cancelling sends nothing", async () => {
+  /*
+    **Registering a folder in a workspace files it under a project, not just on the machine.**
+
+    This section called `addFolder` with no `orgProject`, and `addFolder` short-circuits on exactly
+    that -- so in a relay context the folder was registered with the daemon and *no checkout was ever
+    created*. Three symptoms, one cause: it appeared in Registered immediately (the daemon's
+    lifecycle event), it vanished on restart (the client rebuilds from the org tree, which had never
+    heard of it), and no sessions attached (a mirrored session is matched to a project by its `cwd`
+    against **checkout** paths).
+
+    Which project is not a new decision: `DraftPanel` already files a spawn under
+    `useChatListModel().active?.orgProject`, the entry the window is scoped to. Reading the same
+    answer from the same place is what keeps this from becoming a second opinion about "the current
+    project".
+  */
+  it("files the folder under the active org project, so it survives a restart", async () => {
+    const controller = stubController();
+    const org = {
+      workspaces: [
+        {
+          workspaceId: "ws-1",
+          name: "Core",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [
+            { projectId: "op-1", name: "api", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] },
+          ],
+        },
+      ],
+    } as unknown as OrgTree;
+    renderModal(seed({ org }), controller);
+    await userEvent.click(screen.getByText("Browse…"));
+    await screen.findByText("Browse m-1");
+    await userEvent.click(screen.getByText("Select"));
+
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
+    // The checkout is the half that was missing, and `daemonProjectId` is what links the two.
+    await waitFor(() => expect(controller.createCheckout).toHaveBeenCalledWith("op-1", {
+      machineId: "m-1",
+      path: "/home/u",
+      daemonProjectId: "p-new",
+    }));
+  });
+
+  /** A local context has no org project to file under, and must keep behaving exactly as it did. */
+  it("registers with the daemon alone when there is no workspace", async () => {
+    const controller = stubController();
+    renderModal(seed(), controller);
+    await userEvent.click(screen.getByText("Browse…"));
+    await screen.findByText("Browse m-1");
+    await userEvent.click(screen.getByText("Select"));
+
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
+    expect(controller.createCheckout).not.toHaveBeenCalled();
+  });
+
+  /*
+    A folder the **active** project already holds is not a move, and must not ask.
+
+    This used to prompt, because the section named no target project: `addFolder` saw a folder held
+    by *some* org project and no project to compare it against, so every org claim looked like a
+    collision. Now that the target is named, "already filed exactly where you are asking for it" is
+    the no-op it always was.
+  */
+  it("says nothing and sends nothing when this project already holds the folder", async () => {
     const controller = stubController();
     const org = {
       workspaces: [
@@ -310,7 +374,40 @@ describe("MachineSettingsModal - local folders", () => {
               projectId: "op-1",
               name: "api",
               createdAt: "2026-06-25T00:00:00.000Z",
-              checkouts: [{ checkoutId: "co-1", machineId: "m-1", path: "/home/u", daemonProjectId: null }],
+              checkouts: [{ checkoutId: "co-1", machineId: "m-1", path: "/home/u", daemonProjectId: "p-1" }],
+            },
+          ],
+        },
+      ],
+    } as unknown as OrgTree;
+    renderModal(seed({ org }), controller);
+    await userEvent.click(screen.getByText("Browse…"));
+    await screen.findByText("Browse m-1");
+    await userEvent.click(screen.getByText("Select"));
+
+    await waitFor(() => expect(screen.queryByText("Move this folder?")).toBeNull());
+    expect(controller.createCheckout).not.toHaveBeenCalled();
+    expect(controller.deleteCheckout).not.toHaveBeenCalled();
+  });
+
+  it("confirms before moving a folder another project holds, and cancelling sends nothing", async () => {
+    const controller = stubController();
+    // Two projects: the one this window is on, and the one that actually holds the folder. The
+    // holder has to be a *different* project for this to be a move at all.
+    const org = {
+      workspaces: [
+        {
+          workspaceId: "ws-1",
+          name: "Core",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [
+            { projectId: "op-1", name: "api", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] },
+            {
+              projectId: "op-2",
+              name: "web",
+              createdAt: "2026-06-25T00:00:01.000Z",
+              checkouts: [{ checkoutId: "co-2", machineId: "m-1", path: "/home/u", daemonProjectId: null }],
             },
           ],
         },
