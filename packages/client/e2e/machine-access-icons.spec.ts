@@ -71,7 +71,9 @@ test.describe("machines you cannot use", () => {
       `getByRole`'s name option is a *substring* match by default, so without it this also matches the
       permission glyph on the line below ("You have no access to this machine") and counts four.
     */
-    await expect(page.getByRole("img", { name: "no access to this machine", exact: true })).toHaveCount(2);
+    await expect(page.getByRole("img", { name: "no access to this machine", exact: true })).toHaveCount(1);
+    // The refused machine that is *also* down says both, because the red swatch can only carry one.
+    await expect(page.getByRole("img", { name: "no access to this machine, and it is offline", exact: true })).toHaveCount(1);
 
     // And the colour itself. Shared Build Box is *online* -- the state that used to draw green.
     const colour = async (name: string) =>
