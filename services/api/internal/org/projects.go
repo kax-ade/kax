@@ -143,6 +143,30 @@ func (s *Session) CreateWorkspaceProject(ctx context.Context, workspaceID, name 
 	return project, nil
 }
 
+// RenameWorkspaceProject sets a project's name, reporting ErrNotFound when there is no such row.
+//
+// The twin of RenameWorkspace and deliberately the same shape: one UPDATE ... RETURNING, so the row
+// the caller is handed back is the row that was written rather than a second read of it. `"name"` is
+// the only column in the SET list -- `"workspaceId"` in particular is not, because a project does
+// not move workspace and a statement that could write it is one typo away from doing so.
+//
+// **Nothing here trims or bounds the name.** That is the decoder's rule (`decodeNameRequest`, whose
+// `valid()` is `WorkspaceUpdateRequest`'s `z.string().min(1)`), and it is stated here because the
+// obvious "defensive" addition would put this route's accepted vocabulary out of step with the three
+// other name routes that share that decoder.
+func (s *Session) RenameWorkspaceProject(ctx context.Context, projectID, name string) (Project, error) {
+	project, err := scanProject(s.tx.QueryRowContext(ctx,
+		`UPDATE public."WorkspaceProject" SET "name" = $2 WHERE "id" = $1
+		 RETURNING `+projectColumns, projectID, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Project{}, fmt.Errorf("%w: no project %q", ErrNotFound, projectID)
+	}
+	if err != nil {
+		return Project{}, fmt.Errorf("org: renaming a project: %w", err)
+	}
+	return project, nil
+}
+
 // DeleteWorkspaceProject removes a project, its checkouts and its members, and unlinks its
 // sessions -- in one transaction.
 //
