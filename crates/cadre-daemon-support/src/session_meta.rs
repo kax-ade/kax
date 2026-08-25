@@ -243,6 +243,32 @@ impl SessionMetaSet {
         })
     }
 
+    /// Say that this session **still exists**, and move its record to the back of the queue.
+    ///
+    /// This is what turns the cap from "forget whatever was written longest ago" into "forget
+    /// whatever nobody has seen for longest", which is the ordering the cap should always have had:
+    /// a name set months ago on a folder still in use was otherwise evicted by 512 newer rows while
+    /// rows for long-deleted transcripts survived in front of it.
+    ///
+    /// **It never creates a record**, so seeing a session nobody has named or filed costs no slot —
+    /// the cap is for what a *person* chose, and an empty row would spend a slot to say nothing.
+    /// Nor does it move `updated_at`: that field records when a person last changed something, and
+    /// the daemon noticing a transcript is not a person doing anything. The eviction order is the
+    /// row order, which the store reads back as it was written (see [`SessionMetaStore::load`]), so
+    /// the refreshed order needs no column of its own.
+    ///
+    /// Returns whether the set knew this session at all, which is what makes "touching an unknown
+    /// id creates nothing" testable rather than merely intended.
+    pub fn touch(&mut self, session_id: &str) -> bool {
+        let Some(index) = self.order.iter().position(|record| record.session_id == session_id)
+        else {
+            return false;
+        };
+        let record = self.order.remove(index);
+        self.order.push(record);
+        true
+    }
+
     /// The records as they should be written: least-recently-changed first.
     #[must_use]
     pub fn records(&self) -> &[SessionMetaRecord] {
@@ -529,6 +555,46 @@ mod tests {
         set.set_name("s-1", "still wanted", T);
         set.set_done("s-3", true, T);
         assert_eq!(ids(&set), ["s-1", "s-3"], "s-2 is now the least recently changed");
+    }
+
+    /// **The ordering issue #369 is about.** The cap prunes by age of write, which says nothing
+    /// about whether the session still exists — so a name set long ago on a session still in use
+    /// was evicted while rows for deleted transcripts survived in front of it. Seeing a session
+    /// refreshes its place, so what the cap takes is a row nobody has seen.
+    #[test]
+    fn a_seen_session_survives_the_cap_ahead_of_one_nobody_has_seen() {
+        let mut set = SessionMetaSet::with_cap(2);
+        set.set_name("s-live", "the deploy one", T);
+        // Written later, so on write order alone this row outranks the name above it.
+        set.set_done("s-gone", true, T);
+
+        assert!(set.touch("s-live"), "the set knows this session");
+        set.set_done("s-new", true, T);
+
+        assert_eq!(ids(&set), ["s-live", "s-new"], "the row nobody has seen is what went");
+        assert_eq!(set.name("s-live"), Some("the deploy one"));
+    }
+
+    /// Seeing a session nobody named or filed must not spend a cap slot on an empty row.
+    #[test]
+    fn touching_a_session_with_no_record_creates_nothing() {
+        let mut set = SessionMetaSet::default();
+        assert!(!set.touch("s-unknown"));
+        assert!(set.is_empty());
+    }
+
+    /// A touch is the daemon noticing a transcript, not a person changing anything: the fields and
+    /// the timestamp are left exactly as the person left them.
+    #[test]
+    fn touching_changes_nothing_a_person_chose() {
+        let mut set = SessionMetaSet::default();
+        set.set_name("s-1", "the deploy one", T);
+        set.set_done("s-1", true, T);
+        assert!(set.touch("s-1"));
+        let record = set.get("s-1").expect("record");
+        assert_eq!(record.name.as_deref(), Some("the deploy one"));
+        assert!(record.done);
+        assert_eq!(record.updated_at, T, "seeing a session is not a person changing it");
     }
 
     #[test]
