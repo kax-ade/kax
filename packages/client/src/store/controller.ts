@@ -51,6 +51,7 @@ import {
   renameWorkspace as renameRelayWorkspace,
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
 } from "../relay/org.js";
+import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess } from "../relay/permissions.js";
 
 export interface Controller {
@@ -492,7 +493,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   // not disposed here.
   const ownedFsClient = options.fsClient ? undefined : createDaemonFsClient(engine, { timeoutMs: fsTimeoutMs, idPrefix: "cli-fs" });
   const fsClient = options.fsClient ?? ownedFsClient!;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  // Deadlined, so a relay that accepts the socket and never answers fails instead of hanging.
+  // Wrapped here rather than in each relay helper: this is the one value every one of them is
+  // handed, so a helper written tomorrow inherits the bound without knowing about it.
+  const fetchImpl = withRequestTimeout(options.fetchImpl ?? fetch);
   let msgCounter = 0;
   let selectOnNextCreate = false;
   /**
