@@ -532,23 +532,30 @@ describe("MachineSettingsModal - providers", () => {
     expect(codexModes.textContent).not.toContain("Settings file");
   });
 
-  it("splits the vendor's own list from CADRE's built-in floor rather than merging them", async () => {
+  it("folds the vendor's alias and CADRE's complete id into one row wearing both badges", async () => {
     renderProviders(seed(), withProviders());
-    // `sonnet` is a harvested alias and `claude-sonnet-5` is a built-in id. They mean the same model
-    // and never collide as strings, so a union would show both with nothing to tell them apart —
-    // eleven claude rows and no explanation. Two labelled groups say what a merge cannot.
+    // `sonnet` is a harvested alias and `claude-sonnet-5` is the built-in id for the same model.
+    // Two rows would be the eleven-rows-for-five-models bug; one row with two badges is the truth.
     expect(await screen.findByText("Sonnet")).toBeTruthy();
-    expect(screen.getByText("Sonnet 5")).toBeTruthy();
+    expect(screen.getByText("claude-sonnet-5")).toBeTruthy();
+    expect(screen.queryByText("Sonnet 5")).toBeNull();
+    // The alias is not a row of its own, and neither is the 1M variant.
+    expect(screen.queryByText("sonnet")).toBeNull();
+    expect(screen.queryByText("claude-opus-5[1m]")).toBeNull();
+    expect(screen.getByText("claude-opus-5")).toBeTruthy();
+    // `[1m]` is a modifier: it marks the row it belongs to rather than adding one.
+    expect(screen.getAllByText("1M")).toHaveLength(1);
+    // Two harvested models (Sonnet, Opus 5), three the floor supplies (default, opus-4-8, sonnet-5
+    // — the last of which is also harvested, so it wears both).
     expect(screen.getAllByText("from Claude")).toHaveLength(2);
     expect(screen.getAllByText("built in")).toHaveLength(3);
-    expect(screen.getByText("Built into CADRE")).toBeTruthy();
-    // Neither group is editable — both are statements rather than settings.
+    // Nothing here is editable: these are statements rather than settings.
     for (const id of ["sonnet", "claude-sonnet-5"]) {
       expect(screen.queryByLabelText(`remove ${id} from Claude`)).toBeNull();
     }
   });
 
-  it("shows no floor at all once the vendor has spoken", async () => {
+  it("marks nothing built in once the vendor has spoken", async () => {
     // `merge_builtin_floor` drops the floor for a vendor whose last harvest was `ok`, so under `ok`
     // every non-custom row really is the vendor's — and labelling one "built in" would be a guess.
     renderProviders(
@@ -557,9 +564,9 @@ describe("MachineSettingsModal - providers", () => {
         readMachineProviders: vi.fn(async () => snapshot({ harvest: [{ vendor: "claude", outcome: "ok" }] })),
       }),
     );
-    expect(await screen.findByText("Sonnet 5")).toBeTruthy();
-    expect(screen.queryByText("Built into CADRE")).toBeNull();
-    expect(screen.getAllByText("from Claude")).toHaveLength(5);
+    expect(await screen.findByText("Sonnet")).toBeTruthy();
+    expect(screen.queryByText("built in")).toBeNull();
+    expect(screen.getAllByText("from Claude")).toHaveLength(4);
   });
 
   it("tells a harvest that ran and failed apart from one that never ran", async () => {
@@ -616,6 +623,8 @@ describe("MachineSettingsModal - providers", () => {
       ),
     });
     renderProviders(seed(), controller);
+    // The form is behind a disclosure, so the models half of the page is not pushed below the fold.
+    await userEvent.click(await screen.findByLabelText("show the form for adding a Claude profile"));
     await userEvent.type(await screen.findByLabelText("Name"), "Work proxy");
     await userEvent.type(screen.getByLabelText("Base URL"), "https://x/v1");
     const token = screen.getByLabelText("Token") as HTMLInputElement;

@@ -215,6 +215,11 @@ export const machine = {
       removeAria: "remove the {{name}} profile from {{vendor}}",
 
       addHeading: "Add a profile",
+      /**
+       * On the disclosure button. The form is closed by default because four fields, a button and
+       * two hints push the models half of the page below the fold on every tab.
+       */
+      openFormAria: "show the form for adding a {{vendor}} profile",
       nameLabel: "Name",
       namePlaceholder: "Work proxy",
       baseUrlLabel: "Base URL",
@@ -252,21 +257,26 @@ export const machine = {
        */
       notValidated: "Nothing here has been checked against the endpoint above. An id can still be refused when a turn runs.",
 
-      vendorHeading: "From {{vendor}}",
-      /** On each vendor-supplied row, so a read-only row says why it is read-only. */
-      vendorBadge: "from {{vendor}}",
-
       /**
-       * The built-in floor, shown as **its own group** rather than blended into the vendor's list.
+       * One list, one row per **model** — not per advertised string.
        *
-       * They cannot be de-duplicated against each other: a real claude harvest returns CLI aliases
-       * (`sonnet`, `opus[1m]`) while the floor holds API-form ids (`claude-sonnet-5`), so a naive
-       * union puts two rows on screen for one model with no way to tell. Two labelled groups say
-       * what a merge cannot.
+       * A real claude harvest returns `sonnet`, `sonnet[1m]` and (under a failed harvest) the
+       * floor's `claude-sonnet-5`: three strings, one model. Rows carry a badge per provenance
+       * instead, because a model really can be both CADRE's and the vendor's.
        */
-      floorHeading: "Built into CADRE",
-      floorLead: "Shipped with CADRE, and shown only until {{vendor}} reports its own list on this machine.",
+      offeredHeading: "Models this machine offers",
+      /** On a row the vendor itself named. */
+      vendorBadge: "from {{vendor}}",
+      /** On a row that comes from the table CADRE ships. Derived from the id, never sent as one. */
       floorBadge: "built in",
+      floorLead: "A row marked “built in” ships with CADRE and stands only until {{vendor}} reports its own list here.",
+      /**
+       * `[1m]` is a **modifier, not a model**: the CLI offers `sonnet` and `sonnet[1m]` for one
+       * model and, tellingly, offers no `haiku[1m]` at all. So the suffix is a property of the row
+       * rather than a second row, and it is read off the vendor's answer rather than assumed.
+       */
+      longContextBadge: "1M",
+      longContextTitle: "{{vendor}} also offers this model with a 1M-token context window.",
 
       /** No harvest has been attempted here — the original, and now the *narrow*, meaning. */
       harvestNever: "Nothing harvested yet. {{vendor}} reports its models when a session starts, so this fills in after the first one.",

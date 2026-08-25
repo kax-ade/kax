@@ -34,6 +34,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsModal } from "../components/machine/MachineSettingsModal.js";
+import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
@@ -2349,11 +2350,17 @@ function seedMachineSettings(store: StoreApi<SessionState>): void {
  */
 const MACHINE_MODELS_HARVESTED: MachineModel[] = [
   { vendor: "claude", id: "default", label: "Default", description: "Whatever the CLI is configured for", source: "vendor" },
+  { vendor: "claude", id: "opus[1m]", label: "Opus (1M context)", source: "vendor" },
   { vendor: "claude", id: "sonnet", label: "Sonnet", description: "Balanced", source: "vendor" },
+  { vendor: "claude", id: "sonnet[1m]", label: "Sonnet (1M context)", source: "vendor" },
+  { vendor: "claude", id: "haiku", label: "Haiku", source: "vendor" },
   { vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M context)", source: "vendor" },
-  // The daemon's floor, merged in because the last harvest did not succeed.
-  { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+  // The daemon's floor, merged in because the last harvest did not succeed. Eleven strings in all,
+  // for six models — which is the number the page has to get down to.
   { vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8", source: "vendor" },
+  { vendor: "claude", id: "claude-sonnet-5", label: "Sonnet 5", source: "vendor" },
+  { vendor: "claude", id: "claude-fable-5", label: "Fable 5", source: "vendor" },
+  { vendor: "claude", id: "claude-haiku-4-5", label: "Haiku 4.5", source: "vendor" },
   { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
 ];
 
@@ -5041,6 +5048,35 @@ export const SCENARIOS: Scenario[] = [
           initialVendor="codex"
           onClose={() => {}}
         />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-models",
+    title: "Machine Settings — harvest beside the built-in floor",
+    description: "The models half on its own: the vendor's CLI aliases and CADRE's API-form floor, in two labelled groups.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      /*
+        The section outside its modal, and that is what this shot is for. The auth half is about
+        380px of a 560px dialog, so the model groups -- the whole point of the floor-versus-harvest
+        rule -- are below the fold in every framed shot. Photographing the section on its own is the
+        only way to see the two groups together, which is the thing worth reviewing.
+      */
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+          }),
+        },
+        <div className="h-full w-[640px] overflow-y-auto p-4">
+          <ProvidersSection machineId="machine-studio" machineName="Studio Workstation" />
+        </div>,
       );
     },
   },

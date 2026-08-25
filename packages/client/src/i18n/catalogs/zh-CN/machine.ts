@@ -129,6 +129,7 @@ export const machine: Catalog["machine"] = {
       removeAria: "把 {{name}} 配置档从 {{vendor}} 中移除",
 
       addHeading: "添加配置档",
+      openFormAria: "展开添加 {{vendor}} 配置档的表单",
       nameLabel: "名称",
       namePlaceholder: "工作代理",
       baseUrlLabel: "接入地址",
@@ -153,14 +154,15 @@ export const machine: Catalog["machine"] = {
       lead: "在 {{machine}} 上可以用来启动 {{vendor}} 的 id。",
       notValidated: "这里的内容都没有对上面的接入地址做过校验。即使是厂商列出的 id，也可能在真正发起一轮对话时被拒绝。",
 
-      vendorHeading: "来自 {{vendor}}",
+      // 一行一个**模型**，而不是一行一个 id 字符串：`sonnet`、`sonnet[1m]` 和内置的
+      // `claude-sonnet-5` 是同一个模型的三种写法，所以合成一行、按来源打标签。
+      offeredHeading: "这台机器提供的模型",
       vendorBadge: "来自 {{vendor}}",
-
-      // 采集到的别名（`sonnet`）和内置表里的 API 形式 id（`claude-sonnet-5`）无法按字符串去重，
-      // 所以分成两组显示，而不是盲目合并。
-      floorHeading: "CADRE 内置",
-      floorLead: "随 CADRE 一起发布，只在 {{vendor}} 还没有在这台机器上报告自己的列表之前显示。",
       floorBadge: "内置",
+      floorLead: "标为“内置”的条目随 CADRE 一起发布，只在 {{vendor}} 还没有在这里报告自己的列表之前有效。",
+      // `[1m]` 是修饰符而不是模型：CLI 为 sonnet 提供了 `sonnet[1m]`，却没有 `haiku[1m]`。
+      longContextBadge: "1M",
+      longContextTitle: "{{vendor}} 也提供这个模型的 100 万 token 上下文版本。",
 
       harvestNever: "还没有采集到。{{vendor}} 会在会话启动时报告自己的模型，第一次启动之后这里就会填上。",
       harvestTimedOut: "CADRE 向 {{vendor}} 询问过模型列表但没有及时得到回应，所以下面是回退列表，而不是 {{vendor}} 自己的列表。",

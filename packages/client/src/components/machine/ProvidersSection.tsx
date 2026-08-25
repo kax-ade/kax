@@ -12,6 +12,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import type { MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
+import { modelIdentity } from "../modelIdentity.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { cn } from "../../lib/utils.js";
@@ -75,47 +76,126 @@ interface Loaded {
 }
 
 /**
- * One vendor's models, split into the three groups the page shows.
- *
- * **The floor and the harvest cannot be de-duplicated against each other, and that is measured
- * rather than assumed.** A real `claude 2.1.218` harvest reports CLI aliases -- `default`,
- * `sonnet`, `opus[1m]`, `claude-opus-5[1m]` -- while `BUILTIN_MODELS` holds API-form ids
- * (`claude-sonnet-5`, `claude-opus-4-8`). They name the same models and never collide as strings,
- * so a naive union puts about eleven claude rows on screen with `sonnet` and `claude-sonnet-5` both
- * present and nothing to say they are the same thing.
- *
- * So the rule is: **the floor is a separate, labelled group, and it only exists while the vendor has
- * not spoken.** `merge_builtin_floor` in the daemon already drops the floor entirely for a vendor
- * whose last harvest was `ok`, so under `ok` every non-custom row here really is the vendor's. Below
- * `ok` the two arrive mixed in one field -- `source` is `"vendor"` for both by design -- and the
- * only thing that can tell them apart is the floor table itself, which the client has. Hence the
- * membership test, applied only when the harvest did not succeed.
- *
- * Its worst case is benign: a *harvested* id that happens to equal a floor id, under a non-`ok`
- * harvest, is filed under "built in". Both rows would be the same id and the same model, so the
- * label is wrong about provenance and right about everything a user acts on.
+ * One model, as a person reads it: a complete id, every advertised string that folds into it, and
+ * where CADRE learned about it.
  */
-export interface VendorModelGroups {
-  vendor: MachineModel[];
-  floor: MachineModel[];
-  custom: MachineModel[];
+export interface ModelRow {
+  /** The complete id, which is what the row is *called*. See `modelIdentity.ts` on why. */
+  id: string;
+  label: string;
+  description?: string;
+  /**
+   * Every string the machine advertised that names this model — `["sonnet", "sonnet[1m]",
+   * "claude-sonnet-5"]` on a live claude. **This is what a spawn would send**, and the reason the
+   * complete id above is a display name rather than a rewrite.
+   */
+  advertisedIds: string[];
+  /** In `BUILTIN_MODELS`, and the vendor has not superseded the floor. Derived, never a wire flag. */
+  builtin: boolean;
+  /** The vendor named it. */
+  harvested: boolean;
+  /** The user added it to `~/.cadre/config.json`. Mutually exclusive with the two above. */
+  custom: boolean;
+  /** The vendor offered a `[1m]` sibling of this model, so a 1M-context variant exists. */
+  longContext: boolean;
 }
 
-export function groupModels(
+/**
+ * One vendor's advertised strings, folded into the models they actually name.
+ *
+ * # What this fixes
+ *
+ * **Measured, not assumed.** A real `claude 2.1.218` harvest returns `default`, `opus[1m]`,
+ * `sonnet`, `sonnet[1m]`, `haiku`, `claude-opus-5[1m]`, and the daemon merges `BUILTIN_MODELS`
+ * under it whenever that harvest did not succeed. One row per string is about **eleven** claude
+ * rows for about **five** models, folded two different ways:
+ *
+ * - `sonnet` and `claude-sonnet-5` are one model under two spellings — an alias and the snapshot it
+ *   points at. Nothing but a table can know that, and `modelIdentity.ts` is the table.
+ * - `sonnet` and `sonnet[1m]` are one model under two *context windows*. `[1m]` is a **modifier**,
+ *   so it belongs on a switch beside the composer rather than as a second row here.
+ *
+ * # Where "built in" comes from
+ *
+ * **Derived from `BUILTIN_MODELS`, never from a third `ModelSource` variant.** That enum is closed
+ * on a wire the Go relay decodes field by field, so a new value would make a newer daemon's whole
+ * advertisement unparseable to an older client — #406 refused it for that reason and this does too.
+ * The floor table ships in `@cadre/protocol`, so both sides can compute the same answer from an id.
+ *
+ * The one condition: `merge_builtin_floor` drops the floor entirely for a vendor whose last harvest
+ * was `ok`, so under `ok` every non-custom row really is the vendor's own and marking one "built
+ * in" would be a guess about a table that is no longer in play.
+ */
+export function modelRows(
   models: readonly MachineModel[],
   vendor: Vendor,
   harvest: readonly MachineModelHarvest[] | undefined,
-): VendorModelGroups {
+): { offered: ModelRow[]; custom: ModelRow[] } {
   const spoke = harvest?.some((entry) => entry.vendor === vendor && entry.outcome === "ok") ?? false;
   const floorIds = new Set(BUILTIN_MODELS[vendor].map((model) => model.id));
-  const groups: VendorModelGroups = { vendor: [], floor: [], custom: [] };
+  const offered: ModelRow[] = [];
+  const custom: ModelRow[] = [];
+  const byIdentity = new Map<string, ModelRow>();
+  /**
+   * Which rows are still wearing a label that came off a `[1m]` id.
+   *
+   * The vendor labels those "Sonnet (1M context)", and the row is the *model* rather than that
+   * variant, so the first unmodified contribution's label supersedes it. Without this, folding
+   * `sonnet[1m]` in first would leave a row called "Sonnet (1M context)" listing `claude-sonnet-5`.
+   */
+  const labelledByVariant = new Set<string>();
+
   for (const model of models) {
     if (model.vendor !== vendor) continue;
-    if (model.source === "custom") groups.custom.push(model);
-    else if (!spoke && floorIds.has(model.id)) groups.floor.push(model);
-    else groups.vendor.push(model);
+    if (model.source === "custom") {
+      // Verbatim and apart. A custom id is what somebody typed, so it is neither resolved through
+      // the alias table nor folded into anything: rewriting it would take away the decision.
+      custom.push({
+        id: model.id,
+        label: model.label,
+        ...(model.description === undefined ? {} : { description: model.description }),
+        advertisedIds: [model.id],
+        builtin: false,
+        harvested: false,
+        custom: true,
+        longContext: false,
+      });
+      continue;
+    }
+    const { identity, longContext } = modelIdentity(vendor, model.id);
+    // Built-in-ness is a property of the *advertised* string, because that is what the floor table
+    // holds: `claude-sonnet-5` is in it and `sonnet` is not, and folding them must not lose that.
+    const builtin = !spoke && floorIds.has(model.id);
+    const existing = byIdentity.get(identity);
+    if (existing === undefined) {
+      const row: ModelRow = {
+        id: identity,
+        label: model.label,
+        ...(model.description === undefined ? {} : { description: model.description }),
+        advertisedIds: [model.id],
+        builtin,
+        harvested: !builtin,
+        custom: false,
+        longContext,
+      };
+      byIdentity.set(identity, row);
+      offered.push(row);
+      if (longContext) labelledByVariant.add(identity);
+      continue;
+    }
+    if (!longContext && labelledByVariant.delete(identity)) existing.label = model.label;
+    existing.advertisedIds.push(model.id);
+    existing.builtin ||= builtin;
+    existing.harvested ||= !builtin;
+    // Any advertised sibling carrying the modifier makes the model a 1M one. Read off the vendor's
+    // own answer rather than guessed: the CLI offered `[1m]` for opus and sonnet and **not** for
+    // haiku, and `claude-haiku-4-5[1m]` would be an id nobody has ever served.
+    existing.longContext ||= longContext;
+    if (existing.description === undefined && model.description !== undefined) {
+      existing.description = model.description;
+    }
   }
-  return groups;
+  return { offered, custom };
 }
 
 /**
@@ -401,7 +481,7 @@ export function ProvidersSection({
           <ModelsGroup
             vendor={vendor}
             machineName={machineName}
-            groups={groupModels(snapshot.models, vendor, snapshot.harvest)}
+            rows={modelRows(snapshot.models, vendor, snapshot.harvest)}
             notice={harvestNotice(snapshot.harvest, vendor)}
             busy={busy}
             readOnly={!writable}
@@ -446,6 +526,14 @@ function AuthGroup({
   const profiles = useMemo(() => provider?.profiles ?? [], [provider]);
   const activeProfileId = provider?.activeProfileId;
   const [draft, setDraft] = useState({ name: "", baseUrl: "", token: "", models: "" });
+  /**
+   * The add form is **behind a disclosure**, and that is a layout decision with a reason: four
+   * fields, a button and two hints are about 110px, and the page is 560px tall with an auth card, a
+   * mode list and three model groups to fit into it. Left open by default, the *models* half -- and
+   * with it gemini's "this list can never be harvested" sentence, the one thing on this page a
+   * reader has to be told -- sits below the fold on every tab. Measured, in the screenshots.
+   */
+  const [adding, setAdding] = useState(false);
 
   /**
    * Every write resends the whole profile list -- **without tokens**, which is exactly what the
@@ -564,7 +652,12 @@ function AuthGroup({
         <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
           {t("machine.providers.auth.profilesHeading")}
         </p>
-        <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
+        {/* Only where it is about to be acted on. On a vendor with no profiles and the form shut
+            it is a paragraph explaining a thing that is not on screen, and the space it costs is
+            paid for by the models half of the page. */}
+        {profiles.length === 0 && !adding ? null : (
+          <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.profilesLead")}</p>
+        )}
         {profiles.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             {t("machine.providers.auth.profilesEmpty", { vendor: label })}
@@ -624,8 +717,25 @@ function AuthGroup({
         )}
       </div>
 
+      {adding ? null : (
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={busy || readOnly}
+          aria-label={t("machine.providers.auth.openFormAria", { vendor: label })}
+          onClick={() => setAdding(true)}
+        >
+          {t("machine.providers.auth.addHeading")}
+        </Button>
+      )}
+
       <form
-        className="flex flex-col gap-1"
+        className={cn("flex-col gap-1", adding ? "flex" : "hidden")}
+        // Hidden with CSS rather than unmounted, so a half-typed profile survives a mode change and
+        // so nothing here is *conditionally* labelled: the read-only case has to be able to prove
+        // every field is disabled, and a field that does not exist proves nothing.
+        aria-hidden={adding ? undefined : true}
         onSubmit={(event) => {
           event.preventDefault();
           addProfile();
@@ -684,10 +794,16 @@ function AuthGroup({
         <p className="text-[10px] text-muted-foreground">{t("machine.providers.auth.modelsHint")}</p>
       </form>
 
-      {/* The honest sentence about what is stored but not yet acted on. */}
-      <p role="note" className="text-[10px] text-muted-foreground">
-        {t("machine.providers.auth.notInjected", { vendor: label })}
-      </p>
+      {/*
+        The honest sentence about what is stored but not yet acted on -- shown exactly where it is
+        true of something. On a vendor left at `cli` with no profiles, nothing has been stored for a
+        session to ignore, so the note would be a disclaimer about a feature nobody has used.
+      */}
+      {profiles.length === 0 && mode === "cli" ? null : (
+        <p role="note" className="text-[10px] text-muted-foreground">
+          {t("machine.providers.auth.notInjected", { vendor: label })}
+        </p>
+      )}
     </section>
   );
 }
@@ -745,15 +861,18 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
 }
 
 /**
- * One vendor's models: what it reported, what CADRE ships as a floor, and what the user added.
+ * One vendor's models: one row per model, badged with where CADRE learned about it.
  *
- * Its own component because the add field is per-vendor *state*, and because the three groups it
- * renders are the visible half of {@link groupModels}'s rule.
+ * **One list rather than a group per provenance**, which is what {@link modelRows} makes possible:
+ * a model that is both in CADRE's floor and in the vendor's own answer is one row wearing two
+ * badges, where two groups would have to put it in one of them and be wrong either way.
+ *
+ * Its own component because the add field is per-vendor *state*.
  */
 function ModelsGroup({
   vendor,
   machineName,
-  groups,
+  rows,
   notice,
   busy,
   readOnly,
@@ -762,7 +881,7 @@ function ModelsGroup({
 }: {
   vendor: Vendor;
   machineName: string;
-  groups: VendorModelGroups;
+  rows: ReturnType<typeof modelRows>;
   notice: ReturnType<typeof harvestNotice>;
   busy: boolean;
   /**
@@ -783,17 +902,19 @@ function ModelsGroup({
     const id = draft.trim();
     if (id === "") return;
     /*
-      A duplicate is not an error and is not sent. All three lists are checked, not just the custom
-      one: an id the vendor already reported is one the daemon would drop from the custom list anyway
+      A duplicate is not an error and is not sent. Checked against every *advertised* string rather
+      than against the rows' display ids, because those are the strings the daemon compares: an id
+      the vendor already reported is one it would drop from the custom list anyway
       (`crates/cadred/src/models.rs`), so adding it would look like a change that silently did nothing.
     */
-    if ([...groups.vendor, ...groups.floor, ...groups.custom].some((model) => model.id === id)) {
+    const known = [...rows.offered.flatMap((row) => [row.id, ...row.advertisedIds]), ...rows.custom.map((row) => row.id)];
+    if (known.includes(id)) {
       onNotice(t("machine.providers.models.duplicate", { id, vendor: label }));
       return;
     }
     onNotice(undefined);
     setDraft("");
-    void onWrite(vendor, [...groups.custom.map((model) => model.id), id]);
+    void onWrite(vendor, [...rows.custom.map((row) => row.id), id]);
   };
 
   return (
@@ -817,44 +938,63 @@ function ModelsGroup({
         </p>
       )}
 
-      {groups.vendor.length === 0 ? null : (
+      {rows.offered.length === 0 ? null : (
         <>
           <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-            {t("machine.providers.models.vendorHeading", { vendor: label })}
+            {t("machine.providers.models.offeredHeading")}
           </p>
-          <ModelRows models={groups.vendor} badge={t("machine.providers.models.vendorBadge", { vendor: label })} />
-        </>
-      )}
-
-      {groups.floor.length === 0 ? null : (
-        <>
-          <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-            {t("machine.providers.models.floorHeading")}
-          </p>
-          <p className="text-[10px] text-muted-foreground">
-            {t("machine.providers.models.floorLead", { vendor: label })}
-          </p>
-          <ModelRows models={groups.floor} badge={t("machine.providers.models.floorBadge")} />
+          <ul className="flex flex-col gap-1">
+            {rows.offered.map((row) => (
+              <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+                <span className="min-w-0 flex-1">
+                  {/* The **complete id** is the row's identity; the label sits beside it. What a
+                      spawn sends is still whatever the machine advertised -- see `modelIdentity`. */}
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="truncate font-medium">{row.label}</span>
+                    <span className="truncate text-[10px] text-muted-foreground">{row.id}</span>
+                  </span>
+                  {row.description ? (
+                    <span className="block truncate text-[10px] text-muted-foreground">{row.description}</span>
+                  ) : null}
+                </span>
+                {/* One badge per provenance, because a model really can be both. */}
+                <span className="flex shrink-0 items-baseline gap-1 text-[10px] text-muted-foreground">
+                  {row.longContext ? (
+                    <span title={t("machine.providers.models.longContextTitle", { vendor: label })}>
+                      {t("machine.providers.models.longContextBadge")}
+                    </span>
+                  ) : null}
+                  {row.harvested ? <span>{t("machine.providers.models.vendorBadge", { vendor: label })}</span> : null}
+                  {row.builtin ? <span>{t("machine.providers.models.floorBadge")}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {rows.offered.some((row) => row.builtin) ? (
+            <p className="text-[10px] text-muted-foreground">
+              {t("machine.providers.models.floorLead", { vendor: label })}
+            </p>
+          ) : null}
         </>
       )}
 
       <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
         {t("machine.providers.models.customHeading")}
       </p>
-      {groups.custom.length === 0 ? (
+      {rows.custom.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t("machine.providers.models.customEmpty", { vendor: label })}</p>
       ) : (
         <ul className="flex flex-col gap-1">
-          {groups.custom.map((model) => (
-            <li key={model.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
-              <span className="min-w-0 flex-1 break-all font-medium">{model.id}</span>
+          {rows.custom.map((row) => (
+            <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <span className="min-w-0 flex-1 break-all font-medium">{row.id}</span>
               <Button
                 variant="ghost"
                 size="sm"
                 disabled={busy || readOnly}
-                aria-label={t("machine.providers.models.removeAria", { id: model.id, vendor: label })}
+                aria-label={t("machine.providers.models.removeAria", { id: row.id, vendor: label })}
                 onClick={() =>
-                  void onWrite(vendor, groups.custom.filter((other) => other.id !== model.id).map((other) => other.id))
+                  void onWrite(vendor, rows.custom.filter((other) => other.id !== row.id).map((other) => other.id))
                 }
               >
                 {t("machine.providers.models.remove")}
@@ -899,25 +1039,3 @@ function ModelsGroup({
   );
 }
 
-/** The rows of one read-only model group. No Remove, and the badge is why: this is not a setting. */
-function ModelRows({ models, badge }: { models: readonly MachineModel[]; badge: string }) {
-  return (
-    <ul className="flex flex-col gap-1">
-      {models.map((model) => (
-        <li key={model.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
-          <span className="min-w-0 flex-1">
-            {/* Label and id on one line, because both are short and the page is already deep. */}
-            <span className="flex min-w-0 items-baseline gap-2">
-              <span className="truncate font-medium">{model.label}</span>
-              <span className="truncate text-[10px] text-muted-foreground">{model.id}</span>
-            </span>
-            {model.description ? (
-              <span className="block truncate text-[10px] text-muted-foreground">{model.description}</span>
-            ) : null}
-          </span>
-          <span className="shrink-0 text-[10px] text-muted-foreground">{badge}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}

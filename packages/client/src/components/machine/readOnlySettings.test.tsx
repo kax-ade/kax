@@ -188,6 +188,9 @@ describe("machine settings, read-only", () => {
     expect((screen.getByLabelText("use the Proxy profile for Claude") as HTMLInputElement).disabled).toBe(true);
     expect(disabled("remove the Proxy profile from Claude")).toBe(true);
     expect(disabled("add a Claude profile")).toBe(true);
+    // Including the disclosure that would reveal the form, so the page does not offer to open a
+    // credential editor it would then refuse to save.
+    expect(disabled("show the form for adding a Claude profile")).toBe(true);
     for (const field of ["Name", "Base URL", "Token", "Model ids"]) {
       expect((screen.getByLabelText(field) as HTMLInputElement).disabled).toBe(true);
     }
