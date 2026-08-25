@@ -1257,6 +1257,10 @@ mod tests {
             let line = format!(r#"mklink /J "{}" "{}""#, link.display(), target.display());
             std::process::Command::new("cmd")
                 .arg("/c")
+                // CREATE_NO_WINDOW: this spawns `cmd` itself, so without it every junction the
+                // daemon creates flashes a console window. `CommandExt` is already imported above
+                // for `raw_arg`.
+                .creation_flags(0x0800_0000)
                 .raw_arg(&line)
                 .output()
                 .map(|o| o.status.success())
