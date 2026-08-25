@@ -7,6 +7,7 @@ export const machine: Catalog["machine"] = {
     closeAria: "关闭机器设置",
     folders: "本地文件夹",
     providers: "供应方",
+    providerCrumb: "供应方 · {{vendor}}",
     permissions: "权限",
     readOnly: "你对这台机器只有只读权限，因此无法在这里修改它的设置。",
     noAccess: "你无权访问这台机器，因此这里的任何内容都无法修改。",
@@ -86,7 +87,6 @@ export const machine: Catalog["machine"] = {
     readFailedHint: "早于该功能的 daemon 不会回应这个命令，升级 daemon 可能就能解决。",
     retry: "重试",
     offline: "{{machine}} 处于离线状态，无法读取或修改它的供应方配置。",
-    tabsAria: "各个 agent",
 
     auth: {
       heading: "认证方式",
@@ -108,11 +108,12 @@ export const machine: Catalog["machine"] = {
 
       modeHeading: "会话如何认证",
       modeAria: "{{vendor}} 会话的认证方式",
-      modeCli: "CLI 登录",
-      modeCliHint: "{{vendor}} 自己的命令行当前登录的身份。",
       modeSettingsFile: "设置文件",
-      modeSettingsFileHint: "从 CLI 在这台机器上已有的设置文件里读取的凭据。CADRE 只读取那个文件，从不写入。",
-      modeProfile: "CADRE 配置档",
+      modeSettingsFileHint: "CADRE 从 {{vendor}} 自己的设置文件里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；CADRE 也从不写入它。",
+      modeSettingsFileNone: "CADRE 不读取 Gemini 的任何自有配置，所以没有可供取凭据的文件。",
+      modeCli: "OAuth / CLI 登录",
+      modeCliHint: "{{vendor}} 自己的命令行当前登录的身份，CADRE 不提供任何凭据。",
+      modeProfile: "CADRE 配置",
       modeProfileHint: "由 CADRE 而不是 {{vendor}} 保存的接入地址和令牌。",
       modeProfileNeedsOne: "请先在下面添加一个配置档。",
       modeUnknown: "由更新版本的 CADRE 设定（{{mode}}）",
@@ -145,6 +146,7 @@ export const machine: Catalog["machine"] = {
       duplicate: "{{vendor}} 已经有一个叫 {{name}} 的配置档了。",
       nameRequired: "配置档需要一个名称。",
 
+      settingsFileInUse: "已生效：此后启动的 {{vendor}} 会话会从 {{vendor}} 自己的设置文件取接入地址和密钥。只有这两项会跨过来——文件里的权限、钩子等全部被忽略，因此它们无法改变工具被允许做什么。",
       inUse: "已生效：此后启动的 {{vendor}} 会话都会使用选中的配置档认证。凭据只交给 {{vendor}} 自己的进程，终端永远拿不到；已在运行的会话仍沿用启动时的凭据。",
       saveFailed: "这项更改未能保存：{{message}}",
     },

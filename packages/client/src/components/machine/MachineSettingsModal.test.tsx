@@ -6,7 +6,7 @@ import type {
   ProjectInfo,
   SessionSummary,
 } from "@cadre/protocol";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -138,6 +138,19 @@ function renderProviders(store: ReturnType<typeof createSessionStore>, controlle
       <MachineSettingsModal open machineId="m-1" machineName="Studio" initialSection="providers" onClose={vi.fn()} />
     </AppProvider>,
   );
+}
+
+/**
+ * Move to one agent's page **from the rail**, which is now the only way there.
+ *
+ * The tab strip this replaces was a `role="tablist"` inside one Providers page; each agent is now
+ * its own rail entry with its own page, so the navigation and the assertion both move to the rail.
+ */
+async function selectProvider(vendor: "Claude" | "Codex" | "Gemini") {
+  const rail = screen.getByLabelText("machine settings sections");
+  const item = await within(rail).findByRole("button", { name: vendor });
+  await userEvent.click(item);
+  return item;
 }
 
 function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">): MachineModel {
@@ -499,12 +512,13 @@ describe("MachineSettingsModal - providers", () => {
   const withProviders = (over: Partial<Controller> = {}) =>
     stubController({ readMachineProviders: vi.fn(async () => snapshot()), ...over });
 
-  it("offers the Providers page from the rail, under that name", async () => {
+  it("offers the Providers group from the rail, under that name", async () => {
     renderModal(seed(), withProviders());
     const rail = screen.getByLabelText("machine settings sections");
-    await userEvent.click(
-      screen.getByText((_text, node) => node?.parentElement === rail && node.textContent === "Providers"),
-    );
+    // Still named in the rail, and still the way in -- but as a heading over three entries rather
+    // than a page of its own, so it is a label rather than a button.
+    expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
+    await selectProvider("Claude");
     expect(await screen.findByText("How Studio signs in to each agent, and which models it can start them with.")).toBeTruthy();
   });
 
@@ -518,18 +532,79 @@ describe("MachineSettingsModal - providers", () => {
     expect(screen.queryByLabelText("Signed in as")).toBeNull();
   });
 
-  it("offers Claude three ways to authenticate, and Codex two", async () => {
+  it("nests one entry per agent under Providers in the rail, each its own page", async () => {
+    renderModal(seed(), withProviders());
+    const rail = screen.getByLabelText("machine settings sections");
+    // The group is a heading rather than a page of its own: "Providers" names three pages, and a
+    // parent that is also a destination has to invent a fourth thing to show.
+    const group = within(rail).getByRole("group", { name: "Providers" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Claude", "Codex", "Gemini"]);
+
+    const codex = await selectProvider("Codex");
+    expect(codex.getAttribute("aria-current")).toBe("page");
+    // Exactly one, which is what makes the rail's selection legible at all.
+    expect(within(rail).getAllByRole("button").filter((b) => b.getAttribute("aria-current") === "page")).toHaveLength(1);
+    // …and the page that arrived is Codex's, not a page holding all three.
+    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeTruthy();
+    expect(screen.queryByLabelText("how Claude sessions authenticate")).toBeNull();
+  });
+
+  it("asks the machine once, however many agent pages are visited", async () => {
+    const controller = withProviders();
+    renderModal(seed(), controller);
+    await selectProvider("Claude");
+    await screen.findByLabelText("how Claude sessions authenticate");
+    await selectProvider("Codex");
+    await selectProvider("Gemini");
+    // One command per machine, not one per page. The tab strip this replaced got that for free;
+    // three separately-mounted pages would not, and three daemon round trips to read one file is
+    // the regression a nested rail invites.
+    expect((controller.readMachineProviders as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+  });
+
+  it("offers every agent the same three ways to authenticate, in the order file / OAuth / CADRE", async () => {
     renderProviders(seed(), withProviders());
     const claudeModes = await screen.findByLabelText("how Claude sessions authenticate");
-    expect(claudeModes.querySelectorAll("input[type=radio]")).toHaveLength(3);
-    // The middle one is Claude's alone: it names the settings file the CLI already keeps, and the
-    // other vendors have no second file worth naming.
+    const labels = [...claudeModes.querySelectorAll("input[type=radio]")].map(
+      (input) => (input as HTMLInputElement).value,
+    );
+    // The order the user asked for, and it is not the enum's: the file is what most machines are
+    // already configured by, so it leads.
+    expect(labels).toEqual(["settings-file", "cli", "profile"]);
     expect(claudeModes.textContent).toContain("Settings file");
+    expect(claudeModes.textContent).toContain("OAuth / CLI login");
+    expect(claudeModes.textContent).toContain("CADRE config");
 
-    await userEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    await selectProvider("Codex");
     const codexModes = screen.getByLabelText("how Codex sessions authenticate");
-    expect(codexModes.querySelectorAll("input[type=radio]")).toHaveLength(2);
-    expect(codexModes.textContent).not.toContain("Settings file");
+    expect(codexModes.querySelectorAll("input[type=radio]")).toHaveLength(3);
+    expect((codexModes.querySelector("input[value='settings-file']") as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("refuses the settings-file choice for Gemini, with the reason on the row", async () => {
+    renderProviders(seed(), withProviders());
+    await selectProvider("Gemini");
+    const modes = await screen.findByLabelText("how Gemini sessions authenticate");
+    const file = modes.querySelector("input[value='settings-file']") as HTMLInputElement;
+    // Offered and refused, never hidden: a mode absent from one agent's list and present on the
+    // others reads as a bug, and a mode that is present and does nothing is worse than both.
+    expect(file.disabled).toBe(true);
+    expect(modes.textContent).toContain("CADRE reads none of Gemini's own configuration");
+  });
+
+  it("writes the settings-file mode the moment it is chosen", async () => {
+    const controller = withProviders({ writeMachineProviders: vi.fn(async () => snapshot()) });
+    renderProviders(seed(), controller);
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(modes.querySelector("input[value='settings-file']") as HTMLInputElement);
+    await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
+    const [, vendor, config] = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(vendor).toBe("claude");
+    expect((config as { mode: string }).mode).toBe("settings-file");
   });
 
   it("folds the vendor's alias and CADRE's complete id into one row wearing both badges", async () => {
@@ -578,7 +653,7 @@ describe("MachineSettingsModal - providers", () => {
     expect(screen.queryByText(/Nothing harvested yet\. Claude/)).toBeNull();
 
     // Codex is absent from the array, which is the other statement: nothing has been attempted.
-    await userEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    await selectProvider("Codex");
     expect(screen.getByText(/Nothing harvested yet\. Codex reports its models/)).toBeTruthy();
   });
 
@@ -592,12 +667,15 @@ describe("MachineSettingsModal - providers", () => {
 
   it("says Gemini's list can never be read, and that CADRE reads none of its configuration", async () => {
     renderProviders(seed(), withProviders());
-    await userEvent.click(await screen.findByRole("tab", { name: "Gemini" }));
+    await selectProvider("Gemini");
     // From the wire's `unsupported` outcome rather than from a hardcoded client-side set.
     expect(screen.getByText(/CADRE cannot read Gemini's model list/)).toBeTruthy();
     expect(screen.queryByText(/Nothing harvested yet\. Gemini/)).toBeNull();
-    // And the auth card says CADRE looked at nothing, not that it looked and found nothing.
-    expect(screen.getByText(/CADRE reads none of Gemini's own configuration/)).toBeTruthy();
+    // And the auth card says CADRE looked at nothing, not that it looked and found nothing. The
+    // same fact is said twice on this page and the two sentences must not be interchangeable: this
+    // one is about the display, the one on the disabled `settings-file` row is about the injection.
+    expect(screen.getByText(/own configuration, so there is nothing to show here/)).toBeTruthy();
+    expect(screen.getByText(/own configuration, so there is no file to take credentials from/)).toBeTruthy();
     // The custom id it does have is listed, because that is the only route to a gemini model.
     expect(screen.getByLabelText("remove gemini-3-pro from Gemini")).toBeTruthy();
   });
@@ -649,8 +727,8 @@ describe("MachineSettingsModal - providers", () => {
     // secret, so a mode change has to be able to send the profiles back without erasing them.
     const controller = withProviders({ writeMachineProviders: vi.fn(async () => snapshot()) });
     renderProviders(seed(), controller);
-    await userEvent.click(await screen.findByRole("tab", { name: "Codex" }));
-    await userEvent.click(screen.getByRole("radio", { name: /CLI login/ }));
+    await selectProvider("Codex");
+    await userEvent.click(screen.getByRole("radio", { name: /OAuth \/ CLI login/ }));
     await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
     const [, , config] = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(config.mode).toBe("cli");
@@ -661,7 +739,7 @@ describe("MachineSettingsModal - providers", () => {
   it("picks a profile in the same write that picks profile mode", async () => {
     /*
       Reachable and easy: add the first profile while still on CLI login, then choose "CADRE
-      profile". Without this the machine stores a mode pointing at nothing, which is a state nobody
+      config". Without this the machine stores a mode pointing at nothing, which is a state nobody
       asked for and the page can only render as emptiness. (Raised by an independent review.)
     */
     const oneProfile = PROVIDERS.map((p) =>
@@ -674,7 +752,7 @@ describe("MachineSettingsModal - providers", () => {
       writeMachineProviders: vi.fn(async () => snapshot({ providers: oneProfile })),
     });
     renderProviders(seed(), controller);
-    await userEvent.click(await screen.findByRole("radio", { name: /CADRE profile/ }));
+    await userEvent.click(await screen.findByRole("radio", { name: /CADRE config/ }));
     await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
     const [, , config] = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(config.mode).toBe("profile");
@@ -793,8 +871,8 @@ describe("MachineSettingsModal - providers", () => {
       }),
     });
     renderProviders(seed(), controller);
-    await userEvent.click(await screen.findByRole("tab", { name: "Codex" }));
-    await userEvent.click(screen.getByRole("radio", { name: /CLI login/ }));
+    await selectProvider("Codex");
+    await userEvent.click(screen.getByRole("radio", { name: /OAuth \/ CLI login/ }));
     expect(
       await screen.findByText("That change was not saved: only the machine's owner can change how it authenticates"),
     ).toBeTruthy();

@@ -2418,6 +2418,18 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
 ];
 
 /**
+ * The same machine with claude on **`settings-file`**, which is the mode that changed meaning.
+ *
+ * Until now it stored a word and injected nothing, so choosing it was `cli` under another label.
+ * `cadred` now reads an allowlist of credential variables out of `~/.claude/settings.json` — and
+ * still refuses to hand the file itself to the CLI, so the `permissions` block in it cannot ungate
+ * approvals. This fixture exists to photograph the sentence that says both halves of that.
+ */
+const MACHINE_PROVIDERS_FILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "claude" ? { ...entry, mode: "settings-file" } : entry,
+);
+
+/**
  * Claude's harvest **ran and failed**; gemini's can never run; codex has not been tried.
  *
  * Three states that were rendered identically -- as "Nothing harvested yet" -- until
@@ -5165,7 +5177,9 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "machine-settings-providers",
     title: "Machine Settings — providers",
-    description: "Claude: the account its CLI is signed in to, and a harvested list beside CADRE's built-in floor.",
+    description:
+      "The nested rail: Providers is a heading with one entry per agent, and Claude's page carries the "
+      + "three auth choices above its model list.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -5187,8 +5201,38 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-providers-file",
+    title: "Machine Settings — the file option",
+    description:
+      "Claude authenticated from its own settings file: the mode that used to store a word and do nothing, "
+      + "with the sentence that names both what crosses over and what deliberately does not.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_FILE,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+          }),
+        },
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="claude"
+          onClose={() => {}}
+        />,
+      );
+    },
+  },
+  {
     id: "machine-settings-providers-profile",
-    title: "Machine Settings — a CADRE profile",
+    title: "Machine Settings — the CADRE config option",
     description: "Codex authenticated through a profile CADRE owns: an endpoint, a stored token, and the models it serves.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -5203,7 +5247,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
           }),
         },
-        // Opens on the Codex tab, which is the only one with a profile on it.
+        // Opens on Codex's page, which is the only one with a profile on it.
         <MachineSettingsModal
           open
           machineId="machine-studio"
@@ -5283,7 +5327,9 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "machine-settings-providers-fresh",
     title: "Machine Settings — providers, nothing harvested",
-    description: "Gemini, whose list can never be harvested: the permanent sentence rather than 'not yet'.",
+    description:
+      "Gemini: the list that can never be harvested, and the one agent whose file option is disabled "
+      + "with its reason on the row rather than offered and inert.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
