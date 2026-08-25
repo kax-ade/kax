@@ -253,7 +253,7 @@ pub fn answer(
 ) -> Option<DaemonEvent> {
     match command {
         ClientCommand::MachineModelsReadCmd(cmd) => {
-            Some(result(store, advertised(), cmd.request_id.clone()))
+            Some(result(store, advertised, cmd.request_id.clone()))
         }
         ClientCommand::MachineModelsWriteCmd(cmd) => {
             if !may_write {
@@ -267,7 +267,7 @@ pub fn answer(
                 // The state *after* the write, so a client never has to re-read to learn what it
                 // now has, and two clients editing one machine converge on the daemon's answer
                 // rather than on what each of them sent.
-                Ok(_) => Some(result(store, advertised(), cmd.request_id.clone())),
+                Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
                 // **Its own sentence, because it is the one failure the reader can act on.** Every
                 // other error here is "the machine could not save this"; this one is "the machine
                 // has something newer than what you were looking at", and the action is to look
@@ -302,14 +302,23 @@ pub fn answer(
 /// attempted nothing says so with an empty list, which is a different and much more useful fact;
 /// collapsing the two would put this daemon back in the bucket whose whole problem is that it cannot
 /// speak.
-/// **`modelVersions` is read after the write, from the same store the write went through.** A token
-/// taken before it would describe a state this frame does not carry, and the client would send it
-/// back on its next edit and be refused for a race that never happened.
+/// **`modelVersions` is read under [`crate::paths::lock_config_writes`], beside the list it
+/// describes.**
+///
+/// The advertisement and the token are two reads of the same file, and a write landing between them
+/// would ship the *old* list with the *new* token — which is a licence for the client holding that
+/// pair to overwrite the very edit the token exists to protect. #370 again, through a narrower
+/// window, and a narrow window is what a PATH walk per registered adapter makes wide. So the whole
+/// frame is built with every writer held off, which is why `advertised` arrives here as a closure
+/// rather than as a value: taking it already evaluated would put the expensive read *outside* the
+/// guard and leave the race exactly where it was. (Raised by an independent review.)
 fn result(
     store: &ModelsStore,
-    advertised: AdapterAdvertisement,
+    advertised: &dyn Fn() -> AdapterAdvertisement,
     request_id: Option<String>,
 ) -> DaemonEvent {
+    let _guard = crate::paths::lock_config_writes();
+    let advertised = advertised();
     DaemonEvent::MachineModelsResult(MachineModelsResult {
         r#type: MachineModelsResult::TYPE.to_string(),
         models: advertised.models,
@@ -962,6 +971,77 @@ mod tests {
             .expect("an answer");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
         assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
+    }
+
+    /// **A result never pairs one reading of the list with another reading's token.**
+    ///
+    /// Raised by an independent review, and it is #370 through a narrower window: the advertisement
+    /// and the token are two reads of `config.json`, so a write landing between them ships the *old*
+    /// list beside the *new* token — and the client holding that pair is then authorised to
+    /// overwrite the exact edit the token existed to protect. The window is as wide as building an
+    /// advertisement, which walks `PATH` once per registered adapter.
+    ///
+    /// The interfering write runs on another thread and is *not* joined inside the closure: under
+    /// the fix it is blocked on the config lock for as long as this frame is being built, so joining
+    /// there would wait forever. The `recv_timeout` is what gives an unfixed build time to let it
+    /// through — without the lock the write completes in microseconds and the token moves.
+    #[test]
+    fn a_result_never_pairs_one_reading_of_the_list_with_another_readings_token() {
+        let dir = temp_dir("result-consistency");
+        let store = ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &["mine".to_string()], None).expect("the list being read");
+        let started: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+            std::sync::Mutex::new(None);
+
+        let advertised = || {
+            // The list, read from the file as it stands.
+            let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
+            ModelsStore::new(&dir).merge_into(&mut ad);
+            // …and now somebody else's write lands, or tries to.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let writing = dir.clone();
+            *started.lock().expect("lock") = Some(std::thread::spawn(move || {
+                let _ = ModelsStore::new(&writing)
+                    .set(Vendor::Claude, &["somebody-elses".to_string()], None);
+                let _ = tx.send(());
+            }));
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+            ad
+        };
+
+        let answered = answer(
+            &store,
+            &advertised,
+            true,
+            &now,
+            &ClientCommand::MachineModelsReadCmd(cadre_protocol::generated::MachineModelsReadCmd {
+                r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: None,
+            }),
+        )
+        .expect("an answer");
+        let DaemonEvent::MachineModelsResult(result) = answered else { panic!("{answered:?}") };
+        let listed: Vec<&str> = result.models.iter().map(|model| model.id.as_str()).collect();
+        let token = result
+            .model_versions
+            .expect("a token")
+            .into_iter()
+            .find(|entry| entry.vendor == Vendor::Claude)
+            .expect("claude")
+            .version;
+
+        // The token has to describe the list that shipped with it, whichever list that turned out
+        // to be -- asserted as agreement rather than as a fixed value, because what is forbidden is
+        // the *pair* being inconsistent.
+        let described =
+            crate::paths::custom_models_version(&listed.iter().map(|id| (*id).to_string()).collect::<Vec<_>>());
+        assert_eq!(token, described, "the token described a list this frame did not carry: {listed:?}");
+
+        let writer = started.lock().expect("lock").take();
+        if let Some(handle) = writer {
+            handle.join().expect("the writer");
+        }
     }
 
     #[test]

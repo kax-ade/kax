@@ -802,7 +802,7 @@ pub fn answer(
 ) -> Option<DaemonEvent> {
     match command {
         ClientCommand::MachineProvidersReadCmd(cmd) => {
-            Some(result(store, advertised(), cmd.request_id.clone()))
+            Some(result(store, advertised, cmd.request_id.clone()))
         }
         ClientCommand::MachineProvidersWriteCmd(cmd) => {
             if !may_write {
@@ -813,7 +813,7 @@ pub fn answer(
                 ));
             }
             match store.set(cmd.vendor, &cmd.mode, cmd.active_profile_id.as_deref(), &cmd.profiles) {
-                Ok(_) => Some(result(store, advertised(), cmd.request_id.clone())),
+                Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
                 Err(err) => Some(error(
                     &format!("this machine's providers could not be saved: {err}"),
                     cmd.request_id.clone(),
@@ -827,11 +827,19 @@ pub fn answer(
 
 /// The reply, from **one** reading of the advertisement — the rule `crate::models::result` states:
 /// `models` and `harvest` describe the same instant or they are worse than useless.
+///
+/// And it takes `advertised` as a closure for the second half of that rule, which
+/// `crate::models::result` states in full: the list and the version token beside it are two reads of
+/// `config.json`, and a write landing between them hands a client the old list with the new token —
+/// a licence to overwrite the edit that token exists to protect. So both are read with every writer
+/// held off, which requires the expensive read to happen *inside* the guard.
 fn result(
     store: &ProvidersStore,
-    advertised: cadre_daemon::registry::AdapterAdvertisement,
+    advertised: &dyn Fn() -> cadre_daemon::registry::AdapterAdvertisement,
     request_id: Option<String>,
 ) -> DaemonEvent {
+    let _guard = crate::paths::lock_config_writes();
+    let advertised = advertised();
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
         r#type: MachineProvidersResult::TYPE.to_string(),
         providers: store.providers(),

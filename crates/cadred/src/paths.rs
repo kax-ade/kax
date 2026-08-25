@@ -441,6 +441,39 @@ impl std::fmt::Display for StaleModelList {
 
 impl std::error::Error for StaleModelList {}
 
+/// Hold off every writer of `config.json` for as long as the guard lives.
+///
+/// **Read-modify-write, held under one lock for the whole daemon** — the mechanism
+/// [`crate::providers::ProvidersStore::set`] already applies to `providers.json`, applied here to
+/// `config.json`. Every write reads the document, edits one section and renames a whole new document
+/// over the old one, so two of them interleaved lose the earlier one *entirely*: the loser is not one
+/// vendor's ids but every key the winner read before the loser wrote.
+///
+/// [`patch_config`] takes it for that reason, and takes it there rather than in each caller because
+/// this file has more than one writer — [`set_mirror_enabled`] and [`set_custom_models`], editing
+/// different sections — and a lock in one of them would leave the other free to run through the
+/// middle of it. One lock per file, at the one point every writer of that file passes through, is
+/// also what keeps this from becoming a second mechanism arguing with the providers one: they guard
+/// different files and never nest.
+///
+/// **It is public because a *reader* needs it too**, which is not obvious and was found by an
+/// independent review. `crate::models::result` reports a list and the token that describes it, and it
+/// reads them separately; a write landing between the two would ship a client the *old* list with the
+/// *new* token, which is a licence to overwrite the very edit the token was supposed to protect —
+/// #370 reproduced through a narrower window. So that function holds this guard across both reads.
+///
+/// **Not re-entrant.** Nothing under a held guard may write `config.json`; the reader that holds it
+/// only reads, and building an advertisement touches adapters and never this file.
+///
+/// `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
+/// across a panic, since it re-reads the file every time, so refusing every later write because one
+/// panicked would be the worse outcome.
+#[must_use]
+pub fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Is this the refusal [`set_custom_models`] makes when its `expected` token no longer holds?
 #[must_use]
 pub fn is_stale_model_list(err: &std::io::Error) -> bool {
@@ -557,25 +590,7 @@ fn patch_config(
     section_name: &str,
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
-    /*
-      **Read-modify-write, held under one lock for the whole daemon** — the mechanism
-      `crate::providers::ProvidersStore::set` already applies to `providers.json`, applied here to
-      `config.json`. Every call below reads the document, edits one section and renames a whole new
-      document over the old one, so two of them interleaved lose the earlier one *entirely*: the
-      loser is not one vendor's ids but every key the winner read before the loser wrote.
-
-      Placed in `patch_config` rather than in each caller because this file has more than one writer
-      — `set_mirror_enabled` and `set_custom_models`, editing different sections — and a lock in one
-      of them would leave the other free to run through the middle of it. One lock per file, at the
-      one point every writer of that file passes through, is also what keeps this from becoming a
-      second mechanism arguing with the providers one: they guard different files and never nest.
-
-      `unwrap_or_else` on the poison rather than a propagate, for the reason the providers lock
-      gives: the guarded section holds no invariant across a panic, since it re-reads the file every
-      time, so refusing every later write because one panicked would be the worse outcome.
-    */
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = lock_config_writes();
     let path = config_path(state_dir);
     let invalid = |what: &str| {
         std::io::Error::new(
