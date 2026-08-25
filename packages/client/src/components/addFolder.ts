@@ -1,5 +1,5 @@
 import type { OrgProjectNode } from "@cadre/protocol";
-import { claimFor, type ClaimSources, type FolderClaim } from "./folderClaims.js";
+import { claimFor, relayHeldClaim, type ClaimSources, type FolderClaim } from "./folderClaims.js";
 
 /**
  * Registering a folder, in one place, with the one-folder-one-project rule applied.
@@ -39,8 +39,18 @@ export type AddFolderOutcome =
   | { kind: "added"; projectId: string; path: string; checkoutId?: string }
   /** Already filed exactly where the caller asked. Nothing was sent. */
   | { kind: "already"; projectId: string }
-  /** A move was needed and the user declined it. Nothing was sent. */
-  | { kind: "cancelled" };
+  /**
+   * A move was needed and the user declined it. No checkout was created and none was deleted, so the
+   * folder is filed exactly where it was.
+   *
+   * **`projectId` is present when the daemon project was registered before the collision surfaced**,
+   * which is the relay-refusal path: there the claim check passed, so the machine was told about the
+   * folder and only then did the relay say who holds it. That registration is kept rather than undone
+   * -- it is the same machine-local bookkeeping a move keeps and re-points (see {@link addFolder}),
+   * and it may be a record the user already had. Absent on the snapshot path, where the decision comes
+   * before anything is sent.
+   */
+  | { kind: "cancelled"; projectId?: string };
 
 /** The subset of `Controller` this needs, so tests can supply four functions instead of a store. */
 export interface AddFolderController {
@@ -77,6 +87,11 @@ function daemonProjectPath(sources: ClaimSources, projectId: string): string | u
  * `confirmMove` is a callback rather than a flag because the answer comes from a dialog: the decision
  * has to be awaited in the middle of the sequence, after the claim is known and before anything is
  * sent.
+ *
+ * **It can be called twice, and the second call is a different question.** A collision is offered
+ * from two places: the claim above, which is a store snapshot and may be stale, and the relay's own
+ * `409` when the create it did not predict is refused (#383). The second is not a repeat of the
+ * first -- it names a holder the snapshot did not know about -- so it is asked rather than assumed.
  */
 export async function addFolder(
   request: AddFolderRequest,
@@ -137,10 +152,37 @@ export async function addFolder(
   const projectId = registered.projectId;
   if (orgProject === undefined) return { kind: "added", projectId, path: registered.path };
 
-  const checkout = await controller.createCheckout(orgProject.projectId, {
-    machineId,
-    path,
-    daemonProjectId: projectId,
-  });
+  const body = { machineId, path, daemonProjectId: projectId };
+  let checkout: { checkoutId: string };
+  try {
+    checkout = await controller.createCheckout(orgProject.projectId, body);
+  } catch (err) {
+    /*
+      The second confirm-and-move path (#383): the claim above said this folder was free, and the
+      relay disagreed.
+
+      The same offer as the one above and deliberately the same dialog, because it is the same
+      decision -- but it arrives from the other direction. There the snapshot named a holder before
+      anything was sent; here the user has already committed to the add, the daemon project is
+      registered, and the collision is the relay's refusal to write the checkout beside it. Only the
+      relay can answer this one: the snapshot is exactly what was wrong.
+
+      Reachable *after* a snapshot-planned move too, and asked again when it is. That is a different
+      holder -- someone took the folder between the delete and the create -- so the answer to the
+      first question does not carry over to it.
+    */
+    const held = relayHeldClaim(err);
+    // Not a collision, or one the relay would not name: either way there is nothing to offer, and
+    // the refusal is the answer. It carries the relay's own sentence now (#394).
+    if (held === undefined) throw err;
+    if (!(await confirmMove(held))) return { kind: "cancelled", projectId };
+    await controller.deleteCheckout(held.checkoutId);
+    /*
+      Once, and never in a loop. A second 409 after the holder was deleted is a live competitor
+      rather than a stale snapshot, and retrying would be two clients deleting each other's
+      checkouts for as long as both keep trying. The refusal goes to the caller instead.
+    */
+    checkout = await controller.createCheckout(orgProject.projectId, body);
+  }
   return { kind: "added", projectId, path: registered.path, checkoutId: checkout.checkoutId };
 }

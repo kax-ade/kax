@@ -14,6 +14,9 @@ export const project = {
   moveFolder: {
     title: "Move this folder?",
     lead: "{{path}} is already part of {{project}}.",
+    // Substituted for `{{project}}` when the holder has no name to give: the relay's 409 names the
+    // holding project only when it may, and the sentence has to stay a sentence either way.
+    unnamedHolder: "another project",
     explain: "A folder can belong to only one project, so adding it here removes it from {{project}}.",
     keeps: "Nothing on disk changes: the folder keeps its git detection and any worktrees, and only the project it is filed under moves.",
     cancel: "Cancel",
