@@ -49,7 +49,24 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
     `discovered` is per machine and does not depend on the active project, which is what makes it
     usable from here; see `DiscoveredFolder`.
   */
-  const discovered = useChatListModel().discovered;
+  const chatList = useChatListModel();
+  const discovered = chatList.discovered;
+  /**
+   * The org project a folder registered here gets filed under, when there is one.
+   *
+   * **Without it this section only did half the job**, and did it silently: `addFolder` returns as
+   * soon as the daemon has the folder when no `orgProject` is named, so in a workspace the folder was
+   * registered on the machine and *no checkout was created*. It showed up in Registered at once (the
+   * daemon's own lifecycle event), disappeared on the next launch (the client rebuilds from the org
+   * tree, which had never heard of it), and collected no sessions -- a mirrored session is matched to
+   * a project by its `cwd` against **checkout** paths, so a folder with no checkout can never gather
+   * any.
+   *
+   * `active.orgProject` rather than a new control, because `DraftPanel` already files a spawn under
+   * exactly this and "which project is this window on" must not have two answers. `undefined` in a
+   * local context, where the daemon project *is* the project and there is nothing to file under.
+   */
+  const orgProject = chatList.active?.orgProject;
   const discoveredHere = useMemo(
     () => discovered.filter((folder) => folder.machineId === machineId),
     [discovered, machineId],
@@ -124,7 +141,12 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
       inFlight.add(key);
       setBusy([...inFlight]);
       try {
-        const outcome = await addFolder({ machineId, path }, { projects: allProjects, org, workspaceId }, controller, confirmMove(path));
+        const outcome = await addFolder(
+          { machineId, path, ...(orgProject === undefined ? {} : { orgProject }) },
+          { projects: allProjects, org, workspaceId },
+          controller,
+          confirmMove(path),
+        );
         /*
           The answer, reported rather than discarded.
 
@@ -153,7 +175,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
         setBusy([...inFlight]);
       }
     },
-    [registered, t, inFlight, machineId, allProjects, org, controller, confirmMove],
+    [registered, t, inFlight, machineId, allProjects, org, workspaceId, orgProject, controller, confirmMove],
   );
 
   return (
