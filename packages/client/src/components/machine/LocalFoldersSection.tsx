@@ -5,6 +5,7 @@ import { useT } from "../../i18n/index.js";
 import { addFolder } from "../addFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
 import { folderName, normalizePath } from "../machine-overview.js";
+import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
@@ -27,6 +28,17 @@ import { useChatListModel } from "../use-chat-list.js";
 export function LocalFoldersSection({ machineId, machineName }: { machineId: string; machineName: string }) {
   const t = useT();
   const controller = useController();
+  /**
+   * Whether this page may change anything here -- the relay's own `write`, never a rule derived from
+   * ownership or a workspace role. See {@link useMachineWritable}.
+   *
+   * Every control below is gated on it rather than left to fail: a folder registered against a
+   * machine you may only read is refused by that machine's daemon, so the button was an offer this
+   * client had no standing to make, and the reader met the permission as a red line after the click.
+   */
+  const writable = useMachineWritable(machineId);
+  /** Which refusal it is, for the one sentence above the disabled controls. */
+  const readOnlyReason = useMachineReadOnlyReason(machineId);
   const allProjects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const org = useSessionState((s) => s.org);
   // Scopes the claim check: a folder held by a *different* workspace is not a conflict (00008).
@@ -125,6 +137,11 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
 
   const add = useCallback(
     async (path: string) => {
+      // Belt as well as braces. Every route in is disabled below, so reaching this is a bug rather
+      // than a user action -- but `add` is also the `PathPicker`'s callback, and a picker left open
+      // while an access refresh arrives would otherwise finish a registration the page has since
+      // stopped offering.
+      if (!writable) return;
       setNotice(undefined);
       /*
        * A path the list above already holds is *not* an add. Browsing to a folder you registered
@@ -175,12 +192,19 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
         setBusy([...inFlight]);
       }
     },
-    [registered, t, inFlight, machineId, allProjects, org, workspaceId, orgProject, controller, confirmMove],
+    [writable, registered, t, inFlight, machineId, allProjects, org, workspaceId, orgProject, controller, confirmMove],
   );
 
   return (
     <div className="flex flex-col gap-4 text-sm">
       <p className="text-xs text-muted-foreground">{t("machine.folders.lead", { machine: machineName })}</p>
+      {/* Once, at the top, rather than a tooltip on each disabled control: a page of greyed-out
+          buttons with nothing saying why reads as a broken page. */}
+      {readOnlyReason === undefined ? null : (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t(readOnlyReason)}
+        </p>
+      )}
 
       <section className="flex flex-col gap-1">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -199,6 +223,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
                 <Button
                   variant="ghost"
                   size="sm"
+                  disabled={!writable}
                   aria-label={t("machine.folders.removeAria", { path: project.path })}
                   onClick={() => controller.removeProject(project.projectId)}
                 >
@@ -231,7 +256,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={busy.includes(normalizePath(folder.path))}
+                  disabled={!writable || busy.includes(normalizePath(folder.path))}
                   aria-label={t("machine.folders.addAria", { path: folder.path })}
                   onClick={() => void add(folder.path)}
                 >
@@ -245,7 +270,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
 
       <section className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setBrowseOpen(true)}>
+          <Button variant="outline" size="sm" disabled={!writable} onClick={() => setBrowseOpen(true)}>
             {t("machine.folders.browse")}
           </Button>
           <p className="text-xs text-muted-foreground">{t("machine.folders.browseHint")}</p>

@@ -2508,6 +2508,58 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
 }
 
 /**
+ * The machines you cannot use, **said rather than hidden**, and the checkout on one of them.
+ *
+ * Three rows, and each is a state the sidebar used to get wrong:
+ *
+ * - **Shared Build Box** is *online* and off limits. That is the ordinary shape of a machine
+ *   somebody else owns -- it is running, because they are working on it -- and painting the dot from
+ *   liveness alone drew it the same green as the box you are typing into.
+ * - **Offline Lab Box** is off limits *and* down, so the two facts have to be told apart: red says
+ *   which one the reader can do something about.
+ * - **machine-elsewhere** is the project's third checkout, on a machine the roster has no row for.
+ *   It used to be dropped: the tree said the project was checked out somewhere and the sidebar
+ *   showed nowhere. There is no name to show, so it wears its id -- which is worse than a name and
+ *   far better than silence, and is what every other surface already falls back to.
+ *
+ * A member's tree deliberately, not an owner's: the whole point is what someone *else's* machines
+ * look like from inside a workspace they share.
+ */
+function seedNoAccessMachines(store: StoreApi<SessionState>): void {
+  activateServer(store);
+  const shared = machine("machine-shared", "Shared Build Box", true, ["claude", "codex"], "windows");
+  seedMachines(store, [MACHINES[0]!, shared, MACHINES[2]!]);
+  store.getState().setOrgTree({
+    workspaces: [{
+      workspaceId: "workspace-core",
+      name: "Core",
+      role: "member",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-cadre",
+        workspaceId: "workspace-core",
+        name: "cadre",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [
+          { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+          { checkoutId: "co-shared", projectId: "org-project-cadre", machineId: "machine-shared", path: "D:/srv/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+          { checkoutId: "co-elsewhere", projectId: "org-project-cadre", machineId: "machine-elsewhere", path: "/srv/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+        ],
+      }],
+    }],
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+  store.getState().setActiveProjectKey("org:org-project-cadre");
+  // What `GET /machines/access` would have answered. Seeded directly, like `seedMachineAccessIcons`:
+  // the shot is of the row, not of the round trip that fills it.
+  store.getState().setMachineAccess(new Map([
+    ["machine-studio", "write"],
+    ["machine-shared", "none"],
+    ["machine-lab", "none"],
+  ]), RELAY_USER.serverId);
+}
+
+/**
  * The reported symptom (#51): joined a server, joined a workspace, and the roster is **empty**.
  *
  * No machines, because that is the state a new member is in - signing in registered a credential, and
@@ -4903,6 +4955,20 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-read-only",
+    title: "Machine Settings — read-only",
+    description: "The same page on a machine the relay only lets you read: every control disabled, and one sentence saying why.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      // The relay's answer for this caller. `read` rather than `none` deliberately: it is the state
+      // that used to be indistinguishable from `write` here, because every control was live and only
+      // the daemon's refusal told you otherwise.
+      store.getState().setMachineAccess(new Map([["machine-studio", "read"]]));
+      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+    },
+  },
+  {
     id: "machine-settings-models-fresh",
     title: "Machine Settings — models, nothing harvested",
     description: "A just-started daemon: claude and codex not harvested yet, and gemini's never.",
@@ -6350,6 +6416,16 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
       seedMachineAccessIcons(store);
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "machine-no-access",
+    title: "Machines You Cannot Use",
+    description: "An online machine that is off limits, an offline one that also is, and a checkout on a machine the roster never named.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
+      seedNoAccessMachines(store);
+      return renderComponent(store, withoutRelayDial(controller), sidebarFrame());
     },
   },
   {

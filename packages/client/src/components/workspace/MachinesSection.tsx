@@ -5,6 +5,7 @@ import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
 import { Button } from "../ui/button.js";
 import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
 import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
+import { MachineStatusDot, NoAccessBadge } from "../MachineRowMarks.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 
 /**
@@ -86,11 +87,12 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           <li key={machine.machineId}>
             <div className="flex items-center">
               <div className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm">
-                <span
-                  aria-label={machine.online ? "online" : "offline"}
-                  className={`h-2 w-2 rounded-full ${machine.online ? "bg-ok" : "bg-muted-foreground"}`}
-                />
+                {/* The same three-state mark the chat list draws, `h-2` here because this row is
+                    larger. One component, so the roster and the sidebar cannot disagree about what
+                    red means. */}
+                <MachineStatusDot machineId={machine.machineId} online={machine.online} className="h-2 w-2" />
                 <span>{machine.name}</span>
+                <NoAccessBadge machineId={machine.machineId} />
                 {machine.machineId === thisMachineId ? <ThisMachineBadge /> : null}
               </div>
               {/* Opens machine settings on its Permissions page rather than expanding a panel
