@@ -15,13 +15,29 @@ export interface ProjectGroup {
 
 export interface MachineGroup {
   machine: MachineInfo;
+  /**
+   * Whether `machine` came from the roster, or was synthesized here from a `machineId` a session
+   * named.
+   *
+   * The fact `MachineInfo` cannot carry. `online` is a required boolean, so a synthesized row has to
+   * say *something* about liveness, and there is no value that means "nobody told us" - the relay's
+   * roster is the only thing entitled to answer that question and it never mentioned this machine.
+   * So the row carries `false` and this says not to read it: **unknown is not offline**, and a
+   * consumer that paints one as the other reports a box as down on no evidence at all.
+   *
+   * `capabilities` is empty for the same reason and with the same caveat: nothing has advertised
+   * any, which is not a claim that the machine can run nothing.
+   *
+   * Stated here rather than re-derived per consumer so the answer cannot differ between two surfaces
+   * looking at one row.
+   */
+  known: boolean;
   /** Every session on the machine, flat, in input order. */
   sessions: SessionSummary[];
   /** The same sessions split by project; empty when the machine has none. */
   projects: ProjectGroup[];
 }
 
-const UNKNOWN_MACHINE = "Unknown machine";
 const NO_PROJECT = "No project";
 
 /** The key `byProject` gives the bucket for sessions whose cwd names nothing at all. */
@@ -139,7 +155,7 @@ export function groupSessionsByMachine(
     unknownSessions.set(session.machineId, unknownGroup);
   }
 
-  const groups = machines.map((machine) => ({ machine, sessions: knownSessions.get(machine.machineId) ?? [] }));
+  const groups = machines.map((machine) => ({ machine, known: true, sessions: knownSessions.get(machine.machineId) ?? [] }));
   const orderedGroups = [...groups.filter((group) => group.machine.online), ...groups.filter((group) => !group.machine.online)];
 
   // Only the machine's own projects: two machines can hold projects with the same name, and a
@@ -153,7 +169,18 @@ export function groupSessionsByMachine(
 
   for (const [machineId, machineSessions] of unknownSessions) {
     withProjects.push({
-      machine: { machineId, name: UNKNOWN_MACHINE, online: false, capabilities: [], lastSeenAt: "" },
+      /*
+        Named by its **id**, which is the whole of what is known about it - and is a great deal.
+        This used to read "Unknown machine", a placeholder invented one line away from the identity
+        it was standing in for: the id is what the permissions dialog is keyed on, what
+        `ProjectActions` and `MachineBadge` already fall back to, and what lets somebody with no
+        access to a box still say which box a session is running on. "Unknown machine" answered a
+        question nobody asked and hid the answer to the one they did.
+
+        `online: false` is a shape obligation, not a statement - see {@link MachineGroup.known}.
+      */
+      machine: { machineId, name: machineId, online: false, capabilities: [], lastSeenAt: "" },
+      known: false,
       sessions: machineSessions,
       projects: byProject(machineSessions, forMachine(machineId)),
     });

@@ -160,10 +160,42 @@ describe("buildChatListModel with an org tree", () => {
       from the ghost: a checkout is somewhere else knowing the machine exists.
     */
     expect(model.hosts.map((host) => [host.name, host.known])).toEqual([
-      ["Studio", true], ["Unknown machine", false], ["m-2", false],
+      ["Studio", true], ["m-gone", false], ["m-2", false],
     ]);
     // Still listed with its session, which is the whole reason the synthetic group exists.
     expect(model.hosts[1]!.sessions.map((session) => session.sessionId)).toEqual(["s-ghost"]);
+  });
+
+  /**
+   * The other half of #404, which named a *checkout's* machine by its id and left a *session's*
+   * alone.
+   *
+   * The reported symptom is a row reading "Unknown machine" under a project. That is a machine id
+   * a session named and the roster does not carry - genuinely absent, because `GET /machines` is
+   * ownership OR share OR workspace membership and a checkout can point at a box in none of the
+   * three. Nothing on the client narrows the roster further, so the id is the best identity there
+   * is, and printing it is the difference between "which machine?" and "that one, and I may not
+   * use it".
+   *
+   * Deliberately without an org tree: #404's fix ran through `candidates`, which is the *active
+   * project's checkouts*, so a machine no checkout names never reached it.
+   */
+  it("names a session's off-roster machine by its id with no tree to help", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-here", { machineId: "m-1", cwd: "C:/work/cadre" }),
+        session("s-ghost", { machineId: "DESKTOP-2ULEA0L", cwd: "C:/work/cadre" }),
+      ],
+      projects: [],
+      transcripts: new Map(),
+      activeKey: "cwd:c:/work/cadre",
+    });
+
+    expect(model.hosts.map((host) => [host.machineId, host.name, host.known])).toEqual([
+      ["m-1", "Studio", true], ["DESKTOP-2ULEA0L", "DESKTOP-2ULEA0L", false],
+    ]);
+    expect(model.hosts[1]!.sessions.map((held) => held.sessionId)).toEqual(["s-ghost"]);
   });
 
   // Both lookups have to apply the same precedence. The path index guarded this; the id index did
@@ -487,13 +519,12 @@ describe("buildChatListModel with an org tree", () => {
   });
 
   /**
-   * And it is not called "Unknown machine" once the tree has named it.
+   * And a machine the tree has named is called by its id, not by a placeholder.
    *
-   * `groupSessionsByMachine` invents that label for a `machineId` only a *session* mentions, which is
-   * the honest answer when nothing else knows anything about it. An org checkout is something else
-   * knowing about it: the project is checked out there, so the row is a machine with a missing name
-   * rather than an unknown machine, and the reported symptom was that label sitting under a project
-   * whose checkout the tree describes perfectly well.
+   * `groupSessionsByMachine` used to invent "Unknown machine" for a `machineId` only a *session*
+   * mentions; this case fixed the half where an org checkout mentions it too. It now names *every*
+   * off-roster row by its id, so this test and the one above have become two readings of one rule -
+   * kept because they enter it from opposite ends, a checkout with a session and a checkout without.
    */
   it("does not call a checkout's machine unknown just because the roster lost it", () => {
     const model = buildChatListModel({

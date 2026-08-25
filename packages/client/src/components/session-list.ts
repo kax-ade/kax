@@ -703,31 +703,27 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const candidates = activeEntry ? candidatePaths(activeEntry, daemonProjects) : new Map<string, SpawnPathOption[]>();
   /**
    * Which ids are real roster rows, so the workspace arm below cannot invent a spawn target.
-   * `groupSessionsByMachine` appends a synthetic "Unknown machine" group per machine id a session
-   * names and the roster does not, and offering a `+` on one would address a machine nothing knows
-   * how to reach. Those groups always carry sessions, so they are still listed by the first arm.
+   * `groupSessionsByMachine` appends a synthetic group per machine id a session names and the roster
+   * does not, and offering a `+` on one would address a machine nothing knows how to reach. Those
+   * groups always carry sessions, so they are still listed by the first arm.
    */
   const roster = new Set(machines.map((machine) => machine.machineId));
   /**
-   * What the roster calls each machine, so a row can be named without being one of its groups.
+   * What to call one host row: the roster's name, or the machine's own id.
    *
-   * The two uses below are the same rule read from either end: a machine the roster names is called
-   * that, and a machine only the *tree* names is called by its id. Neither is ever "Unknown machine"
-   * -- that label belongs to a `machineId` nothing but a session has ever mentioned, and an org
-   * checkout is something else mentioning it.
+   * One rule for every row, which is what it took two attempts to get to. The id is what every other
+   * surface falls back to (`ProjectActions.machineName`, `MachineBadge`), it is what the permissions
+   * dialog is keyed on, and it is a great deal more use than a placeholder - a reader with no access
+   * to a machine can still say *which* machine, which is the whole of what they need.
+   *
+   * This used to special-case the group's own label, because `groupSessionsByMachine` invented
+   * "Unknown machine" for a `machineId` only a session mentioned and only a *checkout's* machine was
+   * rescued from it. That was half a fix: it ran through `candidates`, the active project's
+   * checkouts, so a session on a machine no checkout named kept the placeholder. The group now names
+   * itself by its id, so there is one mechanism instead of two that could disagree.
    */
   const rosterNames = new Map(machines.map((machine) => [machine.machineId, machine.name]));
-  /**
-   * What to call one host row.
-   *
-   * The roster's name wins, because it is the only real one. A checkout's machine that is missing
-   * from the roster falls back to its **id** rather than to the group's own label: the id is what
-   * every other surface falls back to (`ProjectActions.machineName`), it is what the permissions
-   * dialog is keyed on, and it is a great deal more use than a row that says the machine is unknown
-   * when the workspace tree has just said where the project is checked out on it.
-   */
-  const nameFor = (machineId: string, fallback: string): string =>
-    rosterNames.get(machineId) ?? (candidates.has(machineId) ? machineId : fallback);
+  const nameFor = (machineId: string, fallback: string): string => rosterNames.get(machineId) ?? fallback;
 
   /** sessions of the active entry, per machine, in machine order. */
   const hosts: HostGroup[] = [];
@@ -765,12 +761,12 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         }
         /*
           The same folder, recorded a second time per machine so it can be *offered* even where it is
-          not listed. Restricted to roster machines: a synthetic "Unknown machine" group is a report
-          of sessions naming a machine nothing can reach, and `project.add` needs somewhere to send
-          the command, so a folder discovered on one could never be acted on.
+          not listed. Restricted to roster machines: a synthetic group is a report of sessions naming
+          a machine nothing can reach, and `project.add` needs somewhere to send the command, so a
+          folder discovered on one could never be acted on.
         */
         const cwd = project.sessions[0]?.cwd;
-        if (cwd && roster.has(group.machine.machineId)) {
+        if (cwd && group.known) {
           const key = `${group.machine.machineId}:${project.key}`;
           const held = discovered.get(key);
           if (held) held.sessionCount += project.sessions.length;
@@ -807,14 +803,16 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     const listed = matched.length > 0
       || paths.length > 0
       || (activeEntry?.orgProject !== undefined
-        && roster.has(group.machine.machineId)
+        && group.known
         && machineForWorkspace(group.machine, index?.activeWorkspaceId));
     if (listed) {
       hosts.push({
         machineId: group.machine.machineId,
         name: nameFor(group.machine.machineId, group.machine.name),
         online: group.machine.online,
-        known: roster.has(group.machine.machineId),
+        // The group's own answer, not a second lookup in `roster`: they agree by construction, and
+        // one of them would eventually stop agreeing. See `MachineGroup.known`.
+        known: group.known,
         sessions: matched.sort((a, b) => {
           /*
             Two keys, and the second one is the *whole* of the old comparator rather than a variant
@@ -843,7 +841,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
 
     `groups` is the roster plus whatever a session names, so a checkout on a machine that is in
     neither had no row at all: the tree said the project lives on some machine and the sidebar showed
-    nowhere, which is the "hidden" half of the same defect as the "Unknown machine" label. The relay
+    nowhere, which is the "hidden" half of the same defect as the old "Unknown machine" label. The relay
     lists a machine to every member of its workspace whatever the role grid says they may *do* there,
     so this is not the usual case -- but a machine can be missing for reasons that have nothing to do
     with permission (a roster fetch that predates an enrolment, a machine moved to another

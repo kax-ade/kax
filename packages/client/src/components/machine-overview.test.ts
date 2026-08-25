@@ -52,9 +52,46 @@ describe("groupSessionsByMachine", () => {
     expect(groups.map((group) => group.machine.machineId)).toEqual(["studio", "lab", "missing-a", "missing-b"]);
     expect(groups[0]!.sessions.map((item) => item.sessionId)).toEqual(["s-studio"]);
     expect(groups[1]!.sessions.map((item) => item.sessionId)).toEqual(["s-lab"]);
-    expect(groups[2]!.machine).toMatchObject({ machineId: "missing-a", name: "Unknown machine", online: false });
+    expect(groups[2]!.machine).toMatchObject({ machineId: "missing-a", name: "missing-a" });
     expect(groups[2]!.sessions.map((item) => item.sessionId)).toEqual(["s-unknown-1", "s-unknown-2"]);
     expect(groups[3]!.sessions.map((item) => item.sessionId)).toEqual(["s-unknown-3"]);
+  });
+
+  /**
+   * The id is the name when there is no name.
+   *
+   * This used to read "Unknown machine" - a label invented here and carried to every surface that
+   * renders a group, which told the reader nothing at all about a machine whose identity was sitting
+   * in the very destructuring that built the row. An id is a worse label than a name and an enormously
+   * better one than a shrug: it is what the permissions dialog is keyed on, what `ProjectActions`
+   * already falls back to, and what lets somebody say *which* box a session is running on when they
+   * have no access to it.
+   */
+  it("names a machine only a session mentions by its id, never a placeholder", () => {
+    const groups = groupSessionsByMachine([machine("studio", true)], [session("s-ghost", "DESKTOP-2ULEA0L")]);
+
+    const ghost = groups.find((group) => group.machine.machineId === "DESKTOP-2ULEA0L");
+    expect(ghost?.machine.name).toBe("DESKTOP-2ULEA0L");
+    expect(groups.map((group) => group.machine.name)).not.toContain("Unknown machine");
+  });
+
+  /**
+   * ...and it does not claim the machine is down.
+   *
+   * `MachineInfo.online` is a required boolean, so a synthesized row has to carry one - but "nobody
+   * told us" is not "the relay says offline", and a reader has no way to tell those apart from the
+   * field alone. `known` is the fact the field cannot express, so every consumer reads one answer
+   * rather than each re-deriving it from a roster it may not have.
+   */
+  it("says the roster never supplied a machine rather than reporting it offline", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true), machine("lab", false)],
+      [session("s-ghost", "missing-a")],
+    );
+
+    expect(groups.map((group) => [group.machine.machineId, group.known])).toEqual([
+      ["studio", true], ["lab", true], ["missing-a", false],
+    ]);
   });
 });
 
