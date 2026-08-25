@@ -282,6 +282,30 @@ export function agentActivityTranscript(secondsIn = 12): SeedTranscriptEvent[] {
 }
 
 /**
+ * The same turn, mid-thought instead of mid-tool-call.
+ *
+ * `agentActivityTranscript` ends on an outstanding `Read`, so its strip reads `Reading convert.ts…`
+ * -- which is the right answer there and says nothing about the case this exists for: with no call
+ * in flight, the strip quotes the model's newest line instead of the word `Thinking…`. Streamed as
+ * chunks rather than emitted as one tail status, because the fragments are the interesting half: a
+ * chunk is part of a sentence, and reading only the newest event would put its tail on screen.
+ *
+ * @param secondsIn how long the turn has been going when the shot is taken.
+ */
+export function agentThinkingTranscript(secondsIn = 12): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why is the ack landing before the flush?" }, ts: ago(secondsIn + 1) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(secondsIn) },
+    { kind: "tool_call", data: { toolCallId: "tool-9", name: "Read", input: { file_path: "packages/relay/src/forward.ts" } }, ts: ago(secondsIn - 1) },
+    { kind: "tool_result", data: { toolCallId: "tool-9", output: "markDelivered(seq) runs before socket.write() resolves" }, ts: ago(secondsIn - 2) },
+    { kind: "agent_thought_chunk", data: { text: "The window is marked delivered before the socket has written it.\n" }, ts: ago(4) },
+    { kind: "agent_thought_chunk", data: { text: "So either the ack moves behind the flush callb" }, ts: ago(3) },
+    { kind: "agent_thought_chunk", data: { text: "ack, or the frame is held until the peer says it has it and the window can move on to the next one" }, ts: ago(2) },
+  ];
+}
+
+/**
  * A short human turn, a long agent one, and a tool call between them.
  *
  * The lengths are the point: a chat layout is only legible if a one-line question and a paragraph

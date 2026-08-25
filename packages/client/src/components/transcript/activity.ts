@@ -14,6 +14,7 @@
  */
 
 import type { SessionEventMsg } from "@cadre/protocol";
+import { thinkingPiece } from "./convert.js";
 
 /**
  * The verb the strip shows. A closed set on purpose: the component turns each into a translated
@@ -46,10 +47,27 @@ export type SessionActivity =
       target?: string;
       /** The in-flight call the verb came from, when it came from one. */
       toolCallId?: string;
+      /**
+       * The newest line of what the agent is thinking, when it is thinking and said something.
+       *
+       * Only ever set beside `verb: "thinking"` — a call in flight is what the agent is *doing*,
+       * and a thought from before it began is stale by definition. Untrusted model output, already
+       * whitespace-collapsed and capped: render as text, never as prose.
+       */
+      thought?: string;
     };
 
 /** Longer than a filename and shorter than a line. Model output, so it needs a ceiling. */
 const TARGET_LIMIT = 40;
+
+/**
+ * A sentence of reasoning, not a paragraph.
+ *
+ * Three times `TARGET_LIMIT` because this is the whole line rather than one noun in it, and capped
+ * at all for the same two reasons: it reaches the DOM and an `aria-label`, and a model that emits a
+ * kilobyte without a newline would otherwise hand the layout a single unbreakable word.
+ */
+const THOUGHT_LIMIT = 120;
 
 /**
  * How a tool name reads in the strip, and where its target comes from.
@@ -106,11 +124,42 @@ function host(value: unknown): unknown {
   }
 }
 
+/**
+ * `limit` characters at most, ending in an ellipsis when something was cut.
+ *
+ * Counted in **code points**, not UTF-16 units: `slice` at a fixed index can land between the halves
+ * of a surrogate pair and leave a lone one, which renders as `�`. Model output contains emoji as a
+ * matter of routine, so that is the ordinary case rather than a hostile one. `Array.from` is the
+ * cheap fix and is only paid on the strings that actually overflow.
+ */
+function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const points = Array.from(text);
+  if (points.length <= limit) return text;
+  return `${points.slice(0, limit - 1).join("")}…`;
+}
+
 function trim(value: unknown): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
   const text = String(value).replace(/\s+/gu, " ").trim();
   if (text === "") return undefined;
-  return text.length > TARGET_LIMIT ? `${text.slice(0, TARGET_LIMIT - 1)}…` : text;
+  return clip(text, TARGET_LIMIT);
+}
+
+/**
+ * The last thing the model actually said, out of a run that may be paragraphs long.
+ *
+ * The **last** line rather than the first: the strip is what is happening now, and the head of a
+ * long run is what happened a minute ago. The tail is routinely a half-finished sentence, because a
+ * chunk is a fragment — which is what the reader wants, and what Claude Code shows.
+ */
+function lastLine(run: string): string | undefined {
+  const lines = run.split(/\r?\n/u);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const text = lines[i]!.replace(/\s+/gu, " ").trim();
+    if (text !== "") return clip(text, THOUGHT_LIMIT);
+  }
+  return undefined;
 }
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {
@@ -147,9 +196,14 @@ function idOf(data: Record<string, unknown>): string | undefined {
  * events that disagree is a bug that shows up on one vendor and nowhere else. Both directions are
  * bounded by the same turn, so the order is free and the agreement is not.
  *
- * With no call in flight, a thought newer than the last tool result reads as `thinking`; failing
- * that, `working`. Neither invents detail: "the agent is busy and has not said what with" is a true
- * statement and the honest one to make.
+ * With no call in flight, the turn reads as `thinking` when its **newest** event was a thought, and
+ * `working` otherwise. Newest rather than "newer than the last tool result", which was the first
+ * shape and left the verb stuck: any event that is not a tool result - streamed answer text, a plan,
+ * a usage update - closes the reasoning run and empties its text, so a timestamp comparison went on
+ * claiming `Thinking` about a run whose words had already been dropped. One flag closing where the
+ * run closes keeps the verb and the quote saying the same thing, which is also exactly the rule
+ * `convert.ts` folds a thinking *message* with. Neither invents detail: "the agent is busy and has
+ * not said what with" is a true statement and the honest one to make.
  *
  * So the passes cost one turn's events however long the session is — with one honest exception: a
  * transcript that carries neither an edge nor a `user_message` anywhere (an assistant-only archive)
@@ -182,22 +236,36 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
 
   /** Calls awaiting a result, in the order they were made — `takeCall`'s candidate list. */
   const unsettled: { id?: string; data: Record<string, unknown> }[] = [];
-  let thoughtTs: string | undefined;
-  let resultTs: string | undefined;
+  /** Whether the *newest* event of the turn was a thought - see the tail of this function. */
+  let thinking = false;
+  /** The open reasoning run's text, accumulated as `convert.ts` accumulates the same run. */
+  let run = "";
 
   for (let i = start; i < events.length; i += 1) {
     const event = events[i]!;
     const kind = event.event.kind;
+    const data = dataOf(event);
+
+    // `thinkingPiece` first, and any other event clearing the run: that is exactly the rule
+    // `convert.ts` folds a thinking message with, borrowed rather than restated. Both vendors
+    // arrive here — the SDK streams `agent_thought_chunk` fragments that extend the open step,
+    // and both tails emit a finished `status { phase: "thinking" }` that replaces it.
+    const piece = thinkingPiece(kind, data);
+    if (piece) {
+      thinking = true;
+      run = piece.continues ? run + piece.text : piece.text;
+      continue;
+    }
+    thinking = false;
+    run = "";
 
     if (kind === "tool_call") {
-      const data = dataOf(event);
       unsettled.push({ id: idOf(data), data });
       continue;
     }
 
     if (kind === "tool_result") {
-      resultTs = event.ts;
-      const id = idOf(dataOf(event));
+      const id = idOf(data);
       // Oldest first, as `takeCall` does. A result with no id cannot be attributed to one call over
       // another, so it retires the oldest outstanding rather than being dropped — the alternative
       // leaves a finished call spinning forever.
@@ -205,14 +273,17 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
       if (at !== -1) unsettled.splice(at, 1);
       continue;
     }
-
-    if (kind === "agent_thought_chunk") thoughtTs = event.ts;
   }
 
   const call = unsettled[unsettled.length - 1];
   if (call) return { kind: "running", since, ...describe(call.data) };
-  const thinking = thoughtTs !== undefined && (resultTs === undefined || thoughtTs >= resultTs);
-  return { kind: "running", since, verb: thinking ? "thinking" : "working" };
+  if (!thinking) return { kind: "running", since, verb: "working" };
+  const thought = lastLine(run);
+  // Omitted rather than set to `undefined` when there is nothing to quote: an emitter that opens a
+  // stream with an empty chunk is thinking, and `Thinking…` is the true thing to say about it.
+  return thought === undefined
+    ? { kind: "running", since, verb: "thinking" }
+    : { kind: "running", since, verb: "thinking", thought };
 }
 
 function describe(data: Record<string, unknown>): { verb: ActivityVerb; target?: string; toolCallId?: string } {

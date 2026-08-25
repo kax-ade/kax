@@ -136,3 +136,94 @@ describe("sessionActivity", () => {
     expect(target.endsWith("…")).toBe(true);
   });
 });
+
+/**
+ * **What** the agent is thinking, not merely that it is.
+ *
+ * `Thinking…` for a two-minute reasoning turn says nothing a spinner did not already say, and the
+ * text is on the wire either way. Both sources feed it, through `convert.ts`'s own `thinkingPiece`,
+ * so the strip and the scrollback cannot disagree about what counts as reasoning or where one run
+ * ends.
+ */
+describe("sessionActivity - the current thought", () => {
+  const chunk = (seq: number, text: string) => evt(seq, "agent_thought_chunk", { text });
+  const thought = (seq: number, detail: string) => evt(seq, "status", { phase: "thinking", detail });
+
+  it("shows the newest line of a streamed thought", () => {
+    const activity = sessionActivity([running(1), chunk(2, "Weighing two designs.\nThe cheap"), chunk(3, "er one wins")]);
+    // The fragments are joined before the line is taken: a chunk is half a word, and reading only
+    // the newest event would put "er one wins" above the composer.
+    expect(activity).toMatchObject({ kind: "running", verb: "thinking", thought: "The cheaper one wins" });
+  });
+
+  it("shows a whole tail status, which is the mirror's granularity", () => {
+    const activity = sessionActivity([running(1), thought(2, "first"), thought(3, "second")]);
+    expect(activity).toMatchObject({ kind: "running", verb: "thinking", thought: "second" });
+  });
+
+  it("starts a new thought after the agent did something", () => {
+    // `convert.ts` closes an open run on any other event for the same reason: reasoning resumed
+    // after a tool call is a second thought, and gluing them makes a paragraph nobody wrote.
+    const activity = sessionActivity([
+      running(1),
+      chunk(2, "reading it first"),
+      call(3, "t-1", "Read", { file_path: "a.ts" }),
+      result(4, "t-1"),
+      chunk(5, "now I see"),
+    ]);
+    expect(activity).toMatchObject({ kind: "running", verb: "thinking", thought: "now I see" });
+  });
+
+  it("keeps the tool call in front while one is in flight", () => {
+    // A thought behind a running call is stale by definition — the call is what the agent is doing.
+    const activity = sessionActivity([running(1), chunk(2, "let me look"), call(3, "t-1", "Read", { file_path: "a.ts" })]);
+    expect(activity).toMatchObject({ kind: "running", verb: "reading", target: "a.ts" });
+    expect(activity).not.toHaveProperty("thought");
+  });
+
+  it("never mistakes a degradation notice for reasoning", () => {
+    // `status { phase: "thinking", structured: false }` is defect #93's notice, not a thought; it
+    // must reach `StructureNotice` and it must not be quoted above the composer.
+    const activity = sessionActivity([
+      running(1),
+      evt(2, "status", { phase: "thinking", structured: false, reason: "no transcript path" }),
+    ]);
+    expect(activity).toMatchObject({ kind: "running", verb: "working" });
+    expect(activity).not.toHaveProperty("thought");
+  });
+
+  it("says only that it is thinking when the thought is empty", () => {
+    const activity = sessionActivity([running(1), chunk(2, "   ")]);
+    expect(activity).toMatchObject({ kind: "running", verb: "thinking" });
+    expect(activity).not.toHaveProperty("thought");
+  });
+
+  it("stops calling it thinking once the agent has said something else", () => {
+    // The run's text is dropped the moment anything closes it, so a verb that outlived the words
+    // would be claiming `Thinking` about a thought it can no longer quote. `assistant_text` rather
+    // than a tool result on purpose: the result path was already handled, this one was not.
+    const activity = sessionActivity([running(1), chunk(2, "weighing it up"), evt(3, "assistant_text", { text: "here" })]);
+    expect(activity).toMatchObject({ kind: "running", verb: "working" });
+    expect(activity).not.toHaveProperty("thought");
+  });
+
+  it("does not cut a thought through the middle of an astral character", () => {
+    // `slice` counts UTF-16 units, so a pair straddling the limit leaves a lone surrogate and the
+    // replacement glyph. Emoji in reasoning is ordinary model output, not a hostile input.
+    const activity = sessionActivity([running(1), chunk(2, `${"a".repeat(118)}🙂${"b".repeat(50)}`)]);
+    const thoughtText = (activity as { thought?: string }).thought ?? "";
+    // A lone surrogate is not U+FFFD *in the string* - it only renders as one - so the check is
+    // well-formedness plus the emoji surviving whole. With `u`, the class matches only unpaired
+    // halves: a real pair is one code point above 0xFFFF and never enters it.
+    expect(thoughtText).toMatch(/^[^\ud800-\udfff]*$/u);
+    expect(thoughtText).toContain("🙂");
+    expect(Array.from(thoughtText)).toHaveLength(120);
+  });
+
+  it("caps a thought at a line's worth, since it is model output on one line", () => {
+    const activity = sessionActivity([running(1), chunk(2, "x".repeat(400))]);
+    const thoughtText = (activity as { thought?: string }).thought ?? "";
+    expect(thoughtText.length).toBe(120);
+    expect(thoughtText.endsWith("…")).toBe(true);
+  });
+});

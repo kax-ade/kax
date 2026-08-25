@@ -280,6 +280,12 @@ export const session = {
   },
 
   transcript: {
+    /**
+     * The header on a run of the model's reasoning. Deliberately *not* `agent.thinking`, which is
+     * the live strip's present-tense `Thinking…` above the composer: this labels a run that has
+     * already happened, it takes no ellipsis, and one editorial change should not move both.
+     */
+    thinking: "Thinking",
     agentSpeaker: "Agent",
     unnamedSpeaker: "A person",
     you: "You",

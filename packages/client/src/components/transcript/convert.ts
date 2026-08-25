@@ -131,6 +131,13 @@ export type CadreUnknownData = { kind: string; data: unknown };
  */
 export const THINKING_PHASE = "thinking";
 
+/**
+ * The `status.phase` claude stamps on the end of a turn, and the one row this converter draws
+ * nothing for. Named beside `THINKING_PHASE` for the same reason: it is a wire value two places
+ * match on, and a bare string in the switch is a value nobody can find again.
+ */
+export const RESULT_PHASE = "result";
+
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
 
@@ -321,7 +328,7 @@ function planEntries(value: readonly unknown[]): CadrePlanEntry[] {
 }
 
 /** One event's contribution to a thinking run: its text, and whether it continues the step before. */
-interface ThinkingPiece {
+export interface ThinkingPiece {
   text: string;
   /** True for a streamed fragment, which belongs to the step already open rather than starting one. */
   continues: boolean;
@@ -349,8 +356,12 @@ interface ThinkingPiece {
  *   is a visible loss of the notice, where folding it into a collapsed block is a silent one;
  * - one with no usable detail, because `[status] thinking` with nothing behind it is a marker, and
  *   a block promising reasoning it does not have is worse than the bare line.
+ *
+ * Exported for `activity.ts`, which quotes the newest thought above the composer and needs the same
+ * two answers this gives: what counts as reasoning, and where one run ends. A second copy of the
+ * rule is how the strip and the scrollback come to disagree about both.
  */
-function thinkingPiece(
+export function thinkingPiece(
   kind: SessionEventMsg["event"]["kind"],
   d: Record<string, unknown>,
 ): ThinkingPiece | undefined {
@@ -609,6 +620,16 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
       }
 
       case "status": {
+        // The end-of-turn `result` status is claude's final text again: `normalize.rs` copies it
+        // into `detail`, and the `assistant_text` events just above already carried it - so the row
+        // was a collapsed duplicate of the answer it followed, on every single reply. Dropped here
+        // and here only: the event stays on the wire, in the daemon and in archives, so this is a
+        // rendering decision that loses nothing and can be reversed in one line.
+        //
+        // `structured` present is the exception, and the same one `thinkingPiece` makes: that is
+        // defect #93's degradation notice, and a version-skewed emitter that hangs one on this
+        // phase must still reach `StructureNotice` rather than vanish.
+        if (d.phase === RESULT_PHASE && d.structured === undefined) break;
         const data: CadreStatusData = { phase: str(d.phase, "status") };
         if (d.detail !== undefined) data.detail = d.detail;
         // Carried, not folded into `detail`: a renderer has to be able to *style* the difference
