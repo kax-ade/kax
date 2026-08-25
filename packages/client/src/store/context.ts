@@ -175,6 +175,20 @@ export interface JoinedServer {
 export interface PinnedWorkspace {
   serverId: string;
   workspaceId: string;
+  /**
+   * The workspace's name, as the roster last reported it.
+   *
+   * The pin is the *offline* fallback, so the id alone made it a fallback that could not do the one
+   * job it exists for: `WorkspaceRail` renders `initials(name)`, every relay id is a cuid, and every
+   * cuid begins `cm` - so a disconnected rail drew a column of identical "CM" bubbles, one per
+   * workspace, titled with the id. Carrying the last-known name is what lets a rail nobody is
+   * connected to still say which workspace is which.
+   *
+   * Optional because a pin written before this existed has no name, and because a workspace pinned
+   * on a server this client has never had a roster from has no name to carry. Both fall back to the
+   * id, which is where every pin used to be.
+   */
+  name?: string;
 }
 
 /**
@@ -395,9 +409,11 @@ export interface ActiveWorkspace {
  * When the tree has not arrived there is no role, which reads as "cannot manage" - the safe answer,
  * and the one the relay's concealed 401 would give anyway.
  *
- * Falls back to the pins for a known-but-disconnected server, named by id, for the reason
- * `workspacesOn` in `WorkspaceRail` gives: a blank title is indistinguishable from a server with no
- * workspaces at all.
+ * Falls back to the pins for a known-but-disconnected server, for the reason `workspacesOn` in
+ * `WorkspaceRail` gives: a blank title is indistinguishable from a server with no workspaces at all.
+ * It reads `PinnedWorkspace.name` for the same reason that one does, and this is the site where
+ * naming a pin by its id hurt most - `ProjectSwitcher` puts this name in the window's title, so a
+ * relay that has not answered yet titled the whole window with a cuid.
  */
 export function selectActiveWorkspace(state: {
   active: ActiveScope;
@@ -425,7 +441,7 @@ export function selectActiveWorkspace(state: {
       (candidate) =>
         candidate.serverId === state.active.contextId && candidate.workspaceId === state.active.workspaceId,
     ) ?? state.pinnedWorkspaces.find((candidate) => candidate.serverId === state.active.contextId);
-  if (pin) return { workspaceId: pin.workspaceId, name: pin.workspaceId, local: false };
+  if (pin) return { workspaceId: pin.workspaceId, name: pin.name ?? pin.workspaceId, local: false };
   return { name: "No workspace", local: false };
 }
 

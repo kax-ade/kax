@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveServer } from "./context.js";
 import { createSessionStore } from "./store.js";
@@ -565,6 +565,136 @@ describe("multi-relay settings", () => {
     const restored = createSessionStore();
     expect(restored.getState().servers).toEqual([server]);
     expect(restored.getState().pinnedWorkspaces).toEqual([pin]);
+  });
+
+  /**
+   * The repair path for the pins that already exist.
+   *
+   * A pin is the rail's offline fallback and used to be two ids, so a disconnected rail named every
+   * workspace by its cuid and drew a column of identical "CM" bubbles. Writing the name down is
+   * only half a fix: nothing else in the client ever revisits a pin, so a pin written before this
+   * existed would stay nameless forever unless the roster teaches it.
+   */
+  it("teaches an existing nameless pin its name when a roster arrives, and persists it", () => {
+    const server = {
+      serverId: "https://relay.test#u-1",
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    };
+    const store = createSessionStore();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1" });
+
+    store.getState().setOrgTree({
+      workspaces: [{
+        workspaceId: "w-1",
+        name: "test2",
+        role: "owner",
+        createdAt: "2026-08-25T00:00:00.000Z",
+        projects: [],
+      }],
+    }, server.serverId);
+
+    expect(store.getState().pinnedWorkspaces)
+      .toEqual([{ serverId: server.serverId, workspaceId: "w-1", name: "test2" }]);
+    // Survives the window, which is the point: the name is wanted on a boot with no connection.
+    expect(createSessionStore().getState().pinnedWorkspaces)
+      .toEqual([{ serverId: server.serverId, workspaceId: "w-1", name: "test2" }]);
+  });
+
+  /**
+   * An upsert that fires on a no-op is a publish nobody asked for: `pinWorkspace` runs from a
+   * render path, and rebuilding the array unconditionally would notify every subscriber and rewrite
+   * settings.json each time. Re-pinning the same pin must be silent, and re-pinning with a name
+   * must not be.
+   */
+  it("publishes nothing when a pin is re-pinned unchanged", () => {
+    const server = {
+      serverId: "https://relay.test#u-1",
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    };
+    const store = createSessionStore();
+    store.getState().addServer(server);
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1", name: "test2" });
+
+    const publishes = vi.fn();
+    const unsubscribe = store.subscribe(publishes);
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1", name: "test2" });
+    // A caller with no name to offer must not blank the one the roster taught, either.
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1" });
+    expect(publishes).not.toHaveBeenCalled();
+
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1", name: "test2 renamed" });
+    expect(publishes).toHaveBeenCalled();
+    unsubscribe();
+
+    expect(store.getState().pinnedWorkspaces)
+      .toEqual([{ serverId: server.serverId, workspaceId: "w-1", name: "test2 renamed" }]);
+  });
+
+  /**
+   * The other half of the same problem: a caller that pins without a name, on a server whose roster
+   * is already loaded. `registry.tsx` does exactly this, and before the lookup below the pin took no
+   * name at all - so the repair pass, which had already run, never came back for it.
+   */
+  it("fills a missing pin name from the roster already in hand", () => {
+    const server = {
+      serverId: "https://relay.test#u-1",
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    };
+    const store = createSessionStore();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setOrgTree({
+      workspaces: [{
+        workspaceId: "w-1",
+        name: "test2",
+        role: "owner",
+        createdAt: "2026-08-25T00:00:00.000Z",
+        projects: [],
+      }],
+    }, server.serverId);
+
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1" });
+
+    expect(store.getState().pinnedWorkspaces)
+      .toEqual([{ serverId: server.serverId, workspaceId: "w-1", name: "test2" }]);
+  });
+
+  /**
+   * A roster that is short is not a departure. Only `forgetServer` unpins, so a workspace the tree
+   * does not mention keeps both its pin and the last name it was known by.
+   */
+  it("leaves a pin the roster does not mention alone", () => {
+    const server = {
+      serverId: "https://relay.test#u-1",
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    };
+    const store = createSessionStore();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1", name: "test2" });
+
+    store.getState().setOrgTree({ workspaces: [] }, server.serverId);
+
+    expect(store.getState().pinnedWorkspaces)
+      .toEqual([{ serverId: server.serverId, workspaceId: "w-1", name: "test2" }]);
   });
 
   it("migrates a legacy relayUser into servers[0]", () => {

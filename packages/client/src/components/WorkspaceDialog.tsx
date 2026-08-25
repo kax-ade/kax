@@ -184,7 +184,7 @@ function CreateJoinTabs({
               // Still pinned, though nothing shows a pin any more: this is what the rail lists
               // while the server is not connected, so a workspace created and never pinned would
               // vanish from the rail the moment the connection dropped.
-              pinWorkspace({ serverId: server.serverId, workspaceId: workspace.workspaceId });
+              pinWorkspace({ serverId: server.serverId, workspaceId: workspace.workspaceId, name: workspace.name });
             });
           }}
         >
