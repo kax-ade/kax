@@ -187,16 +187,51 @@ jobs:
       # accepted cost of a dependency that was ratified with this floor named as its price
       # (#155; spec 2026-08-14-go-services-migration-architecture.md §10.1.3), not a
       # surprise to be worked around. This pin satisfies both and is what development uses.
-      # A repo-wide glob, not a list of paths: there are two Go modules now
-      # (`packages/protocol/go` and `services/api`), either may grow a dependency, and
-      # one of them has already moved directory once. Naming a file - or rooting the
-      # glob at `packages/**`, as this did until `services/api` left `packages/` - stops
-      # keying the cache on whatever moved out from under it, and does so silently,
-      # because a glob that still matches the *other* module is not an error.
+      #
+      # **`cache: false` is the fix for #341's fourth item, not an optimisation.** `setup-go`
+      # caches `~/go/pkg/mod` and `~/.cache/go-build` - two directories on the *machine*,
+      # outside the workspace, shared with every later job on that agent and with every other
+      # repository it serves. On `ubuntu-latest` both started empty every job, which is the
+      # whole reason unpacking a tarball into them was safe. Since #298 they do not, and Go
+      # writes its module cache read-only (0444), so `tar` cannot overwrite what is there.
+      # Measured on two jobs a day apart, on this repository's own runs:
+      #
+      #   - job `97688527256` (`client e2e`, 2026-08-25): `Cache hit`, 507 MB pulled in 16s,
+      #     then **20,697** lines of `/usr/bin/tar: ../../../../go/pkg/mod/...: Cannot open:
+      #     File exists`, `Exiting with failure status`, `##[warning]Failed to restore`,
+      #     `Cache is not found`.
+      #   - job `97556901926` (`rust (daemon crates, linux)`, 2026-08-24): the same, 339 MB
+      #     and 12,185 lines.
+      #
+      # So on this fleet the restore already delivers **nothing**; it only spends half a
+      # gigabyte of transfer per Go job to do it and buries the log. It has also failed the
+      # step outright rather than warning - that is the `client e2e` death #341 records for
+      # `1acfdbe`, whose log holds no Playwright output at all.
+      #
+      # Switching it off cannot slow a build down, and that is measured rather than assumed:
+      # in both jobs above the Go build that followed - `Build the Go relay for the live
+      # interop suite`, and `pnpm build`, which runs `go build` for `services/api` - **passed
+      # after** the restore reported `Cache is not found`. The modules come from the machine's
+      # own `GOMODCACHE` or from the proxy; they never came from this action.
+      #
+      # `cache-dependency-path` goes with it. It exists only to key that cache - `setup-go`
+      # reads it inside `if (cache && isCacheFeatureAvailable())` and nowhere else - so leaving
+      # it would be an input that reads as load-bearing and does nothing. It used to be
+      # `'**/go.sum'`, a repo-wide glob because there are two Go modules (`packages/protocol/go`
+      # and `services/api`) and one has already moved directory once; restoring the cache means
+      # restoring both lines, and reading this comment first.
+      #
+      # **Out of scope here, and still open on #341:** *evicting* what accumulates in
+      # `RUNNER_TOOL_CACHE`, `~/.cargo`, `~/.rustup` and `crates/target`. A step in this file
+      # must not, because it cannot tell a cache another repository's job is mid-way through
+      # using from a dead one. `Swatinem/rust-cache` and `setup-node`'s pnpm store are left
+      # alone for the opposite reason: both restore *successfully* on this fleet, measured in
+      # the same two jobs (`Cache restored successfully`, 328 MB and 507 MB), so there is
+      # nothing there to fix and disabling them would trade a working cache for a slower job.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: '**/go.sum'
+          cache: false
 
       # The daemon the GUI's suites drive, compiled by `daemon-binary` above.
       # `CADRE_TEST_BINARY` is how the harness is told where it is; given that,
@@ -482,12 +517,12 @@ jobs:
           echo "CADRE_RELAY_REDIS_URL=redis://127.0.0.1:$REDIS_HOST_PORT/0" >> "$GITHUB_ENV"
 
       # No pnpm and no Node: `services/api` is a Go module that builds and tests on its own.
-      # Same Go version and same cache key as the `node` job, so the two cannot answer the
-      # same question on different toolchains.
+      # Same Go version as the `node` job, so the two cannot answer the same question on
+      # different toolchains, and `cache: false` for the reason spelled out there (#341).
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: '**/go.sum'
+          cache: false
 
       # `-p 1` is the command CONTRIBUTING.md tells developers to run, and CI running something
       # else is how a CI-only failure becomes unreproducible. Its stated reason is Windows
@@ -684,12 +719,12 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      # Same pin and same cache key as every other Go step here, so two jobs cannot answer the
-      # same question on different toolchains.
+      # Same pin as every other Go step here, so two jobs cannot answer the same question on
+      # different toolchains, and `cache: false` for the reason the `node` job spells out (#341).
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: '**/go.sum'
+          cache: false
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -799,10 +834,12 @@ jobs:
           # different host triple and with different profile settings.
           prefix-key: crates-linux
 
+      # `cache: false` for the reason the `node` job spells out (#341) - and note the contrast
+      # with the step directly above, which keeps its cache because it restores successfully.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: '**/go.sum'
+          cache: false
 
       # `cadre-relay-client`'s live_relay suite talks to a real Go relay. It does not skip when the
       # binary is absent — it fails, deliberately, so that a missing dependency cannot read as
@@ -854,6 +891,14 @@ jobs:
       # the daemon's `#[cfg(windows)]` surface — ConPTY, the archive's path
       # handling, the reveal guards — is the part least covered elsewhere. On
       # ubuntu those would silently not run.
+      #
+      # **This is the one Go step that keeps its cache, and the `runs-on` above is the whole
+      # reason.** `windows-latest` is a hosted image, destroyed after the job, so `GOMODCACHE`
+      # *is* empty when the restore runs and unpacking a tarball into it is exactly as safe as
+      # it was everywhere before #298. The five other Go steps set `cache: false` because their
+      # machines are not destroyed (#341, and the `node` job's comment). Copying that here would
+      # slow an ephemeral runner down to fix a problem it does not have - and this job is
+      # `workflow_dispatch`-gated, so it is also the one with the least evidence to reason from.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
@@ -920,11 +965,13 @@ jobs:
       # `pnpm -r build` builds `services/api` with `go build`, so this job needs a Go
       # toolchain. It never declared one because `ubuntu-latest` ships Go preinstalled;
       # the organisation's self-hosted runners do not, and the job failed with
-      # `sh: 1: go: not found`. Pinned to match the other jobs that already set it up.
+      # `sh: 1: go: not found`. Pinned to match the other jobs that already set it up, and
+      # `cache: false` for the reason the `node` job spells out (#341) - job `97688527256`,
+      # the 507 MB restore that failed with 20,697 `Cannot open: File exists`, was this step.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: services/api/go.mod
-          cache-dependency-path: services/api/go.sum
+          cache: false
 
       # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
       # binary, and it arrives already compiled — see `daemon-binary` and the
