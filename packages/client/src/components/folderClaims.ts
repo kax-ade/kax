@@ -1,4 +1,5 @@
 import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@cadre/protocol";
+import { RelayOrgError } from "../relay/org.js";
 import { normalizePath } from "./machine-overview.js";
 
 /**
@@ -25,11 +26,20 @@ import { normalizePath } from "./machine-overview.js";
  * `daemonProjectId`, which -- given the daemon's per-`(machine, path)` guarantee -- is a unique
  * proxy for "this folder on this machine", so the constraint is narrower than anything path-shaped.
  * Two clients racing therefore no longer both win: the loser gets `409 folder already checked out`,
- * carrying the holding project and its checkout id when it is in the same workspace. Nothing here
- * reads that answer yet -- `relay/org.ts` discards response bodies -- so a lost race still surfaces
- * as a failed create rather than as a second confirm-and-move offer.
+ * carrying the holding project and its checkout id. {@link relayHeldClaim} reads that answer, and
+ * `addFolder` turns it into the same confirm-and-move offer the snapshot produces (#383).
  *
- * Reading a stale snapshot here therefore costs a missed confirm dialog, not a duplicate project.
+ * **So why keep the snapshot check, now that the relay is authoritative?** Because the two answer
+ * different questions and only one of them can be asked before the fact. The snapshot is the only
+ * thing that can offer the move *before* anything is sent -- it can see the holder's `checkout` row
+ * and the daemon project underneath it, so declining leaves the machine untouched -- while the
+ * relay's answer arrives after the daemon project has been registered and costs a round trip to
+ * get. The relay is the authority; this is the fast path, and it is allowed to be wrong. It cannot
+ * be a *second* source of truth, because it never gets the last word: when the two disagree the
+ * relay refuses and its answer replaces this one.
+ *
+ * Reading a stale snapshot here therefore costs a round trip and a later dialog, not a duplicate
+ * project and no longer a silent failure.
  */
 export type FolderClaim =
   | { kind: "free" }
@@ -40,7 +50,26 @@ export type FolderClaim =
    * the checkout is the stronger statement: it says which *project* the folder belongs to, where the
    * daemon record only says the machine knows about it.
    */
-  | { kind: "org"; project: OrgProjectNode; checkout: OrgCheckoutInfo };
+  | { kind: "org"; project: OrgProjectNode; checkout: OrgCheckoutInfo }
+  /**
+   * Claimed by an org project, **as the relay itself said so** when it refused a create.
+   *
+   * `claimFor` never returns this one: it comes from a `409 folder already checked out`, not from a
+   * snapshot, and it carries only what that refusal carried -- no project node, no checkout row, and
+   * a name that may be missing. See {@link relayHeldClaim}.
+   *
+   * A separate variant rather than a synthesized `org` claim, because the difference is load-bearing:
+   * an `org` claim can be *acted* on locally (its `checkout.daemonProjectId` is what a move re-points)
+   * and this one can only be confirmed and deleted by id.
+   */
+  | { kind: "relay"; projectId: string; projectName: string | undefined; checkoutId: string };
+
+/**
+ * The `relay` variant on its own, so a caller that has one may read `checkoutId` without narrowing.
+ *
+ * Derived rather than declared separately: the union above stays the one place a claim is described.
+ */
+export type RelayHeldClaim = Extract<FolderClaim, { kind: "relay" }>;
 
 export interface ClaimSources {
   /** Every daemon project the client knows, across machines. Filtered by `machineId` here. */
@@ -106,12 +135,58 @@ export function claimFor(machineId: string, path: string, sources: ClaimSources)
 export function claimProjectId(claim: FolderClaim): string | undefined {
   if (claim.kind === "org") return claim.project.projectId;
   if (claim.kind === "daemon") return claim.project.projectId;
+  if (claim.kind === "relay") return claim.projectId;
   return undefined;
 }
 
-/** What to call the claiming project in a confirm dialog. `undefined` when nothing claims it. */
+/**
+ * What to call the claiming project in a confirm dialog. `undefined` when nothing claims it.
+ *
+ * Also `undefined` for a `relay` claim the refusal did not name, which is not the same thing and is
+ * not an error either -- see {@link relayHeldClaim}. The dialog names the holder generically there;
+ * a caller must not read the absence as "nothing holds it".
+ */
 export function claimProjectName(claim: FolderClaim): string | undefined {
   if (claim.kind === "org") return claim.project.name;
   if (claim.kind === "daemon") return claim.project.name;
+  if (claim.kind === "relay") return claim.projectName;
   return undefined;
+}
+
+/** A body member, or `undefined` for anything that is not a usable string. A body is not a promise. */
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/**
+ * The holder named by a refused create, or `undefined` if this refusal names none.
+ *
+ * The relay's half of the one-folder-one-project rule, made actionable. `POST /checkouts` answers
+ * **409** with `projectId`, `projectName` and `checkoutId` for exactly this purpose (#379): they are
+ * what an offer to move the folder needs, so that a collision the snapshot missed costs a dialog
+ * rather than a round trip and an opaque failure (#383).
+ *
+ * **`checkoutId` and `projectId` are what decide, and the name is not.** Without a checkout id there
+ * is nothing to delete, so there is no move to offer and a confirm would be a dialog whose
+ * affirmative cannot act. Without a project id the holder cannot be *attributed*, and the one thing
+ * attribution settles is whether the holder is the project the caller is adding to -- in which case
+ * the folder is already filed and deleting the "holder" would delete the answer. A name is another
+ * matter: its absence costs the dialog a proper noun and nothing else (see {@link claimProjectName}),
+ * and the issue that asked for this is explicit that it must not be read as an error.
+ *
+ * The relay writes all three together -- `CheckoutHeldError.Named()` gates them as one -- so in
+ * practice the unnamed shape is the race: the holder was deleted or re-pointed between the insert
+ * skipping and the relay reading it back. Each field is still read on its own, because a parsed body
+ * is not a promise and a body that half-arrives must not be half-believed.
+ *
+ * Keyed on `status === 409` rather than on the relay's sentence, so a wording change cannot silently
+ * turn this off. Another 409 on the route would be read as a held folder, carry neither id, and
+ * therefore be reported as itself -- which is the same answer as not recognising it at all.
+ */
+export function relayHeldClaim(err: unknown): RelayHeldClaim | undefined {
+  if (!(err instanceof RelayOrgError) || err.status !== 409) return undefined;
+  const checkoutId = text(err.body.checkoutId);
+  const projectId = text(err.body.projectId);
+  if (checkoutId === undefined || projectId === undefined) return undefined;
+  return { kind: "relay", projectId, projectName: text(err.body.projectName), checkoutId };
 }
