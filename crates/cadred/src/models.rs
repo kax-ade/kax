@@ -158,6 +158,25 @@ impl ModelsStore {
 /// advertises no models, which stays consistent — it can launch nothing.
 pub fn merge_builtin_floor(advertisement: &mut AdapterAdvertisement) {
     for vendor in advertisement.capabilities.clone() {
+        // **A vendor that has answered gets no floor at all**, not merely no duplicate rows.
+        //
+        // Skipping only exact-id collisions was the first version of this and it was wrong, which an
+        // independent review caught: it leaves every builtin id the vendor *omitted* standing, so an
+        // id the vendor retired keeps its row for as long as CADRE ships the table. Claude's own
+        // list is short aliases (`default`, `sonnet`), so the union was five hardcoded rows glued
+        // permanently beside whatever the vendor really said — a floor that never lifts is not a
+        // floor, it is a second, unaccountable catalogue.
+        //
+        // `Ok` is the only outcome that means "the vendor has spoken and what it said is the list".
+        // A timeout, an error, an empty answer, a vendor this build cannot read, or an outcome
+        // invented by a newer peer all leave the machine with nothing better than the table — which
+        // is the situation the table exists for — so every one of them keeps the floor.
+        if advertisement.harvest.iter().any(|entry| {
+            entry.vendor == vendor
+                && entry.outcome == cadre_protocol::generated::ModelHarvestOutcome::Ok
+        }) {
+            continue;
+        }
         for model in cadre_protocol::builtin_models::builtin_models(vendor) {
             if advertisement
                 .models
@@ -729,6 +748,64 @@ mod tests {
             ad.models.iter().filter(|m| m.id == "claude-haiku-4-5").collect();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].source, ModelSource::Custom, "the floor shadowed a user's own id");
+    }
+
+    /// **A successful harvest retires the whole floor for that vendor, not just the ids it repeats.**
+    ///
+    /// Raised by an independent review, and it is the difference between a floor and a permanent
+    /// union. Skipping only exact-id collisions leaves every builtin id the vendor *omitted*
+    /// standing -- so a model the vendor retired keeps its row for as long as CADRE ships the table,
+    /// and the claim that one session replaces the guess with the truth is only true of the ids both
+    /// happen to name. Claude's own list is short aliases (`default`, `sonnet`), so in practice the
+    /// union was five hardcoded rows glued permanently to whatever the vendor really said.
+    #[test]
+    fn a_successful_harvest_retires_the_floor_for_that_vendor() {
+        let mut ad = advertisement(
+            vec![Vendor::Claude, Vendor::Codex],
+            vec![vendor_model(Vendor::Claude, "sonnet")],
+        );
+        ad.harvest.push(MachineModelHarvest {
+            vendor: Vendor::Claude,
+            outcome: ModelHarvestOutcome::Ok,
+            detail: None,
+        });
+        merge_builtin_floor(&mut ad);
+
+        let claude: Vec<&str> =
+            ad.models.iter().filter(|m| m.vendor == Vendor::Claude).map(|m| m.id.as_str()).collect();
+        assert_eq!(claude, vec!["sonnet"], "the floor outlived the harvest that superseded it");
+        // Codex has attempted nothing, so its floor still stands -- the suppression is per vendor.
+        assert!(ad.models.iter().any(|m| m.vendor == Vendor::Codex && m.id == "gpt-5.6-sol"));
+    }
+
+    /// A harvest that **failed** leaves the floor in place, and that asymmetry is the point.
+    ///
+    /// `Ok` is the only outcome that means "the vendor has spoken, and what it said is the list".
+    /// A timeout, an error, an empty answer or a vendor CADRE cannot read at all leave the machine
+    /// with nothing better than the table -- which is exactly the situation the table is for.
+    #[test]
+    fn a_failed_harvest_leaves_the_floor_standing() {
+        for outcome in [
+            ModelHarvestOutcome::TimedOut,
+            ModelHarvestOutcome::VendorError,
+            ModelHarvestOutcome::Empty,
+            ModelHarvestOutcome::Unsupported,
+            // An outcome from a build newer than this one: unknown is not `Ok`, so the floor stays.
+            // Erring the other way would empty a picker on a word this build cannot read.
+            ModelHarvestOutcome::from("invented-later".to_string()),
+        ] {
+            let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
+            ad.harvest.push(MachineModelHarvest {
+                vendor: Vendor::Claude,
+                outcome: outcome.clone(),
+                detail: None,
+            });
+            merge_builtin_floor(&mut ad);
+            assert!(
+                ad.models.iter().any(|m| m.id == "default"),
+                "{outcome:?} removed the floor"
+            );
+        }
     }
 
     #[test]

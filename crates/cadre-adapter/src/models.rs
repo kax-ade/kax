@@ -280,11 +280,26 @@ impl ModelCatalog {
             self.record_outcome(vendor, ModelHarvestOutcome::Empty, None);
             return;
         }
-        self.record_outcome(vendor, ModelHarvestOutcome::Ok, None);
+        // **The list first, the `Ok` second, and the order is not arbitrary.**
+        //
+        // The two maps have opposite replacement rules and so cannot share one lock's worth of
+        // atomicity for free; what *is* free is choosing which way a reader between the two writes
+        // is wrong. Filing `Ok` first meant such a reader saw "the harvest succeeded" beside the
+        // list from *before* it — an actively false claim, and the one a UI would render as a
+        // confirmed-current menu. Filing the list first makes the same reader see a stale *outcome*
+        // beside a fresh list, which understates rather than overstates and is corrected by the very
+        // next read.
+        //
+        // An independent review read this window as leaving a permanently inconsistent pair — a
+        // fresh list beside an older failure. That pairing is real but is **not** a race: it is
+        // exactly what a legal serial schedule produces when a failing harvest for the same vendor
+        // finishes last, and "the last attempt failed, here is what the one before it found" is a
+        // true sentence. Both maps are last-writer-wins over independent facts, deliberately.
         self.memo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((vendor, executable.to_string()), (stamp, models));
+        self.record_outcome(vendor, ModelHarvestOutcome::Ok, None);
     }
 
     /// File what became of a harvest attempt, **without touching the list it could not replace**.

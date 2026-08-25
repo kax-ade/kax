@@ -11,11 +11,18 @@
 //!
 //! [`crate::generated::MachineModel`] already distinguishes what the vendor said from what a human
 //! wrote, and the harvest stays the authority: `cadre_adapter::models` reads claude's real list out
-//! of the `initialize` reply CADRE already receives and codex's out of `model/list`. Where a
-//! harvested entry and a floor entry name the same id **the harvested one wins** — it carries the
-//! vendor's own label and description and describes the binary actually installed. `cadred` applies
-//! this table *last*, after the harvest and after the user's own `config.json` ids, so it can only
-//! ever fill a gap. That ordering is what makes fixing the harvest an additive change.
+//! of the `initialize` reply CADRE already receives and codex's out of `model/list`.
+//!
+//! **A successful harvest retires this table for that vendor entirely** — not merely the ids it
+//! happens to repeat. `cadred::models::merge_builtin_floor` skips any vendor whose last harvest
+//! outcome is [`crate::generated::ModelHarvestOutcome::Ok`], because a vendor that has spoken has
+//! said what its list *is*, omissions included. Suppressing only exact-id collisions was the first
+//! version of that, and an independent review was right to call it a defect: it left every builtin
+//! id the vendor had retired standing for as long as CADRE shipped the table, which is a second
+//! unaccountable catalogue rather than a floor.
+//!
+//! Below `Ok`, the order is harvest, then the user's own `config.json` ids, then this — so a floor
+//! entry only ever fills a gap nobody else claimed. That is what makes fixing the harvest additive.
 //!
 //! # How a stale entry degrades
 //!
@@ -42,7 +49,9 @@ use crate::generated::{MachineModel, ModelSource, Vendor};
 /// One row of [`BUILTIN_MODELS`]: everything but the vendor, which the table's key supplies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltinModel {
-    /// Exactly what a spawn sends as its `model`.
+    /// What a picker puts in the draft's `model` — which is *usually*, but not always, what the
+    /// spawn sends. [`DEFAULT_MODEL`]'s `"default"` is the exception and the reason this is not
+    /// worded as "exactly what a spawn sends": the client drops the `model` key entirely for it.
     pub id: &'static str,
     /// What a picker shows.
     pub label: &'static str,

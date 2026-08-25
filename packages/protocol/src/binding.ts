@@ -161,7 +161,11 @@ const DEFAULT_BUILTIN_MODEL: BuiltinModel = {
 
 /** One row of {@link BUILTIN_MODELS}: everything but the vendor, which the table's key supplies. */
 export interface BuiltinModel {
-  /** Exactly what a spawn sends as its `model`. */
+  /**
+   * What a picker puts in the draft's `model` — which is *usually*, but not always, what the spawn
+   * sends. {@link DEFAULT_BUILTIN_MODEL}'s `"default"` is the exception and the reason this is not
+   * worded as "exactly what a spawn sends": the client drops the `model` key entirely for that one.
+   */
   id: string;
   /** What a picker shows. */
   label: string;
@@ -185,13 +189,17 @@ export interface BuiltinModel {
  *
  * # Why it is a floor and not a replacement
  *
- * The harvest is still the authority. `crates/cadre-adapter/src/models.rs` reads claude's real
- * list out of the `initialize` reply CADRE already receives and codex's out of `model/list`, and
- * where a harvested entry and a floor entry name the same id **the harvested one wins**: it
- * carries the vendor's own label and description, and it is a statement about the binary actually
- * installed. The floor is applied last, after the harvest and after the user's own
- * `config.json` ids, so it can only ever fill a gap. That ordering is what makes fixing the
- * harvest an additive change rather than a rewrite.
+ * The harvest is still the authority, and **a successful one retires this table for that vendor
+ * entirely** — not merely the ids it happens to repeat. `crates/cadred/src/models.rs`
+ * (`merge_builtin_floor`) skips any vendor whose last harvest outcome is `ok`, because a vendor that
+ * has spoken has said what its list *is*, omissions included. Suppressing only exact-id collisions
+ * was the first version of this and an independent review was right to call it a defect: it left
+ * every builtin id the vendor had retired standing for as long as CADRE shipped the table, which is
+ * a second unaccountable catalogue rather than a floor.
+ *
+ * Below `ok`, the order is harvest, then the user's own `config.json` ids, then this — so a floor
+ * entry only ever fills a gap nobody else claimed. That is what makes fixing the harvest an additive
+ * change rather than a rewrite.
  *
  * # How a stale entry degrades
  *
@@ -325,8 +333,14 @@ export const MachineModelHarvest = z.object({
   vendor: Vendor,
   outcome: ModelHarvestOutcome,
   /**
-   * Why, for a person. Absent on `ok`; present on the failures, carrying the vendor's own message
-   * where there is one. A reader **branches on `outcome`** and shows this — never the reverse.
+   * Why, for a person — and **optional on every outcome, including the failures**.
+   *
+   * A reader must therefore **branch on `outcome`** and treat this as decoration, never the reverse.
+   * The daemon omits it on `ok`, and it can be absent on a failure too: the message is dropped when
+   * it is empty or not fit for the wire (`cadre_adapter::models::ModelCatalog::record_outcome`
+   * applies the same bound to it that ids and labels get, because it comes from a vendor reply CADRE
+   * may have misread). A UI with no sentence to show still has an outcome to name, which is the part
+   * that carries the meaning.
    */
   detail: z.string().optional(),
 });
