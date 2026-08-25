@@ -197,10 +197,14 @@ describe("new chat", () => {
   });
 
   /**
-   * A `machineId` only a session names gets a synthetic "Unknown machine" row so the session is
-   * visible - and that row has no capabilities to advertise and no owner to ask, so a draft aimed
-   * there could offer nothing in its strip and explain nothing. Refused rather than absent: a control
-   * that is simply dead is indistinguishable from a bug.
+   * A `machineId` only a session names gets a synthetic row so the session is visible - and that row
+   * has no capabilities to advertise and no owner to ask, so a draft aimed there could offer nothing
+   * in its strip and explain nothing. Refused rather than absent: a control that is simply dead is
+   * indistinguishable from a bug.
+   *
+   * The row is named by its **id**, which is what the refusal has to say out loud: "m-gone is not in
+   * this workspace's machine list" tells you which box was meant, and the placeholder it replaced
+   * ("Unknown machine is not in…") was a sentence with a hole where its subject should be.
    */
   it("refuses the + on a machine only a session names", () => {
     const store = relayStore();
@@ -214,9 +218,9 @@ describe("new chat", () => {
     renderChats(store);
 
     expect((screen.getByLabelText("new chat on Studio") as HTMLButtonElement).disabled).toBe(false);
-    const ghost = screen.getByLabelText("new chat on Unknown machine") as HTMLButtonElement;
+    const ghost = screen.getByLabelText("new chat on m-gone") as HTMLButtonElement;
     expect(ghost.disabled).toBe(true);
-    expect(ghost.title).toBe("Unknown machine is not in this workspace's machine list");
+    expect(ghost.title).toBe("m-gone is not in this workspace's machine list");
   });
 
   /**
