@@ -90,9 +90,26 @@ export function useMachinePermission(machineId: string): MachinePermission | und
 }
 
 /**
- * **Whether this caller may change anything on a machine** -- what makes machine settings editable.
+ * What the client knows about its standing on one machine -- **three answers, not two**.
  *
- * # It reads the answer, it does not compute one
+ * - `local` -- there is no relay in front of this machine, so there is no answer to wait for and
+ *   nothing that could have failed.
+ * - `write` / `read` / `none` -- the relay answered, in its own words.
+ * - `checking` -- a relay context whose first `GET /machines/access` is still in flight (or has not
+ *   started, on a context that has not connected).
+ * - `unknown` -- a relay context where the fetch **failed**, or where an answer landed and did not
+ *   mention this machine. Two shapes of "we asked and came away with nothing".
+ *
+ * `checking` and `unknown` are the split this type exists for. They used to be one thing -- an
+ * absent map entry -- and that one thing was read as permission to edit, which is how a viewer with
+ * `read` on somebody else's machine was handed a Remove button the daemon then refused.
+ */
+export type MachineWriteAccess = "local" | "write" | "read" | "none" | "checking" | "unknown";
+
+/**
+ * Which of those six a machine is in, for this window.
+ *
+ * # It reads the relay's answer, it does not compute one
  *
  * The relay resolves `write` through `EffectiveRole`/`CanWrite`, the same predicate that gates the
  * daemon's own writes, so the machine's owner and a workspace admin arrive here as `write` because
@@ -104,32 +121,75 @@ export function useMachinePermission(machineId: string): MachinePermission | und
  * > lattice, and a second implementation in the browser would disagree the moment either moved.
  *
  * -- and a page that locked its own controls on a rule it invented would be exactly that
- * disagreement, with the lock on it: it would refuse an owner the relay would have allowed.
+ * disagreement, with the lock on it. Nothing below invents a permission: `checking` and `unknown`
+ * are facts about the **fetch**, not about the lattice, and neither is ever reported as a grant.
  *
- * # `undefined` is editable, and that is the safe direction
+ * # Why the context kind is part of it
  *
- * Absent means "nobody has answered", which happens in two ordinary ways: the first
- * `GET /machines/access` has not landed, and a **local** context has no relay to ask at all. So
- * silence keeps the page exactly as it was before this gate existed. The alternative -- locking on
- * no evidence -- makes machine settings unusable for every local-only user, to protect a write the
- * daemon and the relay both refuse anyway. This gate is an honest UI, not the enforcement.
+ * `machineAccessStatus` is per context and `relayScoped` says whether that context reaches its
+ * machines through a relay at all. A local context never asks and never will, so reading its
+ * permanent `unasked` as "we could not find out" would lock the machine the user is sitting at on
+ * the strength of a request nobody was ever going to make.
  */
-export function useMachineWritable(machineId: string): boolean {
+export function useMachineAccessState(machineId: string): MachineWriteAccess {
+  const relayScoped = useSessionState((s) => s.relayScoped);
+  const status = useSessionState((s) => s.machineAccessStatus);
   const permission = useMachinePermission(machineId);
-  return permission !== "read" && permission !== "none";
+  if (!relayScoped) return "local";
+  if (permission !== undefined) return permission;
+  // No row for this machine. Which of the two silences it is depends entirely on the status, and
+  // `loaded` is the interesting one: the relay answers with every machine it lists for the caller
+  // (`ListMachinesForUser`, byte for byte `GET /machines`), so a machine missing from an answer
+  // that *did* land is one the relay declined to speak about. That is unknown, not permission --
+  // and calling it `none` would be the browser deriving a verdict, which is the rule above.
+  return status === "unasked" || status === "pending" ? "checking" : "unknown";
 }
 
 /**
- * Why a page is read-only, as the key of the sentence that says so. `undefined` when it is not.
+ * **Whether this caller may change anything on a machine** -- what makes machine settings editable.
  *
- * Two sentences rather than one, because `read` and `none` are two different refusals: telling
- * somebody with no access that their access is "read-only" describes a permission the relay did not
- * grant and contradicts the badge on that machine's own row. Here rather than at the call sites so
- * the two settings pages cannot drift on which one they say. (Raised by an independent review.)
+ * Editable in exactly two states: the relay said `write`, or there is no relay to say anything.
+ *
+ * # `checking` is editable and `unknown` is not, which is the whole fix
+ *
+ * Both used to be "absent", and absent was editable. That is right for one of them and wrong for
+ * the other, and the argument is about *time*: the first `GET /machines/access` is one request, so
+ * an owner meeting a locked page for its duration would be told they lack access on no evidence --
+ * which is the reason #404 gave for failing open, and it still holds. A fetch that has **failed**
+ * is not a moment, it is a standing condition, and staying open for it is not optimism but a
+ * permanent guess -- the guess that produced the report this exists to answer.
+ *
+ * The lock is not a dead end either: `unknown` renders a retry (see `MachineAccessNotice`), because
+ * the fetch has no retry of its own by design.
+ *
+ * This gate is an honest UI, not the enforcement. The daemon and the relay still refuse the write;
+ * the point is not to offer it.
+ */
+export function useMachineWritable(machineId: string): boolean {
+  const state = useMachineAccessState(machineId);
+  return state === "local" || state === "write" || state === "checking";
+}
+
+/**
+ * The sentence above the controls, as its key, or `undefined` when the page has nothing to explain.
+ *
+ * Four sentences rather than one, because these are four different things to say. `read` and `none`
+ * are two different refusals -- telling somebody with no access that their access is "read-only"
+ * describes a permission the relay did not grant and contradicts the badge on that machine's own
+ * row (raised by an independent review) -- and neither of them is "we could not find out", which is
+ * not a refusal at all and must not be worded as one.
+ *
+ * `checking` gets a line even though the page stays editable, because that line is the only thing
+ * on screen that distinguishes a page which is open *because* you may write from one that is open
+ * because nobody has said otherwise yet.
+ *
+ * Here rather than at the call sites so the settings pages cannot drift on which one they say.
  */
 export function useMachineReadOnlyReason(machineId: string): MessageKey | undefined {
-  const permission = useMachinePermission(machineId);
-  if (permission === "read") return "machine.settings.readOnly";
-  if (permission === "none") return "machine.settings.noAccess";
+  const state = useMachineAccessState(machineId);
+  if (state === "read") return "machine.settings.readOnly";
+  if (state === "none") return "machine.settings.noAccess";
+  if (state === "unknown") return "machine.settings.accessUnknown";
+  if (state === "checking") return "machine.settings.accessChecking";
   return undefined;
 }

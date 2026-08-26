@@ -149,6 +149,17 @@ export interface Controller {
    * become a fan-out one. A no-op when nothing has ever connected: there is no shape to restore.
    */
   reconnect(): Promise<void>;
+  /**
+   * Ask `GET /machines/access` again for the active relay context.
+   *
+   * The one surface that offers this is machine settings, which locks itself when the answer never
+   * landed. A lock with no way out is a dead end, and the fetch has no retry of its own on purpose
+   * (see `refreshMachineAccess`) -- so the page that is inconvenienced by the missing answer is the
+   * thing that asks for it again.
+   *
+   * A no-op in a local context, which has no relay to ask and is never locked for want of one.
+   */
+  refreshMachineAccess(): Promise<void>;
   disconnect(): Promise<void>;
   switchContext(scope: ActiveScope): Promise<void>;
   disconnectContext(contextId: string): Promise<void>;
@@ -1252,10 +1263,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const tree = await fetchOrgTree(server, fetchImpl);
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
-      // Same triggers as the tree, and deliberately *after* it: this is a badge, and it must never
-      // be the reason the sidebar is empty. It has its own try/catch for the same reason -- see
-      // `refreshMachineAccess`.
-      void refreshMachineAccess(server);
       // Only by the relay in front of the user, for the reason `cancelOrgRetry` takes an owner one
       // line up: the problem is keyed by its `what` **globally**, so it describes whichever relay is
       // on screen. A `GET /org` still in flight when the user stepped onto another relay comes back
@@ -1277,6 +1284,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * A failed refresh is not evidence that the org is empty, so it no longer says so.
        */
       scheduleOrgRetry(server.serverId, error);
+    } finally {
+      /*
+        Same triggers as the tree, and deliberately *after* it: this is a badge as well as a gate,
+        and it must never be the reason the sidebar is empty. It has its own try/catch for the same
+        reason -- see `refreshMachineAccess`.
+
+        In a `finally` rather than at the end of the success path, which is where it used to sit. A
+        failed `GET /org` skipped the access fetch entirely, so the status stayed `unasked` and the
+        machine-settings gate could not tell "the relay refused you" from "nobody asked" -- the
+        exact ambiguity the status exists to remove. The two calls are independent; only their
+        order matters.
+      */
+      void refreshMachineAccess(server);
     }
   }
 
@@ -1285,11 +1305,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    *
    * # It fails quietly, on purpose
    *
-   * No retry, no notice, and the previous answer is kept. A badge is ambient: a machine whose
-   * access could not be re-read is far better drawn with the permission it had a minute ago than
-   * with none, and a failure here is not evidence that anything changed. The org tree gets retries
-   * because an empty sidebar is indistinguishable from an empty account; a missing badge is
+   * No automatic retry, no notice, and the previous answer is kept. A badge is ambient: a machine
+   * whose access could not be re-read is far better drawn with the permission it had a minute ago
+   * than with none, and a failure here is not evidence that anything changed. The org tree gets
+   * retries because an empty sidebar is indistinguishable from an empty account; a missing badge is
    * indistinguishable from nothing at all, which is the correct amount of alarm for it.
+   *
+   * What it does record is the *status*, so that the one surface which cannot shrug -- machine
+   * settings, where "we do not know" used to mean "go ahead and try" -- can lock itself and say
+   * why. That page owns the retry, through {@link Controller.refreshMachineAccess}: a person
+   * looking at a locked page is a much better trigger to ask again than a timer nobody asked for.
    *
    * `server` is passed in rather than re-read, so a context switch mid-flight files the answer
    * under the relay that asked -- the same hazard `setOrgTree`'s `contextId` argument exists for.
@@ -1308,6 +1333,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function refreshMachineAccess(server: RelayUser & { serverId: string }): Promise<void> {
     const seq = (machineAccessSeq.get(server.serverId) ?? 0) + 1;
     machineAccessSeq.set(server.serverId, seq);
+    // Before the await, so a reader that renders between the click and the reply sees `pending`
+    // rather than the `failed` or `unasked` it was in a moment ago. A no-op once an answer has
+    // landed; see `setMachineAccessPending`.
+    store.getState().setMachineAccessPending(server.serverId);
     try {
       const rows = await readMachineAccess(server.relayUrl, server, fetchImpl);
       if (disposed || machineAccessSeq.get(server.serverId) !== seq) return;
@@ -1316,10 +1345,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         server.serverId,
       );
     } catch (error) {
-      // Deliberately not a notice and not a retry; see above. The map keeps whatever it last knew.
-      // It is not *silent*, though: an access fetch that fails every time leaves the badges quietly
-      // describing a permission that may have changed, and a line in the log is the only way anyone
-      // finds that out. `onKeyAccessLog` is the seam for it -- same subject, one seam.
+      // Still not a notice and still not a retry of its own; see above. The map keeps whatever it
+      // last knew, and a context that has an answer keeps saying `loaded`.
+      //
+      // What is new is that a context with **no** answer now says `failed` instead of staying
+      // silent. A badge can afford to render nothing for "we do not know"; a settings page cannot,
+      // because "nothing" there meant *editable*, and the write was refused after the click.
+      if (!disposed && machineAccessSeq.get(server.serverId) === seq) {
+        store.getState().setMachineAccessFailed(server.serverId);
+      }
+      // And it is not silent in the log either. `onKeyAccessLog` is the seam for it -- same
+      // subject, one seam - and `main.tsx` now attaches one, which it never did (#439).
       options.onKeyAccessLog?.(`machine access refresh failed: ${String(error)}`);
     }
   }
@@ -2343,6 +2379,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     connectRelayFanout: connectRelayFanoutActive,
     connectActive,
     reconnect: reconnectNow,
+    async refreshMachineAccess() {
+      // Resolved here rather than taken as an argument: the caller is a settings page that knows a
+      // machine id and nothing about relay memberships, and `selectActiveServer` is already the one
+      // answer to "which relay is this window on".
+      const server = selectActiveServer(store.getState());
+      if (!server) return;
+      await refreshMachineAccess(server);
+    },
     disconnect: disconnectEngine,
     switchContext,
     async disconnectContext(contextId) {

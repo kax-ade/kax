@@ -11,6 +11,9 @@ export const machine: Catalog["machine"] = {
     permissions: "权限",
     readOnly: "你对这台机器只有只读权限，因此无法在这里修改它的设置。",
     noAccess: "你无权访问这台机器，因此这里的任何内容都无法修改。",
+    accessUnknown: "CADRE 还无法确认你在这台机器上可以做什么，因此在确认之前，这里的设置为只读。",
+    accessRetry: "重新检查",
+    accessChecking: "正在确认你在这台机器上可以做什么……",
   },
 
   access: {

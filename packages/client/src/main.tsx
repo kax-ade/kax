@@ -152,6 +152,20 @@ async function main(): Promise<void> {
     // A problem is keyed by its `what`, which is also how it is taken back down: nothing here
     // expires on its own, so the recovery has to say so.
     onProblemResolved: (what) => { clearWorkbenchProblem(what); },
+    /**
+     * The key-grant and machine-access fetch failures, in the console — **diagnosis, not a notice**.
+     *
+     * The seam existed and no production caller ever attached to it (#439), so every one of these
+     * failures reached exactly nobody: a relay whose `GET /machines/access` was failing left no
+     * badges, no line, and nothing anywhere to say it had happened. That silence is what made a
+     * *failed* fetch indistinguishable from one that had not run yet.
+     *
+     * Deliberately not `onProblem`. These are not things the reader can act on one by one, and the
+     * card they would fill is the surface for a command that never left. The states a user has to
+     * meet are on the surfaces themselves — a locked settings page says so, and offers a retry.
+     * This is for the person reading a log afterwards, asking why.
+     */
+    onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.

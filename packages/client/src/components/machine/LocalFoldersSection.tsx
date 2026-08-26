@@ -5,7 +5,8 @@ import { useT } from "../../i18n/index.js";
 import { addFolder } from "../addFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
 import { folderName, normalizePath } from "../machine-overview.js";
-import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
+import { useMachineWritable } from "../MachinePermissionIcon.js";
+import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
@@ -37,8 +38,6 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
    * client had no standing to make, and the reader met the permission as a red line after the click.
    */
   const writable = useMachineWritable(machineId);
-  /** Which refusal it is, for the one sentence above the disabled controls. */
-  const readOnlyReason = useMachineReadOnlyReason(machineId);
   const allProjects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const org = useSessionState((s) => s.org);
   // Scopes the claim check: a folder held by a *different* workspace is not a conflict (00008).
@@ -200,11 +199,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
       <p className="text-xs text-muted-foreground">{t("machine.folders.lead", { machine: machineName })}</p>
       {/* Once, at the top, rather than a tooltip on each disabled control: a page of greyed-out
           buttons with nothing saying why reads as a broken page. */}
-      {readOnlyReason === undefined ? null : (
-        <p role="status" className="text-xs text-muted-foreground">
-          {t(readOnlyReason)}
-        </p>
-      )}
+      <MachineAccessNotice machineId={machineId} />
 
       <section className="flex flex-col gap-1">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

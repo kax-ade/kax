@@ -24,6 +24,7 @@ import {
   type ActiveScope,
   type ConnectionState,
   type ContextId,
+  type MachineAccessStatus,
   type MachineRow,
   type JoinedServer,
   type PinnedWorkspace,
@@ -246,6 +247,10 @@ export interface SessionState {
   machines: Map<string, MachineRow>;
   /** See {@link RelayContext.machineAccess} - what this caller may do on each machine. */
   machineAccess: Map<string, MachinePermission>;
+  /** See {@link RelayContext.machineAccessStatus} - whether anybody has answered, and how it went. */
+  machineAccessStatus: MachineAccessStatus;
+  /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
+  relayScoped: boolean;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
@@ -505,6 +510,22 @@ export interface SessionState {
    * forever. See {@link RelayContext.machineAccess}.
    */
   setMachineAccess(access: Map<string, MachinePermission>, contextId?: ContextId): void;
+  /**
+   * A `GET /machines/access` has been sent and nothing has ever answered for this context.
+   *
+   * A no-op once an answer has landed: `loaded` with a stale map outranks `pending`, because a
+   * refresh in flight is not a reason to stop believing the permission already on screen.
+   * See {@link MachineAccessStatus}.
+   */
+  setMachineAccessPending(contextId?: ContextId): void;
+  /**
+   * The fetch threw and nothing has ever answered for this context — the state that used to be
+   * indistinguishable from "not asked yet", and therefore from permission to edit (#439).
+   *
+   * Also a no-op once an answer has landed, for the reason {@link MachineAccessStatus} gives: a
+   * failed refresh is not evidence that the answer changed.
+   */
+  setMachineAccessFailed(contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
 
@@ -2035,6 +2056,21 @@ export function createSessionStore(options: {
     setMachineAccess: (access, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.machineAccess = access;
+        // The answer *is* the status. Set here rather than by a second call from the controller, so
+        // there is no ordering in which a map has landed and the readers still think it has not.
+        ctx.machineAccessStatus = "loaded";
+      });
+    },
+    setMachineAccessPending: (contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        if (ctx.machineAccessStatus === "loaded") return;
+        ctx.machineAccessStatus = "pending";
+      });
+    },
+    setMachineAccessFailed: (contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        if (ctx.machineAccessStatus === "loaded") return;
+        ctx.machineAccessStatus = "failed";
       });
     },
     applyOrgEvent: (event, contextId) => {

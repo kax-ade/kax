@@ -44,6 +44,24 @@ export type ContextId = string;
  */
 export type MachineRow = MachineInfo & { unavailable?: VendorUnavailable[] };
 
+/**
+ * How far `GET /machines/access` has got for one context — the thing an empty map cannot say.
+ *
+ * - `unasked` — nothing has been attempted. The permanent state of the **local** context, which has
+ *   no relay to ask, and the state of a relay context between being built and connecting.
+ * - `pending` — a fetch is in flight and none has ever landed here. Optimism belongs to this state
+ *   and to no other: an owner must not be told they lack access for the length of one request.
+ * - `loaded` — an answer landed. The map is then the whole truth for this context, so a machine
+ *   *missing* from it is one the relay declined to speak about rather than one you may write to.
+ * - `failed` — the last attempt threw and none has ever landed. Distinguishable from `pending`,
+ *   which is the entire point: before this the two were the same empty map (#439).
+ *
+ * A failure *after* a success stays `loaded` and keeps the stale answer, which is what
+ * `refreshMachineAccess` has always done and still the right call: a fetch that failed is not
+ * evidence the answer changed, and the last known permission beats no permission.
+ */
+export type MachineAccessStatus = "unasked" | "pending" | "loaded" | "failed";
+
 export interface ContextIdentity {
   userId: string;
   publicKey: string;
@@ -100,6 +118,16 @@ export interface RelayContext {
    * records for keeping a stale tree.
    */
   machineAccess: Map<string, MachinePermission>;
+  /**
+   * How far `GET /machines/access` has got for this context. See {@link MachineAccessStatus}.
+   *
+   * Separate from the map because an empty map answers two different questions the same way, and
+   * that ambiguity was a permission bug: "the relay refused you" and "nobody has asked the relay"
+   * both arrived as `undefined`, the settings pages read `undefined` as permission to edit, and a
+   * viewer with `read` on somebody else's machine was offered controls the daemon then refused.
+   * A status beside the map is what lets a *failed* fetch be a state rather than a silence.
+   */
+  machineAccessStatus: MachineAccessStatus;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -237,6 +265,22 @@ export interface ActiveProjection {
   machines: Map<string, MachineRow>;
   /** See {@link RelayContext.machineAccess}. */
   machineAccess: Map<string, MachinePermission>;
+  /** See {@link RelayContext.machineAccessStatus}. */
+  machineAccessStatus: MachineAccessStatus;
+  /**
+   * Whether the active context reaches its machines **through a relay**.
+   *
+   * Projected rather than left to the readers, because the alternative is every caller reaching into
+   * `contexts.get(active.contextId)?.kind` for itself. It is the same test
+   * {@link selectActiveEndpoint} makes, character for character, so the two cannot disagree about
+   * what "local" means.
+   *
+   * It is what keeps a relay failure off the machine the user is sitting at: there is no
+   * `GET /machines/access` in a local context, so a missing answer there is not a missing answer,
+   * and gating local settings on one would make a direct-daemon client unusable to protect a write
+   * nothing was going to refuse.
+   */
+  relayScoped: boolean;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -256,6 +300,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     worktreeFiles: new Map<string, FileStatusEntry[]>(),
     machines: new Map<string, MachineRow>(),
     machineAccess: new Map<string, MachinePermission>(),
+    machineAccessStatus: "unasked",
     presence: new Map<string, PresenceViewer[]>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
@@ -277,6 +322,13 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       worktreeFiles: new Map<string, FileStatusEntry[]>(),
       machines: new Map<string, MachineRow>(),
       machineAccess: new Map<string, MachinePermission>(),
+      machineAccessStatus: "unasked",
+      /*
+        A context id with no context dials `daemonUrl` (`selectActiveEndpoint` says so), so it is
+        local, and treating it as relay-scoped would lock a direct-daemon client's own settings on
+        a store condition that has nothing to do with permissions.
+      */
+      relayScoped: false,
       presence: new Map<string, PresenceViewer[]>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),
@@ -296,6 +348,8 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     worktreeFiles: context.worktreeFiles,
     machines: context.machines,
     machineAccess: context.machineAccess,
+    machineAccessStatus: context.machineAccessStatus,
+    relayScoped: context.kind === "relay",
     presence: context.presence,
     turns: context.turns,
     transcripts: context.transcripts,
