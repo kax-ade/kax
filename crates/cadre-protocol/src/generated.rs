@@ -2673,6 +2673,8 @@ pub struct MachineProvider {
     pub profiles: Vec<ProviderProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reference: Option<ProviderReference>,
+    #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub settings_file: Option<ProviderSettingsFile>,
     pub vendor: Vendor,
 }
 
@@ -3917,6 +3919,19 @@ pub struct ProviderReference {
 pub struct ProviderReferenceEntriesItem {
     pub key: String,
     pub value: String,
+}
+
+/// `#/$defs/ProviderSettingsFile`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderSettingsFile {
+    #[serde(rename = "baseUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub base_url: Option<String>,
+    #[serde(rename = "hasToken")]
+    pub has_token: bool,
+    #[serde(default = "default_provider_settings_file_paths")]
+    pub paths: Vec<String>,
 }
 
 /// `#/$defs/PtyActivity`
@@ -6885,6 +6900,11 @@ fn default_provider_profile_models() -> Vec<String> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
 }
 
+/// `ProviderSettingsFile.paths`'s `default` in the artifact: `[]`.
+fn default_provider_settings_file_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
+}
+
 /// `PtySnapshot.truncated`'s `default` in the artifact: `false`.
 fn default_pty_snapshot_truncated() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
@@ -6971,6 +6991,7 @@ mod default_selfcheck {
         let _ = super::default_project_info_health();
         let _ = super::default_provider_profile_input_models();
         let _ = super::default_provider_profile_models();
+        let _ = super::default_provider_settings_file_paths();
         let _ = super::default_pty_snapshot_truncated();
         let _ = super::default_recovery_provision_request_device_wraps();
         let _ = super::default_registry_session_state();
