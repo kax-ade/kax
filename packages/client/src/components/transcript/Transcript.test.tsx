@@ -142,9 +142,15 @@ describe("transcript rendering", () => {
     expect(body.className).not.toContain("line-clamp-3");
   });
 
-  it("still renders a status with no detail", () => {
-    mount([evt(0, "status", { phase: "session started" })]);
-    expect(screen.getByText("[status] session started")).toBeDefined();
+  /*
+   * `compact_summary` and not any old phase: the converter now draws nothing for a status that says
+   * nothing but its own name, and these two are the exceptions it keeps (see `KEPT_BARE_PHASES`).
+   * So this is still the bare-status contract - `StatusPart` renders the summary when there is no
+   * detail under it - reached through the only events that can still arrive in that state.
+   */
+  it("still renders a kept status with no detail", () => {
+    mount([evt(0, "status", { phase: "compact_summary" })]);
+    expect(screen.getByText("[status] compact_summary")).toBeDefined();
   });
 
   /**
@@ -180,14 +186,14 @@ describe("transcript rendering", () => {
    */
   it("renders a component for every data part the converter emits", () => {
     mount([
-      evt(0, "status", { phase: "session started" }),
+      evt(0, "status", { phase: "compact_summary" }),
       evt(1, "transcript_line", { text: "raw tail line" }),
       evt(2, "error", { message: "boom" }),
       evt(3, "permission_request", { requestId: "r-1", tool: "Bash" }),
       evt(4, "approval_resolved", { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow" }),
       evt(5, "plan", { entries: [{ content: "read the spec", priority: "medium", status: "pending" }] }),
     ]);
-    expect(screen.getByText("[status] session started")).toBeDefined();
+    expect(screen.getByText("[status] compact_summary")).toBeDefined();
     expect(screen.getByText("raw tail line")).toBeDefined();
     expect(screen.getByText("[error] boom")).toBeDefined();
     expect(screen.getByText("[permission] Bash")).toBeDefined();

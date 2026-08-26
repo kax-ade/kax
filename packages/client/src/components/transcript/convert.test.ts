@@ -204,6 +204,54 @@ describe("eventsToMessages - event kinds", () => {
     });
   });
 
+  /*
+   * The rest of the wall, and the reason the heartbeat clause became a general rule. `status` is
+   * also the wire's unknown-event bucket, so an ordinary `claude` turn stamps a row with each
+   * system subtype it sends - and this repo runs hooks, so the `hook_started`/`hook_response` pair
+   * arrives per hook per turn.
+   */
+  it("draws nothing for the vendor's own machinery, whatever it calls it", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "status", { phase: "init" }),
+        evt(1, "status", { phase: "hook_started" }),
+        evt(2, "status", { phase: "hook_response" }),
+        // Not a name this build has heard of. A list of subtypes to hide would draw this one and be
+        // amended after somebody saw it; the rule is about what the frame carries, so it does not.
+        evt(3, "status", { phase: "some_subtype_from_a_later_release" }),
+        evt(4, "assistant_text", { text: "done" }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0]!)).toMatchObject({ type: "text" });
+  });
+
+  it("still draws the two bare phases where the name is the event", () => {
+    const messages = eventsToMessages(
+      [evt(0, "status", { phase: "compact_summary" }), evt(1, "status", { phase: "exited", exitCode: 1 })],
+      SESSION,
+    );
+    expect(messages).toHaveLength(2);
+    expect(firstPart(messages[0]!)).toEqual({ type: DATA_PART.status, data: { phase: "compact_summary" } });
+    expect(firstPart(messages[1]!)).toEqual({ type: DATA_PART.status, data: { phase: "exited" } });
+  });
+
+  it("keeps a machinery phase that carries an explanation", () => {
+    // `reason` without `structured` is what `pty` sends when a terminal's output stream ends. Today
+    // `StatusPart` surfaces the reason only beside `structured`, so this row still reads as bare on
+    // screen - but the frame carries a paragraph somebody wrote for a reader, and dropping it here
+    // would put the fix for that renderer gap behind a second bug.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "running", reason: "this terminal's output stream ended; stop it and rebind" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: { phase: "running", reason: "this terminal's output stream ended; stop it and rebind" },
+    });
+  });
+
   it("keeps the recovery too, so a stale warning is not the last word", () => {
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "running", structured: true, reason: "transcript is being read after all" })],
@@ -668,7 +716,7 @@ describe("eventsToMessages - thinking runs", () => {
         thought(0, "before"),
         evt(1, "tool_call", { toolCallId: "t-1", name: "Read" }),
         thought(2, "after"),
-        evt(3, "status", { phase: "compacting" }),
+        evt(3, "status", { phase: "compacting", detail: "context compacted" }),
         thought(4, "later"),
       ],
       SESSION,
@@ -702,7 +750,7 @@ describe("eventsToMessages - thinking runs", () => {
    * the thought in front of it from a continuation into a run head.
    */
   it("does not renumber its neighbours when a late event splits a run", () => {
-    const run = [thought(0, "a"), thought(2, "b"), evt(2, "status", { phase: "compacting" })];
+    const run = [thought(0, "a"), thought(2, "b"), evt(2, "status", { phase: "compacting", detail: "context compacted" })];
     const before = eventsToMessages(run, SESSION);
     expect(before.map(idOf)).toEqual(["s-1:0:0", "s-1:2:1"]);
 
@@ -720,12 +768,20 @@ describe("eventsToMessages - thinking runs", () => {
     expect(firstPart(messages[0]).type).toBe(DATA_PART.status);
   });
 
-  it("leaves a thinking status with nothing behind it as a plain status", () => {
+  it("leaves a thinking status with something behind it as a plain status", () => {
+    // Whitespace and a non-string both fail `thinkingPiece`, so neither joins the block - but both
+    // carry `detail`, so both are still drawn rather than swallowed by the phase name.
     const messages = eventsToMessages(
-      [evt(0, "status", { phase: "thinking" }), evt(1, "status", { phase: "thinking", detail: "   " }), evt(2, "status", { phase: "thinking", detail: { blocks: 2 } })],
+      [evt(0, "status", { phase: "thinking", detail: "   " }), evt(1, "status", { phase: "thinking", detail: { blocks: 2 } })],
       SESSION,
     );
-    expect(messages.map((m) => firstPart(m).type)).toEqual([DATA_PART.status, DATA_PART.status, DATA_PART.status]);
+    expect(messages.map((m) => firstPart(m).type)).toEqual([DATA_PART.status, DATA_PART.status]);
+  });
+
+  it("draws nothing for a thinking status with nothing behind it at all", () => {
+    // The phase says reasoning happened and the frame says nothing about it. It used to render as
+    // `[status] thinking`, which is the same empty row as `[status] init` wearing a better name.
+    expect(eventsToMessages([evt(0, "status", { phase: "thinking" })], SESSION)).toEqual([]);
   });
 });
 
@@ -983,7 +1039,7 @@ describe("eventsToMessages - message ids", () => {
       evt(2, "tool_result", { toolCallId: "t-1", output: "done" }),
     ];
     const before = eventsToMessages(toolEvents, SESSION);
-    const after = eventsToMessages(insertBySeq(toolEvents, evt(0, "status", { phase: "init" })), SESSION);
+    const after = eventsToMessages(insertBySeq(toolEvents, evt(0, "status", { phase: "init", detail: { model: "x" } })), SESSION);
     expect(firstPart(after[1]).toolCallId).toBe(firstPart(before[0]).toolCallId);
     expect((after[2] as ToolResultMessage).toolCallId).toBe((before[1] as ToolResultMessage).toolCallId);
     expect(idOf(after[1])).toBe(idOf(before[0]));
@@ -1011,7 +1067,7 @@ describe("eventsToMessages - message ids", () => {
     // an out-of-band negative `seq` sitting last sends every later event down the append path
     // instead (`store.ts`). Later-in-array yields, so the first message keeps the id it had.
     const events = [
-      evt(0, "status", { phase: "init" }),
+      evt(0, "status", { phase: "init", detail: { model: "x" } }),
       evt(0, "assistant_text", { text: "after reconnect" }),
       evt(1, "assistant_text", { text: "next" }),
     ];
@@ -1024,7 +1080,7 @@ describe("eventsToMessages - message ids", () => {
 describe("eventsToMessages - whole transcript", () => {
   it("preserves every kind TranscriptView renders today, in order", () => {
     const events = [
-      evt(0, "status", { phase: "init" }),
+      evt(0, "status", { phase: "init", detail: { model: "x" } }),
       evt(1, "user_message", { userId: "u-1", name: "Ada", text: "read the file" }),
       evt(2, "assistant_text", { text: "on it" }),
       evt(3, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
@@ -1122,7 +1178,7 @@ describe("createMessageMemo", () => {
   it("returns exactly what a cold eventsToMessages would, for every step of a stream", () => {
     const convert = createMessageMemo();
     const stream = [
-      evt(0, "status", { phase: "init" }),
+      evt(0, "status", { phase: "init", detail: { model: "x" } }),
       evt(1, "user_message", { userId: "u-1", name: "Ada", text: "read the file" }),
       // A run that grows across three steps of the stream: the merged message is mutated in place
       // as segments land, which is exactly where a memo holding the previous object could go wrong.
