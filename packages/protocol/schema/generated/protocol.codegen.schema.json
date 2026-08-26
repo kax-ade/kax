@@ -775,6 +775,9 @@
             "type": "string"
           },
           "default": []
+        },
+        "by": {
+          "$ref": "#/$defs/RebindActor"
         }
       },
       "required": [
@@ -4563,6 +4566,22 @@
           "$ref": "#/$defs/ShellPtyTarget"
         }
       ]
+    },
+    "RebindActor": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "name": {
+          "$ref": "#/$defs/DisplayName"
+        }
+      },
+      "required": [
+        "userId",
+        "name"
+      ],
+      "additionalProperties": false
     },
     "RebindTarget": {
       "type": "object",

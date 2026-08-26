@@ -116,3 +116,20 @@ export type MessageKey = ParseKeys<"translation">;
 export function useT(): TFunction {
   return useTranslation().t;
 }
+
+/**
+ * The active language tag, for the `Intl` formatters a catalog cannot cover.
+ *
+ * A date and a clock time are not translatable strings: no catalog can hold "4:12 PM" against
+ * "16:12", and hand-rolling either is how you end up with a hard-coded meridiem in a 24-hour locale.
+ * `Intl` is the right tool and it needs the tag — but every `Intl` and `toLocale*` API defaults to
+ * the **host** locale when given `undefined`, so a Chinese UI on an English machine formats in
+ * English and no assertion in an English test run can see it. That gap is the whole reason this
+ * exists rather than callers passing `undefined`.
+ *
+ * Through `useTranslation` rather than reading `i18next.language` directly, so a component that
+ * formats a date re-renders when the language changes, exactly as one that reads a string does.
+ */
+export function useLocale(): string {
+  return useTranslation().i18n.language || DEFAULT_LOCALE;
+}

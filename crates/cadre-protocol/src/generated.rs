@@ -541,6 +541,8 @@ pub struct BinaryFrameHeader {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BindingChangedData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub by: Option<RebindActor>,
     #[serde(rename = "conversationId")]
     pub conversation_id: ConversationId,
     pub from: BindingSpec,
@@ -4116,6 +4118,16 @@ impl<'de> serde::Deserialize<'de> for PtyTarget {
             None => Err(D::Error::custom("PtyTarget: missing string `kind`")),
         }
     }
+}
+
+/// `#/$defs/RebindActor`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RebindActor {
+    pub name: DisplayName,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
 }
 
 /// `#/$defs/RebindTarget`

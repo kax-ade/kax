@@ -89,6 +89,7 @@ import {
   markdownTranscriptSample,
   machine,
   memoryFileSystem,
+  dayAt,
   minutesAgo,
   longPromptTranscriptSample,
   deadSession,
@@ -4499,6 +4500,93 @@ export const SCENARIOS: Scenario[] = [
           },
         },
         { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Now redo the sidebar review with that one." } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The same line, with the person who caused it on the front of it.
+     *
+     * Its own shot rather than a variant of the one above, because the two are answering different
+     * questions and both have to keep working: on a machine one person drives, nobody is named and
+     * the sentence is a fact about the session; on a shared one, "what is answering now" is only
+     * half of what a reader scrolling past needs, and the other half is which of them changed it.
+     *
+     * The name comes off the event, which the daemon stamped from the identity it resolved — over
+     * the relay, the one the relay stamped on the frame. Not a thing the client decides, and not a
+     * thing a sender can assert about itself.
+     */
+    id: "session-model-switched-by",
+    title: "Session - a model switch with the person who made it",
+    description:
+      "The same one grey line, attributed. On a shared machine a rebind is somebody's doing, and the "
+      + "line says whose - by name, never as `You`, because the scrollback is one set of bytes read "
+      + "by several people and `You` would mean a different person in each of their windows.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        ...transcriptSample(),
+        {
+          kind: "binding_changed",
+          data: {
+            conversationId: "conv-1",
+            tier: "T0",
+            from: { vendor: "claude", mode: "sdk", model: "claude-sonnet-4" },
+            to: { vendor: "claude", mode: "sdk", model: "claude-opus-4" },
+            restarted: false,
+            lost: [],
+            by: { userId: "u-ada", name: "Ada" },
+          },
+        },
+        { kind: "user_message", data: { userId: "u-ada", name: "Ada", text: "Now redo the sidebar review with that one." } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * Every separator rule in one scrollback, because the rules are only legible against each other.
+     *
+     * Four things are on screen at once and each is a different claim:
+     *
+     * - a **day divider** where the conversation was picked up the next morning, naming the day
+     *   because that is the fact the reader does not have;
+     * - a **gap divider** later the same day, printing the clock time *alone* — repeating "Today"
+     *   above every pause is the noise `session-model-switched` exists to have removed;
+     * - a **tool call that ran for ninety minutes** with nothing between the call and its own
+     *   output, because those are one thing and a separator through the middle of them would be a
+     *   lie about what happened;
+     * - and a **burst of three replies inside a minute** with nothing between them at all.
+     *
+     * Timestamps come from `dayAt`, so the day words are `Yesterday`/`Today` rather than the
+     * absolute-date branch a fixture pinned to `FIXED_NOW` would always land on, and the clock times
+     * are identical between two captures.
+     */
+    id: "session-time-separators",
+    title: "Session - the time between the runs",
+    description:
+      "Centred, muted, in the same format as the rebind line. A day change names the day; a long "
+      + "pause inside one day gives the time alone. A tool call is never split from its own result, "
+      + "and a run of replies inside a minute is never split at all.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Where does the sidebar decide its widths?" }, ts: dayAt(2, 16, 40) },
+        { kind: "assistant_text", data: { text: "In `AppShell`, and the chat list is the only region that scrolls." }, ts: dayAt(2, 16, 41) },
+        // The next morning: the day changed, so the divider names the day as well as the time.
+        { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Good. Now run the suite against it." }, ts: dayAt(1, 9, 15) },
+        { kind: "assistant_text", data: { text: "Running it now." }, ts: dayAt(1, 9, 16) },
+        // Ninety minutes inside one turn, which is why the threshold is an hour rather than half of
+        // one - and why a tool call cannot anchor a separator.
+        { kind: "tool_call", data: { toolCallId: "tool-9", name: "Bash", input: { command: "cargo test --workspace" } }, ts: dayAt(1, 9, 16) },
+        { kind: "tool_result", data: { toolCallId: "tool-9", output: "test result: ok. 2174 passed; 0 failed" }, ts: dayAt(1, 10, 47) },
+        { kind: "assistant_text", data: { text: "Green - 2,174 passed, nothing failed." }, ts: dayAt(1, 10, 48) },
+        // Hours later, same day: the time alone, because the reader already knows the day.
+        { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Back. What was left over?" }, ts: dayAt(1, 15, 30) },
+        { kind: "assistant_text", data: { text: "Two things." }, ts: dayAt(1, 15, 30) },
+        { kind: "assistant_text", data: { text: "The width fixture still pins `75ch`, which the metrics change made meaningless." }, ts: dayAt(1, 15, 30) },
+        { kind: "assistant_text", data: { text: "And the chat row's title cell has no `min-w-0`, so a long title pushes the clock off the edge." }, ts: dayAt(1, 15, 31) },
       ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },

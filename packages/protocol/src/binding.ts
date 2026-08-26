@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ConversationId, Vendor } from "./primitives.js";
+import { ConversationId, DisplayName, UserId, Vendor } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 
 
@@ -1608,6 +1608,25 @@ function firstIndexOf(value: string, needles: string[], from: number): number {
  * to survive archival and replay-on-attach, so a reader of an old conversation can still see that
  * the process restarted here, and later (T2/T3) what the switch cost.
  */
+/**
+ * Who asked for a rebind — **the identity the daemon resolved, never one a client asserted.**
+ *
+ * A shared machine's transcript is read by several people, so "the model changed" is only half an
+ * account: the other half is which of them changed it. This is the same pair
+ * {@link ApprovalResolvedData} already carries for the same reason, and it is filled from the same
+ * place — the daemon's `ctx.identity`, which over the relay is derived from the relay-stamped
+ * `senderUserId` (`RelayFrame`), a field the relay overwrites on every client → machine frame. A
+ * client cannot put its own answer here.
+ *
+ * A separate object rather than two optional fields beside `restarted`, so an actor cannot be half
+ * present: an id with no name would render as `u-1`, which tells a reader nothing they can use.
+ */
+export const RebindActor = z.object({
+  userId: UserId,
+  name: DisplayName,
+});
+export type RebindActor = z.infer<typeof RebindActor>;
+
 export const BindingChangedData = z.object({
   conversationId: ConversationId,
   tier: RebindTier,
@@ -1617,5 +1636,17 @@ export const BindingChangedData = z.object({
   restarted: z.boolean(),
   /** What the tier gave up. Empty for T0/T1, which the vendor's own resume makes lossless. */
   lost: z.array(z.string()).default([]),
+  /**
+   * Who asked, when the daemon knows — see {@link RebindActor}.
+   *
+   * **Optional, and absent means unattributed rather than broken.** This event is archived, so every
+   * rebind written before the field existed is on disk without it and must still parse; and a rebind
+   * whose connection never identified itself (a `direct` context, a local socket that sent no
+   * `client.hello`) genuinely has nobody to name. A renderer therefore needs a sentence for the
+   * unattributed case and must not invent one — the daemon deliberately does not fall back to
+   * `identity_of`'s `anon-<conn>` placeholder here, because "anonymous switched the model" is a
+   * worse answer than not saying who.
+   */
+  by: RebindActor.optional(),
 });
 export type BindingChangedData = z.infer<typeof BindingChangedData>;
