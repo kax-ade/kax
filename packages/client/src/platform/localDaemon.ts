@@ -51,6 +51,21 @@ export interface DaemonStatus {
     cadreVersion: string;
     protocolVersion: string;
     /**
+     * The **source revision** this engine was built from (#451), which is the only field here that
+     * differs between two builds — `cadreVersion` and `protocolVersion` are both a static `0.1.0`
+     * that has never been bumped.
+     *
+     * Optional, and absent means "this engine does not say": one older than the field omits it, and
+     * so does a release built from a source tarball with no git to ask. Never read as "old" — see
+     * `daemon/status.ts`'s `engineBuildSkew`.
+     *
+     * **A local fact by construction.** This whole status is `cadre daemon status --json`, a
+     * loopback probe of a process on this machine; `daemon.info` is not answered for a relayed
+     * client at all. So a remote machine on a different build — normal, and not a fault — can never
+     * reach this field, which is what keeps the diagnostic off multi-machine setups.
+     */
+    build?: { commit: string; committedAt: string };
+    /**
      * The Node the daemon spawns **Node-based adapters** with, or `DAEMON_NODE_VERSION_NONE` when
      * it spawns none — never the daemon's own runtime, which is `cadreVersion`. `cadred` is a Rust
      * binary that launches `claude`/`codex` directly, so in practice this is the sentinel.

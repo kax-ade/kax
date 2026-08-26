@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ClientCommand, ClientHello } from "./commands.js";
 import { DaemonEvent, DaemonInfoResult } from "./events.js";
+import { MachineInfo, UplinkHello } from "./relay.js";
 
 const info = {
   type: "daemon.info.result",
@@ -95,6 +96,63 @@ describe("daemon control messages", () => {
     // what keeps a newer daemon readable by this client at all.
     expect(DaemonInfoResult.safeParse({ ...info, pathStyle: "vms" }).success).toBe(true);
     expect(DaemonInfoResult.parse({ ...info, pathStyle: "vms" }).pathStyle).toBeUndefined();
+  });
+
+  /**
+   * The build identity, which is the whole point of #451: `cadreVersion` and `protocolVersion` are
+   * both the static `0.1.0` and have never been bumped, so a daemon built three weeks ago is
+   * byte-identical to one built a minute ago on every field this message already carried.
+   *
+   * Optional in the same sense `unavailable` and `pathStyle` are, and for one extra reason beyond
+   * "an older daemon predates it": a build made outside a git checkout (a source tarball, a
+   * vendored release) genuinely has no revision to name, and the honest answer there is silence
+   * rather than a placeholder a reader would compare against.
+   */
+  it("carries the source revision the daemon was built from, absently when there is none", () => {
+    const built = DaemonInfoResult.parse({
+      ...info,
+      build: { commit: "14a58b1", committedAt: "2026-08-25T09:31:02.000Z" },
+    });
+    expect(built.build).toEqual({ commit: "14a58b1", committedAt: "2026-08-25T09:31:02.000Z" });
+    expect(DaemonInfoResult.parse(info).build).toBeUndefined();
+    // Both halves are load-bearing: the commit is what a bug report quotes, and the timestamp is
+    // the only thing that *orders* two builds without a repository to ask. Neither may be empty,
+    // and a timestamp that is not a timestamp cannot be ordered.
+    expect(DaemonInfoResult.safeParse({ ...info, build: { commit: "14a58b1" } }).success).toBe(false);
+    expect(DaemonInfoResult.safeParse({
+      ...info, build: { committedAt: "2026-08-25T09:31:02.000Z" },
+    }).success).toBe(false);
+    expect(DaemonInfoResult.safeParse({
+      ...info, build: { commit: "", committedAt: "2026-08-25T09:31:02.000Z" },
+    }).success).toBe(false);
+    expect(DaemonInfoResult.safeParse({ ...info, build: { commit: "14a58b1", committedAt: "yesterday" } }).success)
+      .toBe(false);
+  });
+
+  /**
+   * The build stamp stays **off the two messages that cross a relay**, and this is the guard that
+   * keeps it there.
+   *
+   * On the local machine an engine older than the app is a mistake, and #451 warns about it. On
+   * another machine over the relay a different build is *normal* — a colleague's laptop is not
+   * expected to track your checkout — and a warning that fires all day in multi-machine use trains
+   * people to ignore the surface. The defence is that the value simply never arrives: `daemon.info`
+   * is answered over loopback and never for a relayed client, while `uplink.hello` and
+   * `MachineInfo` are how a remote machine describes itself.
+   *
+   * So adding `build` to either of these would be the bug, and it would be an easy one to make
+   * while "finishing the feature". It would also break the Go relay, which decodes both field by
+   * field. Both parse permissively, so an added key is silently dropped today — this asserts that
+   * it is dropped rather than carried, which is what turns a future addition red here first.
+   */
+  it("keeps the build stamp off uplink.hello and MachineInfo, where a differing build is normal", () => {
+    const build = { commit: "14a58b1", committedAt: "2026-08-25T09:31:02.000Z" };
+    const machine = MachineInfo.parse({
+      machineId: "m-1", name: "laptop", online: true, lastSeenAt: "2026-08-25T09:31:02.000Z", build,
+    });
+    expect(machine).not.toHaveProperty("build");
+    const hello = UplinkHello.parse({ type: "uplink.hello", sessions: [], build });
+    expect(hello).not.toHaveProperty("build");
   });
 
   it("treats the client.hello token as optional so an untokened daemon keeps working", () => {

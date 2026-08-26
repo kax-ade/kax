@@ -8,6 +8,7 @@ import {
   daemonOriginNote,
   daemonPortFromUrl,
   daemonStatusFromError,
+  engineBuildSkew,
   protocolSkew,
 } from "./status.js";
 
@@ -265,6 +266,90 @@ describe("daemon status helpers", () => {
     it("is absent for every non-running state", () => {
       expect(protocolSkew({ state: "stopped", url: URL, canStart: true })).toBeUndefined();
       expect(protocolSkew(null)).toBeUndefined();
+    });
+  });
+
+  /**
+   * #451. Every case below is a *reason to stay silent* except the first, and that ratio is the
+   * design: this fires when an engine on this machine was built from a commit older than the one
+   * the app was built from, and in no other circumstance. A diagnostic that also fires for a
+   * perfectly normal setup is one people learn to scroll past.
+   */
+  describe("engine build skew", () => {
+    const APP = { commit: "bbbbbbb", committedAt: "2026-08-25T12:00:00+00:00" };
+    const older = { commit: "aaaaaaa", committedAt: "2026-08-01T12:00:00+00:00" };
+    const newer = { commit: "ccccccc", committedAt: "2026-08-30T12:00:00+00:00" };
+
+    it("reports an engine built from a commit older than the app's", () => {
+      expect(engineBuildSkew(running({ build: older }), APP)).toEqual({
+        engineCommit: "aaaaaaa",
+        engineCommittedAt: "2026-08-01T12:00:00+00:00",
+        appCommit: "bbbbbbb",
+      });
+    });
+
+    /**
+     * The asymmetry, stated as a test because it is the decision most likely to be "tidied" later.
+     *
+     * A *newer* engine is silent. It is the ordinary shape of a machine where `cargo install` ran
+     * more recently than the app was packaged, and the protocol degrades in that direction by
+     * design — unknown fields are dropped, open enums fall back — so an app talking to a newer
+     * engine loses nothing it knows how to ask for. An *older* engine is the one that silently
+     * lacks a feature the user is looking for, which is the failure this exists for.
+     */
+    it("says nothing about an engine newer than the app", () => {
+      expect(engineBuildSkew(running({ build: newer }), APP)).toBeUndefined();
+    });
+
+    it("says nothing when both were built from the same commit", () => {
+      expect(engineBuildSkew(running({ build: APP }), APP)).toBeUndefined();
+      // Same revision, different recorded time — a rebase or an amended committer date. The commit
+      // is the identity; the timestamp only orders two *different* ones.
+      expect(engineBuildSkew(running({ build: { ...APP, committedAt: older.committedAt } }), APP))
+        .toBeUndefined();
+    });
+
+    /**
+     * Absence is "this engine does not say", never "this engine is old".
+     *
+     * Two real populations answer nothing: an engine predating the field, and a release built from
+     * a source tarball with no git to ask. Warning on either would fire on every such install
+     * forever, with no action that could clear it.
+     */
+    it("says nothing when either side names no revision", () => {
+      expect(engineBuildSkew(running(), APP)).toBeUndefined();
+      expect(engineBuildSkew(running({ build: older }), null)).toBeUndefined();
+      expect(engineBuildSkew(running(), null)).toBeUndefined();
+    });
+
+    /** An unorderable timestamp is an unanswerable question, and guessing is how skew becomes an
+     *  unrelated symptom later — the same rule `protocolCompatibility` applies to an unparsable
+     *  version. */
+    it("says nothing when a timestamp cannot be ordered", () => {
+      expect(engineBuildSkew(running({ build: { commit: "aaaaaaa", committedAt: "yesterday" } }), APP))
+        .toBeUndefined();
+      expect(engineBuildSkew(running({ build: older }), { commit: "bbbbbbb", committedAt: "soon" }))
+        .toBeUndefined();
+    });
+
+    it("is absent for every non-running state", () => {
+      expect(engineBuildSkew({ state: "stopped", url: URL, canStart: true }, APP)).toBeUndefined();
+      expect(engineBuildSkew({ state: "starting", url: URL }, APP)).toBeUndefined();
+      expect(engineBuildSkew(null, APP)).toBeUndefined();
+    });
+
+    /**
+     * Offsets are compared as instants, not as strings.
+     *
+     * `git log --format=%cI` emits the committer's *local* offset, so the engine's stamp and the
+     * app's routinely carry different ones — two builds minutes apart can sort the wrong way
+     * lexicographically. This is the case a `<` on the raw strings gets wrong.
+     */
+    it("compares instants rather than the text of a timestamp", () => {
+      // 2026-08-25T09:00+08:00 is 01:00Z — an hour *before* the app's 02:00Z, though it sorts after.
+      const engine = { commit: "aaaaaaa", committedAt: "2026-08-25T09:00:00+08:00" };
+      const app = { commit: "bbbbbbb", committedAt: "2026-08-25T02:00:00+00:00" };
+      expect(engineBuildSkew(running({ build: engine }), app)?.engineCommit).toBe("aaaaaaa");
     });
   });
 });

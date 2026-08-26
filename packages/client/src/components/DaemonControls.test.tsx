@@ -297,6 +297,61 @@ describe("LocalDaemonSettings", () => {
       .toBe("cadred 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex");
   });
 
+  /**
+   * #451. `cadred 0.1.0 · protocol 0.1.0` is what *every* build ever made reports, so this line —
+   * the one a person reads to find out what they are running — said nothing that could distinguish
+   * two engines. The revision is the part that can.
+   */
+  it("names the revision the engine was built from, when it names one", () => {
+    const status = runningStatus("app", true);
+    status.info!.build = { commit: "14a58b1", committedAt: "2026-08-25T09:31:02+00:00" };
+    mount(<LocalDaemonSettings />, controls({ status }));
+
+    expect(screen.getByLabelText("daemon versions").textContent)
+      .toBe("cadred 0.1.0 · protocol 0.1.0 · build 14a58b1 - claude, codex");
+  });
+
+  it("says nothing about a revision the engine does not report", () => {
+    // An engine older than the field, or a release built from a source tarball with no git to ask.
+    // `build undefined` would be worse than the silence it replaced.
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true) }));
+    expect(screen.getByLabelText("daemon versions").textContent).not.toContain("build");
+  });
+
+  /**
+   * The same warning the sidebar notice carries, in the place a person goes to *act* on the engine.
+   *
+   * Both surfaces, deliberately: the notice is for the reader who is not looking for it, and this
+   * is for the reader who came here on purpose. This one is **not dismissible** — it describes the
+   * engine the section is about, and a settings page that hides a fact about its own subject is a
+   * settings page you cannot trust.
+   */
+  it("warns in Settings when the engine predates the app's own build", () => {
+    const status = runningStatus("app", true);
+    status.info!.build = { commit: "aaaaaaa", committedAt: "2026-08-01T12:00:00+00:00" };
+    render(
+      <LocalDaemonContext.Provider value={controls({ status })}>
+        <LocalDaemonSettings appBuild={{ commit: "bbbbbbb", committedAt: "2026-08-25T12:00:00+00:00" }} />
+      </LocalDaemonContext.Provider>,
+    );
+
+    const note = screen.getByLabelText("engine build skew").textContent ?? "";
+    expect(note).toContain("aaaaaaa");
+    expect(note).toContain("bbbbbbb");
+    expect(note).toMatch(/restart/i);
+  });
+
+  it("stays quiet in Settings about an engine newer than the app", () => {
+    const status = runningStatus("app", true);
+    status.info!.build = { commit: "ccccccc", committedAt: "2026-08-30T12:00:00+00:00" };
+    render(
+      <LocalDaemonContext.Provider value={controls({ status })}>
+        <LocalDaemonSettings appBuild={{ commit: "bbbbbbb", committedAt: "2026-08-25T12:00:00+00:00" }} />
+      </LocalDaemonContext.Provider>,
+    );
+    expect(screen.queryByLabelText("engine build skew")).toBeNull();
+  });
+
   it("shows the origin of an adopted foreground daemon and offers Stop anyway", () => {
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("foreground", false) }));
 

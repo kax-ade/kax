@@ -62,6 +62,20 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
                     }
                     versions
                 },
+            ];
+            // #451, and it goes directly under `versions` because it is the correction to it: the
+            // line above reads `cadred 0.1.0  protocol 0.1.0` for *every* build ever made, so a
+            // human asking "is this daemon old enough to be missing my feature?" had nothing here
+            // to read. This is the answer, and `git log <sha>` checks it.
+            //
+            // **Omitted, never a placeholder, when the daemon names no revision.** That happens for
+            // a daemon older than this field and for a release built from a source tarball, and in
+            // both cases the truthful statement is silence — `build      unknown` would invite a
+            // comparison against a word that means no comparison is possible.
+            if let Some(build) = info.build.as_ref() {
+                lines.push(format!("  build      {}  {}", build.commit, build.committed_at));
+            }
+            lines.extend([
                 format!("  state dir  {}", info.state_dir),
                 format!("  log        {}", info.log_file),
                 format!(
@@ -76,7 +90,7 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
                             .join(", ")
                     }
                 ),
-            ];
+            ]);
             // The vendors CADRE supports here and cannot launch, each with the resolver's own
             // sentence — which names the executable it looked for and the two ways to fix it. This
             // line exists because its absence was actively misleading: `vendors` used to list the
@@ -144,6 +158,9 @@ mod tests {
             adapters: None,
             models: None,
             bindings: Vec::new(),
+            // Absent by default: the fixture stands for the compatibility case (a daemon older
+            // than #451, or one built outside a checkout), and the tests that care set it.
+            build: None,
             cadre_version: "0.0.0".into(),
             capabilities: Vec::new(),
             log_file: "/s/logs/daemon.log".into(),
@@ -206,6 +223,33 @@ mod tests {
         assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0"), "{text}");
         assert!(!text.contains("node"), "a daemon with no Node must not print a node version: {text}");
         assert!(!text.contains("rust cadred"), "{text}");
+    }
+
+    /// #451: the revision, which is the only line here that differs between two builds.
+    ///
+    /// `versions` above is `cadred 0.1.0  protocol 0.1.0` for *every* build ever made, so a human
+    /// diagnosing "the daemon does not have my feature" had nothing to read. This is the line that
+    /// answers it, and it is the same fact the desktop app compares against its own build.
+    #[test]
+    fn the_revision_the_daemon_was_built_from_is_printed_when_it_knows_one() {
+        let mut info = info();
+        info.build = Some(cadre_protocol::generated::DaemonBuild {
+            commit: "14a58b12".into(),
+            committed_at: "2026-08-27T02:27:20+08:00".into(),
+        });
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(text.contains("build      14a58b12  2026-08-27T02:27:20+08:00"), "{text}");
+    }
+
+    /// Absence is silence, never a placeholder.
+    ///
+    /// A daemon older than #451 omits the field, and so does a release built from a source tarball
+    /// with no git to ask. Printing `build      unknown` would invite the reader to compare against
+    /// a word that means "no comparison is possible".
+    #[test]
+    fn a_daemon_that_names_no_revision_gets_no_build_line() {
+        let text = format_daemon_status(&running(info())).join("\n");
+        assert!(!text.contains("build"), "{text}");
     }
 
     #[test]

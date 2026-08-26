@@ -208,3 +208,125 @@ pub use daemon::{start_daemon, DaemonHandle, DaemonOptions};
 /// the product version and a drift guard in `packages/client/src-tauri/src/paths.rs` holds it
 /// equal to the installer's and the About box's.
 pub const CADRE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The abbreviated git sha `build.rs` found, or `""` when it could not ask. See {@link build_stamp}.
+pub const CADRE_BUILD_COMMIT: &str = env!("CADRE_BUILD_COMMIT");
+
+/// That commit's own date, RFC 3339, or `""`. See {@link build_stamp}.
+pub const CADRE_BUILD_COMMITTED_AT: &str = env!("CADRE_BUILD_COMMITTED_AT");
+
+/// Which git paths `build.rs` asked cargo to re-run it for, comma-separated. Empty outside a
+/// checkout. See `crates/cadred/build.rs` for what each name covers.
+///
+/// The stamp above is only worth anything if it is **fresh**, and freshness is entirely a property
+/// of those `rerun-if-changed` watches: drop them and the build script keeps emitting a stamp, just
+/// an ever-older one — whose only symptom is a false "your engine is stale" against a daemon that
+/// is perfectly current. That is a regression nothing would notice for weeks, so the set is
+/// exported to make it assertable.
+///
+/// **Names, not a count**, and that is the review's doing: a count of two was satisfied by a watch
+/// set with a real hole in it (a branch living only in `packed-refs` has no loose ref to watch, and
+/// the commit that creates one touches nothing else being watched).
+pub const CADRE_BUILD_WATCHED: &str = env!("CADRE_BUILD_WATCHED");
+
+/// The source revision this binary was built from, for `daemon.info.result.build` (#451).
+///
+/// **This is the only thing a daemon reports that differs between two builds.** `CADRE_VERSION`
+/// and the protocol version are both a static `0.1.0` that has never been bumped, so before this
+/// existed there was no way for anyone — a client, a CLI, a bug report — to tell a daemon built
+/// three weeks ago from one built a minute ago. `crates/cadred/build.rs` explains why the identity
+/// is a commit rather than a build timestamp.
+///
+/// `None` when the binary was built outside a git checkout. That is a real case (a source tarball,
+/// a vendored release) and not an error: the field is optional on the wire and every reader treats
+/// absence as "this daemon does not say" rather than as a fault. It is emphatically *not* a licence
+/// to substitute a placeholder — a reader comparing against `"unknown"` would draw a conclusion
+/// from a value that means the opposite.
+#[must_use]
+pub fn build_stamp() -> Option<cadre_protocol::generated::DaemonBuild> {
+    parse_build_stamp(CADRE_BUILD_COMMIT, CADRE_BUILD_COMMITTED_AT)
+}
+
+/// The pure half of {@link build_stamp}, so the "git said nothing" branch is testable without one.
+///
+/// Both halves are required, not merely non-empty by convention: a sha with no date cannot be
+/// *ordered* against another build, and ordering is the entire question a reader asks. Half a stamp
+/// is therefore no stamp.
+#[must_use]
+pub fn parse_build_stamp(
+    commit: &str,
+    committed_at: &str,
+) -> Option<cadre_protocol::generated::DaemonBuild> {
+    if commit.is_empty() || committed_at.is_empty() {
+        return None;
+    }
+    Some(cadre_protocol::generated::DaemonBuild {
+        commit: commit.to_string(),
+        committed_at: committed_at.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod build_stamp_tests {
+    use super::{build_stamp, parse_build_stamp};
+
+    #[test]
+    fn a_missing_half_is_no_stamp_at_all() {
+        assert!(parse_build_stamp("", "2026-08-25T09:31:02+08:00").is_none());
+        assert!(parse_build_stamp("14a58b1", "").is_none());
+        assert!(parse_build_stamp("", "").is_none());
+    }
+
+    #[test]
+    fn both_halves_are_carried_verbatim() {
+        let stamp = parse_build_stamp("14a58b1", "2026-08-25T09:31:02+08:00").expect("a stamp");
+        assert_eq!(stamp.commit, "14a58b1");
+        assert_eq!(stamp.committed_at, "2026-08-25T09:31:02+08:00");
+    }
+
+    /// The stamp this binary actually carries, checked for *shape* rather than for a literal —
+    /// the value is a different sha on every commit and pinning one would fail on the next.
+    ///
+    /// This is the test that fails if `build.rs` stops being run, stops finding git, or starts
+    /// emitting something a client cannot order (see `engineBuildSkew`, which parses the date).
+    #[test]
+    fn this_binary_carries_a_usable_stamp() {
+        let stamp = build_stamp().expect(
+            "no build stamp: build.rs could not ask git for a revision. A build outside a checkout \
+             is a legitimate case the protocol allows, but not one this workspace's own test run \
+             should ever be in.",
+        );
+        assert!(stamp.commit.len() >= 7, "an abbreviated sha, got {:?}", stamp.commit);
+        assert!(stamp.commit.chars().all(|c| c.is_ascii_hexdigit()), "{:?}", stamp.commit);
+        chrono::DateTime::parse_from_rfc3339(&stamp.committed_at)
+            .unwrap_or_else(|e| panic!("committedAt must be orderable: {:?} ({e})", stamp.committed_at));
+    }
+
+    /// A stamp that is never refreshed is worse than no stamp: it under-reports the revision, so a
+    /// **current** engine starts being reported as stale. That failure is silent and slow — it only
+    /// appears after somebody commits without touching this crate — so the watches are asserted
+    /// here instead of waited for.
+    ///
+    /// **By name, not by count**, because a count is satisfiable by the wrong set. The review that
+    /// found the packed-refs hole found it against a passing count of two: a branch living only in
+    /// `packed-refs` has no loose ref file to watch, and the commit that creates one modifies
+    /// neither `HEAD` nor `packed-refs`. `refs-dir` is what closes that, so `refs-dir` is what this
+    /// asserts.
+    ///
+    /// What it still cannot prove is that a commit *actually* re-stamps the binary — that needs a
+    /// commit and a rebuild, which is not a unit test. Verified by hand instead, once: an empty
+    /// `git commit`, touching no file in this package at all, moved the stamp from `479e660a` to
+    /// `a5f323c8` on the next `cargo build -p cadred`, and resetting it moved the stamp back.
+    #[test]
+    fn the_stamp_is_watched_so_it_cannot_go_quietly_stale() {
+        let watched: Vec<&str> = super::CADRE_BUILD_WATCHED.split(',').collect();
+        for required in ["head", "refs-dir"] {
+            assert!(
+                watched.contains(&required),
+                "build.rs did not watch `{required}`; it watched {watched:?}. Without it, a commit \
+                 can leave the stamp reporting an older revision than this binary really has — \
+                 which makes a *current* engine look stale, the one false positive that matters."
+            );
+        }
+    }
+}

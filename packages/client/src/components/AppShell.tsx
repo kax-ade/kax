@@ -6,6 +6,7 @@ import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
+import { StaleEngineNotice } from "./StaleEngineNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
@@ -425,6 +426,10 @@ export function AppShell() {
         */}
         <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <ProjectSwitcher />
+          {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
+              with no surface are the ones nobody diagnoses. This one (#451) is an engine older
+              than the app, which otherwise presents as a feature that does not exist. */}
+          <StaleEngineNotice />
           <SpawnFailureNotice />
           {/* One view, permanently visible (`workbench/views.tsx`), so there is no
               hidden-section state left for this column to explain. */}

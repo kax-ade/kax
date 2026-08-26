@@ -107,6 +107,24 @@ async fn the_daemon_comes_up_and_answers_daemon_info_over_a_real_socket() {
         cadred::CADRE_VERSION,
         "cadreVersion is the daemon's own version — the one a client prints as `cadred <v>`"
     );
+    // #451: the only field on this message that *changes between builds*. `cadreVersion` and
+    // `protocolVersion` are both the static `0.1.0` and have never been bumped, so a daemon built
+    // three weeks ago is indistinguishable from one built a minute ago without this.
+    //
+    // Asserted `is_some` rather than skipped when git is unavailable, on the same grounds
+    // `live_relay.rs` hard-fails on a missing relay binary: a build stamp that silently vanishes is
+    // exactly the failure this feature exists to stop, so it must shout rather than skip.
+    assert_eq!(
+        info.build,
+        cadred::build_stamp(),
+        "daemon.info must report the revision this binary was built from"
+    );
+    assert!(
+        info.build.is_some(),
+        "no build stamp: `build.rs` could not ask git for a revision. \
+         Building outside a checkout is a legitimate case the *protocol* allows, but not one this \
+         workspace's own test run should ever be in."
+    );
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&state_dir);
 }
