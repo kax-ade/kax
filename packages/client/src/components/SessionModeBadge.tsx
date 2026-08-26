@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { TFunction } from "i18next";
 import type { SessionSummary } from "@cadre/protocol";
@@ -59,6 +60,100 @@ export function terminalUnavailableSentence(
  * left out: it is a fact about where the CLI reads its own configuration, which is the answer to a
  * question nobody is asking from a badge on a title bar.
  */
+/**
+ * **The element the disclosure is measured against**, stamped on {@link SessionHeader}'s row.
+ *
+ * The panel used to be `absolute` and inherit that row as its containing block, which is what made
+ * `max-w-[calc(100%-1.5rem)]` mean "inside the pane". It is now `fixed` and portaled out (see
+ * {@link placePanel} for why), so `100%` no longer refers to anything useful and the same constraint
+ * has to be computed from this row's measured rect instead.
+ *
+ * An explicit marker rather than `offsetParent` or "the nearest positioned ancestor": the old
+ * arrangement inferred the anchor from `position: relative` on a row whose only reason for having it
+ * was this panel, and an inference like that fails *silently* into whatever box happens to be
+ * positioned next - which in a workbench is something the size of the window. Naming it means the
+ * relationship is greppable from both ends and a fallback can be honest about not finding one.
+ */
+export const MODE_BADGE_ANCHOR_ATTR = "data-session-mode-anchor";
+
+/** The panel's gap below the row - `mt-1`, in the class this replaced. */
+const PANEL_GAP_PX = 4;
+/**
+ * The gutter the header row keeps on each side (`px-3`).
+ *
+ * One constant doing the two jobs the Tailwind classes did: `right-3` put the panel's right edge a
+ * gutter in from the row's, and `calc(100% - 1.5rem)` left a gutter at *both* ends. Written twice
+ * they could drift apart, and the pair is the whole of the narrow-pane fix.
+ */
+const PANEL_GUTTER_PX = 12;
+
+/** Viewport coordinates, because the panel is `position: fixed`. */
+interface PanelPlacement {
+  readonly top: number;
+  readonly right: number;
+  readonly maxWidth: number;
+}
+
+/**
+ * **Where to put the panel, given where the badge ended up.**
+ *
+ * # Why it is measured at all, rather than positioned in CSS
+ *
+ * In buddy mode `SessionHeader` is portaled into the editor group's title strip
+ * (`workbench/panes.tsx`, `titleBarSlot`), and that strip is **40px tall with `overflow: hidden`** -
+ * twice over. `.cadre-session-titlebar` clips because a header measuring taller than the height
+ * `chrome.ts` reported to the group's layout would paint outside its own box, and VS Code's `.title`
+ * clips because `styles.css` leans on exactly that to round the group's top corners. A 195px
+ * `absolute` panel below the row therefore kept 5px and lost the paragraph: measured, with
+ * `elementFromPoint` finding the transcript everywhere past the fifth pixel.
+ *
+ * Neither clip is one to raise or remove. So the panel leaves the subtree - `createPortal` to
+ * `document.body`, `position: fixed` - which also puts it out of reach of any ancestor stacking
+ * context, the *other* way a workbench can bury a popup. (It was not this one: every ancestor
+ * measured `z-index: auto`, `transform: none`, `isolation: auto`, so `z-50` was competing with
+ * nothing and winning. The portal closes both hazards for the price of one.) This is the same
+ * escape VS Code itself needs and documents for its overflow widgets, and the same one this app's
+ * dialogs already take.
+ *
+ * # The geometry is #444's, reproduced from a rect
+ *
+ * Right edge a gutter in from the anchor row's, top a gap below it, width 20rem *as an aspiration*
+ * capped to the row minus a gutter at each end. That cap is the defect an independent review caught
+ * on #444 - a 20rem panel hung off the left of a 17rem pane and lost the first four characters of
+ * every line - and it is why the row is what gets measured rather than the badge.
+ *
+ * # When nothing has been laid out
+ *
+ * A zero-width anchor is not a narrow pane, it is the absence of layout: jsdom has none, and a
+ * standalone render of this component has no row to find. Resolving the cap against zero would
+ * collapse the panel to nothing, which is the clipping bug again by another route - so the viewport
+ * stands in, and the panel is merely unanchored rather than invisible.
+ */
+function placePanel(trigger: HTMLElement): PanelPlacement {
+  const view = document.documentElement.clientWidth || window.innerWidth;
+  const badge = trigger.getBoundingClientRect();
+  const row = trigger.closest(`[${MODE_BADGE_ANCHOR_ATTR}]`)?.getBoundingClientRect();
+  const anchor = row !== undefined && row.width > 0 ? row : badge.width > 0 ? badge : undefined;
+  if (anchor === undefined) {
+    return {
+      top: badge.bottom + PANEL_GAP_PX,
+      right: PANEL_GUTTER_PX,
+      maxWidth: Math.max(0, view - PANEL_GUTTER_PX * 2),
+    };
+  }
+  return {
+    top: anchor.bottom + PANEL_GAP_PX,
+    /*
+      Floored at one gutter so a row whose right edge is off-screen - a pane dragged past the window,
+      a horizontal scroll - cannot push the panel out after it. There is no matching ceiling: the cap
+      below already holds the left edge at `anchor.left + PANEL_GUTTER_PX`, since the box is at most
+      the row's width less two gutters and its right edge is one gutter in.
+    */
+    right: Math.max(PANEL_GUTTER_PX, view - (anchor.right - PANEL_GUTTER_PX)),
+    maxWidth: Math.max(0, Math.min(anchor.width, view) - PANEL_GUTTER_PX * 2),
+  };
+}
+
 const MODE_NOTES = {
   pty: [
     "spawn.spawnModeChoice.costBothViews",
@@ -110,6 +205,15 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
   const panelId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
+  /**
+   * The panel's own node, needed because it is no longer inside {@link wrapRef}.
+   *
+   * Click-away used to be "is the press inside the badge's wrapper", and the portal makes that
+   * question answer *no* for a press on the panel itself - so the disclosure would have dismissed
+   * itself the moment anybody clicked the paragraph they had just opened.
+   */
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState<PanelPlacement | undefined>(undefined);
 
   /**
    * The roster row, read whole rather than by field - "advertised no PTY adapter" and "cannot
@@ -135,11 +239,71 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
   useEffect(() => {
     if (!open) return undefined;
     const away = (e: PointerEvent): void => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      // Both nodes, and the second one is the portal's doing - see `panelRef`.
+      if (wrapRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setOpen(false);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [open]);
+
+  const reposition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (trigger !== null) setPlacement(placePanel(trigger));
+  }, []);
+
+  /**
+   * **A `fixed` panel anchored to a rect that has moved is worse than no panel**, so the rect is
+   * re-read on everything that can move it - and closing instead was rejected: a disclosure that
+   * vanishes when the reader nudges the window is the information going away again.
+   *
+   * Three sources, because they are genuinely three:
+   *
+   * - **scroll, in the capture phase.** A scroll event does not bubble, and the boxes that scroll
+   *   this header are ancestors (the workbench's own `monaco-scrollable-element`s, and the pane in
+   *   workbench mode). Listening on `window` without `capture` would hear the document's own scroll
+   *   and nothing else, which is the one scroll that cannot move it.
+   * - **resize** of the window.
+   * - **a `ResizeObserver` on the anchor row**, which is what catches the resizes there is no
+   *   `resize` event for: dragging the editor sash, toggling the sidebar, opening the previewer.
+   *   Those change the row's width without touching the window's, and the width is exactly what the
+   *   narrow-pane cap is computed from.
+   *
+   * `useLayoutEffect`, so the first placement is committed before the browser paints: measured in an
+   * effect the panel would appear for one frame at the top-left of the viewport.
+   */
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlacement(undefined);
+      return undefined;
+    }
+    reposition();
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+    const row = triggerRef.current?.closest(`[${MODE_BADGE_ANCHOR_ATTR}]`);
+    // Guarded rather than assumed: jsdom has no `ResizeObserver`, and a standalone render has no row.
+    const observer = row !== null && row !== undefined && typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(reposition)
+      : undefined;
+    observer?.observe(row!);
+    return () => {
+      window.removeEventListener("scroll", reposition, true);
+      window.removeEventListener("resize", reposition);
+      observer?.disconnect();
+    };
+  }, [open, reposition]);
+
+  /**
+   * `open` **and placed**, which is one state rather than two.
+   *
+   * The layout effect above runs after the commit that set `open`, so there is exactly one commit in
+   * which the panel is wanted and unmeasured. Rendering it then would put it at `top: 0` for that
+   * commit - invisible, since the effect flushes before paint, but `aria-controls` would have pointed
+   * at an id that was not in the document, which is the dangling reference the trigger's own comment
+   * is careful to avoid.
+   */
+  const placed = open && placement !== undefined;
 
   return (
     <span
@@ -149,17 +313,12 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
          clicked an English label and hung forever under `zh-CN`. */
       data-testid="session-mode-badge"
       /*
-        **Not `relative`, and that is the fix for a real defect rather than an omission.** The panel
-        below is `absolute`, so its containing block is the nearest positioned ancestor - and while
-        that was this badge-sized span, `max-width` had nothing useful to resolve against: a 20rem
-        panel anchored to a 40px badge at the right-hand edge of a 17rem pane hung off the left and
-        was **clipped**, losing the first four characters of every line of the gate paragraph. That
-        is precisely the "information became unreachable" failure this whole change exists to avoid,
-        and a narrow pane is not exotic - it is what a split editor hands this surface.
-
-        So the containing block is {@link SessionHeader}'s row instead, which is the width of the
-        pane, and the panel takes `max-w-[calc(100%-1.5rem)]` against it. Caught by an independent
-        review and then by `session-mode-badge-narrow`.
+        **Still not `relative`, and now nothing else is either.** The panel is no longer positioned
+        against an ancestor at all: it is portaled out and `fixed` against the viewport, measured
+        from {@link MODE_BADGE_ANCHOR_ATTR}. Both defects that shaped this are closed by that -
+        the 20rem panel hanging off the left of a 17rem pane (#444, an independent review, and
+        `session-mode-badge-narrow`), and the whole panel being cut off by the 40px title strip in
+        the shipping window (`session-mode-badge-layer`). See {@link placePanel}.
       */
       className="shrink-0"
       onKeyDown={(e) => {
@@ -177,7 +336,7 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
         aria-expanded={open}
         /* Only while there is a panel to control. `aria-controls` pointing at an id that is not in
            the document is a dangling reference, and some assistive tech reports it as one. */
-        {...(open ? { "aria-controls": panelId } : {})}
+        {...(placed ? { "aria-controls": panelId } : {})}
         aria-label={t("session.sessionPanel.modeBadgeAria", { mode: modeName })}
         className={cn(
           ROW_BADGE_CLASS,
@@ -189,45 +348,58 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
       >
         {modeName}
       </button>
-      {open ? (
+      {placed
         /*
-          `role="group"` with a name, not a bare `<div>`: this holds several paragraphs and a list,
-          so it is a region a reader arrives *in* and has to be told the subject of.
+          **Out of the subtree entirely**, to `document.body`, which is the whole fix: see
+          {@link placePanel} for the two 40px `overflow: hidden` boxes it is escaping and the
+          measurement that replaces the percentage `max-width` it loses on the way out.
 
-          Positioned against the **header row** (see the wrapper's note): `right-3` matches that
-          row's own `px-3`, so it hangs under the right-hand end of the title with the same gutter
-          the row keeps, and `max-w-[calc(100%-1.5rem)]` is what makes 20rem an *aspiration* rather
-          than a promise the pane cannot keep. `top-full` on a containing block that is the whole row
-          means "below the header", which is where it was anyway.
+          The portal costs nothing this component was relying on. React propagates events through the
+          *React* tree rather than the DOM one, so the wrapper's Escape handler still hears a keydown
+          raised inside the panel; `aria-controls` is an id reference and does not care where the node
+          lives; and nothing here used `onBlur` or `:focus-within`. Click-away is the one thing that
+          did rely on containment, and `panelRef` is that repair.
+
+          `role="group"` with a name, not a bare `<div>`: this holds several paragraphs and a list, so
+          it is a region a reader arrives *in* and has to be told the subject of.
 
           A border as well as `shadow-md`, unlike `ui/popover.tsx`: `theme/resolve.ts` gives
           `--popover` and `--background` the same surface value in all three built-in themes, so a
           borderless panel is a paragraph floating on the transcript with no edge at all.
+
+          `z-50` is kept even though no ancestor stacking context can reach it any more: at the end of
+          `document.body` the panel is a sibling of `#workbench`, and the workbench is entitled to
+          give its own overlays a z-index.
         */
-        <div
-          id={panelId}
-          role="group"
-          /* Named in its own right, not found through the badge's wrapper: `session-mode-badge-layer`
-             hit-tests this node in the shipping app, and a selector that walks down from the badge
-             is a selector that stops matching the moment the panel is placed anywhere else. */
-          data-testid="session-mode-badge-panel"
-          aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
-          className="absolute right-3 top-full z-50 mt-1 w-80 max-w-[calc(100%-1.5rem)] space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-[11px] leading-snug text-popover-foreground shadow-md"
-        >
-          <p className="text-xs font-medium text-foreground">{modeName}</p>
-          <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
-            {MODE_NOTES[isPty ? "pty" : "chat"].map((key) => (
-              <li key={key}>{t(key)}</li>
-            ))}
-          </ul>
-          {why === undefined ? null : (
-            <div className="space-y-0.5 border-t border-border pt-1.5">
-              <p className="font-medium text-foreground">{t("session.sessionPanel.modeWhyHeading")}</p>
-              <p className="text-muted-foreground">{why}</p>
-            </div>
-          )}
-        </div>
-      ) : null}
+        ? createPortal(
+          <div
+            ref={panelRef}
+            id={panelId}
+            role="group"
+            /* Named in its own right, not found through the badge's wrapper: `session-mode-badge-layer`
+               hit-tests this node in the shipping app, and a selector that walked down from the badge
+               would have stopped matching the moment the panel left that subtree. */
+            data-testid="session-mode-badge-panel"
+            aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
+            className="fixed z-50 w-80 space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-[11px] leading-snug text-popover-foreground shadow-md"
+            style={{ top: placement.top, right: placement.right, maxWidth: placement.maxWidth }}
+          >
+            <p className="text-xs font-medium text-foreground">{modeName}</p>
+            <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+              {MODE_NOTES[isPty ? "pty" : "chat"].map((key) => (
+                <li key={key}>{t(key)}</li>
+              ))}
+            </ul>
+            {why === undefined ? null : (
+              <div className="space-y-0.5 border-t border-border pt-1.5">
+                <p className="font-medium text-foreground">{t("session.sessionPanel.modeWhyHeading")}</p>
+                <p className="text-muted-foreground">{why}</p>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )
+        : null}
     </span>
   );
 }

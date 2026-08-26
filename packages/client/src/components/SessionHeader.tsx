@@ -6,7 +6,7 @@ import { t as translate, useT } from "../i18n/index.js";
 import { selectViewerUserId } from "../store/context.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
-import { SessionModeBadge } from "./SessionModeBadge.js";
+import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -150,13 +150,21 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
 
   return (
     /*
-      `relative` for one reason and one only: it is the containing block {@link SessionModeBadge}'s
-      disclosure is positioned against. Anchoring that panel to the badge itself let a 20rem panel
-      hang off the left of a narrow pane and be clipped; this row is the width of the pane, so a
-      percentage `max-width` on the panel finally means something. See the note on the badge's
-      wrapper for the defect it closes.
+      **The row {@link SessionModeBadge}'s disclosure is measured against**, and no longer the
+      containing block it is positioned in.
+
+      `relative` was here for exactly one reason - it made this row the containing block of an
+      `absolute` panel, so that a percentage `max-width` meant "the width of the pane" and a 20rem
+      panel could no longer hang off the left of a narrow one. That constraint is still the rule, and
+      this row is still what states it; what changed is that the panel now has to leave the DOM
+      subtree altogether (in buddy mode this row is portaled into a 40px `overflow: hidden` title
+      strip, which was cutting the whole panel off), so it is `fixed` and reads this rect instead.
+
+      Hence an attribute rather than a position: the relationship is the same one, said out loud. A
+      bare `position: relative` with nothing positioned against it would only invite the next reader
+      to delete it. See {@link MODE_BADGE_ANCHOR_ATTR} and `placePanel`.
     */
-    <div className="relative flex items-center gap-2 px-3 py-1">
+    <div {...{ [MODE_BADGE_ANCHOR_ATTR]: "" }} className="flex items-center gap-2 px-3 py-1">
       {/*
         A text field that has to *look* like one, because of where it is now.
 
