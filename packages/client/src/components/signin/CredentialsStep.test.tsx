@@ -312,8 +312,21 @@ describe("marking the required fields", () => {
  */
 describe("announcing the password minimum", () => {
   const passwordField = () => screen.getByLabelText("password");
-  const description = () =>
-    document.getElementById(passwordField().getAttribute("aria-describedby") ?? "");
+  /*
+   * `aria-describedby` is a *list*, so it is split rather than used as an id.
+   *
+   * The field names two paragraphs now -- the standing rule and, once it has been broken, the
+   * breach -- and resolving each one separately is what keeps the original point of these cases:
+   * every id the attribute names has to land on an element that is actually on the page. Reading
+   * the whole attribute as a single id would look up `"a b"`, find nothing, and fail for a reason
+   * that has nothing to do with the wiring.
+   */
+  const descriptions = () =>
+    (passwordField().getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter((id) => id !== "")
+      .map((id) => document.getElementById(id));
+  const description = () => descriptions().find((node) => node?.textContent !== "") ?? null;
 
   it("points the password field at the visible hint that states the minimum", () => {
     renderStep({ initialMode: "register" });
@@ -340,7 +353,7 @@ describe("announcing the password minimum", () => {
     // -- but only because `null?.getAttribute()` is `undefined` rather than `null`, which is an
     // accident of optional chaining and not a statement about live regions.
     expect(description()).not.toBeNull();
-    expect(description()?.getAttribute("aria-live")).toBeNull();
+    expect(document.getElementById("signin-password-hint")?.getAttribute("aria-live")).toBeNull();
     // The roles that announce, named rather than banning every role: `note` or `paragraph` here
     // would be inert, and forbidding them would only pin markup nobody argued about.
     expect(["status", "alert", "log", "timer", "marquee"]).not.toContain(
@@ -375,6 +388,175 @@ describe("announcing the password minimum", () => {
    * through on that tab. An unconditional reference would also dangle: the hint is not rendered
    * there, so `aria-describedby` would point at nothing.
    */
+  /**
+   * The gap this whole group used to leave open: the rule was stated, and its breach was not.
+   *
+   * A password of five characters left `canSubmit` refusing, the button grey, and every field
+   * looking filled in -- so the only account of what was wrong was a hint two lines up that reads
+   * as advice rather than as a verdict. The reported symptom was "I filled in everything and the
+   * button is grey", which is what a form with nothing to say looks like from the outside.
+   */
+  const problem = () => document.getElementById("signin-password-problem");
+  const tooShortText = "Too short. Choose a password of at least 8 characters.";
+
+  it("says so in as many words once a short password has been left", () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+    fireEvent.blur(passwordField());
+
+    expect(screen.getByText(tooShortText)).toBeDefined();
+    // Named by the field, not merely somewhere on the page: an error nothing points at is not
+    // reachable from the box it is about.
+    expect(descriptions()).toContain(problem());
+    expect(passwordField().getAttribute("aria-invalid")).toBe("true");
+  });
+
+  /**
+   * Not while it is still being typed.
+   *
+   * "Too short" is true of every password on its way to being long enough, so a message keyed on
+   * the value alone reddens the field on keystroke one of eight and stays red for six more. Blur
+   * is the user saying they are done with the box.
+   */
+  it("holds its tongue while the password is still being typed", () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+
+    expect(screen.queryByText(tooShortText)).toBeNull();
+    expect(passwordField().getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("does not call an untouched empty box too short", () => {
+    renderStep({ initialMode: "register" });
+    // Tabbing through a form without typing is not an error, any more than an empty confirmation
+    // is a mismatch.
+    fireEvent.blur(passwordField());
+
+    expect(screen.queryByText(tooShortText)).toBeNull();
+  });
+
+  it("withdraws it the moment the password is long enough, without a second visit", async () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+    fireEvent.blur(passwordField());
+    expect(screen.getByText(tooShortText)).toBeDefined();
+
+    // Still blurred: once the box has been left, the message tracks the value live. Making the
+    // user leave the field a second time to be told they had fixed it would be its own small trap.
+    fireEvent.change(passwordField(), { target: { value: "correct-horse" } });
+    expect(screen.queryByText(tooShortText)).toBeNull();
+    expect(passwordField().getAttribute("aria-invalid")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: "correct-horse" } });
+    await waitFor(() => expect(createButton()).toHaveProperty("disabled", false));
+  });
+
+  it("states the minimum once, not twice, while the breach is on screen", () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+    fireEvent.blur(passwordField());
+
+    // The violation restates the number, so the standing hint yields rather than printing "8"
+    // twice under one field.
+    expect(screen.queryByText("At least 8 characters.")).toBeNull();
+    // Emptied, not unmounted: `aria-describedby` names it unconditionally on this tab, so a
+    // reference that came and went would dangle exactly when the field is invalid.
+    expect(document.getElementById("signin-password-hint")?.textContent).toBe("");
+    expect(descriptions()).not.toContain(null);
+  });
+
+  /**
+   * Announced, unlike the rule above it, and mounted before it has anything to announce.
+   *
+   * The breach becomes true after the user has already left the box, so a description alone would
+   * never be re-read; and a live region that arrives at the same moment as its text is commonly
+   * treated as new content rather than as a change to watch.
+   */
+  it("keeps the problem region mounted and polite from first paint", () => {
+    renderStep({ initialMode: "register" });
+
+    expect(problem()).not.toBeNull();
+    expect(problem()?.textContent).toBe("");
+    expect(problem()?.getAttribute("aria-live")).toBe("polite");
+  });
+
+  /**
+   * A blur is not the only way to be done with the box, and relying on one leaves the original
+   * complaint reachable.
+   *
+   * A password manager filling all four fields at once need not produce a focus/blur cycle, and
+   * clicking the dead button cannot supply one either -- a disabled control takes no focus, so the
+   * field it would have blurred keeps it. Both land on "every box full, button grey, nothing said",
+   * which is the exact report this message exists to answer.
+   */
+  it("speaks for a filled-in form that never blurred the password", () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+    // No blur anywhere: every field is set the way an autofill sets it.
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: "short" } });
+
+    expect(screen.getByText(tooShortText)).toBeDefined();
+  });
+
+  /**
+   * The invariant the fix is really for, stated once rather than per-rule.
+   *
+   * `canSubmit` has four clauses and three of them fail against a visibly empty box, which speaks
+   * for itself. The fourth failed against a box that looks exactly like a filled-in one -- so the
+   * rule is that a form with nothing blank in it and a dead button must always say why.
+   */
+  it("never leaves every box full, the button dead, and the screen silent", async () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: "short" } });
+    await proofSettled();
+
+    expect(createButton()).toHaveProperty("disabled", true);
+    for (const field of ["email", "display name", "password", "confirm password"]) {
+      expect((screen.getByLabelText(field) as HTMLInputElement).value).not.toBe("");
+    }
+    // Something -- not this exact sentence -- has to be on screen accounting for the refusal.
+    expect(document.getElementById("signin-password-problem")?.textContent).not.toBe("");
+  });
+
+  /**
+   * The advertised minimum and the enforced one, pinned to each other.
+   *
+   * Both sentences interpolate the constant instead of spelling the number, so this reads the
+   * number back off the screen and checks the button turns on at exactly that length. It fails if
+   * the constant and the copy ever part company -- including through a catalog edit, which no test
+   * of the component alone would see.
+   */
+  it("turns the button on at exactly the length the hint advertises", async () => {
+    renderStep({ initialMode: "register" });
+    const advertised = Number(/(\d+)/.exec(description()?.textContent ?? "")?.[1]);
+    expect(Number.isInteger(advertised)).toBe(true);
+
+    const oneShort = "a".repeat(advertised - 1);
+    fillRegister(oneShort);
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: oneShort } });
+    await proofSettled();
+    expect(createButton()).toHaveProperty("disabled", true);
+
+    const exactly = "a".repeat(advertised);
+    fireEvent.change(passwordField(), { target: { value: exactly } });
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: exactly } });
+    await waitFor(() => expect(createButton()).toHaveProperty("disabled", false));
+  });
+
+  it("claims no minimum on the sign-in tab, where none is enforced", () => {
+    renderStep({ initialMode: "register" });
+    fillRegister("short");
+    fireEvent.blur(passwordField());
+    fireEvent.click(screen.getByRole("tab", { name: "Sign in" }));
+
+    // Any non-empty password is accepted there, so one set under an older policy still works --
+    // and a form that called it too short would be telling the user something false.
+    expect(screen.queryByText(tooShortText)).toBeNull();
+    expect(document.getElementById("signin-password-problem")).toBeNull();
+    expect(passwordField().getAttribute("aria-invalid")).toBeNull();
+  });
+
   it("withdraws the claim on the sign-in tab, where no minimum is enforced", () => {
     renderStep({ initialMode: "register" });
     fireEvent.click(screen.getByRole("tab", { name: "Sign in" }));
