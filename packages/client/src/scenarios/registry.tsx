@@ -4316,6 +4316,32 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "spawn-draft-oversize-paste",
+    title: "New chat - a paste longer than what a restart would bring back",
+    description:
+      "The composer used to cut this text at 8 KiB and say nothing (#438): the field is controlled by "
+      + "the draft store's string, so a pasted spec snapped back mid-paste and the session's first "
+      + "message was the prefix. Nothing is cut now - Send is live and delivers every character - and "
+      + "the one bound that remains is on the settings document, which is rewritten whole on every "
+      + "write. That is what the line under the card is for. It is deliberately neutral rather than "
+      + "destructive and deliberately not a blocker: the message is going out whole, so refusing the "
+      + "send would invent a second loss to explain the first.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "default",
+        runIn: "worktree.new",
+        // A plausible over-cap paste: a spec pasted in whole, then the question about it. Built
+        // rather than written out, because the shot is of the line and not of the prose.
+        text: `Here is the whole spec, please implement §4:\n\n${"the transport re-establishes on a channel-bound identity change. ".repeat(2100)}`,
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
     id: "spawn-draft-vendor-unavailable",
     title: "New chat - the machine cannot run the provider this draft names",
     description:

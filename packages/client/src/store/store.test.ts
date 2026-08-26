@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveServer } from "./context.js";
+import { MAX_DRAFT_TEXT } from "./drafts.js";
 import { createSessionStore } from "./store.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
@@ -1665,6 +1666,63 @@ describe("drafts: durability and the active marker", () => {
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.drafts).toEqual({});
     expect(createSessionStore().getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * **The cap is on the document, not on the composer** (#438).
+   *
+   * These are two different numbers on purpose. The store's copy is what the controlled textarea
+   * renders and what `send` delivers, so cutting it lost text the person had just pasted, silently.
+   * The document's copy is bounded because the whole thing is rewritten on every write. The
+   * composer says so when the two differ; nothing here is allowed to.
+   */
+  it("keeps the whole typed text in the store while writing a bounded copy to the document", () => {
+    const pasted = "x".repeat(MAX_DRAFT_TEXT + 4096);
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "C:/work/cadre", text: pasted });
+
+    expect(store.getState().drafts["m-1"].text).toBe(pasted);
+
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const written = (persisted.drafts as Record<string, { text: string }>)["m-1"];
+    expect(written.text).toHaveLength(MAX_DRAFT_TEXT);
+  });
+
+  /**
+   * The other direction of the same rule: a document written by a build with a bigger cap comes back
+   * whole. A load-time slice would make whichever build is *older* the one that eats the tail.
+   */
+  it("rehydrates a draft longer than this build's cap without cutting it", () => {
+    const written = "y".repeat(MAX_DRAFT_TEXT * 2);
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/cadre", text: written } } }),
+    );
+
+    expect(createSessionStore().getState().drafts["m-1"].text).toBe(written);
+  });
+
+  /**
+   * ...and the next write shortens it, deliberately. Pinned so the trade-off is a decision rather
+   * than a surprise: raised by an independent review of #438, and argued out in `persistableDrafts`.
+   *
+   * The store keeps the text whole for the session, so the message still *sends* whole. What the
+   * document cannot do is stay over a cap it does not know how to come back down from.
+   */
+  it("shortens an over-cap draft it inherited at the next write, whatever caused the write", () => {
+    const written = "y".repeat(MAX_DRAFT_TEXT * 2);
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/cadre", text: written } } }),
+    );
+    const store = createSessionStore();
+
+    // Nothing to do with drafts at all: the settings document is rewritten whole either way.
+    store.getState().setThemeMode("dark");
+
+    expect(store.getState().drafts["m-1"].text).toBe(written);
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect((persisted.drafts as Record<string, { text: string }>)["m-1"].text).toHaveLength(MAX_DRAFT_TEXT);
   });
 
   /**

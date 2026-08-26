@@ -106,6 +106,17 @@ export const spawn = {
     reasonProvider: "Choose a provider.",
     reasonModel: "Choose a model.",
     reasonText: "Write a message to start the chat.",
+    /**
+     * The one truncation left, said out loud (#438).
+     *
+     * Not a reason and not an error: Send stays live and the message goes in full. What is bounded is
+     * the settings document, which is rewritten whole on every write, so a draft left unsent comes
+     * back shortened. `{{limit}}` is a character count, placed rather than translated. Drawn only for
+     * a draft that has a folder, because a folderless one is not written down at all and promising it
+     * a prefix would be the worse lie.
+     */
+    overflowNote:
+      "Longer than {{limit}} characters. The whole message will be sent — but if you close CADRE before sending, only the first {{limit}} come back.",
     /** The chat list row, when nothing has been typed into the draft yet. */
     rowUntitled: "New chat",
     /**
