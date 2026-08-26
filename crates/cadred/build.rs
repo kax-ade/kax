@@ -51,9 +51,18 @@ fn main() {
     // build outside a checkout must still compile.
     println!("cargo:rustc-env=CADRE_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=CADRE_BUILD_COMMITTED_AT={committed_at}");
-    for path in watched_paths() {
+    let watched = watched_paths();
+    for path in &watched {
         println!("cargo:rerun-if-changed={}", path.display());
     }
+    // How many of those watches were actually established, so the *staleness* of the stamp is a
+    // testable property rather than one you find out about weeks later.
+    //
+    // Nothing else can observe this: a build script that silently stops watching git keeps emitting
+    // a stamp, just an increasingly old one, and the only symptom is a false "your engine is stale"
+    // against a daemon that is perfectly current. `build_stamp_tests` asserts this is non-zero in a
+    // checkout, which is exactly the condition that fails if the watches are dropped.
+    println!("cargo:rustc-env=CADRE_BUILD_WATCHED={}", watched.len());
 }
 
 /// `(abbreviated sha, RFC 3339 commit date)`, or `None` when git cannot answer.

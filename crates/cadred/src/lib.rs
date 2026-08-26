@@ -215,6 +215,15 @@ pub const CADRE_BUILD_COMMIT: &str = env!("CADRE_BUILD_COMMIT");
 /// That commit's own date, RFC 3339, or `""`. See {@link build_stamp}.
 pub const CADRE_BUILD_COMMITTED_AT: &str = env!("CADRE_BUILD_COMMITTED_AT");
 
+/// How many git files `build.rs` asked cargo to re-run it for. `"0"` outside a checkout.
+///
+/// The stamp above is only worth anything if it is **fresh**, and freshness is entirely a property
+/// of those `rerun-if-changed` watches: drop them and the build script keeps emitting a stamp, just
+/// an ever-older one — whose only symptom is a false "your engine is stale" against a daemon that
+/// is perfectly current. That is a regression nothing would notice for weeks, so the count is
+/// exported to make it assertable.
+pub const CADRE_BUILD_WATCHED: &str = env!("CADRE_BUILD_WATCHED");
+
 /// The source revision this binary was built from, for `daemon.info.result.build` (#451).
 ///
 /// **This is the only thing a daemon reports that differs between two builds.** `CADRE_VERSION`
@@ -286,5 +295,24 @@ mod build_stamp_tests {
         assert!(stamp.commit.chars().all(|c| c.is_ascii_hexdigit()), "{:?}", stamp.commit);
         chrono::DateTime::parse_from_rfc3339(&stamp.committed_at)
             .unwrap_or_else(|e| panic!("committedAt must be orderable: {:?} ({e})", stamp.committed_at));
+    }
+
+    /// A stamp that is never refreshed is worse than no stamp: it under-reports the revision, so a
+    /// **current** engine starts being reported as stale. That failure is silent and slow — it only
+    /// appears after somebody commits without touching this crate — so the watches are asserted
+    /// here instead of waited for.
+    ///
+    /// Verified end to end as well, once, by hand: an empty `git commit` (which changes no file in
+    /// this package at all) moved the stamp from `479e660a` to `a5f323c8` on the next
+    /// `cargo build -p cadred`, and resetting it moved the stamp back.
+    #[test]
+    fn the_stamp_is_watched_so_it_cannot_go_quietly_stale() {
+        let watched: usize = super::CADRE_BUILD_WATCHED.parse().expect("a count");
+        assert!(
+            watched >= 2,
+            "build.rs established {watched} git watches. Below two it cannot see a commit that \
+             touches no file in this crate, and the stamp then reports an older revision than the \
+             binary really has — which makes a current engine look stale."
+        );
     }
 }
