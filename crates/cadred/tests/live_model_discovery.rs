@@ -20,10 +20,18 @@
 //!
 //! # Credential hygiene
 //!
-//! The token is read from the environment at run time and is **never** printed, asserted on, or
-//! written anywhere. Nothing below formats it into a message, including the failure messages. The
-//! ids it discovers *are* printed, because they are a public catalogue and printing them is the
-//! point: this test's output is the evidence that the endpoint answered.
+//! The token is read from the environment at run time and is **never** printed or asserted on.
+//! Nothing below formats it into a message, including the failure messages. The ids it discovers
+//! *are* printed, because they are a public catalogue and printing them is the point: this test's
+//! output is the evidence that the endpoint answered.
+//!
+//! **It is written to exactly one place, and that place is deleted.** The feature under test reads
+//! its credential from a stored profile, so there is no version of this test in which a
+//! `providers.json` does not briefly hold the token — the alternative would be testing something
+//! other than the product. So [`Scratch`] owns the state directory and removes it on drop, on the
+//! failure path as well as the success one. An earlier draft claimed the token was "never written
+//! anywhere", left the directory in `%TEMP%`, and was wrong on both counts; an independent review
+//! caught it.
 //!
 //! # What it proves that the doubles cannot
 //!
@@ -58,8 +66,23 @@ fn credentials() -> Option<(String, String)> {
     Some((base_url, token))
 }
 
+/// A temporary state directory that **removes itself**, whatever the test does.
+///
+/// The one thing in this file that holds the credential on disk, so it is the one thing that must
+/// not be left behind by a panic. `Drop` rather than a cleanup line at the end of each test:
+/// an assertion failure unwinds past a cleanup line and leaves a live token in `%TEMP%`.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Best effort, and best effort is enough: the only way this fails is a file another process
+        // holds open, and there is nothing useful a test can do about that at unwind time.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A state directory holding one claude profile pointed at `base_url` with `token`.
-fn store_with(name: &str, base_url: &str, token: &str) -> (std::path::PathBuf, ProvidersStore) {
+fn store_with(name: &str, base_url: &str, token: &str) -> (Scratch, ProvidersStore) {
     let root = std::env::temp_dir().join(format!("cadred-live-discovery-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("a state directory");
@@ -80,7 +103,9 @@ fn store_with(name: &str, base_url: &str, token: &str) -> (std::path::PathBuf, P
             None,
         )
         .expect("the profile was stored");
-    (root, store)
+    // The guard is returned, not dropped here: it has to outlive the store, and binding it to `_`
+    // at a call site would drop it immediately and delete the profile before the test reads it.
+    (Scratch(root), store)
 }
 
 fn discover_cmd() -> ClientCommand {

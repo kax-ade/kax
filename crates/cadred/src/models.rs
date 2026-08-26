@@ -579,20 +579,39 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     caller.reply(event);
                     return;
                 }
-                // And the discovery command, which is async because it leaves the machine. Awaited
-                // rather than spawned — the local host spawns it to keep a *read loop* free, and
-                // this one is already inside a future whose whole contract is that one
-                // connection's commands stay in arrival order.
-                if let Some(event) = crate::providers::answer_discovery(
-                    &providers,
-                    crate::discovery::shared_transport(),
-                    may_write,
-                    &*self.now,
-                    &command,
-                )
-                .await
-                {
-                    caller.reply(event);
+                /*
+                  And the discovery command — **spawned, and the one command on this host that is.**
+
+                  Everything else here is awaited because `ForwarderHost::handle`'s contract is that
+                  one connection's commands stay in arrival order, and every other one is a
+                  sub-kilobyte read of a local file. This one is a request to a **third party's
+                  gateway** with a ten-second budget, so awaiting it would stall every unrelated
+                  command on that relay connection — a session input, a `session.list`, a
+                  filesystem read — behind somebody else's slow proxy. That is precisely the
+                  "never block anything on it" rule this feature is built around, and an
+                  independent review was right that awaiting here broke it.
+
+                  Ordering is not a property this command needs: it changes nothing, and its answer
+                  is correlated by `requestId` rather than by position. The `Caller` is cloned,
+                  which its own documentation states answers **the same caller** — both halves
+                  carry one `targetUserId`, so an owned copy cannot become a broadcast.
+                */
+                if matches!(command, ClientCommand::MachineProviderModelsDiscoverCmd(_)) {
+                    let caller = caller.clone();
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::providers::answer_discovery(
+                            &providers,
+                            crate::discovery::shared_transport(),
+                            may_write,
+                            &*now,
+                            &command,
+                        )
+                        .await
+                        {
+                            caller.reply(event);
+                        }
+                    });
                     return;
                 }
             }

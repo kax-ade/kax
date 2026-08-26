@@ -66,7 +66,7 @@ test("the endpoint's answer lands on the profile and says where it came from", a
   // The report names the endpoint and the count. The count is the point of saying anything: 22 ids,
   // of which two are claude's, against a five-entry floor — which is the finding this feature is
   // a reaction to, made visible on the page.
-  const report = page.getByRole("status").filter({ hasText: "reports 22 model ids" });
+  const report = page.getByRole("status").filter({ hasText: "reports 22 model ids." });
   await expect(report).toBeVisible();
   await expect(report).toContainText("http://192.168.193.100:18789/v1/models");
 

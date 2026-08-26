@@ -161,9 +161,9 @@ export const machine: Catalog["machine"] = {
       discoverNeedsUrl: "请先为该配置档填写接入地址——现在没有可询问的对象。",
       discoverLead:
         "“询问接入地址”会让 {{machine}} 用该配置档保存的令牌，向上面那个地址索取模型列表。返回的只是该地址自己的说法：既不保证列出的 id 一定可用，也不代表没列出的 id 一定不可用。",
-      discovered_one: "{{endpoint}} 报告 1 个模型 id，已保存到该配置档。",
-      discovered_other: "{{endpoint}} 报告 {{count}} 个模型 id，已保存到该配置档。",
-      discoveredTruncated: "{{endpoint}} 报告 {{reported}} 个模型 id，其中前 {{count}} 个已保存到该配置档。",
+      discovered_one: "{{endpoint}} 报告 1 个模型 id。",
+      discovered_other: "{{endpoint}} 报告 {{count}} 个模型 id。",
+      discoveredTruncated: "{{endpoint}} 报告 {{reported}} 个模型 id，其中前 {{count}} 个能放进一个配置档。",
       discoverFailed: "什么都没有保存：{{message}}",
 
       addHeading: "添加配置档",

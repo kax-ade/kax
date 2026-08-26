@@ -330,7 +330,18 @@ pub async fn discover(
 fn ids_from(value: &serde_json::Value) -> Option<(Vec<String>, usize)> {
     let entries = value.get("data")?.as_array()?;
     let mut ids: Vec<String> = Vec::new();
-    let mut reported = 0usize;
+    /*
+      **The duplicate check reads this, not `ids`, and the difference is a bug an independent
+      review found.**
+
+      `ids` stops growing at `MAX_DISCOVERED`, so a repeat of an id that arrived *past* the cap
+      would not be found in it — and `reported` would count that one id twice. On an aggregator
+      listing a model once per upstream, which is exactly the case the cap exists for, the page
+      would then name a number larger than the number of distinct ids the endpoint served. This set
+      is unbounded by the cap, which is what makes `reported` mean "how many distinct ids it named"
+      rather than "how many lines CADRE happened to keep".
+    */
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for entry in entries {
         let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::trim) else {
             continue;
@@ -338,18 +349,15 @@ fn ids_from(value: &serde_json::Value) -> Option<(Vec<String>, usize)> {
         if id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control) {
             continue;
         }
-        reported += 1;
-        if ids.iter().any(|seen| seen == id) {
-            // Counted once, not twice: `reported` answers "how many did it name" and a repeat is
-            // not a second model.
-            reported -= 1;
+        // A repeat is not a second model, whichever side of the cap it lands on.
+        if !seen.insert(id) {
             continue;
         }
         if ids.len() < MAX_DISCOVERED {
             ids.push(id.to_string());
         }
     }
-    Some((ids, reported))
+    Some((ids, seen.len()))
 }
 
 #[cfg(test)]
@@ -643,5 +651,24 @@ mod tests {
         let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
         assert_eq!(found.ids.len(), MAX_DISCOVERED, "capped to what a profile can store");
         assert_eq!(found.reported, MAX_DISCOVERED + 7, "and the real count is still reported");
+    }
+
+    /// **A repeat past the cap is still one model** — the defect an independent review found.
+    ///
+    /// The duplicate check used to read the *capped* list, so an id repeated after the cap was
+    /// reached was never found there and counted twice. On an aggregator listing a model once per
+    /// upstream — the case the cap exists for — the page would then claim the endpoint served more
+    /// distinct ids than it did.
+    #[tokio::test]
+    async fn a_repeat_past_the_cap_is_not_counted_as_a_second_model() {
+        let mut entries: Vec<String> =
+            (0..MAX_DISCOVERED + 7).map(|i| format!(r#"{{"id":"m-{i}"}}"#)).collect();
+        // Two ids repeated, both of which arrived *after* the cap was reached.
+        entries.push(format!(r#"{{"id":"m-{}"}}"#, MAX_DISCOVERED + 3));
+        entries.push(format!(r#"{{"id":"m-{}"}}"#, MAX_DISCOVERED + 6));
+        let fake = Fake::answering(200, &format!(r#"{{"data":[{}]}}"#, entries.join(",")));
+        let found = discover(&fake, "https://gw.example/v1", Some("tok")).await.expect("discovered");
+        assert_eq!(found.ids.len(), MAX_DISCOVERED);
+        assert_eq!(found.reported, MAX_DISCOVERED + 7, "the two repeats were counted again");
     }
 }

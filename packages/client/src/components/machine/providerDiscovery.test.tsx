@@ -119,7 +119,7 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     mount(stubController());
     await userEvent.click(await screen.findByLabelText(ASK));
     expect(
-      await screen.findByText("http://192.168.193.100:18789/v1/models reports 4 model ids, now stored on this profile."),
+      await screen.findByText("http://192.168.193.100:18789/v1/models reports 4 model ids."),
     ).toBeTruthy();
   });
 
@@ -132,9 +132,39 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     await userEvent.click(await screen.findByLabelText(ASK));
     expect(
       await screen.findByText(
-        "http://192.168.193.100:18789/v1/models reports 130 model ids; the first 4 are stored on this profile.",
+        "http://192.168.193.100:18789/v1/models reports 130 model ids, of which the first 4 fit on a profile.",
       ),
     ).toBeTruthy();
+  });
+
+  it("never claims the ids were stored, because the write that stores them can still be refused", async () => {
+    /*
+      The answer arrives on one round trip and the write that keeps it is a second, so a report
+      saying "now stored" is a promise the sentence cannot keep. Here the write is refused --
+      #419's conflict, the case the token exists for -- and the page must say so rather than
+      show a green "stored" beside its own red "not saved". (Raised by an independent review.)
+    */
+    let refuse: (reason: Error) => void = () => {};
+    const controller = stubController({
+      writeMachineProviders: vi.fn(
+        () => new Promise<MachineProvidersSnapshot>((_resolve, reject) => { refuse = reject; }),
+      ),
+    });
+    mount(controller);
+    await userEvent.click(await screen.findByLabelText(ASK));
+
+    /*
+      **Read while the write is still in flight**, which is the only window this property lives in:
+      a refused write makes the page re-read, and the re-read unmounts the report entirely. A test
+      that waited for the failure notice would find the report already gone and pass however the
+      sentence was worded — which is exactly the false green this repository keeps being bitten by.
+    */
+    const report = await screen.findByText(/reports 4 model ids/);
+    expect(report.textContent).not.toMatch(/stored/);
+
+    refuse(new Error("this machine's provider configuration changed while you were editing it"));
+    expect(await screen.findByText(/That change was not saved/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/stored on this profile/);
   });
 
   it("writes nothing when the endpoint declines, and says the profile is as it was", async () => {

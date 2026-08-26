@@ -328,14 +328,24 @@ export const machine = {
        */
       discoverLead:
         "“Ask the endpoint” makes {{machine}} request this profile's model list from the URL above, using the token stored with it. What comes back is what that endpoint reports — it is not a promise that an id works, and an id it omits may still work.",
-      /** Landed. The count is the reason to say anything at all: it is how you see the floor was wrong. */
-      discovered_one: "{{endpoint}} reports 1 model id, now stored on this profile.",
-      discovered_other: "{{endpoint}} reports {{count}} model ids, now stored on this profile.",
+      /**
+       * What the endpoint said — **and pointedly not "now stored"**.
+       *
+       * It used to say that, which was a promise this sentence cannot keep: the answer arrives
+       * first and the write that keeps it is a second round trip, so a version conflict or an
+       * unwritable file would have left a green "stored" beside the page's own red "That change was
+       * not saved". Storage has its own evidence one line above — the profile's `models:` list —
+       * and its own failure line. This says only what came back. (Raised by an independent review.)
+       *
+       * The count is the reason to say anything at all: it is how you see the floor was wrong.
+       */
+      discovered_one: "{{endpoint}} reports 1 model id.",
+      discovered_other: "{{endpoint}} reports {{count}} model ids.",
       /**
        * The endpoint named more than a profile may hold. Said rather than silently truncated: a
        * list that looks complete and is not is worse than a short one that says so.
        */
-      discoveredTruncated: "{{endpoint}} reports {{reported}} model ids; the first {{count}} are stored on this profile.",
+      discoveredTruncated: "{{endpoint}} reports {{reported}} model ids, of which the first {{count}} fit on a profile.",
       /** The daemon's own sentence, which names the failure and never the credential. */
       discoverFailed: "Nothing was stored: {{message}}",
 
