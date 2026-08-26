@@ -237,10 +237,11 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(messages[1]!)).toEqual({ type: DATA_PART.status, data: { phase: "exited" } });
   });
 
-  it("keeps a machinery phase that carries an explanation", () => {
+  it("keeps a machinery phase whose frame carries an explanation, even though StatusPart hides it", () => {
     // `reason` without `structured` is what `pty` sends when a terminal's output stream ends. Today
     // `StatusPart` surfaces the reason only beside `structured`, so this row still reads as bare on
-    // screen - but the frame carries a paragraph somebody wrote for a reader, and dropping it here
+    // screen - the name of this test says so rather than claiming the paragraph is visible. It is
+    // kept anyway: the frame carries something somebody wrote for a reader, and dropping it here
     // would put the fix for that renderer gap behind a second bug.
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "running", reason: "this terminal's output stream ended; stop it and rebind" })],
@@ -769,19 +770,36 @@ describe("eventsToMessages - thinking runs", () => {
   });
 
   it("leaves a thinking status with something behind it as a plain status", () => {
-    // Whitespace and a non-string both fail `thinkingPiece`, so neither joins the block - but both
-    // carry `detail`, so both are still drawn rather than swallowed by the phase name.
-    const messages = eventsToMessages(
-      [evt(0, "status", { phase: "thinking", detail: "   " }), evt(1, "status", { phase: "thinking", detail: { blocks: 2 } })],
-      SESSION,
-    );
-    expect(messages.map((m) => firstPart(m).type)).toEqual([DATA_PART.status, DATA_PART.status]);
+    // A non-string fails `thinkingPiece`, so it does not join the block - but `prettyJson` turns it
+    // into something a reader can see, so it is drawn rather than swallowed by the phase name.
+    const messages = eventsToMessages([evt(0, "status", { phase: "thinking", detail: { blocks: 2 } })], SESSION);
+    expect(messages.map((m) => firstPart(m).type)).toEqual([DATA_PART.status]);
   });
 
-  it("draws nothing for a thinking status with nothing behind it at all", () => {
+  it("draws nothing for a thinking status with nothing behind it, or nothing but spaces", () => {
     // The phase says reasoning happened and the frame says nothing about it. It used to render as
-    // `[status] thinking`, which is the same empty row as `[status] init` wearing a better name.
+    // `[status] thinking`, which is the same empty row as `[status] init` wearing a better name -
+    // and `detail: "   "` is that row with a field that only makes it look occupied, since
+    // `StatusPart` prints the string as it stands.
     expect(eventsToMessages([evt(0, "status", { phase: "thinking" })], SESSION)).toEqual([]);
+    expect(eventsToMessages([evt(0, "status", { phase: "thinking", detail: "   " })], SESSION)).toEqual([]);
+  });
+
+  /**
+   * The boundary survives the row being suppressed.
+   *
+   * Reasoning resumed after the agent did something is a second thought, and the event that closed
+   * the first is now one that draws nothing. The close happens on the *event* - `thinkingRun` is
+   * cleared before the switch that decides what to emit - so this pins that the suppression did not
+   * quietly move it into the emit.
+   */
+  it("still closes a run on a status it draws nothing for", () => {
+    const messages = eventsToMessages(
+      [thought(0, "before"), evt(1, "status", { phase: "hook_started" }), thought(2, "after")],
+      SESSION,
+    );
+    const thinking = messages.filter((m) => firstPart(m).type === DATA_PART.thinking);
+    expect(thinking.map((m) => firstPart(m).data.segments)).toEqual([["before"], ["after"]]);
   });
 });
 

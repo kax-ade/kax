@@ -185,10 +185,23 @@ export const KEPT_BARE_PHASES: ReadonlySet<string> = new Set(["exited", "compact
 export function saysOnlyItsName(d: Record<string, unknown>): boolean {
   if (KEPT_BARE_PHASES.has(str(d.phase))) return false;
   return (
-    (d.detail === undefined || d.detail === null) &&
+    !carriesDetail(d.detail) &&
     d.structured === undefined &&
-    !(typeof d.reason === "string" && d.reason.length > 0)
+    !(typeof d.reason === "string" && d.reason.trim().length > 0)
   );
+}
+
+/**
+ * Whether a status's `detail` is content rather than the appearance of it.
+ *
+ * A string that does not `trim()` is the case worth naming: `StatusPart` renders it literally, so
+ * `detail: "   "` draws `[status] thinking` followed by three spaces - the same empty row the rule
+ * above exists to remove, wearing a field that makes it look occupied. Non-strings are taken at
+ * face value, because `prettyJson` turns even `{}` into something a reader can see.
+ */
+function carriesDetail(detail: unknown): boolean {
+  if (detail === undefined || detail === null) return false;
+  return typeof detail === "string" ? detail.trim().length > 0 : true;
 }
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
