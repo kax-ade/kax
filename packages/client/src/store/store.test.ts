@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveServer } from "./context.js";
+import { MAX_DRAFT_TEXT } from "./drafts.js";
 import { createSessionStore } from "./store.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
@@ -1665,6 +1666,40 @@ describe("drafts: durability and the active marker", () => {
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.drafts).toEqual({});
     expect(createSessionStore().getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * **The cap is on the document, not on the composer** (#438).
+   *
+   * These are two different numbers on purpose. The store's copy is what the controlled textarea
+   * renders and what `send` delivers, so cutting it lost text the person had just pasted, silently.
+   * The document's copy is bounded because the whole thing is rewritten on every write. The
+   * composer says so when the two differ; nothing here is allowed to.
+   */
+  it("keeps the whole typed text in the store while writing a bounded copy to the document", () => {
+    const pasted = "x".repeat(MAX_DRAFT_TEXT + 4096);
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "C:/work/cadre", text: pasted });
+
+    expect(store.getState().drafts["m-1"].text).toBe(pasted);
+
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const written = (persisted.drafts as Record<string, { text: string }>)["m-1"];
+    expect(written.text).toHaveLength(MAX_DRAFT_TEXT);
+  });
+
+  /**
+   * The other direction of the same rule: a document written by a build with a bigger cap comes back
+   * whole. A load-time slice would make whichever build is *older* the one that eats the tail.
+   */
+  it("rehydrates a draft longer than this build's cap without cutting it", () => {
+    const written = "y".repeat(MAX_DRAFT_TEXT * 2);
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/cadre", text: written } } }),
+    );
+
+    expect(createSessionStore().getState().drafts["m-1"].text).toBe(written);
   });
 
   /**

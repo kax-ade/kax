@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, ProjectInfo } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
+import { MAX_DRAFT_TEXT } from "../../store/drafts.js";
 import { createSessionStore } from "../../store/store.js";
 import { DraftPanel } from "./DraftPanel.js";
 
@@ -430,6 +431,88 @@ describe("the draft itself", () => {
     });
 
     expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+});
+
+/**
+ * **A long paste, kept whole and accounted for** (#438).
+ *
+ * The field is a controlled textarea over store state, so the store's cap *was* the composer's cap:
+ * pasting a 20 KB spec re-rendered the field holding 8 192 characters and `send` delivered that
+ * short string, with nothing on screen mentioning a limit. The live-session composer had no such
+ * cap, so the same paste worked one pane over -- which made the loss read as a glitch.
+ *
+ * The store no longer cuts. What remains is a bound on the *settings document*, which is rewritten
+ * whole on every write, and the note below is the whole of what makes it not silent.
+ */
+describe("a paste longer than the persist cap", () => {
+  const OVERSIZE = `paste\n${"x".repeat(MAX_DRAFT_TEXT)}`;
+
+  async function pasteOversize() {
+    const user = userEvent.setup();
+    const seeded = setup();
+    await user.click(message());
+    await user.paste(OVERSIZE);
+    return { ...seeded, user };
+  }
+
+  it("leaves every character in the field", async () => {
+    const { store } = await pasteOversize();
+
+    expect(message().value).toBe(OVERSIZE);
+    expect(store.getState().drafts["m-1"]?.text).toBe(OVERSIZE);
+  });
+
+  /** The whole point: the session's first message is what was pasted, not a prefix of it. */
+  it("sends the whole thing", async () => {
+    const { controller, user } = await pasteOversize();
+    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /provider/i, "claude");
+    await choose(user, /model/i, "Default");
+    await user.click(send());
+
+    const sent = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as string;
+    expect(sent).toBe(OVERSIZE);
+  });
+
+  /**
+   * And it says so. Wired into `aria-describedby` as well as drawn, because a reader who cannot see
+   * the line is exactly the one the silence hurt most.
+   */
+  it("says what will not survive a restart, without blocking the send", async () => {
+    const { user } = await pasteOversize();
+    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /provider/i, "claude");
+    await choose(user, /model/i, "Default");
+
+    const note = screen.getByText(new RegExp(String(MAX_DRAFT_TEXT)));
+    expect(note.textContent).toContain(String(MAX_DRAFT_TEXT));
+    expect(message().getAttribute("aria-describedby")).toContain(note.id);
+    expect(send().disabled).toBe(false);
+  });
+
+  /** Nothing to say for a message that fits, which is every message anybody actually types. */
+  it("says nothing about a message that fits", async () => {
+    const user = userEvent.setup();
+    setup();
+    await user.click(message());
+    await user.paste("x".repeat(MAX_DRAFT_TEXT));
+
+    expect(screen.queryByText(new RegExp(String(MAX_DRAFT_TEXT)))).toBeNull();
+  });
+
+  /**
+   * A draft with no folder is not written down at all, so promising that a prefix of it comes back
+   * would be a worse lie than saying nothing. The reason line already names the folder as the thing
+   * to fix.
+   */
+  it("says nothing while the draft has no folder to be written down under", async () => {
+    const user = userEvent.setup();
+    setup({ projects: [] });
+    await user.click(message());
+    await user.paste(OVERSIZE);
+
+    expect(screen.queryByText(new RegExp(String(MAX_DRAFT_TEXT)))).toBeNull();
   });
 });
 
