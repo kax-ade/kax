@@ -244,9 +244,21 @@ describe("SessionPanel", () => {
    * because adoption works by tailing a transcript file an ACP agent need not write -- so the daemon
    * refuses the awakening outright (`ops.rs`, the `Origin::Discovered` gate).
    */
-  it("says what to do instead when the conversation cannot be adopted at all", () => {
+  it.each([
+    // Discovered: `awaken`'s `Origin::Discovered` gate refuses it by name.
+    ["discovered", { tracked: false }],
+    // **And one CADRE started itself**, which is the case an origin-shaped test would miss. The
+    // take-over gate does not fire here, so `awaken` proceeds -- into an ACP driver that never
+    // calls `session/load` for any conversation ("CADRE does not resume ACP sessions",
+    // `cadre-acp/src/interop.rs::LOAD_SESSION`) and answers with a fresh `session/new`. A live
+    // composer here would be the silent history loss this whole change exists to avoid.
+    ["spawned", { tracked: true }],
+    // A daemon too old to report the field. `tracked` is `.optional()` and an absent claim is not
+    // a claim, so it must not buy a writable composer.
+    ["unreported", {}],
+  ])("says what to do instead when a %s ACP conversation cannot be brought back", (_kind, extra) => {
     const store = createSessionStore();
-    seed(store, "dead", { status: "ended", vendor: "gemini", tracked: false });
+    seed(store, "dead", { status: "ended", vendor: "gemini", ...extra });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
     const box = screen.getByLabelText<HTMLTextAreaElement>("Message");

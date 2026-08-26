@@ -441,22 +441,29 @@ export function SessionPanel({
   const dead = session?.state === "dead";
   /**
    * The one `dead` conversation nothing can bring back — and the reason it is asked *here* rather
-   * than left to the daemon's refusal.
+   * than left to the daemon.
    *
-   * D12: take-over is native-only, because CADRE finds conversations by tailing the transcript files
-   * a vendor writes and an ACP agent need not write one. `awaken` refuses it by name
-   * (`ops.rs`, `takeover_refusal` behind the `Origin::Discovered` gate), so a composer offered here
-   * would take a message, hand it to the daemon and get a refusal in the scrollback — the exact
-   * shape of "learning your role from an error" that #251 was about.
+   * **CADRE does not resume ACP conversations at all**, whichever way they started:
+   * `cadre-acp/src/interop.rs`'s `LOAD_SESSION` says the driver never calls `session/load` even when
+   * the agent advertises the capability, and its only route into a conversation is `session/new`. So
+   * a live composer here would take a message, and the daemon would answer it in one of two ways
+   * depending on an origin the reader cannot see: a *discovered* conversation is refused by name
+   * (`ops.rs`, `takeover_refusal` behind the `Origin::Discovered` gate — a refusal in the
+   * scrollback, which is the "learning it from an error" shape #251 was about), and a *spawned* one
+   * passes that gate and comes back as a **brand-new conversation with none of the history**,
+   * silently. The second is the worse of the two by far, and it is the one an origin-shaped
+   * condition here would have let through.
    *
-   * `takeoverRefusal` rather than a vendor literal, so a second ACP vendor inherits the answer
-   * instead of quietly reaching the resume path. `tracked !== true` is the client's read of
-   * `Origin::Discovered` — the daemon gates on origin, and `tracked` is the axis published for it
-   * (`SessionSummary.tracked`, read as `=== true` and never as `!tracked`): a conversation CADRE
-   * started is not being *adopted*, so the refusal does not apply to it.
+   * So the condition is the vendor alone. `takeoverRefusal` rather than a vendor literal, so a
+   * second ACP vendor inherits the answer instead of quietly reaching the resume path — the same
+   * derivation the daemon keys its own refusal on.
+   *
+   * `tracked` is deliberately **not** read. It was, as a stand-in for the daemon's origin gate, and
+   * that was wrong twice over: it made the sentence depend on an axis the limitation does not depend
+   * on, and reading an `.optional()` field's absence as a claim is the thing its own doc-comment
+   * forbids.
    */
-  const adoptionRefused =
-    dead && session !== undefined && session.tracked !== true && takeoverRefusal(session.vendor) !== undefined;
+  const adoptionRefused = dead && session !== undefined && takeoverRefusal(session.vendor) !== undefined;
   const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   /**
    * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a

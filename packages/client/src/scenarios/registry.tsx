@@ -5591,9 +5591,14 @@ export const SCENARIOS: Scenario[] = [
   {
     /*
       The other half, and the reason the fix is not "make every composer live": one conversation
-      really cannot be continued, and it has to say so *with the alternative*. D12 — take-over is
-      native-only, because CADRE finds conversations by tailing the transcript files a vendor writes
-      and an ACP agent need not write one, so `awaken` refuses this by name.
+      really cannot be continued, and it has to say so *with the alternative*. CADRE's ACP driver
+      never calls `session/load` (`cadre-acp/src/interop.rs`'s `LOAD_SESSION`), so `session/new` is
+      its only way into a conversation and a stopped one cannot be re-entered.
+
+      **Seeded as a session CADRE started (`tracked: true`)** on purpose. The discovered case is
+      refused by the daemon by name, so it would at least end in a message; this one passes the
+      take-over gate and would come back as a fresh conversation with none of the history, silently
+      -- so it is the one worth having a picture of.
 
       What to look at: the sentence names a **new** session in the same folder, which is a different
       thing from a resume. Nothing here implies continuity, because there is none to offer.
@@ -5601,15 +5606,16 @@ export const SCENARIOS: Scenario[] = [
     id: "unadoptable-session",
     title: "Stopped session - nothing to resume",
     description:
-      "A Gemini conversation CADRE did not start. It is driven over ACP, so there is no transcript "
-      + "to adopt and no resume to offer - and the composer says what to do instead of refusing "
-      + "without a reason.",
+      "A stopped Gemini conversation. It is driven over ACP and CADRE's driver can only begin a new "
+      + "conversation, so there is no resume to offer - and the composer says what to do instead of "
+      + "refusing without a reason.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
       const session = deadSession("session-gemini-dead", {
         status: "ended",
         vendor: "gemini",
+        tracked: true,
         name: "Sketch the migration",
       });
       seedSession(store, session, { active: true });
