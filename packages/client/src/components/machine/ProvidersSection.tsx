@@ -11,7 +11,8 @@ import {
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
-import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
+import { useMachineWritable } from "../MachinePermissionIcon.js";
+import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { modelIdentity } from "../modelIdentity.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -290,8 +291,6 @@ export function ProvidersSection({
    * The relay's own `write`, never a rule this component derives -- see {@link useMachineWritable}.
    */
   const writable = useMachineWritable(machineId);
-  /** Which refusal it is, for the one sentence this page shows above its disabled controls. */
-  const readOnlyReason = useMachineReadOnlyReason(machineId);
   const online = useSessionState((s) => s.machines.get(machineId)?.online);
   /**
    * Offline only when the roster **says** offline. A machine the roster does not name at all is not
@@ -470,7 +469,7 @@ export function ProvidersSection({
         <p>{t("machine.providers.lead", { machine: machineName })}</p>
         {/* Once for the whole page when none of it can be changed: a greyed-out control with no
             sentence beside it reads as a bug rather than as a permission. */}
-        {readOnlyReason === undefined ? null : <p role="status">{t(readOnlyReason)}</p>}
+        <MachineAccessNotice machineId={machineId} />
       </div>
 
       {snapshot === undefined ? (
