@@ -1142,6 +1142,28 @@ describe("MachineSettingsModal - providers", () => {
     expect(panel.textContent).toContain("cannot say");
   });
 
+  it("drops the In-use note when the chosen mode is in fact supplying nothing", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? { ...entry, mode: "settings-file" as const, settingsFile: { paths: ["/home/u/.claude/settings.json"], hasToken: false } }
+        : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // The note sat below the mode list on `settings-file` unconditionally, so a machine with an
+    // empty settings file was told its sessions "take their endpoint and key" from a file that
+    // holds neither — the same promise the panel above it exists to stop making.
+    expect(screen.queryByText(/take their endpoint and key/)).toBeNull();
+  });
+
+  it("keeps the In-use note where something really does cross over", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude" ? { ...entry, mode: "settings-file" as const } : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    expect(await screen.findByText(/take their endpoint and key/)).toBeTruthy();
+  });
+
   it("keeps the old wording for a daemon too old to report the path", async () => {
     const providers = PROVIDERS.map((entry) =>
       entry.vendor === "claude" ? { ...entry, settingsFile: undefined } : entry,

@@ -635,6 +635,23 @@ function AuthGroup({
   // discard it and re-selecting it stays possible.
   const offered = MODES.includes(mode) ? MODES : [...MODES, mode];
 
+  /*
+    **Does the selected mode actually put a credential in a session's environment?**
+
+    The two "In use" notes below used to be conditioned on the mode alone, which made them promises
+    the machine could not keep: `settings-file` on a machine whose settings file holds no `env` block
+    said sessions "take their endpoint and key" from a file that has neither, and `profile` with a
+    profile carrying no URL and no token said the same of that. `session_env` returns an empty map in
+    both, so the vendor signs in as itself and the note describes auth nobody uses — which is the
+    reported defect wearing a different sentence.
+
+    An **older daemon** reports no `settingsFile` at all, and there the note is kept: it was true
+    often enough to ship, and silence about a mode that is probably working is the worse of the two
+    wrong answers when the machine cannot be asked.
+  */
+  const fileSupplies = settingsFileSupplies(provider);
+  const profileSupplies = supplies(activeProfileOf(provider));
+
   return (
     <section className="flex flex-col gap-3">
       <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -878,7 +895,7 @@ function AuthGroup({
         nothing, and a note saying credentials are in use beside a mode that does not use them is
         worse than no note at all.
       */}
-      {mode === "profile" && activeProfileId !== undefined ? (
+      {mode === "profile" && profileSupplies ? (
         <p role="note" className="text-[10px] text-muted-foreground">
           {t("machine.providers.auth.inUse", { vendor: label })}
         </p>
@@ -890,13 +907,44 @@ function AuthGroup({
         the effect, because "CADRE reads your settings file" is exactly the sentence somebody would
         otherwise read as "and therefore obeys the permissions in it".
       */}
-      {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] ? (
+      {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] && fileSupplies ? (
         <p role="note" className="text-[10px] text-muted-foreground">
           {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
       ) : null}
     </section>
   );
+}
+
+/**
+ * **Does this mode actually put a credential in a session's environment?** — the three predicates
+ * the panel and the "In use" notes must agree about.
+ *
+ * `cadred::providers::ProvidersStore::session_env` returns an **empty map** for a settings file with
+ * no `env` block, for a profile with neither a URL nor a token, and for `profile` mode pointing at
+ * nothing. In all three the vendor signs in as itself, so anything on this page claiming otherwise
+ * is describing auth nobody uses. Shared functions rather than an expression in each place,
+ * because the panel and the note being allowed to disagree is how the original defect got in.
+ */
+function supplies(profile: ProviderProfile | undefined): boolean {
+  return profile !== undefined && (profile.baseUrl !== undefined || profile.hasToken);
+}
+
+/** The one profile `session_env` looks at, or `undefined` when it would find none. */
+function activeProfileOf(provider: MachineProvider | undefined): ProviderProfile | undefined {
+  return provider?.profiles.find((profile) => profile.id === provider.activeProfileId);
+}
+
+/**
+ * The same question of the vendor's own files.
+ *
+ * **`true` for a daemon that does not report** — an older build, where the mode was shipping and
+ * usually working. Silence about a mode that is probably fine is the worse of the two wrong answers
+ * when the machine cannot be asked; a *claim* about one the machine has denied is not.
+ */
+function settingsFileSupplies(provider: MachineProvider | undefined): boolean {
+  const file = provider?.settingsFile;
+  return file === undefined || file.baseUrl !== undefined || file.hasToken;
 }
 
 /** One labelled fact in the block above: a term and the value beside it. */
@@ -970,7 +1018,7 @@ function ActiveAuthCard({
         </p>
       );
     }
-    if (file.baseUrl === undefined && !file.hasToken) return <FallsBackToCli vendor={vendor} provider={provider} />;
+    if (!settingsFileSupplies(provider)) return <FallsBackToCli vendor={vendor} provider={provider} />;
     return (
       <>
         <dl className="flex flex-col gap-0.5 text-xs">
@@ -1001,10 +1049,8 @@ function ActiveAuthCard({
     // The *selected* one, because that is the only profile `session_env` reads. A profile carrying
     // neither an endpoint nor a token injects nothing, so it is the fallback case rather than a row
     // of empty values.
-    const active = provider?.profiles.find((profile) => profile.id === provider.activeProfileId);
-    if (active === undefined || (active.baseUrl === undefined && !active.hasToken)) {
-      return <FallsBackToCli vendor={vendor} provider={provider} />;
-    }
+    const active = activeProfileOf(provider);
+    if (!supplies(active) || active === undefined) return <FallsBackToCli vendor={vendor} provider={provider} />;
     return (
       <dl className="flex flex-col gap-0.5 text-xs">
         <AuthFact term={t("machine.providers.auth.keyProfile")} value={active.name} />
