@@ -34,8 +34,10 @@ import {
  * user-visible to say about that after the fact: once the pane is gone there is no record that
  * anything was attached, so a note on the way back would have nothing to point at.
  *
- * The **cross-machine move** is the one teardown that is not a loss, because it is one this pane
- * knows about in advance: `handOff` parks the files for the pane that is opening. See {@link inTransit}.
+ * There used to be one teardown that was not a loss: a draft moving to another machine handed its
+ * files to the pane opening there, since the text and selections travelled through the store and a
+ * `File` could not. Moving a draft is gone, and so is the hand-off -- every teardown is now the same
+ * one, which is the teardown this paragraph already described.
  */
 
 /** A file chosen but not yet written. `id` and `name` are the adapter's own. */
@@ -86,36 +88,10 @@ export interface DraftAttachments {
    * file that is not there is the one outcome worth failing the send for. See `attachmentAdapter`.
    */
   stage: () => Promise<string[]>;
-  /**
-   * Hand what is held to the pane that is about to open for `target`, because this one is closing.
-   *
-   * Only for the cross-machine move: the draft's text and selections travel through the store, and a
-   * `File` cannot, so without this the files would vanish at the moment the old pane unmounted --
-   * silently, since the chips go with it. See {@link inTransit}.
-   */
-  handOff: (target: string) => void;
 }
 
-/**
- * Files between two panes, for the one instant a cross-machine move takes.
- *
- * Module scope rather than the store, for the reason the header gives: a `File` is a handle the page
- * cannot serialize, so it can be neither persisted nor put anywhere zustand would keep it. Keyed by
- * the machine being moved *to* and drained by the first pane that mounts for it, which is also what
- * makes it safe against the open and the close racing: whichever order they land in, the new pane
- * finds its files.
- *
- * A leftover entry is possible in exactly one case -- the target pane never opens at all -- and it is
- * bounded rather than a leak: the next move to that machine replaces it, and nothing reads it.
- */
-const inTransit = new Map<string, readonly PendingAttachment[]>();
-
 export function useDraftAttachments(deps: DraftAttachDeps): DraftAttachments {
-  const [pending, setPending] = useState<readonly PendingAttachment[]>(() => {
-    const arriving = inTransit.get(deps.machineId);
-    inTransit.delete(deps.machineId);
-    return arriving ?? [];
-  });
+  const [pending, setPending] = useState<readonly PendingAttachment[]>([]);
   const [problem, setProblem] = useState<string | undefined>();
   const { machineId, cwd, pathStyle, makeDir, writeFile } = deps;
   /*
@@ -177,10 +153,6 @@ export function useDraftAttachments(deps: DraftAttachDeps): DraftAttachments {
     setPending((current) => current.filter((attachment) => attachment.id !== id));
   }, []);
 
-  const handOff = useCallback((target: string) => {
-    if (held.current.length > 0) inTransit.set(target, held.current);
-  }, []);
-
   const stage = useCallback(async () => {
     if (held.current.length === 0) return [];
     /*
@@ -215,7 +187,6 @@ export function useDraftAttachments(deps: DraftAttachDeps): DraftAttachments {
     add,
     remove,
     stage,
-    handOff,
   };
 }
 

@@ -286,7 +286,12 @@ export async function sendDraft(params: {
  *
  * The control folds the machine choice into the folder choice (the `+` used to ask for a machine
  * first, then a folder on it), so the machine is a *heading* in one menu rather than a control of
- * its own. That is only coherent if every machine's folders arrive together, which is what this is.
+ * its own.
+ *
+ * **The heading survived the menu going single-machine.** It once separated several machines; now
+ * there is only ever the draft's own, and it is still the row carrying that machine's name, its
+ * offline marker and the access icon -- and on a shared machine none of those three are things the
+ * reader already knows. A group of one is a heading with a list under it, which is what it was.
  */
 export interface MachineFolderGroup {
   machineId: string;
@@ -294,115 +299,6 @@ export interface MachineFolderGroup {
   name: string;
   online: boolean;
   folders: SpawnPathOption[];
-}
-
-/**
- * The shape {@link machineFolderGroups} needs out of a `HostGroup`, and nothing more.
- *
- * Structural rather than the interface itself, so `draftSpawn` does not import the chat list's
- * model to describe four fields - and so a test can hand it four fields.
- */
-export interface FolderHost {
-  machineId: string;
-  name: string;
-  online: boolean;
-  paths: readonly SpawnPathOption[];
-  /** The not-yet-enrolled local row. Never a spawn target; see `PENDING_LOCAL_MACHINE_ID`. */
-  pending?: true;
-}
-
-/** The roster row this needs: a name and a liveness, both of which may be missing. */
-export interface FolderMachine {
-  machineId: string;
-  name?: string | undefined;
-  online?: boolean | undefined;
-}
-
-/**
- * Every folder a chat could start in, on **every** machine, grouped by the machine that holds it.
- *
- * {@link folderOptions} answers the same question for one machine and is still what the pane resolves
- * `draft.path` against - a draft's path is only ever a path on *its own* machine. This is what the
- * control offers, which is a wider set, because choosing a folder elsewhere is how a chat moves.
- *
- * Precedence inside a group is `folderOptions`': a host path wins a collision with a daemon project,
- * because only the host path carries the org checkout and dropping it would make the spawn register
- * a second one.
- *
- * Order is *the draft's own machine first*, then online machines, then offline ones, each by name.
- * The reader is almost always staying put, and a menu that opens on somebody else's laptop makes the
- * common case the one that needs scrolling.
- */
-export function machineFolderGroups(input: {
-  hosts: readonly FolderHost[];
-  projects: readonly ProjectInfo[];
-  machines: readonly FolderMachine[];
-  /** The draft's machine, which sorts first. */
-  machineId: string;
-  /**
-   * Machines to leave out of the menu entirely, folders and all.
-   *
-   * The caller's business, not this function's: what it exists for is the synthesized `local` row in a
-   * **relay** context, where the same physical box is already listed under its relay id and daemon
-   * projects carry `local` as well. Two groups holding the same directories, one of them named after
-   * a bare id, and picking from the wrong one moves the draft to a machine the workspace cannot name.
-   *
-   * The draft's own machine is never omitted, however insistently it is named: a draft with no legal
-   * folder to point at is a pane whose Send can never be satisfied.
-   */
-  omit?: readonly string[];
-}): MachineFolderGroup[] {
-  const groups = new Map<string, MachineFolderGroup>();
-  const seen = new Map<string, Set<string>>();
-  const omitted = new Set((input.omit ?? []).filter((id) => id !== input.machineId));
-
-  function ensure(machineId: string, name: string, online: boolean): MachineFolderGroup | undefined {
-    if (omitted.has(machineId)) return undefined;
-    const existing = groups.get(machineId);
-    if (existing !== undefined) return existing;
-    const created: MachineFolderGroup = { machineId, name, online, folders: [] };
-    groups.set(machineId, created);
-    seen.set(machineId, new Set());
-    return created;
-  }
-
-  function push(group: MachineFolderGroup, option: SpawnPathOption): void {
-    const key = normalizePath(option.path);
-    const already = seen.get(group.machineId);
-    if (already === undefined || already.has(key)) return;
-    already.add(key);
-    group.folders.push(option);
-  }
-
-  for (const machine of input.machines) {
-    ensure(machine.machineId, machine.name ?? machine.machineId, machine.online ?? false);
-  }
-  for (const host of input.hosts) {
-    // The pending local row is an *offer to enrol*, not a machine: it has no relay id, so a folder
-    // listed under it would name a spawn target nothing can confirm. See `PENDING_LOCAL_MACHINE_ID`.
-    if (host.pending) continue;
-    const group = ensure(host.machineId, host.name, host.online);
-    if (group === undefined) continue;
-    group.name = host.name;
-    group.online = host.online;
-    for (const option of host.paths) push(group, option);
-  }
-  for (const project of input.projects) {
-    // A machine the roster has not named yet still holds the folder, and dropping it would make a
-    // registered directory disappear from the one menu that lists them.
-    const group = ensure(project.machineId, project.machineId, false);
-    if (group === undefined) continue;
-    push(group, { path: project.path, project });
-  }
-
-  return [...groups.values()]
-    .filter((group) => group.folders.length > 0)
-    .sort((a, b) => rank(a, input.machineId) - rank(b, input.machineId) || a.name.localeCompare(b.name));
-}
-
-function rank(group: MachineFolderGroup, own: string): number {
-  if (group.machineId === own) return 0;
-  return group.online ? 1 : 2;
 }
 
 /**
