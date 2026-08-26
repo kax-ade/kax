@@ -27,6 +27,20 @@ import { Label } from "../ui/label.js";
  */
 export type Credentials = { token: string; refreshToken: string; userId: string; displayName: string };
 
+/**
+ * The relay's minimum, named once because three things depend on the same number: the button, the
+ * message that explains the button, and the hint that states the rule up front.
+ *
+ * Interpolated into both sentences rather than written out in them, so this line is the only place
+ * the number lives. Spelling it in the catalogs would let the enforced length and the advertised
+ * one drift apart across two locales, and the failure would be a form that refuses a password it
+ * had just called long enough.
+ *
+ * `minimum` and not `count`: `count` is i18next's pluralisation trigger, which would send both
+ * lookups after `_one`/`_other` variants that no catalog declares.
+ */
+const MIN_PASSWORD_LENGTH = 8;
+
 type Mode = "signin" | "register";
 type Phase =
   | { kind: "form" }
@@ -52,6 +66,25 @@ export function CredentialsStep({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  /*
+   * Whether the password box has been left, which is the only reason this is state and not a
+   * derivation. The rule is "too short" the whole way to being long enough, so a message keyed on
+   * the value alone reddens the field on the first keystroke of eight and stays red for six more --
+   * scolding a password that is being typed correctly. Blur is the point at which the user has said
+   * they are done with it. Once it has been left, the message follows the value live, so fixing the
+   * password withdraws it without needing another round trip through the field.
+   *
+   * Not reset when the tab changes, deliberately: a short password carried over from the sign-in
+   * tab was already typed and left, and arriving on the register tab is exactly when its length
+   * starts to matter.
+   *
+   * A blur is not the only way to be finished with the box, which is why `tooShort` reads a
+   * non-empty confirmation as the same signal. A password manager filling all four fields at once
+   * need not produce a focus/blur cycle at all, and clicking the dead button cannot supply one
+   * either -- a disabled control takes no focus, so the field it would have blurred keeps it. Both
+   * are the state this message exists for: every box full, and the button refusing in silence.
+   */
+  const [passwordLeft, setPasswordLeft] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
   const [problem, setProblem] = useState("");
@@ -82,6 +115,20 @@ export function CredentialsStep({
    * refuses an empty confirmation too because an unconfirmed password is not a confirmed one.
    */
   const mismatch = mode === "register" && confirmation !== "" && confirmation !== password;
+
+  /*
+   * The minimum, as something on screen rather than as a dead button.
+   *
+   * `canSubmit` has always refused a short password, and the hint has always stated the rule, but
+   * neither says the rule is *being broken* -- so the form went quiet and the button went grey with
+   * nothing joining the two. An empty box is not too short, for the same reason an empty
+   * confirmation is not a mismatch.
+   */
+  const tooShort =
+    mode === "register" &&
+    (passwordLeft || confirmation !== "") &&
+    password !== "" &&
+    password.length < MIN_PASSWORD_LENGTH;
 
   const proofPending = mode === "register" && (altcha.status === "loading" || altcha.status === "solving");
   const proofBroken = mode === "register" && (altcha.status === "failed" || altcha.status === "stale");
@@ -309,15 +356,57 @@ export function CredentialsStep({
             type="password"
             aria-label={t("signin.credentialsStep.passwordAria")}
             aria-required
-            aria-describedby={mode === "register" ? "signin-password-hint" : undefined}
+            aria-describedby={
+              mode === "register" ? "signin-password-hint signin-password-problem" : undefined
+            }
+            /* Required and empty is not wrong yet -- see the confirmation field, which says the
+               same thing for the same reason. */
+            aria-invalid={tooShort || undefined}
+            onBlur={() => setPasswordLeft(true)}
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
           {mode === "register" ? (
-            <p id="signin-password-hint" className="text-xs text-muted-foreground">
-              {t("signin.credentialsStep.passwordHint")}
-            </p>
+            <>
+              {/*
+                * Two paragraphs and not one, because the rule and the breach of it have to reach a
+                * screen reader by different routes.
+                *
+                * This one is the rule: static, true before the first keystroke, and therefore read
+                * when the field takes focus. It must not be a live region -- it would re-announce
+                * as the password grew, interrupting the user mid-password, which is why the
+                * sentence is also flatly constant and never a countdown.
+                *
+                * It empties while the breach is on screen rather than sitting above it. The
+                * violation restates the minimum, so leaving both would print the number twice
+                * under one field. Emptied and not unmounted: `aria-describedby` names it
+                * unconditionally on this tab, and a reference that comes and goes would dangle at
+                * a missing element exactly when the field is invalid.
+                */}
+              <p id="signin-password-hint" className="text-xs text-muted-foreground empty:hidden">
+                {tooShort ? "" : t("signin.credentialsStep.passwordHint", { minimum: MIN_PASSWORD_LENGTH })}
+              </p>
+              {/*
+                * And this one is the breach: announced, because it becomes true while the user has
+                * already moved on from the box, which is the case `aria-describedby` alone does not
+                * cover. Mounted empty from first paint for the reason the confirmation's region is
+                * -- a live region that arrives together with its text is commonly read as new
+                * content rather than as a change to watch -- and `empty:hidden` so it costs no
+                * grid row until it has something to say. It does not chatter: the sentence is
+                * identical for every too-short password, so it is announced when the state begins
+                * and not again until it ends.
+                */}
+              <p
+                id="signin-password-problem"
+                className="text-xs text-destructive empty:hidden"
+                aria-live="polite"
+              >
+                {tooShort
+                  ? t("signin.credentialsStep.passwordTooShort", { minimum: MIN_PASSWORD_LENGTH })
+                  : ""}
+              </p>
+            </>
           ) : null}
         </div>
 
@@ -398,7 +487,8 @@ function canSubmit(
   // The relay's own rule, checked here only to keep the button honest: min 8 on register, any
   // non-empty password on sign-in so that one set under an older policy still works. The
   // confirmation is this client's own rule -- the relay neither receives it nor knows about it.
-  if (mode === "register") return displayName.trim() !== "" && password.length >= 8 && confirmation === password;
+  if (mode === "register")
+    return displayName.trim() !== "" && password.length >= MIN_PASSWORD_LENGTH && confirmation === password;
   return true;
 }
 
