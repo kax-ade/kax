@@ -14,7 +14,7 @@
  */
 
 import type { SessionEventMsg } from "@cadre/protocol";
-import { thinkingPiece } from "./convert.js";
+import { isThinkingHeartbeat, thinkingPiece } from "./convert.js";
 
 /**
  * The verb the strip shows. A closed set on purpose: the component turns each into a translated
@@ -254,6 +254,20 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
     if (piece) {
       thinking = true;
       run = piece.continues ? run + piece.text : piece.text;
+      continue;
+    }
+    /*
+     * The wordless half of the same signal, and the reason the line is not blank during the pause a
+     * user actually notices: `claude` reasons for seconds before it emits a `thinking` block, and
+     * until this arm the only thing that could be said about that gap was `Working…`.
+     *
+     * It sets the flag and deliberately leaves `run` alone rather than clearing it. A heartbeat is
+     * not a *new* thought, so it must neither invent a quote nor drop one -- clearing here would
+     * make a heartbeat that lands after the words downgrade `Thinking… <words>` to a bare
+     * `Thinking…`, which reads as the model having stopped saying anything.
+     */
+    if (isThinkingHeartbeat(kind, data)) {
+      thinking = true;
       continue;
     }
     thinking = false;

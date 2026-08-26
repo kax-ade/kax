@@ -158,6 +158,52 @@ describe("eventsToMessages - event kinds", () => {
     });
   });
 
+  /*
+   * The clutter this view was cleaned up to remove, arriving from the one path the clean-up missed.
+   * A live `claude` turn sends five to nine of these; the adapter turns every system subtype into a
+   * phase, and every phase but `result` used to be drawn.
+   */
+  it("draws nothing for the thinking heartbeat, however many arrive", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "status", { phase: "thinking_tokens" }),
+        evt(1, "status", { phase: "thinking_tokens" }),
+        evt(2, "status", { phase: "thinking_tokens" }),
+        evt(3, "assistant_text", { text: "done" }),
+      ],
+      SESSION,
+    );
+    // One message, the answer. Not four, three of them saying `[status] thinking_tokens`.
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0]!)).toMatchObject({ type: "text" });
+  });
+
+  it("draws a heartbeat phase that carries words, rather than hiding them", () => {
+    // No emitter does this today. The rule is written so that if one starts, the words arrive in the
+    // chat unbidden instead of being swallowed by a phase name.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "thinking_tokens", detail: "1024 tokens" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: { phase: "thinking_tokens", detail: "1024 tokens" },
+    });
+  });
+
+  it("still draws a heartbeat phase that carries a degradation notice", () => {
+    // The `structured` exception, same as `result`'s: #93's notice has a reason a reader needs, and
+    // suppressing it because of the phase it happens to share would lose it silently.
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "thinking_tokens", structured: false, reason: "unknown shape" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: { phase: "thinking_tokens", structured: false, reason: "unknown shape" },
+    });
+  });
+
   it("keeps the recovery too, so a stale warning is not the last word", () => {
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "running", structured: true, reason: "transcript is being read after all" })],
