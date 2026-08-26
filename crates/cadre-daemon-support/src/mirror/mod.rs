@@ -10,8 +10,10 @@
 //! Unchanged from the TypeScript, in the order it runs:
 //!
 //! 1. **`scan_once`** — for every source, for every root, walk the tree for `*.jsonl`
-//!    ([`walk::find_jsonl`]) and `visit` each. Guarded against re-entry, because it is invoked
-//!    un-awaited from both the interval and the watcher flush.
+//!    ([`walk::find_jsonl`]), `stat` each, then `visit` them **newest first**. Guarded against
+//!    re-entry, because it is invoked un-awaited from both the interval and the watcher flush.
+//!    `start` runs the same pass with a budget on how many *new* transcripts it adopts, and
+//!    hydrates the remainder behind the daemon's boot.
 //! 2. **`scan_paths`** — the same `visit`, over exactly the paths a watcher reported, with no
 //!    sweep. A full sweep costs ~74 ms over 1,245 files and a live agent writes continuously, so
 //!    sweeping per wakeup would burn several percent of a core.
@@ -84,32 +86,55 @@
 //!
 //! # Measured, on this machine
 //!
-//! `examples/mirror_footprint.rs`, release build, against the real vendor roots — **1,067 files /
-//! 3.40 GB** under `~/.claude/projects` and **858 files / 1.98 GB** under `~/.codex/sessions`
-//! (1,925 files, 5.38 GB, a ~55% larger corpus than the 1,245 / 4.67 GB the footprint design
-//! measured), Windows 11 Pro 26200, 2026-08-15:
+//! Against the real vendor roots — **1,373 files / 3.78 GB** under `~/.claude/projects` and
+//! **1,134 files / 2.06 GB** under `~/.codex/sessions` (2,507 files, 5.84 GB), Windows 11 Pro
+//! 26200, 2026-08-26.
+//!
+//! ## What removing the bounds costs
+//!
+//! A real `cadre up` against those roots, same binary both columns, the left one with
+//! `{"mirror":{"freshnessHours":24,"maxListedMirrors":200}}` in `config.json` to reinstate the old
+//! behaviour:
+//!
+//! | | old bounds | no bounds |
+//! | --- | --- | --- |
+//! | conversations listed | **75** | **573** |
+//! | daemon answers `session.list` | 295 ms | 293 ms |
+//! | first conversation on the roster | 554 ms | 551 ms |
+//! | roster complete | 554 ms | 1.9 s warm / ~25 s cold, **off the boot path** |
+//! | daemon RSS | 23.2 MB | 26.5 MB |
+//!
+//! So the price of seven and a half times the conversations is **+3.3 MB of RSS** — about 7 KB per
+//! conversation, which is the summary, the tracked entry and the deferred factory — and a hydrate
+//! that runs behind the daemon rather than in front of it. Time to a usable daemon did not move.
+//!
+//! The cold/warm spread is the OS file cache, not the algorithm: a `locate` is a seek and a read,
+//! and the first pass of the day pays for 2,507 of them. It is also why
+//! [`crate::mirror::MirrorTuning::initial_adopt`] exists — without it that cold pass was **28
+//! seconds of blocked boot**.
+//!
+//! ## The sweep itself
+//!
+//! `examples/mirror_footprint.rs`, release build (its locator is a simplified first-line read, so it
+//! adopts more files than the real one and is a measure of the *walk*, not of the roster):
 //!
 //! | | cold | warm | warm |
 //! | --- | --- | --- | --- |
-//! | sweep | 1,435.9 ms | 98.0 ms | 96.1 ms |
-//! | mirrors adopted | 137 | 137 | 137 |
-//! | process RSS | 7.5 MB | 7.4 MB | 7.5 MB |
-//! | RSS above pre-scan baseline (6.4 MB) | +1.1 MB | +1.0 MB | +1.1 MB |
+//! | sweep | 28,164 ms | 180.7 ms | 178.3 ms |
+//! | mirrors adopted | 1,955 | 1,955 | 1,955 |
+//! | RSS above pre-scan baseline (6.4 MB) | +3.8 MB | +3.6 MB | +3.7 MB |
 //!
-//! Read it as three separate claims, because they are:
+//! Two claims worth keeping separate:
 //!
-//! 1. **+1.1 MB for 137 adopted mirrors, flat across passes.** The design's own prediction for the
-//!    post-D1 TypeScript is "~1 MB at idle" (§5 D7), so this is not a language win — it is the
-//!    algorithm change, reproduced. The 417–425 MB is *not* a number this code can produce in
-//!    either language, because the allocation was `adapter.start()` and it is no longer called.
-//! 2. **96–98 ms warm per sweep**, against the TypeScript's measured 74 ms — but over 1,925 files
-//!    rather than 1,245, i.e. **50 µs/file here against 59 µs/file there**. Per file this port is
-//!    slightly cheaper; per sweep it is slower because the corpus grew. At the 15 s `rescanMs` that
-//!    is 0.65% of one core.
-//! 3. **This measures discovery, not a daemon.** It is `scan_once` + `locate` against a recording
-//!    manager. The 6.4 MB baseline is a `tokio` runtime and this crate, not `cadred`; T1's
-//!    "< 150 MB for `cadre up`" is a whole-process target and only the composition root can be
-//!    weighed against it.
+//! 1. **+3.8 MB for 1,955 adopted mirrors, flat across passes.** The 417–425 MB §3.4 attributed to
+//!    this feature is *not* a number this code can produce in either language, because the
+//!    allocation was `adapter.start()` and it is no longer called. Adoption is a summary and a
+//!    factory; the transcript is not read until somebody attaches.
+//! 2. **~180 ms warm per sweep** over 2,507 files — 72 µs/file, against the TypeScript's measured
+//!    59 µs over a corpus half the size. At the 15 s `rescanMs` that is 1.2% of one core.
+//!
+//! And one thing this does not measure: it is `scan_once` + `locate` against a recording manager,
+//! not a daemon. The whole-process numbers are the table above it.
 
 mod walk;
 mod watch;
@@ -142,15 +167,18 @@ pub const FALLBACK_RESCAN: Duration = Duration::from_secs(2);
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// Transcripts [`MirrorDiscovery::start`] adopts before returning, newest first.
 ///
-/// **Not a bound on what is reachable** — the rest is hydrated by a task started immediately after,
-/// and nothing is dropped. It is the answer to "how long may `cadre up` take", and 200 is where the
-/// two costs cross on the machine this was measured on: a cold `locate` is a seek plus a read, so
-/// 200 of them is a fraction of a second, while the same daemon's full corpus of 2,507 is seconds.
+/// **Not a bound on what is reachable.** The rest is hydrated by a task started immediately
+/// afterwards and nothing is dropped; this is only the answer to "how long may `cadre up` take",
+/// because everything the daemon does after `start()` — the relay uplinks — waits behind it.
 ///
-/// Chosen against the *number of conversations a person has open at once*, which the mirror-indexing
-/// design measured at 39 on the busiest machine it saw. 200 is five times that, so in practice the
-/// slice is everything the user is going to look at, and the hydrate is the archive.
-pub const DEFAULT_INITIAL_ADOPT: usize = 200;
+/// Measured on this machine, cold: a `locate` costs tens of milliseconds, so the awaited slice is
+/// roughly that times this number. 64 keeps it comfortably inside a second, against 8.7 s at 200.
+///
+/// The floor comes from the other side: the mirror-indexing design measured **39** conversations
+/// open at once on the busiest machine it saw, so 64 is more than one of those and the slice is, in
+/// practice, everything a person is about to look at. Everything else is history, and history can
+/// arrive over the next few seconds.
+pub const DEFAULT_INITIAL_ADOPT: usize = 64;
 
 /// Where a transcript's session metadata was found. `@cadre/adapter`'s `MirrorLocation`.
 #[derive(Clone, Debug, PartialEq, Eq)]
