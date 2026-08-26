@@ -89,6 +89,13 @@ function stubController(over: Partial<Controller> = {}): Controller {
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
+    discoverProviderModels: vi.fn(async () => ({
+      vendor: "claude" as const,
+      profileId: "p1",
+      endpoint: "https://gw.example/v1/models",
+      modelIds: [],
+      reported: 0,
+    })),
     addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: "p-new", path })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),

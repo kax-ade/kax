@@ -285,6 +285,10 @@ export class MultiMachineTransport implements SessionTransport {
       // return several answers a caller could not attribute.
       case "machine.providers.read":
       case "machine.providers.write":
+      // And discovery, where broadcasting would be worse than either: it would make **every**
+      // machine in the pool spend its own credential on an outbound request nobody asked it for.
+      // Addressed, for that reason before the attribution one.
+      case "machine.providers.discover":
       case "fs.listDir":
       case "fs.roots":
       // D1's root-scoped operations address a machine, never a session: the daemon serves its own
