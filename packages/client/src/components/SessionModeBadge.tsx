@@ -207,6 +207,10 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
         <div
           id={panelId}
           role="group"
+          /* Named in its own right, not found through the badge's wrapper: `session-mode-badge-layer`
+             hit-tests this node in the shipping app, and a selector that walks down from the badge
+             is a selector that stops matching the moment the panel is placed anywhere else. */
+          data-testid="session-mode-badge-panel"
           aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
           className="absolute right-3 top-full z-50 mt-1 w-80 max-w-[calc(100%-1.5rem)] space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-[11px] leading-snug text-popover-foreground shadow-md"
         >
