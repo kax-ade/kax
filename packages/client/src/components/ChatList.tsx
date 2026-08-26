@@ -114,7 +114,24 @@ export function ChatList({
   const now = useClock();
 
   return (
-    <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 flex-auto flex-col">
+    /**
+     * `min-w-0`, and it is what makes every `truncate` below work at all.
+     *
+     * In the scenario frame this section is a child of a fixed-width column, so its width was
+     * decided for it and the rows truncated. In the *real* sidebar it is portaled into VS Code's
+     * `.view-pane-content`, which the pane sets to `display: flex; align-items: stretch` in a **row**
+     * direction - so this becomes a flex item, and a flex item's default `min-width: auto` refuses to
+     * shrink below its own min-content width. Its min-content width is the longest chat title, since
+     * `truncate`'s `white-space: nowrap` makes a title unbreakable. Measured in Chromium: a 287px
+     * pane held a 799px section, so the title ran under the editor and the time, the status dot and
+     * the rename pencil were pushed clean off the pane. Nothing inside could fix it - `truncate` can
+     * only ellipsize against a width, and there was no width to ellipsize against.
+     *
+     * `min-w-0` restores the width: the section shrinks to the pane's 287px, the rows are handed a
+     * bound, and the elastic title cell gives way while everything `shrink-0` to its right stays put.
+     * A no-op in the block and column-flex parents this component has elsewhere.
+     */
+    <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
       {heading ? (
         <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
           {t("session.chatList.heading")}
