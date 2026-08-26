@@ -1277,6 +1277,39 @@ mod tests {
         assert!(!provider_for(&store.providers(), Vendor::Claude).profiles[0].has_token);
     }
 
+    /// **REPRODUCTION SCRATCH (#419), to be replaced by the fence.**
+    #[test]
+    fn reproduce_419_the_second_editor_erases_the_first_ones_profile_and_its_token() {
+        let dir = temp_dir("repro-419");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        // The state both editors read: one profile, whose token neither of them ever receives.
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-one"))])
+            .expect("the state on screen for both");
+
+        // Editor A adds a second profile and stores its token.
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", None), input("p2", "Gateway", Some("sk-two"))],
+            )
+            .expect("A's write lands");
+
+        // Editor B renames the one profile *it* saw, from the same snapshot.
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", None)])
+            .expect("B's write is accepted today");
+
+        let stored = crate::paths::read_providers_config(&state);
+        let ids: Vec<&str> = stored["claude"].profiles.iter().map(|p| p.id.as_str()).collect();
+        let tokens: Vec<Option<&str>> =
+            stored["claude"].profiles.iter().map(|p| p.token.as_deref()).collect();
+        panic!("after B's write: ids={ids:?} tokens={tokens:?}");
+    }
+
     #[test]
     fn a_selection_naming_no_surviving_profile_is_dropped() {
         let dir = temp_dir("dangling");
