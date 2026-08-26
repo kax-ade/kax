@@ -213,39 +213,49 @@ test("the opened panel is what the reader's cursor lands on, over a full transcr
 
 /**
  * **A `fixed` panel anchored to a rect that has moved is worse than one that is buried**, because
- * the reader can see it and it is describing somewhere the badge no longer is.
+ * the reader can see it and it is describing somewhere the badge no longer is. Escaping the clipping
+ * ancestor costs the panel the geometry an `absolute` box gets for free, so the rect is re-read on
+ * scroll, on resize and on a `ResizeObserver` over the row - and this is the case that says so.
  *
- * The escape from the clipping ancestor costs the panel the automatic geometry an `absolute` box
- * gets for free, so the rect has to be re-read - and the honest test of that is to move the anchor
- * and ask the same hit-test question again. A window resize moves it in both axes at once (the
- * editor group is narrower *and* the header row is shorter), which is the case a stale `right` would
- * put off the screen edge entirely.
+ * **A window resize is not that case, and finding that out is the point of this comment.** It was
+ * the obvious gesture and it fences nothing: shrinking the viewport moves the row's right edge and
+ * the viewport's right edge by the same amount, so a stale viewport-relative `right` lands exactly
+ * where a fresh one would. Measured, with repositioning removed entirely: `panel.right=830`,
+ * `row.right=842` - the correct gutter, from a placement computed for a window 380px wider. A test
+ * written on that gesture passes with the feature deleted.
+ *
+ * What moves the anchor **alone** is a second column: the file previewer takes half the editor part
+ * and the session's group gives up its right-hand half, with the window untouched. `Ctrl+\` is the
+ * route (`splitGuard.ts` answers the Split Editor family with the previewer), and a panel that never
+ * re-measured stays where the wide group put it - hanging over the previewer, outside the pane whose
+ * header it is describing.
  */
-test("the panel follows its anchor when the window changes size", async ({ page }) => {
+test("the panel follows its anchor when a second column takes half the pane", async ({ page }) => {
   await openTheSession(page);
 
   await badge(page).click();
   await expect(panel(page)).toHaveCount(1);
   const panelId = await panel(page).evaluate((el) => el.id);
-  const before = await panel(page).boundingBox();
 
-  await page.setViewportSize({ width: 900, height: 640 });
-  // The relayout is the workbench's, so wait for the box to have actually moved rather than for a
-  // fixed delay - and assert that it moved, since a panel that never re-measured would sit still and
-  // a poll alone would time out with a less useful message.
+  await page.keyboard.press("Control+\\");
+  // The previewer's group, which is what narrows the session's.
+  await expect(page.locator(".editor-group-container")).toHaveCount(2, { timeout: 15_000 });
+
+  const row = page.getByLabel("session name").locator("xpath=..");
   await expect
-    .poll(async () => (await panel(page).boundingBox())?.x ?? -1)
-    .not.toBe(before!.x);
+    .poll(async () => (await panel(page).boundingBox())?.x ?? -1, {
+      message: "the panel never re-measured after the pane narrowed",
+    })
+    .toBeLessThan((await row.boundingBox())!.x + (await row.boundingBox())!.width);
 
   const box = await panel(page).boundingBox();
-  const hit = await hitAt(page, box!.x + box!.width / 2, box!.y + box!.height / 2, panelId);
-  expect(hit.inPanel, `after the resize the browser hits ${hit.describe}`).toBe(true);
-
-  // Still inside the pane it belongs to, which is the narrow-pane rule restated at a size the
-  // original placement never saw: the cap is arithmetic on the row's rect now, so a resize is
-  // exactly when it could go wrong.
-  const row = page.getByLabel("session name").locator("xpath=..");
   const pane = await row.boundingBox();
+  // Inside the *narrowed* row, at both edges - the narrow-pane rule restated at a width the original
+  // placement never saw, which is exactly when arithmetic on a stale rect goes wrong.
   expect(box!.x).toBeGreaterThanOrEqual(pane!.x);
   expect(box!.x + box!.width).toBeLessThanOrEqual(pane!.x + pane!.width);
+
+  // And still the thing under the cursor, which the first test's argument applies to unchanged.
+  const hit = await hitAt(page, box!.x + box!.width / 2, box!.y + box!.height / 2, panelId);
+  expect(hit.inPanel, `after the split the browser hits ${hit.describe}`).toBe(true);
 });
