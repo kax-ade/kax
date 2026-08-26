@@ -640,6 +640,39 @@ function WindowedMessages() {
     return () => viewport.removeEventListener("scroll", onScroll);
   }, [start, sessionId, atBottom, extend]);
 
+  /**
+   * Follow the end when the *viewport* changes size, not only when its content does.
+   *
+   * assistant-ui's auto-scroll is driven by a `MutationObserver`: it re-pins to the bottom when the
+   * transcript gains a node or a character. Nothing there watches the scroll box's own height - and
+   * a box that gets shorter moves the end away from a reader who was already standing on it. The
+   * last row slides under the fold and stays there, because no mutation follows to wake the
+   * observer up.
+   *
+   * Not hypothetical, and not a test artefact: the pane's own chrome reflows. The "terminal
+   * unavailable" note above the transcript wraps onto a second line when the UI font finishes
+   * loading, which takes 16px off the viewport - and the activity row, the row carrying the
+   * interrupt, ended up exactly 16px below the bottom edge with half of it clipped, in four runs
+   * out of five. Whether the swap lands before or after the first auto-scroll is the coin toss. A
+   * reader dragging the window shorter does the same thing on purpose, every time.
+   *
+   * Conditional on `atBottom` rather than a pin, and that is the point: it is the same observation
+   * the listener above records, so a reader who has scrolled up into history keeps their place when
+   * the pane resizes instead of being yanked to the end by a font.
+   */
+  useEffect(() => {
+    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (!viewport || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => {
+      // A pending anchor means a step has arrived or is arriving and its offset is about to be
+      // restored; pinning to the end here would throw away the place that restore exists to keep.
+      if (!atBottom.current || anchor.current) return;
+      viewport.scrollTop = viewport.scrollHeight;
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [atBottom]);
+
   return (
     <>
       {/*
@@ -680,6 +713,11 @@ function WindowedMessages() {
  * bottom, and it is cheap while the reader is *at* the bottom (a scroll to where it already is) and
  * skipped entirely when they are not, because the same handler checks `isAtBottom` first. It is not
  * a per-second re-layout of the transcript.
+ *
+ * That observer watches the content and nothing else, so the other half of "stay at the end" - a
+ * scroll box that changes size while its content sits still - is a `ResizeObserver` in
+ * {@link WindowedMessages}. Without it this row is the one that pays: it is last, so a viewport
+ * that loses height clips it first.
  */
 export function TranscriptThread({ activity }: { activity?: ReactNode } = {}) {
   const tr = useT();

@@ -158,4 +158,61 @@ test.describe("the agent activity line", () => {
       await viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
     ).toBeLessThan(2);
   });
+  /**
+   * **And when the box gets shorter under it.**
+   *
+   * The two cases above cover the row arriving; this one covers the box around it shrinking while
+   * the row sits still, which is the failure mode that actually shipped. The transcript's
+   * auto-scroll watches its *content* for mutations, so a viewport that loses height on its own
+   * moves the end away from a reader standing on it and nothing wakes up to follow: the last row -
+   * this row, the one carrying the interrupt - slides under the fold and stays there.
+   *
+   * It reached the two cases above as flake rather than as a failure, which is why it read as a
+   * missing wait for a while. The pane's chrome reflows once on load: the UI font resolves, the
+   * "terminal unavailable" note above the transcript wraps onto a second line, and the viewport
+   * loses exactly 16px - after which the row sat exactly 16px low, in four runs out of five,
+   * depending on whether the swap landed before or after the first auto-scroll.
+   *
+   * Racing a font is a bad test, so the height comes off deliberately - and off the viewport
+   * itself, not off the window. That distinction is the test: resizing the *window* is already
+   * followed, so a window-resize version of this case passed against the bug and proved nothing.
+   * What nothing was watching is the scroll box's own height, so that is what changes here, with no
+   * mutation inside the transcript and no window resize to mask it.
+   *
+   * `max-height` rather than `height` because the box is a `flex-1` child - a plain height loses to
+   * the flex line, and a case that quietly failed to shrink anything would pass for the wrong
+   * reason. Asserted after the fact: `scrollHeight - clientHeight` has to have grown, or nothing
+   * moved and there was nothing to follow.
+   */
+  test("keeps the row on screen when the scroll box loses height under it", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 420 });
+    await gotoScenario(page, "session-agent-thinking");
+
+    const viewport = page.locator("[data-transcript-viewport]");
+    const strip = page.locator('[data-transcript-viewport] [data-testid="agent-activity"]');
+    await expect(strip).toBeVisible();
+    // The starting position, so a failure below distinguishes "did not follow the resize" from
+    // "was never at the end to begin with".
+    await expect(async () => {
+      const band = (await strip.boundingBox())!;
+      const box = (await viewport.boundingBox())!;
+      expect(band.y + band.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    }).toPass();
+
+    const before = await viewport.evaluate((el) => el.clientHeight);
+    await page.addStyleTag({ content: "[data-transcript-viewport] { max-height: 150px; }" });
+    await expect
+      .poll(async () => await viewport.evaluate((el) => el.clientHeight))
+      .toBeLessThan(before);
+
+    await expect(async () => {
+      const band = (await strip.boundingBox())!;
+      const box = (await viewport.boundingBox())!;
+      expect(band.y).toBeGreaterThanOrEqual(box.y - 1);
+      expect(band.y + band.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    }).toPass();
+
+    // And the interrupt with it, since being on screen is what the row is on screen *for*.
+    await expect(strip.getByRole("button", { name: /stop/i })).toBeInViewport({ ratio: 1 });
+  });
 });
