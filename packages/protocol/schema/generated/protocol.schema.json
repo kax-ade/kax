@@ -1183,6 +1183,23 @@
       ],
       "additionalProperties": true
     },
+    "DaemonBuild": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "committedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "commit",
+        "committedAt"
+      ],
+      "additionalProperties": true
+    },
     "DaemonEvent": {
       "anyOf": [
         {
@@ -1383,6 +1400,9 @@
         },
         "pathStyle": {
           "$ref": "#/$defs/PathStyleField"
+        },
+        "build": {
+          "$ref": "#/$defs/DaemonBuild"
         },
         "bindings": {
           "type": "array",

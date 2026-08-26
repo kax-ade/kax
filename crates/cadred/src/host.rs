@@ -619,6 +619,9 @@ mod tests {
             adapters: None,
             models: None,
             bindings: Vec::new(),
+            // Absent for `path_style`'s reason: this fixture stands for a daemon that says nothing
+            // about its build — a released binary from a source tarball, or one older than #451.
+            build: None,
             cadre_version: "0.0.0".into(),
             capabilities: Vec::new(),
             log_file: String::new(),

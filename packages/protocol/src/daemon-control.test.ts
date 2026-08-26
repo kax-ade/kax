@@ -97,6 +97,37 @@ describe("daemon control messages", () => {
     expect(DaemonInfoResult.parse({ ...info, pathStyle: "vms" }).pathStyle).toBeUndefined();
   });
 
+  /**
+   * The build identity, which is the whole point of #451: `cadreVersion` and `protocolVersion` are
+   * both the static `0.1.0` and have never been bumped, so a daemon built three weeks ago is
+   * byte-identical to one built a minute ago on every field this message already carried.
+   *
+   * Optional in the same sense `unavailable` and `pathStyle` are, and for one extra reason beyond
+   * "an older daemon predates it": a build made outside a git checkout (a source tarball, a
+   * vendored release) genuinely has no revision to name, and the honest answer there is silence
+   * rather than a placeholder a reader would compare against.
+   */
+  it("carries the source revision the daemon was built from, absently when there is none", () => {
+    const built = DaemonInfoResult.parse({
+      ...info,
+      build: { commit: "14a58b1", committedAt: "2026-08-25T09:31:02.000Z" },
+    });
+    expect(built.build).toEqual({ commit: "14a58b1", committedAt: "2026-08-25T09:31:02.000Z" });
+    expect(DaemonInfoResult.parse(info).build).toBeUndefined();
+    // Both halves are load-bearing: the commit is what a bug report quotes, and the timestamp is
+    // the only thing that *orders* two builds without a repository to ask. Neither may be empty,
+    // and a timestamp that is not a timestamp cannot be ordered.
+    expect(DaemonInfoResult.safeParse({ ...info, build: { commit: "14a58b1" } }).success).toBe(false);
+    expect(DaemonInfoResult.safeParse({
+      ...info, build: { committedAt: "2026-08-25T09:31:02.000Z" },
+    }).success).toBe(false);
+    expect(DaemonInfoResult.safeParse({
+      ...info, build: { commit: "", committedAt: "2026-08-25T09:31:02.000Z" },
+    }).success).toBe(false);
+    expect(DaemonInfoResult.safeParse({ ...info, build: { commit: "14a58b1", committedAt: "yesterday" } }).success)
+      .toBe(false);
+  });
+
   it("treats the client.hello token as optional so an untokened daemon keeps working", () => {
     expect(ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U" }).success).toBe(true);
     const withToken = ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U", token: "t" });

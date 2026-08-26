@@ -208,3 +208,83 @@ pub use daemon::{start_daemon, DaemonHandle, DaemonOptions};
 /// the product version and a drift guard in `packages/client/src-tauri/src/paths.rs` holds it
 /// equal to the installer's and the About box's.
 pub const CADRE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The abbreviated git sha `build.rs` found, or `""` when it could not ask. See {@link build_stamp}.
+pub const CADRE_BUILD_COMMIT: &str = env!("CADRE_BUILD_COMMIT");
+
+/// That commit's own date, RFC 3339, or `""`. See {@link build_stamp}.
+pub const CADRE_BUILD_COMMITTED_AT: &str = env!("CADRE_BUILD_COMMITTED_AT");
+
+/// The source revision this binary was built from, for `daemon.info.result.build` (#451).
+///
+/// **This is the only thing a daemon reports that differs between two builds.** `CADRE_VERSION`
+/// and the protocol version are both a static `0.1.0` that has never been bumped, so before this
+/// existed there was no way for anyone — a client, a CLI, a bug report — to tell a daemon built
+/// three weeks ago from one built a minute ago. `crates/cadred/build.rs` explains why the identity
+/// is a commit rather than a build timestamp.
+///
+/// `None` when the binary was built outside a git checkout. That is a real case (a source tarball,
+/// a vendored release) and not an error: the field is optional on the wire and every reader treats
+/// absence as "this daemon does not say" rather than as a fault. It is emphatically *not* a licence
+/// to substitute a placeholder — a reader comparing against `"unknown"` would draw a conclusion
+/// from a value that means the opposite.
+#[must_use]
+pub fn build_stamp() -> Option<cadre_protocol::generated::DaemonBuild> {
+    parse_build_stamp(CADRE_BUILD_COMMIT, CADRE_BUILD_COMMITTED_AT)
+}
+
+/// The pure half of {@link build_stamp}, so the "git said nothing" branch is testable without one.
+///
+/// Both halves are required, not merely non-empty by convention: a sha with no date cannot be
+/// *ordered* against another build, and ordering is the entire question a reader asks. Half a stamp
+/// is therefore no stamp.
+#[must_use]
+pub fn parse_build_stamp(
+    commit: &str,
+    committed_at: &str,
+) -> Option<cadre_protocol::generated::DaemonBuild> {
+    if commit.is_empty() || committed_at.is_empty() {
+        return None;
+    }
+    Some(cadre_protocol::generated::DaemonBuild {
+        commit: commit.to_string(),
+        committed_at: committed_at.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod build_stamp_tests {
+    use super::{build_stamp, parse_build_stamp};
+
+    #[test]
+    fn a_missing_half_is_no_stamp_at_all() {
+        assert!(parse_build_stamp("", "2026-08-25T09:31:02+08:00").is_none());
+        assert!(parse_build_stamp("14a58b1", "").is_none());
+        assert!(parse_build_stamp("", "").is_none());
+    }
+
+    #[test]
+    fn both_halves_are_carried_verbatim() {
+        let stamp = parse_build_stamp("14a58b1", "2026-08-25T09:31:02+08:00").expect("a stamp");
+        assert_eq!(stamp.commit, "14a58b1");
+        assert_eq!(stamp.committed_at, "2026-08-25T09:31:02+08:00");
+    }
+
+    /// The stamp this binary actually carries, checked for *shape* rather than for a literal —
+    /// the value is a different sha on every commit and pinning one would fail on the next.
+    ///
+    /// This is the test that fails if `build.rs` stops being run, stops finding git, or starts
+    /// emitting something a client cannot order (see `engineBuildSkew`, which parses the date).
+    #[test]
+    fn this_binary_carries_a_usable_stamp() {
+        let stamp = build_stamp().expect(
+            "no build stamp: build.rs could not ask git for a revision. A build outside a checkout \
+             is a legitimate case the protocol allows, but not one this workspace's own test run \
+             should ever be in.",
+        );
+        assert!(stamp.commit.len() >= 7, "an abbreviated sha, got {:?}", stamp.commit);
+        assert!(stamp.commit.chars().all(|c| c.is_ascii_hexdigit()), "{:?}", stamp.commit);
+        chrono::DateTime::parse_from_rfc3339(&stamp.committed_at)
+            .unwrap_or_else(|e| panic!("committedAt must be orderable: {:?} ({e})", stamp.committed_at));
+    }
+}
