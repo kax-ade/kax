@@ -540,27 +540,6 @@ export function isThinkingHeartbeat(
   );
 }
 
-/**
- * The words this event puts on the screen as somebody's utterance, or `undefined` if it puts none.
- *
- * **This is the definition of "a message" for separator purposes, and it is deliberately narrow.**
- * Two kinds qualify: a `user_message` and an `assistant_text`. Everything else a transcript carries
- * is machinery around those — a status row, a plan checklist, a usage reading, reasoning, and above
- * all a tool call and its result. Letting machinery anchor a divider would wedge one between a
- * `Bash` call and the output of that same call whenever the command ran for an hour, which is not
- * two runs of conversation but one thing cut in half.
- *
- * The text has to *trim* non-empty, and that is not fastidiousness. `fromThreadMessageLike` drops a
- * text part whose text does not trim, so a whitespace-only `assistant_text` becomes a message that
- * is never drawn — anchor a divider on one and the divider outlives the thing it was timestamped
- * from, which is the single way this design could put a separator above nothing.
- */
-function utterance(kind: SessionEventMsg["event"]["kind"], d: Record<string, unknown>): string | undefined {
-  if (kind !== "user_message" && kind !== "assistant_text") return undefined;
-  const text = str(d.text);
-  return text.trim().length > 0 ? text : undefined;
-}
-
 /** Local-calendar day key, so "the day changed" is answered in the reader's own timezone. */
 function dayKey(at: number): string {
   const local = new Date(at);
@@ -701,9 +680,20 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
     /**
      * Emit a separator above this event's message, if the silence before it earns one.
      *
-     * Called from the two utterance cases and nowhere else, immediately before each pushes its own
-     * message — which is what makes two dividers in a row, and a divider with nothing under it, both
-     * unreachable rather than merely unlikely.
+     * **Called from the `user_message` and `assistant_text` cases and nowhere else, and that call
+     * list is the definition of "a message" for separator purposes.** Everything else a transcript
+     * carries is machinery around somebody's words — a status row, a plan checklist, a usage
+     * reading, reasoning, and above all a tool call and its result. Let machinery anchor a divider
+     * and a slow `cargo build` gets one wedged between the call and the output of that same call,
+     * which is not two runs of conversation but one thing cut in half.
+     *
+     * Called immediately before each of those cases pushes its own message, which is what makes two
+     * dividers in a row — and a divider with nothing under it — unreachable rather than unlikely.
+     *
+     * `words` has to trim non-empty, and that is not fastidiousness: `fromThreadMessageLike` drops a
+     * text part whose text does not trim, so a whitespace-only `assistant_text` is a message that is
+     * never drawn. Anchoring on one would leave a divider timestamped from something the reader
+     * cannot see, which is the single way this design could put a separator above nothing.
      *
      * The id is built here rather than taken from `makeId`, and the difference matters. `makeId`
      * hands out `${sessionId}:${seq}:${partIndex}` from a shared set, so an extra draw would
@@ -711,7 +701,8 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
      * slot to avoid. `cadre-time:` is a namespace of its own, one per event, so the messages are
      * numbered exactly as they would be if separators did not exist.
      */
-    const separate = (): void => {
+    const separate = (words: string): void => {
+      if (words.trim().length === 0) return;
       const at = Date.parse(event.ts);
       // An unparseable `ts` is not a boundary. Silently measuring from `NaN` would either draw a
       // divider on every event or on none, and both are worse than leaving the run unsplit.
@@ -761,7 +752,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
 
     switch (kind) {
       case "assistant_text": {
-        if (utterance(kind, d) !== undefined) separate();
+        separate(str(d.text));
         out.push(assistantMessage(id(), [{ type: "text", text: str(d.text) }]));
         break;
       }
@@ -838,7 +829,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
       }
 
       case "user_message": {
-        if (utterance(kind, d) !== undefined) separate();
+        separate(str(d.text));
         const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
         const custom: Record<string, unknown> = { author };
         // `fullText` is present only when the payload sent to the model differed from what the
