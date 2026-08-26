@@ -448,11 +448,22 @@ describe("the draft itself", () => {
 describe("a paste longer than the persist cap", () => {
   const OVERSIZE = `paste\n${"x".repeat(MAX_DRAFT_TEXT)}`;
 
-  async function pasteOversize() {
+  /**
+   * A chat whose controls are already answered, with the paste as the last act.
+   *
+   * Seeded rather than clicked, for the reason `seedDraft` gives in the scenario registry: the
+   * subject here is the text, and the folder a returning draft already holds is the ordinary case.
+   * (Clicking would not have worked anyway -- with one folder on offer the control's value is
+   * already that folder, and Radix fires no change for a selection that is not one.)
+   */
+  async function pasteOversize(text = OVERSIZE) {
     const user = userEvent.setup();
     const seeded = setup();
+    act(() => {
+      seeded.store.getState().setDraft("m-1", { path: PROJECT.path, vendor: "claude", model: "default" });
+    });
     await user.click(message());
-    await user.paste(OVERSIZE);
+    await user.paste(text);
     return { ...seeded, user };
   }
 
@@ -466,9 +477,6 @@ describe("a paste longer than the persist cap", () => {
   /** The whole point: the session's first message is what was pasted, not a prefix of it. */
   it("sends the whole thing", async () => {
     const { controller, user } = await pasteOversize();
-    await choose(user, /folder/i, "C:/work/cadre");
-    await choose(user, /provider/i, "claude");
-    await choose(user, /model/i, "Default");
     await user.click(send());
 
     const sent = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as string;
@@ -480,10 +488,7 @@ describe("a paste longer than the persist cap", () => {
    * the line is exactly the one the silence hurt most.
    */
   it("says what will not survive a restart, without blocking the send", async () => {
-    const { user } = await pasteOversize();
-    await choose(user, /folder/i, "C:/work/cadre");
-    await choose(user, /provider/i, "claude");
-    await choose(user, /model/i, "Default");
+    await pasteOversize();
 
     const note = screen.getByText(new RegExp(String(MAX_DRAFT_TEXT)));
     expect(note.textContent).toContain(String(MAX_DRAFT_TEXT));
@@ -493,12 +498,10 @@ describe("a paste longer than the persist cap", () => {
 
   /** Nothing to say for a message that fits, which is every message anybody actually types. */
   it("says nothing about a message that fits", async () => {
-    const user = userEvent.setup();
-    setup();
-    await user.click(message());
-    await user.paste("x".repeat(MAX_DRAFT_TEXT));
+    await pasteOversize("x".repeat(MAX_DRAFT_TEXT));
 
     expect(screen.queryByText(new RegExp(String(MAX_DRAFT_TEXT)))).toBeNull();
+    expect(message().getAttribute("aria-describedby")).toBeNull();
   });
 
   /**

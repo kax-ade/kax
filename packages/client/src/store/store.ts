@@ -46,6 +46,7 @@ import {
   durableDrafts,
   emptyDrafts,
   loadDrafts,
+  persistableDrafts,
   putDraft,
   type DraftChat,
   type DraftMap,
@@ -1216,7 +1217,13 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
     lastFolders: s.lastFolders,
-    drafts: durableDrafts(s.drafts),
+    /*
+      `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
+      the boot path above, and it is deliberate (#438). The text cap belongs to the *write*: applied
+      on the way in as well, an older build would truncate a draft a newer one had saved whole, and
+      the loss would look like a crash rather than a rule.
+    */
+    drafts: persistableDrafts(s.drafts),
   };
 }
 

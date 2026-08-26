@@ -27,13 +27,37 @@ export interface DraftChat {
 export type DraftMap = Record<string, DraftChat>;
 
 /**
- * The cap on stored draft text.
+ * The cap on **written-down** draft text. It is not a cap on what may be typed or sent.
  *
- * The settings document is rewritten whole on every `saveSettings`, so an unbounded paste would make
- * every later write -- a theme change, a collapsed machine -- pay for it. 8 KiB is far above any
- * prompt someone types and far below the size at which the write becomes noticeable.
+ * That distinction is the whole of #438. The number lived in {@link putDraft}, which is the store
+ * value the composer's controlled textarea renders and `send` delivers -- so a 20 KB paste snapped
+ * back to 8 192 characters in front of the person who pasted it and the session's first message was
+ * the prefix, with nothing on screen saying a limit existed. It now applies at exactly one place,
+ * {@link persistableDrafts}, and only to the copy going into the settings document.
+ *
+ * The bound itself is real: that document is rewritten whole on every write, so an unbounded paste
+ * would make every later write -- a theme change, a collapsed machine -- pay for it. What bounds the
+ * file is this cap times {@link MAX_DRAFTS}: 128 KiB x 32 = a 4.00 MiB worst case, measured at
+ * 3.3 ms per `JSON.stringify`, and `queueConfigWrite` already coalesces latest-wins so that is once
+ * per completed write rather than once per keystroke.
+ *
+ * 128 KiB rather than 8 KiB because 8 KiB did not hold a real prompt. Measured against this repo:
+ * `CLAUDE.md` is 21 KB, `DESIGN.md` 73 KB, `store.ts` 113 KB -- pasting any one of them and asking a
+ * question about it went over the old cap, and the largest source file here still fits under this
+ * one. Raising it *silently* would have been the same defect with a longer fuse, which is why
+ * {@link draftTextOverflows} exists and the composer draws a line when it is true.
  */
-export const MAX_DRAFT_TEXT = 8 * 1024;
+export const MAX_DRAFT_TEXT = 128 * 1024;
+
+/**
+ * Whether this text is longer than what a restart would bring back.
+ *
+ * Asked by the composer, so the one remaining truncation is announced where it happens rather than
+ * discovered at the next launch. Nothing gates a send on it: the message is delivered whole.
+ */
+export function draftTextOverflows(text: string): boolean {
+  return text.length > MAX_DRAFT_TEXT;
+}
 
 /**
  * The cap on remembered drafts.
@@ -56,8 +80,9 @@ export function emptyDrafts(): DraftMap {
  */
 export function putDraft(drafts: DraftMap, machineId: string, patch: Partial<DraftChat>): DraftMap {
   const existing = drafts[machineId];
+  // No cap on `text` here, deliberately (#438): the composer is a controlled textarea over this very
+  // string, so a slice would be a slice of what somebody is looking at. See {@link MAX_DRAFT_TEXT}.
   const merged: DraftChat = { ...existing, ...patch, machineId };
-  if (merged.text !== undefined) merged.text = merged.text.slice(0, MAX_DRAFT_TEXT);
   const next = { ...drafts };
   delete next[machineId];
   next[machineId] = merged;
@@ -92,6 +117,28 @@ export function durableDrafts(drafts: DraftMap): DraftMap {
   const kept: DraftMap = {};
   for (const [machineId, draft] of Object.entries(drafts)) {
     if (draftIsDurable(draft)) kept[machineId] = draft;
+  }
+  return kept;
+}
+
+/**
+ * The drafts exactly as the settings document should hold them: durable ones only, text bounded.
+ *
+ * **The write path and only the write path.** `durableDrafts` runs in both directions -- see
+ * `currentSettings` and the boot path in `store.ts` -- and this deliberately does not, because a cap
+ * applied on the way *in* would make the older of two builds the one that eats a draft the newer one
+ * saved whole. So the load path keeps `durableDrafts(loadDrafts(...))` and the cap lives here alone,
+ * where it is one truncation, in one direction, that the composer has a sentence for
+ * ({@link draftTextOverflows}).
+ *
+ * A draft that fits is passed through by identity rather than copied: this runs on every keystroke.
+ */
+export function persistableDrafts(drafts: DraftMap): DraftMap {
+  const kept: DraftMap = {};
+  for (const [machineId, draft] of Object.entries(durableDrafts(drafts))) {
+    kept[machineId] = draft.text !== undefined && draft.text.length > MAX_DRAFT_TEXT
+      ? { ...draft, text: draft.text.slice(0, MAX_DRAFT_TEXT) }
+      : draft;
   }
   return kept;
 }
@@ -133,7 +180,10 @@ export function loadDrafts(value: unknown): DraftMap {
     if (typeof candidate.vendor === "string") draft.vendor = candidate.vendor as Vendor;
     if (typeof candidate.model === "string") draft.model = candidate.model;
     if (typeof candidate.runIn === "string") draft.runIn = candidate.runIn;
-    if (typeof candidate.text === "string") draft.text = candidate.text.slice(0, MAX_DRAFT_TEXT);
+    // Kept whole, however long (#438). A build whose cap was larger -- or smaller, and since grown --
+    // wrote what it wrote, and slicing here would make *this* launch the one that lost the tail, one
+    // launch after the launch that saved it kept it. `persistableDrafts` bounds the next write.
+    if (typeof candidate.text === "string") draft.text = candidate.text;
     drafts[machineId] = draft;
   }
   return trim(drafts);
