@@ -69,7 +69,11 @@ export const signin = {
     displayNameAria: "display name",
     passwordLabel: "Password",
     passwordAria: "password",
-    passwordHint: "At least 8 characters.",
+    passwordHint: "At least {{minimum}} characters.",
+    /** The same rule as `passwordHint`, said once it has actually been broken. Flatly constant and
+     * never a countdown: it sits in a polite live region, so a sentence that changed per keystroke
+     * would be read out on each one. */
+    passwordTooShort: "Too short. Choose a password of at least {{minimum}} characters.",
     confirmLabel: "Confirm password",
     confirmAria: "confirm password",
     mismatch: "The two passwords don't match.",

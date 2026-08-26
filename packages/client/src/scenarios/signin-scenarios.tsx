@@ -154,6 +154,32 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
       />
     </AutoFill>
   ),
+  /**
+   * A password under the minimum, once the box has been left.
+   *
+   * The sibling of the mismatch shot and there for the same reason: `canSubmit` refuses, so the
+   * button is grey, and before this message the form said nothing about which of the four rules it
+   * was refusing. "I filled in everything and the button is grey" is the report that state
+   * produces.
+   */
+  "signin-register-short-password": (
+    <AutoFill
+      values={{
+        email: "ada@example.com",
+        "display name": "Ada Lovelace",
+        password: "horse",
+        "confirm password": "horse",
+      }}
+    >
+      <CredentialsStep
+        relayUrl="https://relay.test"
+        initialMode="register"
+        altchaDeps={altchaAt("disabled")}
+        onAuthenticated={() => {}}
+        fetchImpl={routedFetch({})}
+      />
+    </AutoFill>
+  ),
   "signin-register-solving": (
     <CredentialsStep
       relayUrl="https://relay.test"
@@ -236,6 +262,13 @@ function AutoFill({ values, children }: { values: Record<string, string>; childr
             if (!field) continue;
             setter.call(field, value);
             field.dispatchEvent(new Event("input", { bubbles: true }));
+            /*
+             * And then left, because filling several boxes in turn means leaving each one. Without
+             * this, anything gated on blur -- the password minimum -- is unreachable from a
+             * scenario, so the shot would show a state no user can be in. `focusout` and not
+             * `blur`: React 17 delegates at the root and only the bubbling event reaches it.
+             */
+            field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
           }
         }, 0);
       }}
@@ -271,6 +304,7 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-credentials": "Sign in 2 - email and password",
   "signin-credentials-insecure": "Sign in 2 - password over a cleartext relay",
   "signin-register-mismatch": "Register - the two passwords disagree",
+  "signin-register-short-password": "Register - the password is under the minimum",
   "signin-register-solving": "Register - proof of work running",
   "signin-register-verified": "Register - proof of work done",
   "signin-register-no-proof": "Register - relay asks for no proof",
@@ -294,6 +328,8 @@ export const signInScenarioDescriptions: Record<string, string> = {
     "Derived from the URL, so it is also true for a cleartext server joined in an earlier session.",
   "signin-register-mismatch":
     "The confirmation is the client's own check - the relay never sees it, and the button stays dead until they match.",
+  "signin-register-short-password":
+    "Five characters, and the box has been left: the rule turns into a verdict rather than leaving a grey button unexplained.",
   "signin-register-solving": "The proof of work mid-search. There is nothing for a human to solve.",
   "signin-register-verified": "Solved, and the button is live.",
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
