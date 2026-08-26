@@ -1615,6 +1615,37 @@ mod tests {
         assert!(!frame.contains("sk-one"), "{frame}");
     }
 
+    /// **Nor is the *outcome* of a write, which is the same leak through a slower channel.**
+    ///
+    /// Raised by an independent review, and it was right. The retry escape used to compare whole
+    /// stored entries, and a stored entry holds the token — so a caller could pair a deliberately
+    /// stale version with a guessed secret and read the answer off the reply: accepted meant the
+    /// guess was right, refused meant it was wrong. One bit per round trip of exactly what the
+    /// version refuses to encode.
+    ///
+    /// The escape is measured with the version now, so the answer is the same whatever the guess is.
+    #[test]
+    fn a_stale_write_cannot_be_used_to_test_a_guess_at_the_stored_token() {
+        let dir = temp_dir("token-oracle");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-real"))], None)
+            .expect("write");
+        // A token from before that write: stale, and paired with a guess at what it protects.
+        let stale = crate::paths::provider_config_version(None);
+        let guess = |token: &str| {
+            store
+                .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some(token))], Some(&stale))
+                .is_ok()
+        };
+        assert_eq!(
+            guess("sk-real"),
+            guess("sk-wrong"),
+            "the outcome of a write told the caller whether their guess at the token was right"
+        );
+    }
+
     /// **A vendor entry the typed reader would choke on does not wedge the check.**
     ///
     /// The hazard #418 documents for `config.json`, and it is worse here: a typed round trip

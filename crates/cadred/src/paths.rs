@@ -398,7 +398,17 @@ pub fn is_stale_provider_config(err: &std::io::Error) -> bool {
 /// read, and they can only be that if the lock is held at the one point every writer passes through.
 ///
 /// **It excludes writers and nothing else**, for the reason `lock_config_writes` states: this mutex
-/// is this process's, and a hand edit takes no lock. The version check is what covers that writer.
+/// is this process's, and a hand edit takes no lock.
+///
+/// **The version check covers that writer up to the read, and no further.** An edit finished before
+/// [`write_stored_provider`] reads the file is detected and refused; one that lands in the window
+/// between that read and the write is not, and is replaced — the read-check-write TOCTOU that no
+/// compare-and-swap over a plain file can close, and the same property [`patch_config`] has had
+/// since it shipped. Closing it needs an advisory lock on the file itself, which this codebase has
+/// deliberately declined for a preferences file (a stale lock is a setting nobody can change). The
+/// exposure is a window of microseconds against an editor a human drives, rather than the round trip
+/// #419 is about, which is seconds to minutes wide. (Raised by an independent review, and correctly:
+/// the sentence here used to claim more than the mechanism does.)
 fn lock_provider_writes() -> std::sync::MutexGuard<'static, ()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
@@ -477,15 +487,42 @@ pub fn write_stored_provider(
     let current = providers.get(vendor).map(stored_provider_in);
     let provider = build(current.as_ref());
     if let Some(expected) = expected {
-        // The second half of the condition is what keeps a retried frame idempotent: a write that
-        // would change nothing is not a conflict with anybody, least of all with its own first
-        // delivery. `unwrap_or_default` because an absent entry and an empty one are the same state
-        // -- the removal below is what makes one become the other.
-        let unchanged = current.clone().unwrap_or_default() == provider;
+        /*
+          The second condition is what keeps a retried frame idempotent: a write that would change
+          nothing is not a conflict with anybody, least of all with its own first delivery.
+
+          **"Changes nothing" is measured with the version, not with equality of the whole entry**,
+          and that is a security fix rather than a shortcut. Comparing `StoredProvider`s would
+          compare *token values*, so a caller could pair a deliberately stale token with a guessed
+          secret and read the answer off the outcome: accepted means the guess was right, refused
+          means it was wrong. That hands back, one bit at a time, exactly what
+          `provider_config_version` refuses to encode. (Raised by an independent review.)
+
+          Measuring with the version instead means the outcome cannot depend on a secret at all. Its
+          cost is the residual case that function already documents: a stale write that differs only
+          in a token's *value* is accepted rather than refused, which is last-writer-wins on new
+          intent — a value no client could have computed from the snapshot it read.
+        */
+        let unchanged =
+            provider_config_version(current.as_ref()) == provider_config_version(Some(&provider));
         if provider_config_version(current.as_ref()) != expected && !unchanged {
             return Err(std::io::Error::other(StaleProviderConfig));
         }
     }
+    /*
+      **The touched vendor's entry is replaced whole, so a key this build does not know about does
+      not survive a write of that vendor** — while every *other* vendor's does, which is the property
+      `providers::tests::a_write_keeps_a_key_this_build_does_not_know_about` fences and the one the
+      review that asked for it named. Unchanged by #419, and left unchanged deliberately: merging
+      unknown keys instead would let a key belonging to a profile this write deletes outlive it, and
+      what a newer daemon might store there is a credential. A token left behind by a configuration
+      that is otherwise gone is the worse of the two failures.
+
+      It follows that such a key is also outside `provider_config_version`, so moving one does not
+      refuse a write. That is not fixable by widening the digest: the unknown bytes are exactly the
+      ones that might *be* a secret, and hashing them is what the version refuses to do. (Raised by
+      an independent review.)
+    */
     // An empty configuration is the same statement as no entry at all, and leaving the husk behind
     // makes a hand-edited file accumulate them — the rule `patch_config` applies to its sections.
     if provider == StoredProvider::default() {
