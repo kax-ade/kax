@@ -91,8 +91,26 @@ export const machine: Catalog["machine"] = {
     auth: {
       heading: "认证方式",
 
-      referenceHeading: "{{vendor}} 现有的配置",
+      // 这一块回答的问题变了：以前它写作“{{vendor}} 现有的配置”，却不管下面选了哪种模式，
+      // 一律显示厂商命令行自己的登录身份——只有在“OAuth / CLI 登录”这一种模式下两者才一致。
+      // 现在它跟随所选模式：CLI 登录显示 OAuth 账号，设置文件显示该文件里的接入地址和密钥有无，
+      // CADRE 配置显示选中的配置档。若所选模式什么也不提供，就先说明，再显示真正会被回退到的登录。
+      activeHeading: "{{vendor}} 会话将使用的凭据",
+      activeAria: "{{vendor}} 会话将使用的凭据",
+      activeSuppliesNothing: "这种模式在这台机器上什么也不提供，因此 {{vendor}} 会话会回退到它自己的命令行登录身份：",
+      activeUnknownMode: "这台机器使用的模式是当前版本的 CADRE 不认识的，因此无法说明 {{vendor}} 会话将使用什么。升级这个应用可能就能解决。",
+      activeSettingsFileUnknown: "这台机器的 daemon 不会报告 {{vendor}} 的设置文件会提供什么。",
+      keyProfile: "配置档",
+      // 只报告密钥是否存在，从来不是它的值——协议里根本没有能承载它的字段。
+      keyCredential: "密钥",
+      credentialPresent: "已保存在这台机器上，并会交给会话",
+      credentialNone: "没有，因此不提供任何密钥",
+      endpointDefault: "未设置，因此使用 {{vendor}} 自己的默认地址",
+
       referencePath: "读取自 {{path}}——CADRE 从不写入它。",
+      // 中文没有单复数区分，两种形式相同；键必须同时存在，否则 i18next 找不到复数形式。
+      settingsFilePath_one: "读取自 {{paths}}——CADRE 从不写入它。",
+      settingsFilePath_other: "读取自 {{paths}}——CADRE 从不写入它们。",
       referenceEmpty: "在这台机器上没有找到 {{vendor}} 自己的配置。",
       referenceUnreadable: "读不到 {{vendor}} 自己的配置：{{detail}}",
       referenceNone: "CADRE 不读取 Gemini 自己的任何配置，所以这里没有可显示的内容。",
@@ -109,7 +127,12 @@ export const machine: Catalog["machine"] = {
       modeHeading: "会话如何认证",
       modeAria: "{{vendor}} 会话的认证方式",
       modeSettingsFile: "设置文件",
+      // 兜底文案，用于早于“设置文件报告”的 daemon：路径只有机器自己知道，客户端猜一个会说谎。
       modeSettingsFileHint: "CADRE 从 {{vendor}} 自己的设置文件里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；CADRE 也从不写入它。",
+      // 同一句话，但**点明是哪个文件**——这才是能让人去核对的版本。Claude 的这个文件不是上面那块
+      // 显示的 ~/.claude.json，而是 ~/.claude/settings.json；Codex 的凭据则分散在两个文件里。
+      modeSettingsFileHintAt_one: "CADRE 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；CADRE 也从不写入它。",
+      modeSettingsFileHintAt_other: "CADRE 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，这些文件里的其余内容一律不生效；CADRE 也从不写入它们。",
       modeSettingsFileNone: "CADRE 不读取 Gemini 的任何自有配置，所以没有可供取凭据的文件。",
       modeCli: "OAuth / CLI 登录",
       modeCliHint: "{{vendor}} 自己的命令行当前登录的身份，CADRE 不提供任何凭据。",
