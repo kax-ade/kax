@@ -653,8 +653,11 @@ function WindowedMessages() {
    * unavailable" note above the transcript wraps onto a second line when the UI font finishes
    * loading, which takes 16px off the viewport - and the activity row, the row carrying the
    * interrupt, ended up exactly 16px below the bottom edge with half of it clipped, in four runs
-   * out of five. Whether the swap lands before or after the first auto-scroll is the coin toss. A
-   * reader dragging the window shorter does the same thing on purpose, every time.
+   * out of five. Whether the swap lands before or after the first auto-scroll is the coin toss.
+   *
+   * A *window* resize was already survived before this, and measurably so - the relayout it causes
+   * mutates enough inside the transcript to wake the content observer by itself. It is the box
+   * losing height on its own, with the transcript untouched, that had nothing watching it.
    *
    * Conditional on `atBottom` rather than a pin, and that is the point: it is the same observation
    * the listener above records, so a reader who has scrolled up into history keeps their place when
