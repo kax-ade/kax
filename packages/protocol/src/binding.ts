@@ -552,6 +552,47 @@ export const ProviderReference = z.object({
 });
 export type ProviderReference = z.infer<typeof ProviderReference>;
 
+/**
+ * What `settings-file` mode would actually hand a session on this machine — **and which files it
+ * read to find out**.
+ *
+ * Two defects made this a wire field rather than a client-side guess.
+ *
+ * - The mode's own description named no file at all ("credentials CADRE reads out of the vendor's
+ *   own settings file"), so a person was asked to trust a document they could not identify. Only
+ *   the daemon knows where `$HOME` is, and for claude the file is **not** the one
+ *   {@link ProviderReference} names: the reference is `~/.claude.json` (the OAuth login) and this
+ *   mode reads `~/.claude/settings.json` (an `env` block). Naming one while reading the other is
+ *   the exact confusion this field ends.
+ * - {@link ProviderReference} was read as "what my sessions will use" while answering "what the
+ *   vendor CLI holds on disk". Those coincide only under `cli`. With this field a client can show
+ *   the credential the *selected* mode really supplies.
+ *
+ * **Never a secret, and derived rather than re-read.** `hasToken` and `baseUrl` are computed from
+ * the very environment map the daemon would inject (`ProvidersStore::settings_file_env`), so the
+ * panel cannot describe one thing while a session gets another — and the key's *value* has no field
+ * here at all, for the reason {@link ProviderProfile} has none: a read-only rendering of a
+ * credential is still a credential on a relay frame, in a log and in a DOM snapshot.
+ *
+ * `paths` is reported whether or not those files exist. A person choosing this mode needs to know
+ * *where to look*, and "this is the file, and there is nothing in it yet" is a better answer than
+ * silence — which is why emptiness is expressed by `baseUrl` and `hasToken` rather than by dropping
+ * the paths.
+ */
+export const ProviderSettingsFile = z.object({
+  /**
+   * Every file this mode reads, absolute, in the order it reads them. One for claude
+   * (`~/.claude/settings.json`); **two** for codex, because its endpoint and its key live apart —
+   * `~/.codex/config.toml` names the provider and `~/.codex/auth.json` holds the key.
+   */
+  paths: z.array(z.string().min(1)).default([]),
+  /** The endpoint those files name, redacted like every other endpoint. Absent when they name none. */
+  baseUrl: z.string().optional(),
+  /** Whether a credential would cross into the session. Never the credential. */
+  hasToken: z.boolean(),
+});
+export type ProviderSettingsFile = z.infer<typeof ProviderSettingsFile>;
+
 /** One vendor's whole provider configuration on one machine: how it authenticates, and with what. */
 export const MachineProvider = z.object({
   vendor: Vendor,
@@ -561,6 +602,11 @@ export const MachineProvider = z.object({
   profiles: z.array(ProviderProfile).default([]),
   /** What the installed CLI has. Absent when this daemon does not report it. */
   reference: ProviderReference.optional(),
+  /**
+   * What `settings-file` mode would supply, and from where. Absent when CADRE reads no settings
+   * file for this vendor (gemini) or when the daemon is older than the field.
+   */
+  settingsFile: ProviderSettingsFile.optional(),
 });
 export type MachineProvider = z.infer<typeof MachineProvider>;
 

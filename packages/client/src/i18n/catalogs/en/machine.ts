@@ -168,11 +168,43 @@ export const machine = {
       heading: "Authentication",
 
       /**
-       * The read-only half, and the sentence that makes the whole page trustworthy: CADRE looks at
-       * the vendor's own files and never edits them.
+       * **The question this block answers, and it is not the one it used to.**
+       *
+       * It said "What {{vendor}} is already set up with" and rendered the vendor CLI's own login
+       * regardless of the mode selected below it — so somebody on Settings file was shown an OAuth
+       * account their sessions would not use. The two questions coincide only under CLI login.
+       *
+       * The block now follows the mode: the OAuth account under CLI login, the settings file's
+       * endpoint and key-presence under Settings file, the selected profile under CADRE config. Where
+       * the chosen mode supplies nothing, it says so **and then** shows the login sessions really
+       * fall back to, because that fallback is the answer in that state rather than a second topic.
        */
-      referenceHeading: "What {{vendor}} is already set up with",
+      activeHeading: "What {{vendor}} sessions will use",
+      /** The same string as a name for the region, so the block is addressable as one thing. */
+      activeAria: "what {{vendor}} sessions will use",
+      /**
+       * The selected mode injects nothing, so the vendor resolves its own login — an empty settings
+       * file, a profile with neither endpoint nor token, a `profile` mode pointing at nothing.
+       * Stated rather than hidden: it is the one case where the answer sits under another mode.
+       */
+      activeSuppliesNothing: "This mode supplies nothing on this machine, so {{vendor}} sessions fall back to the login its own command line has:",
+      /** A mode from a newer build. This one really cannot be answered, so it is not guessed at. */
+      activeUnknownMode: "This machine is set to a mode this version of CADRE does not know, so it cannot say what {{vendor}} sessions will use. Upgrading this app may be the fix.",
+      /** The daemon is older than the settings-file report, so there is nothing to describe. */
+      activeSettingsFileUnknown: "This machine's daemon does not report what {{vendor}}'s settings file would supply.",
+      /** Which CADRE profile is selected, in the block above. */
+      keyProfile: "Profile",
+      /** Presence, never a value — there is no field on the wire that could carry one. */
+      keyCredential: "Key",
+      credentialPresent: "stored on this machine, and handed to the session",
+      credentialNone: "none, so nothing is supplied",
+      /** No endpoint named, which is not an error: the vendor's own default is then in play. */
+      endpointDefault: "not set, so {{vendor}}'s own default is used",
+
       referencePath: "Read from {{path}} — CADRE never writes it.",
+      /** Which file (or, for codex, files) the settings-file mode read to say the above. */
+      settingsFilePath_one: "Read from {{paths}} — CADRE never writes it.",
+      settingsFilePath_other: "Read from {{paths}} — CADRE never writes them.",
       referenceEmpty: "Nothing found in {{vendor}}'s own configuration on this machine.",
       /** The daemon's own sentence, for a file that exists and could not be read. */
       referenceUnreadable: "{{vendor}}'s own configuration could not be read: {{detail}}",
@@ -204,7 +236,23 @@ export const machine = {
        * approvals. What this mode does is copy an allowlist of credential variables out of the file
        * -- and the second sentence is there so nobody reads the first as "and obeys the rest of it".
        */
+      /**
+       * The fallback, for a daemon older than the settings-file report. Kept word for word, because
+       * a path invented on the client would be a guess about somebody else's `$HOME` — and this row
+       * is on a page whose whole claim is that it tells the truth about files.
+       */
       modeSettingsFileHint: "Credentials CADRE reads out of {{vendor}}'s own settings file. Only the endpoint and the key cross over; nothing else in that file reaches the session, and CADRE never writes it.",
+      /**
+       * The same sentence **naming the file**, which is the only version a person can act on.
+       *
+       * Reported, not guessed: only the daemon knows where `$HOME` is, and for claude the file is
+       * not the one the block above names — the reference is `~/.claude.json` and this mode reads
+       * `~/.claude/settings.json`. Plural because codex's credentials span two files, and naming
+       * one while silently reading the other is the same defect in a worse place: the unnamed one
+       * holds the key.
+       */
+      modeSettingsFileHintAt_one: "Credentials CADRE reads out of {{vendor}}'s own settings file, {{paths}}. Only the endpoint and the key cross over; nothing else in that file reaches the session, and CADRE never writes it.",
+      modeSettingsFileHintAt_other: "Credentials CADRE reads out of {{vendor}}'s own settings files, {{paths}}. Only the endpoint and the key cross over; nothing else in those files reaches the session, and CADRE never writes them.",
       /** Gemini: there is no file to read, so the choice is offered and refused rather than hidden. */
       modeSettingsFileNone: "CADRE reads none of Gemini's own configuration, so there is no file to take credentials from.",
       modeCli: "OAuth / CLI login",
@@ -269,8 +317,8 @@ export const machine = {
        * one misreading worth pre-empting is "CADRE reads my settings file, so it obeys the
        * permissions in it". It does not, and cannot -- see `cadred::providers`.
        */
-      settingsFileInUse: "In use: {{vendor}} sessions started from now on take their endpoint and key from {{vendor}}'s own settings file. Only those cross over — permissions, hooks and everything else in that file are ignored, so nothing there can change what a tool is allowed to do.",
-      inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile. The credential goes to {{vendor}}'s own process and never to a terminal; sessions already running keep the one they started with.",
+      settingsFileInUse: "In use: {{vendor}} sessions started from now on take the credentials shown above out of {{vendor}}'s own settings file. Only those cross over — permissions, hooks and everything else in that file are ignored, so nothing there can change what a tool is allowed to do.",
+      inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile, as shown above. Whatever it stores goes to {{vendor}}'s own process and never to a terminal; sessions already running keep what they started with.",
       saveFailed: "That change was not saved: {{message}}",
     },
 

@@ -635,17 +635,38 @@ function AuthGroup({
   // discard it and re-selecting it stays possible.
   const offered = MODES.includes(mode) ? MODES : [...MODES, mode];
 
+  /*
+    **Does the selected mode actually put a credential in a session's environment?**
+
+    The two "In use" notes below used to be conditioned on the mode alone, which made them promises
+    the machine could not keep: `settings-file` on a machine whose settings file holds no `env` block
+    said sessions "take their endpoint and key" from a file that has neither, and `profile` with a
+    profile carrying no URL and no token said the same of that. `session_env` returns an empty map in
+    both, so the vendor signs in as itself and the note describes auth nobody uses — which is the
+    reported defect wearing a different sentence.
+
+    An **older daemon** reports no `settingsFile` at all, and there the note is kept: it was true
+    often enough to ship, and silence about a mode that is probably working is the worse of the two
+    wrong answers when the machine cannot be asked.
+  */
+  const fileSupplies = settingsFileSupplies(provider);
+  const profileSupplies = supplies(activeProfileOf(provider));
+
   return (
     <section className="flex flex-col gap-3">
       <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {t("machine.providers.auth.heading")}
       </h4>
 
-      <div className="flex flex-col gap-1 rounded bg-accent px-3 py-2">
+      <div
+        role="group"
+        aria-label={t("machine.providers.auth.activeAria", { vendor: label })}
+        className="flex flex-col gap-1 rounded bg-accent px-3 py-2"
+      >
         <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-          {t("machine.providers.auth.referenceHeading", { vendor: label })}
+          {t("machine.providers.auth.activeHeading", { vendor: label })}
         </p>
-        <ProviderReferenceCard vendor={vendor} provider={provider} />
+        <ActiveAuthCard vendor={vendor} provider={provider} mode={mode} />
       </div>
 
       <div
@@ -676,6 +697,27 @@ function AuthGroup({
             candidate === "settings-file"
               ? t("machine.providers.auth.modeSettingsFileNone", { vendor: label })
               : t("machine.providers.auth.modeProfileNeedsOne");
+          /*
+            **The settings-file row names its file, by the path the daemon actually opened.**
+
+            The hint used to end at "{{vendor}}'s own settings file", which asks somebody to trust a
+            document they cannot identify — and for claude it is not the file named in the block
+            above, because the reference is `~/.claude.json` and this mode reads
+            `~/.claude/settings.json`. Reported rather than composed here: only the machine knows
+            where its `$HOME` is, so a daemon too old to say falls back to the sentence that names
+            no file rather than to a guess.
+          */
+          const paths = candidate === "settings-file" ? (provider?.settingsFile?.paths ?? []) : [];
+          const hint =
+            keys === undefined
+              ? null
+              : paths.length > 0
+                ? t("machine.providers.auth.modeSettingsFileHintAt", {
+                    vendor: label,
+                    paths: paths.join(", "),
+                    count: paths.length,
+                  })
+                : t(keys.hint, { vendor: label });
           return (
             <label key={candidate} className="flex items-start gap-2 text-xs">
               <input
@@ -689,9 +731,7 @@ function AuthGroup({
               />
               <span className="flex min-w-0 flex-col">
                 <span className="font-medium">{name}</span>
-                <span className="text-[10px] text-muted-foreground">
-                  {blocked ? blockedReason : keys === undefined ? null : t(keys.hint, { vendor: label })}
-                </span>
+                <span className="text-[10px] text-muted-foreground">{blocked ? blockedReason : hint}</span>
               </span>
             </label>
           );
@@ -855,7 +895,7 @@ function AuthGroup({
         nothing, and a note saying credentials are in use beside a mode that does not use them is
         worse than no note at all.
       */}
-      {mode === "profile" && activeProfileId !== undefined ? (
+      {mode === "profile" && profileSupplies ? (
         <p role="note" className="text-[10px] text-muted-foreground">
           {t("machine.providers.auth.inUse", { vendor: label })}
         </p>
@@ -867,12 +907,188 @@ function AuthGroup({
         the effect, because "CADRE reads your settings file" is exactly the sentence somebody would
         otherwise read as "and therefore obeys the permissions in it".
       */}
-      {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] ? (
+      {mode === "settings-file" && READS_A_SETTINGS_FILE[vendor] && fileSupplies ? (
         <p role="note" className="text-[10px] text-muted-foreground">
           {t("machine.providers.auth.settingsFileInUse", { vendor: label })}
         </p>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * **Does this mode actually put a credential in a session's environment?** — the three predicates
+ * the panel and the "In use" notes must agree about.
+ *
+ * `cadred::providers::ProvidersStore::session_env` returns an **empty map** for a settings file with
+ * no `env` block, for a profile with neither a URL nor a token, and for `profile` mode pointing at
+ * nothing. In all three the vendor signs in as itself, so anything on this page claiming otherwise
+ * is describing auth nobody uses. Shared functions rather than an expression in each place,
+ * because the panel and the note being allowed to disagree is how the original defect got in.
+ */
+function supplies(profile: ProviderProfile | undefined): boolean {
+  return profile !== undefined && (profile.baseUrl !== undefined || profile.hasToken);
+}
+
+/** The one profile `session_env` looks at, or `undefined` when it would find none. */
+function activeProfileOf(provider: MachineProvider | undefined): ProviderProfile | undefined {
+  return provider?.profiles.find((profile) => profile.id === provider.activeProfileId);
+}
+
+/**
+ * The same question of the vendor's own files.
+ *
+ * **`true` for a daemon that does not report** — an older build, where the mode was shipping and
+ * usually working. Silence about a mode that is probably fine is the worse of the two wrong answers
+ * when the machine cannot be asked; a *claim* about one the machine has denied is not.
+ */
+function settingsFileSupplies(provider: MachineProvider | undefined): boolean {
+  const file = provider?.settingsFile;
+  return file === undefined || file.baseUrl !== undefined || file.hasToken;
+}
+
+/** One labelled fact in the block above: a term and the value beside it. */
+function AuthFact({ term, value }: { term: string; value: string }) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-2">
+      <dt className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{term}</dt>
+      <dd className="min-w-0 truncate font-medium">{value}</dd>
+    </div>
+  );
+}
+
+/**
+ * **What a session started now would actually authenticate with** — the block at the top of the page.
+ *
+ * # The question it answers, and the one it used to
+ *
+ * It was headed *"What {{vendor}} is already set up with"* and always rendered the vendor CLI's own
+ * configuration — Claude's OAuth account out of `~/.claude.json`. That is a fine answer to *"what
+ * does the vendor hold on disk"* and a wrong one to *"what will my sessions use"*, which is how a
+ * block sitting directly above the mode picker is read. The two coincide **only** under CLI login,
+ * so somebody who switched to Settings file was shown an account their sessions would not touch.
+ *
+ * So it follows the mode. `cadred::providers::ProvidersStore::session_env` is the authority on what
+ * each mode injects, and this is that function's three arms rendered:
+ *
+ * - **`cli`** — nothing is injected, so the vendor resolves its own login. The reference card, which
+ *   is exactly what that login is.
+ * - **`settings-file`** — the endpoint and credential CADRE lifts out of the vendor's own files,
+ *   reported by the daemon as `settingsFile` and **derived there from the very environment map it
+ *   would inject**, so this cannot promise auth a session will not get.
+ * - **`profile`** — the selected profile, which is the only one `session_env` looks at.
+ *
+ * # Two states that are not failures
+ *
+ * **A mode that supplies nothing falls back to the CLI login**, and that is stated *and then shown*:
+ * an empty `env` block, a profile with neither endpoint nor token, `profile` mode pointing at
+ * nothing — in every one of them `session_env` returns an empty map and the vendor signs in as
+ * itself. Hiding the account there would leave the block blank about the credential that is really
+ * in play; showing it without the sentence is the original defect.
+ *
+ * **A mode this build does not know is not guessed at.** A newer daemon may inject something for it,
+ * so the honest render is a refusal to answer — and above all not the OAuth account, which would be
+ * the reported defect in its purest form.
+ *
+ * **Never a credential.** `ProviderProfile` and `ProviderSettingsFile` both carry `hasToken` and no
+ * value, so there is nothing here that could render one.
+ */
+function ActiveAuthCard({
+  vendor,
+  provider,
+  mode,
+}: {
+  vendor: Vendor;
+  provider: MachineProvider | undefined;
+  mode: ProviderAuthMode;
+}) {
+  const t = useT();
+  const label = VENDOR_LABELS[vendor];
+
+  if (mode === "settings-file") {
+    const file = provider?.settingsFile;
+    if (file === undefined) {
+      // Two silences again, the pair `ProviderReferenceCard` keeps: gemini has no file to report and
+      // a daemon older than the field has one it cannot describe.
+      return (
+        <p className="text-xs text-muted-foreground">
+          {READS_A_SETTINGS_FILE[vendor]
+            ? t("machine.providers.auth.activeSettingsFileUnknown", { vendor: label })
+            : t("machine.providers.auth.modeSettingsFileNone", { vendor: label })}
+        </p>
+      );
+    }
+    if (!settingsFileSupplies(provider)) return <FallsBackToCli vendor={vendor} provider={provider} />;
+    return (
+      <>
+        <dl className="flex flex-col gap-0.5 text-xs">
+          <AuthFact
+            term={t("machine.providers.auth.keyProviderBaseUrl")}
+            value={file.baseUrl ?? t("machine.providers.auth.endpointDefault", { vendor: label })}
+          />
+          <AuthFact
+            term={t("machine.providers.auth.keyCredential")}
+            value={t(
+              file.hasToken ? "machine.providers.auth.credentialPresent" : "machine.providers.auth.credentialNone",
+            )}
+          />
+        </dl>
+        {file.paths.length === 0 ? null : (
+          <p className="truncate text-[10px] text-muted-foreground" title={file.paths.join(", ")}>
+            {t("machine.providers.auth.settingsFilePath", {
+              paths: file.paths.join(", "),
+              count: file.paths.length,
+            })}
+          </p>
+        )}
+      </>
+    );
+  }
+
+  if (mode === "profile") {
+    // The *selected* one, because that is the only profile `session_env` reads. A profile carrying
+    // neither an endpoint nor a token injects nothing, so it is the fallback case rather than a row
+    // of empty values.
+    const active = activeProfileOf(provider);
+    if (!supplies(active) || active === undefined) return <FallsBackToCli vendor={vendor} provider={provider} />;
+    return (
+      <dl className="flex flex-col gap-0.5 text-xs">
+        <AuthFact term={t("machine.providers.auth.keyProfile")} value={active.name} />
+        <AuthFact
+          term={t("machine.providers.auth.keyProviderBaseUrl")}
+          value={active.baseUrl ?? t("machine.providers.auth.endpointDefault", { vendor: label })}
+        />
+        <AuthFact
+          term={t("machine.providers.auth.keyCredential")}
+          value={t(
+            active.hasToken ? "machine.providers.auth.credentialPresent" : "machine.providers.auth.credentialNone",
+          )}
+        />
+      </dl>
+    );
+  }
+
+  if (mode !== "cli") {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {t("machine.providers.auth.activeUnknownMode", { vendor: label })}
+      </p>
+    );
+  }
+
+  return <ProviderReferenceCard vendor={vendor} provider={provider} />;
+}
+
+/** The chosen mode injects nothing, so the vendor signs in as itself — said, and then shown. */
+function FallsBackToCli({ vendor, provider }: { vendor: Vendor; provider: MachineProvider | undefined }) {
+  const t = useT();
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        {t("machine.providers.auth.activeSuppliesNothing", { vendor: VENDOR_LABELS[vendor] })}
+      </p>
+      <ProviderReferenceCard vendor={vendor} provider={provider} />
+    </>
   );
 }
 
@@ -907,16 +1123,9 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
       <dl className="flex flex-col gap-0.5 text-xs">
         {reference.entries.map((entry) => {
           const key = REFERENCE_KEYS[entry.key];
-          return (
-            <div key={entry.key} className="flex min-w-0 items-baseline gap-2">
-              {/* An unrecognised key is shown verbatim rather than dropped: a newer daemon may
-                  report one, and hiding it would lose a fact this page exists to show. */}
-              <dt className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                {key === undefined ? entry.key : t(key)}
-              </dt>
-              <dd className="min-w-0 truncate font-medium">{entry.value}</dd>
-            </div>
-          );
+          // An unrecognised key is shown verbatim rather than dropped: a newer daemon may report
+          // one, and hiding it would lose a fact this page exists to show.
+          return <AuthFact key={entry.key} term={key === undefined ? entry.key : t(key)} value={entry.value} />;
         })}
       </dl>
       {reference.path === undefined ? null : (
