@@ -37,7 +37,7 @@
 use std::sync::Arc;
 
 use cadre_protocol::binding::{reserved_cli_flag, ArgsRecord};
-use cadre_protocol::generated::Vendor;
+use cadre_protocol::generated::{SessionMode, Vendor};
 use cadre_transport::{TransportClient, TransportClientOptions};
 use serde_json::Value;
 
@@ -62,6 +62,32 @@ const CODEX_REFUSAL: &str = "cadre run does not support codex: its CLI cannot pi
 /// and the vendor TUIs behave differently enough on a pipe that pretending otherwise produces a
 /// session nobody can read.
 const NO_TERMINAL: &str = "error: cadre run needs an interactive terminal (stdin/stdout are not a TTY here). Use `cadre spawn` instead.";
+
+/// Why `cadre run <vendor>` cannot work in a build that registers no terminal driver.
+///
+/// Not a port of anything: the TypeScript had no reason for it, because this is the refusal the
+/// *daemon* would give, arriving too late to be useful. `cadred` deliberately registers no `pty`
+/// driver in Preview (design D9, pinned by `no_terminal_driver_is_registered_for_preview`), so a
+/// spawn asking for [`SessionMode::Pty`] is answered `no adapter for vendor claude in mode pty
+/// (this daemon has: sdk)` — after the wrapper has already demanded an interactive terminal and
+/// connected to a daemon.
+///
+/// That order made [`NO_TERMINAL`] actively misleading: it says to come back from a real terminal,
+/// and coming back from one does not help. Whether any vendor can run a terminal session is a fact
+/// about the build, so it is answered before anything environmental is asked about.
+fn no_terminal_driver_refusal(vendor: Vendor) -> String {
+    // The enum's spelling on the wire, through serde rather than a second hand-written table —
+    // the same reason `ps.rs` renders its enums this way.
+    let vendor = serde_json::to_value(vendor)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "that vendor".to_owned());
+    format!(
+        "cadre run cannot run {vendor} in a terminal: this build registers no terminal driver, so \
+         the daemon would refuse the session after you found a terminal for it (design D9). Use \
+         `cadre spawn --vendor {vendor}` instead — same conversation, no terminal."
+    )
+}
 
 /// `cli.ts:539-545` — one sentence assembled from five template fragments.
 fn reserved_flag_refusal(flag: &str) -> String {
@@ -136,6 +162,13 @@ pub async fn run_run(args: &RunArgs) -> u8 {
         Ok(parsed) => parsed,
         Err(message) => return usage_refusal(&message),
     };
+    // Before the terminal check, deliberately: see `no_terminal_driver_refusal`. A build with no
+    // terminal driver cannot serve this command from *any* terminal, and saying so first is the
+    // difference between one refusal and a wasted trip to a real console.
+    if !cadre_protocol::binding::vendor_can_run_mode(parsed.vendor, SessionMode::Pty) {
+        eprintln!("{}", no_terminal_driver_refusal(parsed.vendor));
+        return 1;
+    }
     let Some(terminal) = process_terminal() else {
         eprintln!("{NO_TERMINAL}");
         return 1;
@@ -292,6 +325,36 @@ mod tests {
             parse_run(&codex_with_extra).expect_err("order").contains("go after `--`"),
             "the positional check runs before the vendor check"
         );
+    }
+
+    /// The build says whether a terminal session is possible, so the refusal must not send the
+    /// user looking for a terminal that cannot help.
+    ///
+    /// Reads [`cadre_protocol::binding::vendor_can_run_mode`] rather than asserting a fixed answer:
+    /// while Preview registers no `pty` driver this is the path every `cadre run` takes, and when a
+    /// driver ships the assertion follows the protocol instead of having to be found and deleted.
+    #[test]
+    fn a_build_with_no_terminal_driver_says_so_instead_of_asking_for_a_terminal() {
+        let terminal_possible =
+            cadre_protocol::binding::vendor_can_run_mode(Vendor::Claude, SessionMode::Pty);
+        assert!(
+            !terminal_possible,
+            "a pty driver ships now — this test has become the other case, and `run_run` should \
+             reach the terminal check"
+        );
+
+        let refusal = no_terminal_driver_refusal(Vendor::Claude);
+        assert!(refusal.contains("claude"), "{refusal}");
+        assert!(
+            refusal.contains("cadre spawn --vendor claude"),
+            "it has to name the thing that does work: {refusal}"
+        );
+        assert!(
+            !refusal.contains("not a TTY"),
+            "this is the wrong reason, and the one that wastes a trip to a console: {refusal}"
+        );
+        // The sentence a user greps for stays available for the case it is actually about.
+        assert!(NO_TERMINAL.contains("not a TTY"));
     }
 
     /// The three sentences a user greps for, pinned against the TypeScript's spelling.
