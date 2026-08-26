@@ -987,6 +987,16 @@ pub struct DaemonBindingInfo {
     pub workspace_id: Option<String>,
 }
 
+/// `#/$defs/DaemonBuild`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DaemonBuild {
+    pub commit: String,
+    #[serde(rename = "committedAt")]
+    pub committed_at: Timestamp,
+}
+
 /// `#/$defs/DaemonEvent`
 ///
 /// Dispatched on `type`. `#[serde(untagged)]` would be the obvious
@@ -1221,6 +1231,8 @@ pub struct DaemonInfoResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapters: Option<MachineCapabilitiesField>,
     pub bindings: Vec<DaemonBindingInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub build: Option<DaemonBuild>,
     #[serde(rename = "cadreVersion")]
     pub cadre_version: String,
     pub capabilities: Vec<Vendor>,

@@ -430,6 +430,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 path_style: Some(cadre_protocol::host_path_style()),
                 cadre_version: crate::CADRE_VERSION.to_string(),
                 protocol_version: cadre_transport::PROTOCOL_VERSION.to_string(),
+                // The one field here that differs between two builds (#451). The two versions above
+                // are both a static `0.1.0` that has never been bumped, so without this a client
+                // cannot tell a daemon built three weeks ago from one built a minute ago — and a
+                // feature that had merged reads as a feature that does not exist.
+                //
+                // Local-only by construction: `daemon.info` is answered over the loopback socket
+                // and is not answered for a relayed client at all, so nothing here reaches a remote
+                // reader for whom a differing build would be normal rather than a mistake. Nothing
+                // was added to `uplink.hello` below for that reason.
+                build: crate::build_stamp(),
                 // The Node this daemon spawns Node-based adapters with — and it spawns none: the
                 // `claude` and `codex` executables are launched directly, so no interpreter is
                 // resolved. The sentinel says that; readers omit the field rather than print it.

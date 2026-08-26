@@ -52,6 +52,17 @@ export const connection = {
   },
 
 
+  staleEngine: {
+    ariaLabel: "引擎版本早于本应用",
+    title: "本机引擎比应用旧",
+    body: "它由提交 {{engineCommit}}（{{engineDate}}）构建，而本应用由 {{appCommit}} 构建。这期间新增的功能会看起来像是不存在。重启引擎即可加载本应用附带的构建。",
+    restart: "重启引擎",
+    restarting: "正在重启...",
+    dismiss: "知道了",
+    settingsAria: "引擎构建版本落后",
+    settingsNote: "该引擎由 {{engineCommit}}（{{engineDate}}）构建，本应用由 {{appCommit}} 构建。重启它即可加载本应用附带的构建。",
+  },
+
   daemonUnavailable: {
     sectionAria: "守护进程不可用",
     titleNoDaemon: "找不到可用的守护进程",

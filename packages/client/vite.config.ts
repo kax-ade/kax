@@ -4,6 +4,7 @@ import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
@@ -133,6 +134,37 @@ function productVersion(): string {
 }
 
 /**
+ * The source revision this bundle is being built from — the app's half of #451.
+ *
+ * `productVersion()` above cannot serve: it is `tauri.conf.json`'s `version`, the same `0.1.0` in
+ * every build ever made, which is exactly why the engine needed a second identity too. This is the
+ * value `src/platform/buildVersion.ts` compares against the running engine's, so that an engine
+ * built before a feature merged can say so instead of looking like a feature that does not exist.
+ *
+ * A **commit**, not the moment of the build, matching `crates/cadred/build.rs`. A build timestamp
+ * would move every time the dev server restarted, and a warning keyed on it would fire with nothing
+ * actually wrong — noise on the one surface whose value is that it stays quiet.
+ *
+ * `["", ""]` when git cannot answer (no `.git`, no `git`, a source tarball). The reader treats that
+ * as "this build does not say" and stays silent, which is the same rule the engine follows.
+ */
+function sourceRevision(): { commit: string; committedAt: string } {
+  try {
+    // One invocation for both, so the two halves cannot straddle a checkout and pair one commit's
+    // sha with another's date. `%cI` is strict ISO 8601 and carries the committer's own offset.
+    const out = execFileSync("git", ["log", "-1", "--format=%h%n%cI"], {
+      cwd: __dirname,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const [commit = "", committedAt = ""] = out.trim().split("\n").map((line) => line.trim());
+    return commit === "" || committedAt === "" ? { commit: "", committedAt: "" } : { commit, committedAt };
+  } catch {
+    return { commit: "", committedAt: "" };
+  }
+}
+
+/**
  * The dev server's port, named once because the sign-in default below is an origin built from it.
  *
  * `tauri.conf.json`'s `devUrl` is the third copy and cannot import this, so it stays a literal;
@@ -226,6 +258,8 @@ export default defineConfig(({ mode, command }) => {
    * that must never carry the loopback default -- see the define's comment.
    */
   const isDevServer = command === "serve" && mode === "development";
+  // Once per config evaluation rather than once per define, so the two halves are one git call.
+  const revision = sourceRevision();
 
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
@@ -255,6 +289,11 @@ export default defineConfig(({ mode, command }) => {
     define: {
       CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
       CADRE_APP_VERSION: JSON.stringify(productVersion()),
+      // #451: what this bundle was built *from*, as opposed to what it is called. See
+      // `sourceRevision` for why it is a commit and not a build time, and
+      // `src/daemon/status.ts`'s `engineBuildSkew` for what reads it.
+      CADRE_BUILD_COMMIT: JSON.stringify(revision.commit),
+      CADRE_BUILD_COMMITTED_AT: JSON.stringify(revision.committedAt),
       // The relay offered as "official" on the first step of sign-in, so a first-run user
       // does not need to know a URL. A distribution sets CADRE_OFFICIAL_RELAY_URL in the build
       // environment; empty hides the option rather than pointing it at nothing -- see

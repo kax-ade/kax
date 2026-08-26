@@ -60,6 +60,7 @@ import { ChatList } from "../components/ChatList.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
+import { StaleEngineNotice } from "../components/StaleEngineNotice.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
 import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
@@ -3127,6 +3128,10 @@ function SidebarPanes() {
   return (
     <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
       <ProjectSwitcher />
+      {/* Where `AppShell` puts it, and unconditional for the same reason: it renders null unless
+          this machine's engine is genuinely older than the app (#451), so every other scenario is
+          unaffected and the one that arranges it gets the real component in the real slot. */}
+      <StaleEngineNotice />
       {/* Unconditional, like the real thing: Chats is the sidebar container's only view and is
           registered `canToggleVisibility: false` (`workbench/views.tsx`), so there is no hidden
           state for this frame to reproduce. */}
@@ -3315,6 +3320,20 @@ function daemonRunning(
       ...(bindings === undefined ? {} : { bindings }),
     },
   };
+}
+
+/**
+ * An engine built long enough ago that it is older than any commit this repository will ever hold.
+ *
+ * A fixed date rather than "HEAD minus a week", because the scenario is compared against the app's
+ * **real** `APP_BUILD` (there is no define to fake in the harness) and the render has to be the
+ * same picture in a year's time as it is today.
+ */
+const STALE_ENGINE_BUILD = { commit: "9c1e004", committedAt: "2026-01-14T09:31:02+00:00" };
+
+/** The same running daemon, now naming the revision it was built from (#451). */
+function daemonBuiltAt(status: DaemonStatus, build: { commit: string; committedAt: string }): DaemonStatus {
+  return { ...status, info: { ...status.info!, build } };
 }
 
 /**
@@ -7782,6 +7801,36 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true, "0.0.9")),
+      );
+    },
+  },
+  {
+    id: "stale-engine-notice",
+    title: "Stale Engine Notice",
+    description: "The engine on this machine was built from an older commit than the app: the sidebar says so, names both revisions, and offers the Restart that fixes it (#451).",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        sidebarFrame(),
+        scenarioDaemon(daemonBuiltAt(daemonRunning("app", true), STALE_ENGINE_BUILD)),
+      );
+    },
+  },
+  {
+    id: "daemon-build-skew",
+    title: "Daemon Build Skew (Settings)",
+    description: "The same fact in Connection settings, where a reader goes to act on it: a `build` segment on the versions line, and an undismissible note above Restart.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonBuiltAt(daemonRunning("app", true), STALE_ENGINE_BUILD)),
       );
     },
   },
