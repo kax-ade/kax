@@ -109,7 +109,7 @@ function mount(where: "local" | "relay", seed?: (store: ReturnType<typeof create
 
 const disabled = (label: string) => (screen.getByLabelText(label) as HTMLButtonElement).disabled;
 
-const UNKNOWN = "Cadre does not know what you may do on this machine, so its settings are read-only until it does.";
+const UNKNOWN = "CADRE does not know what you may do on this machine, so its settings are read-only until it does.";
 const CHECKING = "Checking what you may do on this machine…";
 
 describe("machine settings, when the relay has not answered", () => {

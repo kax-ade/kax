@@ -5998,6 +5998,52 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-access-unknown",
+    title: "Machine Settings — the relay never answered",
+    description:
+      "Somebody else's machine, reached over a relay whose access route failed: read-only, with a "
+      + "sentence that does not pretend to be a refusal, and a way to ask again.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // A *relay* context, which is the whole point: there is a relay here, it was asked, and it
+      // never answered. On a local machine there is nothing to ask and nothing to lock.
+      activateServer(store);
+      seedMachineSettings(store);
+      store.getState().setMachineAccessFailed(RELAY_USER.serverId);
+      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "machine-settings-access-checking",
+    title: "Machine Settings — still asking",
+    description:
+      "The same machine one request earlier: the page is still editable, because an owner must not "
+      + "be told they lack access for the length of one fetch — and it says which state it is in.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      activateServer(store);
+      seedMachineSettings(store);
+      store.getState().setMachineAccessPending(RELAY_USER.serverId);
+      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "machine-settings-local-no-relay",
+    title: "Machine Settings — your own machine, no relay",
+    description:
+      "The machine you are sitting at, with a failure written against the access fetch anyway: "
+      + "fully usable, and nothing on screen about a relay it never needed.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // Deliberately *not* `activateServer`: a local context. The failure below is unreachable in
+      // production for exactly that reason, and seeding it is how the shot proves the local escape
+      // hatch is a rule rather than an accident of nothing ever writing one here.
+      seedMachineSettings(store);
+      store.getState().setMachineAccessFailed();
+      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+    },
+  },
+  {
     id: "machine-settings-providers-fresh",
     title: "Machine Settings — providers, nothing harvested",
     description:

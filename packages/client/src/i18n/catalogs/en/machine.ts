@@ -50,7 +50,7 @@ export const machine = {
      * is doing work: it says the state is expected to end, which is what
      * {@link accessRetry} is for.
      */
-    accessUnknown: "Cadre does not know what you may do on this machine, so its settings are read-only until it does.",
+    accessUnknown: "CADRE does not know what you may do on this machine, so its settings are read-only until it does.",
     /**
      * The way out of {@link accessUnknown}. The access fetch has no automatic retry -- deliberately,
      * see `refreshMachineAccess` -- so without this the lock would be a dead end.
