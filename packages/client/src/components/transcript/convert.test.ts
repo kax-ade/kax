@@ -6,6 +6,7 @@ import { unstable_convertExternalMessages as convertExternalMessages } from "@as
 import type { SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,
+  TIME_DIVIDER_GAP_MS,
   UNKNOWN_TOOL_NAME,
   createMessageMemo,
   eventsToMessages,
@@ -303,6 +304,39 @@ describe("eventsToMessages - event kinds", () => {
     const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: true })], SESSION);
     // `isModel` false is the load-bearing half: "switched model to pty" would name a mode as a model.
     expect(firstPart(message)).toMatchObject({ data: { target: "pty", isModel: false, restarted: true } });
+  });
+
+  it("carries the name of whoever asked for the rebind", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false, by: { userId: "u-1", name: "Ada" } })],
+      SESSION,
+    );
+    expect(firstPart(message)).toMatchObject({ data: { target: "opus", by: "Ada" } });
+  });
+
+  /**
+   * The unattributed case, which is not an error state: an archive written before `by` existed has
+   * no actor, and neither does a rebind whose connection never identified itself. `by` is left
+   * absent rather than filled with a placeholder, so `BindingChangedPart` can pick the sentence
+   * that claims nobody.
+   */
+  it("leaves the actor absent for a rebind that names nobody", () => {
+    const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false })], SESSION);
+    expect((firstPart(message) as { data: Record<string, unknown> }).data).not.toHaveProperty("by");
+  });
+
+  /**
+   * **A raw user id is not a name.** The daemon resolves one before the event is written, so an id
+   * arriving with no display name beside it is a malformed emitter — and drawing `u-1` in a sentence
+   * tells a reader nothing they can act on. Degrades to unattributed, which is honest, rather than
+   * to the id, which only looks like information.
+   */
+  it("degrades to unattributed rather than rendering a bare user id", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "binding_changed", { tier: "T0", to: { model: "opus" }, restarted: false, by: { userId: "u-1", name: "" } })],
+      SESSION,
+    );
+    expect((firstPart(message) as { data: Record<string, unknown> }).data).not.toHaveProperty("by");
   });
 
   it("renders reasoning as thinking, never as the assistant's answer", () => {
@@ -677,6 +711,206 @@ describe("eventsToMessages - event kinds", () => {
     } as unknown as SessionEventMsg;
     const [message] = eventsToMessages([rogue], SESSION);
     expect(firstPart(message)).toEqual({ type: DATA_PART.unknown, data: { kind: "future_kind", data: { x: 1 } } });
+  });
+});
+
+/**
+ * The centred time separators, and the four rules they are built out of.
+ *
+ * Every case here is about *where* a divider may go, never about how it reads: the converter emits
+ * an instant and a flag, and `TimeDividerPart` is what turns those into words in the reader's own
+ * locale and timezone. That split is deliberate — a divider is a rendering, so nothing about the
+ * reader's clock may be baked into the message stream that feeds it.
+ */
+describe("eventsToMessages - time separators", () => {
+  const NOON = "2026-08-08T12:00:00.000Z";
+  /** Minutes after {@link NOON}, as an ISO instant. */
+  const after = (minutes: number): string => new Date(Date.parse(NOON) + minutes * 60_000).toISOString();
+
+  function dividers(messages: ConverterMessage[]): { at: string; dayChanged: boolean }[] {
+    return messages
+      .map((m) => firstPart(m))
+      .filter((p) => p?.type === DATA_PART.timeDivider)
+      .map((p) => p.data as { at: string; dayChanged: boolean });
+  }
+
+  it("says nothing between messages a minute apart", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "user_message", { text: "start" }, NOON),
+        evt(1, "assistant_text", { text: "on it" }, after(1)),
+      ],
+      SESSION,
+    );
+    expect(dividers(messages)).toEqual([]);
+    expect(messages).toHaveLength(2);
+  });
+
+  /**
+   * **An hour, not the half hour most chat apps use, and the reason is what a CADRE turn is.** In a
+   * messaging app the gap between two messages is a person deciding to reply; here it is very often
+   * an agent working — a build, a long test run, a permission prompt nobody has answered yet — and
+   * those routinely run past thirty minutes inside a single turn. At half an hour the divider would
+   * start appearing *inside* turns, which is exactly the thing it exists to distinguish from. An
+   * hour is past anything one turn does by itself, so a gap that wide really does mean the reader
+   * left and came back.
+   */
+  it("draws a divider once the gap passes an hour, and not a minute before", () => {
+    const justUnder = eventsToMessages(
+      [evt(0, "user_message", { text: "a" }, NOON), evt(1, "user_message", { text: "b" }, after(59))],
+      SESSION,
+    );
+    expect(dividers(justUnder)).toEqual([]);
+
+    const justOver = eventsToMessages(
+      [evt(0, "user_message", { text: "a" }, NOON), evt(1, "user_message", { text: "b" }, after(61))],
+      SESSION,
+    );
+    expect(dividers(justOver)).toEqual([{ at: after(61), dayChanged: false }]);
+  });
+
+  /**
+   * The calendar day is its own trigger, independent of the gap, because "yesterday" is a fact a
+   * reader wants even when only twenty minutes of it elapsed — two messages ten minutes either side
+   * of midnight are not a continuous run, however close together they are.
+   */
+  /**
+   * Built from the **local** calendar rather than from two UTC instants, because the rule under test
+   * is a local one — a boundary at `2026-08-09T00:00Z` is mid-morning in Shanghai and mid-evening in
+   * New York, and hardcoding it would make this pass or fail on where the machine is. Two readers of
+   * the same archive genuinely should see the divider in different places, which is the whole reason
+   * the converter answers this question in the reader's own timezone.
+   */
+  it("draws a divider when the calendar day changes, however small the gap", () => {
+    const midnight = new Date(2026, 7, 9, 0, 0, 0, 0);
+    const late = new Date(midnight.getTime() - 5 * 60_000);
+    const early = new Date(midnight.getTime() + 5 * 60_000);
+    // Preconditions, so a timezone with a midnight DST jump fails here saying why rather than
+    // failing below looking like the rule is broken.
+    expect(late.getDate()).not.toBe(early.getDate());
+    expect(early.getTime() - late.getTime()).toBeLessThan(TIME_DIVIDER_GAP_MS);
+
+    const messages = eventsToMessages(
+      [
+        evt(0, "user_message", { text: "late" }, late.toISOString()),
+        evt(1, "assistant_text", { text: "early" }, early.toISOString()),
+      ],
+      SESSION,
+    );
+    expect(dividers(messages)).toEqual([{ at: early.toISOString(), dayChanged: true }]);
+  });
+
+  /**
+   * **Nothing above the first message, and that is a decision rather than an omission.** A separator
+   * separates, and above the first message there is nothing on the other side of it to separate
+   * from. The alternative — a "Today" on every transcript — puts a row that says nothing at the top
+   * of the common case, a session being read while it runs.
+   */
+  it("puts nothing above the first message", () => {
+    const messages = eventsToMessages([evt(0, "user_message", { text: "hello" }, NOON)], SESSION);
+    expect(dividers(messages)).toEqual([]);
+    expect(messages).toHaveLength(1);
+  });
+
+  /**
+   * **What counts as a message, and why a tool call is not one.**
+   *
+   * A divider is only ever considered above somebody's *words* — a `user_message` or an
+   * `assistant_text`. Everything else an agent emits is machinery: a status row, a plan, a usage
+   * reading, and above all a tool call and its result, which can be an hour apart on a slow build.
+   * If those anchored dividers, a long `Bash` would get one wedged between the call and its own
+   * output, which is not two runs of conversation but one thing cut in half.
+   */
+  it("never separates a tool call from its own result, however long the call ran", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "assistant_text", { text: "building" }, NOON),
+        evt(1, "tool_call", { toolCallId: "t-1", name: "Bash", input: { command: "cargo build" } }, after(1)),
+        evt(2, "status", { phase: "running" }, after(30)),
+        evt(3, "tool_result", { toolCallId: "t-1", output: "done" }, after(90)),
+      ],
+      SESSION,
+    );
+    expect(dividers(messages)).toEqual([]);
+  });
+
+  /** The agent picking the thread back up after a long call *is* a new run, and gets the divider. */
+  it("separates the answer that follows a long tool call from the call itself", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "assistant_text", { text: "building" }, NOON),
+        evt(1, "tool_call", { toolCallId: "t-1", name: "Bash", input: {} }, after(1)),
+        evt(2, "tool_result", { toolCallId: "t-1", output: "done" }, after(90)),
+        evt(3, "assistant_text", { text: "the build is green" }, after(91)),
+      ],
+      SESSION,
+    );
+    expect(dividers(messages)).toEqual([{ at: after(91), dayChanged: false }]);
+  });
+
+  /**
+   * A run of a dozen parts inside one second is one moment, not twelve — the divider is attached to
+   * the run's opening words and nothing inside it can produce a second one.
+   */
+  it("splits a burst of parts no more than once", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "user_message", { text: "go" }, NOON),
+        evt(1, "user_message", { text: "much later" }, after(120)),
+        evt(2, "assistant_text", { text: "one" }, after(120)),
+        evt(3, "assistant_text", { text: "two" }, after(120)),
+        evt(4, "assistant_text", { text: "three" }, after(120)),
+      ],
+      SESSION,
+    );
+    expect(dividers(messages)).toEqual([{ at: after(120), dayChanged: false }]);
+  });
+
+  /**
+   * Two dividers can never land in a row, because a divider is emitted only as the prefix of a
+   * message and the message always follows it. The assertion is on the shape of `out` rather than on
+   * the count, so a future rearrangement that decoupled the two would be caught here.
+   */
+  it("always puts a message directly after a divider", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "user_message", { text: "a" }, NOON),
+        evt(1, "user_message", { text: "b" }, after(120)),
+        evt(2, "user_message", { text: "c" }, after(300)),
+      ],
+      SESSION,
+    );
+    const types = messages.map((m) => firstPart(m)?.type);
+    types.forEach((type, index) => {
+      if (type !== DATA_PART.timeDivider) return;
+      expect(index).toBeLessThan(types.length - 1);
+      expect(types[index + 1]).not.toBe(DATA_PART.timeDivider);
+    });
+    expect(dividers(messages)).toHaveLength(2);
+  });
+
+  /**
+   * A whitespace-only `assistant_text` is dropped by the library before it is ever drawn, so
+   * anchoring on one would leave a divider timestamped from a message the reader never sees — the
+   * one way this design could produce a divider with nothing under it.
+   */
+  it("does not anchor on a message with no words in it", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "user_message", { text: "a" }, NOON),
+        evt(1, "assistant_text", { text: "   " }, after(120)),
+        evt(2, "assistant_text", { text: "really here" }, after(121)),
+      ],
+      SESSION,
+    );
+    expect(dividers(messages)).toEqual([{ at: after(121), dayChanged: false }]);
+  });
+
+  /** A divider takes an id outside `makeId`'s namespace, so it cannot renumber the messages. */
+  it("numbers the messages as though no divider existed", () => {
+    const events = [evt(0, "user_message", { text: "a" }, NOON), evt(1, "user_message", { text: "b" }, after(120))];
+    const withDivider = eventsToMessages(events, SESSION);
+    expect(withDivider.map(idOf)).toEqual(["s-1:0:0", "cadre-time:s-1:1", "s-1:1:0"]);
   });
 });
 

@@ -62,6 +62,7 @@ export const DATA_PART = {
   approvalResolved: "data-cadre-approval-resolved",
   permissionWithdrawn: "data-cadre-permission-withdrawn",
   bindingChanged: "data-cadre-binding-changed",
+  timeDivider: "data-cadre-time-divider",
   plan: "data-cadre-plan",
   unknown: "data-cadre-unknown",
 } as const;
@@ -132,7 +133,58 @@ export type CadreBindingChangedData = {
   restarted: boolean;
   /** What the tier gave up, present only when it gave up something. */
   lost?: string[];
+  /**
+   * The display name of whoever asked for it, or absent when nobody can be named.
+   *
+   * A name and not an id, which is the whole reason this is a `string` rather than the wire's
+   * `{ userId, name }` pair: the only thing the line does with it is put it in a sentence, and
+   * `u-1 switched the model to opus` is a row that tells a reader nothing they can use. The daemon
+   * resolves the name before the event is written (`RebindActor`), so an id arriving without one is
+   * a malformed emitter and degrades to **unattributed** rather than to the id.
+   *
+   * Absent is an ordinary state, not a failure. A rebind whose connection never identified itself
+   * has nobody to name, and so does every archive written before the field existed — the event is
+   * archived, and a reader opening one of those still gets the line, just without the actor.
+   */
+  by?: string;
 };
+
+/**
+ * A centred time separator between two runs of conversation.
+ *
+ * **An instant and a flag, never words.** Formatting one needs the reader's locale *and* their
+ * timezone, and neither belongs in the message stream: the converter is shared by everything that
+ * renders a transcript, including an archive decrypted in a browser thousands of miles from where
+ * it was written, and two readers must be able to get different dividers out of identical bytes.
+ * `TimeDividerPart` is what turns this into "Yesterday 4:12 PM" or "昨天 16:12".
+ *
+ * `dayChanged` is carried rather than re-derived because the *decision* was made here, against the
+ * message before this one, and the renderer cannot see that message. Without it the renderer would
+ * have to guess from `at` alone whether the day was the trigger, and a divider drawn an hour after
+ * the previous message on the same day would print a date it was never asked to print.
+ */
+export type CadreTimeDividerData = {
+  /** The `ts` of the message this divider sits above — when the run below it began. */
+  at: string;
+  /** True when the calendar day changed; false for a long gap within one day. */
+  dayChanged: boolean;
+};
+
+/**
+ * How long a silence has to be before a transcript admits to it, in ms.
+ *
+ * **An hour, where a messaging app would use half of one, and the difference is what a turn is
+ * here.** In a chat app the gap between two messages is a person deciding when to reply, and thirty
+ * minutes of that is already unusual. In CADRE it is very often an agent *working* — a build, a full
+ * test run, a permission prompt nobody has answered — and those pass thirty minutes routinely inside
+ * one turn. Set that low and the divider starts appearing in the middle of turns, which is precisely
+ * the boundary it exists to distinguish itself from. An hour is longer than anything a single turn
+ * does unattended, so a gap that wide really is somebody having left and come back.
+ *
+ * Exported so the test names the same number the converter uses; a second copy is a second thing to
+ * drift.
+ */
+export const TIME_DIVIDER_GAP_MS = 60 * 60_000;
 
 /**
  * One task in the agent's plan (protocol `PlanEntry`).
@@ -488,6 +540,33 @@ export function isThinkingHeartbeat(
   );
 }
 
+/**
+ * The words this event puts on the screen as somebody's utterance, or `undefined` if it puts none.
+ *
+ * **This is the definition of "a message" for separator purposes, and it is deliberately narrow.**
+ * Two kinds qualify: a `user_message` and an `assistant_text`. Everything else a transcript carries
+ * is machinery around those — a status row, a plan checklist, a usage reading, reasoning, and above
+ * all a tool call and its result. Letting machinery anchor a divider would wedge one between a
+ * `Bash` call and the output of that same call whenever the command ran for an hour, which is not
+ * two runs of conversation but one thing cut in half.
+ *
+ * The text has to *trim* non-empty, and that is not fastidiousness. `fromThreadMessageLike` drops a
+ * text part whose text does not trim, so a whitespace-only `assistant_text` becomes a message that
+ * is never drawn — anchor a divider on one and the divider outlives the thing it was timestamped
+ * from, which is the single way this design could put a separator above nothing.
+ */
+function utterance(kind: SessionEventMsg["event"]["kind"], d: Record<string, unknown>): string | undefined {
+  if (kind !== "user_message" && kind !== "assistant_text") return undefined;
+  const text = str(d.text);
+  return text.trim().length > 0 ? text : undefined;
+}
+
+/** Local-calendar day key, so "the day changed" is answered in the reader's own timezone. */
+function dayKey(at: number): string {
+  const local = new Date(at);
+  return `${local.getFullYear()}-${local.getMonth()}-${local.getDate()}`;
+}
+
 function assistantMessage(id: string, content: ThreadMessageLike["content"]): ThreadMessageLike {
   return { role: "assistant", id, content };
 }
@@ -600,10 +679,60 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
    */
   let thinkingRun: CadreThinkingData | undefined;
 
+  /**
+   * When the last thing somebody *said* was said — the left-hand side of every gap measurement.
+   *
+   * Moved only by an {@link utterance}, so a burst of tool calls between two sentences does not
+   * quietly reset the clock and hide the hour that passed across them.
+   *
+   * `undefined` until the transcript's first words, which is what leaves the very first message
+   * without a divider above it. That is a decision and not an omission: a separator separates, and
+   * above the first message there is nothing on the other side to separate from. The alternative — a
+   * "Today" pinned to the top of every transcript — spends a row saying nothing in the commonest
+   * case of all, a session being read while it is still running.
+   */
+  let lastSpokenAt: number | undefined;
+
   events.forEach((event, index) => {
     const { kind } = event.event;
     const d = dataOf(event);
     const id = (): string => makeId(sessionId, event.seq, usedIds);
+
+    /**
+     * Emit a separator above this event's message, if the silence before it earns one.
+     *
+     * Called from the two utterance cases and nowhere else, immediately before each pushes its own
+     * message — which is what makes two dividers in a row, and a divider with nothing under it, both
+     * unreachable rather than merely unlikely.
+     *
+     * The id is built here rather than taken from `makeId`, and the difference matters. `makeId`
+     * hands out `${sessionId}:${seq}:${partIndex}` from a shared set, so an extra draw would
+     * renumber every later message that shares a `seq` — the same churn `thinkingRun` reserves a
+     * slot to avoid. `cadre-time:` is a namespace of its own, one per event, so the messages are
+     * numbered exactly as they would be if separators did not exist.
+     */
+    const separate = (): void => {
+      const at = Date.parse(event.ts);
+      // An unparseable `ts` is not a boundary. Silently measuring from `NaN` would either draw a
+      // divider on every event or on none, and both are worse than leaving the run unsplit.
+      if (Number.isNaN(at)) return;
+      const previous = lastSpokenAt;
+      lastSpokenAt = at;
+      if (previous === undefined) return;
+      const dayChanged = dayKey(previous) !== dayKey(at);
+      // The day is its own trigger, independent of the gap: two messages ten minutes either side of
+      // midnight are not a continuous run, however close together the clock says they are.
+      if (!dayChanged && at - previous <= TIME_DIVIDER_GAP_MS) return;
+      // A transcript delivered out of order can put a lower `ts` after a higher one; `at - previous`
+      // is then negative and no gap divider is drawn, which is the right answer. A *day* divider
+      // still is, because the day genuinely differs and saying so beats silence.
+      out.push(
+        dataMessage(`cadre-time:${sessionId}:${event.seq}`, DATA_PART.timeDivider, {
+          at: event.ts,
+          dayChanged,
+        } satisfies CadreTimeDividerData),
+      );
+    };
 
     // Anything at all closes the open reasoning block: text, a tool call, another status, the next
     // turn. Reasoning resumed after the agent did something is a *second* thought, and gluing it
@@ -632,6 +761,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
 
     switch (kind) {
       case "assistant_text": {
+        if (utterance(kind, d) !== undefined) separate();
         out.push(assistantMessage(id(), [{ type: "text", text: str(d.text) }]));
         break;
       }
@@ -708,6 +838,7 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
       }
 
       case "user_message": {
+        if (utterance(kind, d) !== undefined) separate();
         const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
         const custom: Record<string, unknown> = { author };
         // `fullText` is present only when the payload sent to the model differed from what the
@@ -839,6 +970,13 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
           const lost = d.lost.map((entry) => str(entry)).filter((entry) => entry !== "");
           if (lost.length > 0) changed.lost = lost;
         }
+        // The *name*, never the id — see `CadreBindingChangedData.by`. The daemon resolves one
+        // before writing the event, so a `by` arriving without a name is a malformed emitter, and
+        // this drops the actor rather than putting `u-1` into a sentence. Unattributed is honest;
+        // an id in prose only looks like information.
+        const by = typeof d.by === "object" && d.by !== null ? (d.by as Record<string, unknown>) : {};
+        const byName = str(by.name);
+        if (byName !== "") changed.by = byName;
         out.push(dataMessage(id(), DATA_PART.bindingChanged, changed));
         // A rebind closes the plan and usage folds, and it is a *sharper* boundary than the user turn
         // that closes them below. A T1 rebind restarts the agent process, so the context window the
