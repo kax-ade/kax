@@ -990,6 +990,8 @@ mod tests {
         cadre_protocol::generated::SessionSummary {
             conversation_id: None,
             cwd: ".".to_string(),
+            // The CLI reads `name`, which the daemon has already resolved a title into.
+            title: None,
             done: None,
             endpoint: None,
             last_seq: 0,

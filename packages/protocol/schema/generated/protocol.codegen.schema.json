@@ -5772,6 +5772,10 @@
           "type": "string",
           "default": ""
         },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
         "projectId": {
           "$ref": "#/$defs/ProjectId"
         },

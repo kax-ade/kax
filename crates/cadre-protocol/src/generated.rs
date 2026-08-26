@@ -5181,6 +5181,8 @@ pub struct SessionSummary {
     pub state: SessionState,
     pub status: SessionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub tracked: Option<bool>,
     pub vendor: Vendor,
     #[serde(rename = "worktreeId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

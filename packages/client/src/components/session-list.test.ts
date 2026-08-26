@@ -1092,6 +1092,40 @@ describe("sessionTitle", () => {
   });
 
   /**
+   * Issue #436's chain, from this side of the wire.
+   *
+   * The daemon resolves `name`, so a titled row arrives with the title already *in* `name` and this
+   * function has nothing to decide. What it still has to decide is the row whose `name` is blank -
+   * which a daemon older than the chain produces for any session somebody cleared the name of, since
+   * it stored that as the empty string. Rendering "Untitled session" over a `title` the wire is
+   * carrying would be this file reintroducing the defect its caller was changed to fix.
+   */
+  it("reads the derived title when the name is blank, and never over one", () => {
+    expect(sessionTitle(session("s-1", { name: "", title: "Replace SSH key on remote host" }), new Map()))
+      .toBe("Replace SSH key on remote host");
+    expect(sessionTitle(session("s-1", { name: "   ", title: "Replace SSH key on remote host" }), new Map()))
+      .toBe("Replace SSH key on remote host");
+    expect(sessionTitle(session("s-1", { name: "the deploy one", title: "Replace SSH key on remote host" }), new Map()))
+      .toBe("the deploy one");
+  });
+
+  /**
+   * …and the local transcript stays *beneath* it, which is the case a spawned session lives in.
+   *
+   * Nothing derives a title for a conversation CADRE started - discovery never claims its transcript -
+   * so the walk is the only source there is, and a `title` on the row must not be able to shadow a
+   * question the reader can see in the pane.
+   */
+  it("prefers a derived title to the local walk, and keeps the walk when there is none", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [{ kind: "user_message", data: { text: "what the human typed" }, ts: "2026-06-15T09:01:00.000Z" }]),
+    ]);
+    expect(sessionTitle(session("s-1", { title: "Replace SSH key on remote host" }), transcripts))
+      .toBe("Replace SSH key on remote host");
+    expect(sessionTitle(session("s-1"), transcripts)).toBe("what the human typed");
+  });
+
+  /**
    * **Walked once per transcript, not once per caller.**
    *
    * The expensive shape is a session with no name and no user message - a mirror whose lines are all

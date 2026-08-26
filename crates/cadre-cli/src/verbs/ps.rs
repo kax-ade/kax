@@ -323,6 +323,8 @@ mod tests {
         SessionSummary {
             conversation_id: None,
             cwd: "/repo".into(),
+            // `ps` prints `name`, which the daemon has already resolved the title into.
+            title: None,
             // Absent means not done; `ps` neither reads nor prints the flag.
             done: None,
             endpoint: None,
