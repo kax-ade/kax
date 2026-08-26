@@ -2963,4 +2963,30 @@ describe("what this caller may do on each machine", () => {
 
     controller.dispose?.();
   });
+
+  /*
+    A torn-down controller must not write into a store its replacement is already using. The reply
+    path has always checked `disposed`; the status write in front of it is newer and had to learn
+    the same rule, because `refreshOrgTree`'s `finally` and a settings page's retry can both reach
+    it after teardown. (Raised by an independent review.)
+  */
+  it("writes nothing once it has been disposed", async () => {
+    const store = createSessionStore();
+    const server = activateRelayServer(store);
+    let asked = 0;
+    const fetchImpl = fakeRelayFetch({
+      ...orgRoutes,
+      "/machines/access": () => {
+        asked += 1;
+        return { body: [{ machineId: "m-1", permission: "write" }] };
+      },
+    });
+    const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+    controller.dispose?.();
+    await controller.refreshMachineAccess();
+
+    expect(asked).toBe(0);
+    expect(store.getState().contexts.get(server.serverId)?.machineAccessStatus).toBe("unasked");
+  });
 });

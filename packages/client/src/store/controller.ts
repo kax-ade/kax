@@ -1331,11 +1331,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const machineAccessSeq = new Map<string, number>();
 
   async function refreshMachineAccess(server: RelayUser & { serverId: string }): Promise<void> {
+    // Before the *first* store write, not only before the reply. A `refreshOrgTree` whose `finally`
+    // runs after teardown, or a settings page pressing its retry on a controller that has been
+    // replaced, would otherwise write into a store its successor is already using -- which is the
+    // hazard the `disposed` check at the reply exists for, one step earlier.
+    if (disposed) return;
     const seq = (machineAccessSeq.get(server.serverId) ?? 0) + 1;
     machineAccessSeq.set(server.serverId, seq);
-    // Before the await, so a reader that renders between the click and the reply sees `pending`
-    // rather than the `failed` or `unasked` it was in a moment ago. A no-op once an answer has
-    // landed; see `setMachineAccessPending`.
+    // Before the await, so a reader that renders between the first ask and its reply sees `pending`
+    // rather than `unasked`. A no-op from any other status; see `setMachineAccessPending`.
     store.getState().setMachineAccessPending(server.serverId);
     try {
       const rows = await readMachineAccess(server.relayUrl, server, fetchImpl);

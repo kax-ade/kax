@@ -132,6 +132,26 @@ describe("machine settings, when the relay has not answered", () => {
   });
 
   /*
+    And pressing it does **not** reopen the page for the length of the retry.
+
+    `pending` is the optimistic status, and optimism is only ever justified by ignorance: after a
+    failure the client is not ignorant, it has been told the fetch does not work. Letting a retry
+    re-enter `pending` would unlock every control until the reply landed -- and the org-tree retry
+    calls the same refresh on a timer, so it would be a lock flickering open on its own rather than
+    a moment the user chose. (Raised by an independent review.)
+  */
+  it("stays locked while the retry it offered is in flight", () => {
+    mount("relay", (store) => {
+      store.getState().setMachineAccessFailed(SERVER_ID);
+      // What `refreshMachineAccess` does at the top of the retry it was just asked for.
+      store.getState().setMachineAccessPending(SERVER_ID);
+    });
+    expect(disabled("stop tracking C:/work/cadre")).toBe(true);
+    expect(screen.getByText(UNKNOWN)).toBeTruthy();
+    expect(screen.queryByText(CHECKING)).toBeNull();
+  });
+
+  /*
     And a *pending* fetch is not a failed one. #404 rejected failing closed partly because it would
     lock an owner whose access fetch had not run yet, and that reason is still sound: optimism for
     the length of one request is reasonable, and it is the only thing on screen that says so.

@@ -511,10 +511,18 @@ export interface SessionState {
    */
   setMachineAccess(access: Map<string, MachinePermission>, contextId?: ContextId): void;
   /**
-   * A `GET /machines/access` has been sent and nothing has ever answered for this context.
+   * The **first** `GET /machines/access` for this context has been sent.
    *
-   * A no-op once an answer has landed: `loaded` with a stale map outranks `pending`, because a
-   * refresh in flight is not a reason to stop believing the permission already on screen.
+   * A no-op from any status but `unasked`, and both exclusions matter:
+   *
+   * - from `loaded`, because a refresh in flight is not a reason to stop believing the permission
+   *   already on screen;
+   * - from `failed`, because `pending` is the *optimistic* status and optimism is only ever
+   *   justified by ignorance. Once a fetch has failed, letting the next attempt re-enter `pending`
+   *   would unlock the settings page for the length of every retry -- and the org-tree retry loop
+   *   calls this on a timer, so that is a lock flickering open on its own rather than a moment.
+   *   (Raised by an independent review, twice over.)
+   *
    * See {@link MachineAccessStatus}.
    */
   setMachineAccessPending(contextId?: ContextId): void;
@@ -2063,7 +2071,7 @@ export function createSessionStore(options: {
     },
     setMachineAccessPending: (contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
-        if (ctx.machineAccessStatus === "loaded") return;
+        if (ctx.machineAccessStatus !== "unasked") return;
         ctx.machineAccessStatus = "pending";
       });
     },

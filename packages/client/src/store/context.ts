@@ -49,8 +49,10 @@ export type MachineRow = MachineInfo & { unavailable?: VendorUnavailable[] };
  *
  * - `unasked` — nothing has been attempted. The permanent state of the **local** context, which has
  *   no relay to ask, and the state of a relay context between being built and connecting.
- * - `pending` — a fetch is in flight and none has ever landed here. Optimism belongs to this state
- *   and to no other: an owner must not be told they lack access for the length of one request.
+ * - `pending` — the **first** fetch is in flight. Optimism belongs to this state and to no other: an
+ *   owner must not be told they lack access for the length of one request. Reachable only from
+ *   `unasked`, so a retry after a failure does not re-enter it — optimism is justified by ignorance,
+ *   and after a failure the client is no longer ignorant.
  * - `loaded` — an answer landed. The map is then the whole truth for this context, so a machine
  *   *missing* from it is one the relay declined to speak about rather than one you may write to.
  * - `failed` — the last attempt threw and none has ever landed. Distinguishable from `pending`,
