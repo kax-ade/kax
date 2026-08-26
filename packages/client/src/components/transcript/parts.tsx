@@ -5,7 +5,7 @@ import type {
   TextMessagePartComponent,
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { useT } from "../../i18n/index.js";
+import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { useViewer } from "./viewer.js";
@@ -22,6 +22,7 @@ import {
   type CadreSentPayload,
   type CadreStatusData,
   type CadreThinkingData,
+  type CadreTimeDividerData,
   type CadreTranscriptLineData,
   type CadreUnknownData,
 } from "./convert.js";
@@ -503,16 +504,26 @@ function Meta({
   className,
   mono = false,
   justify = "center",
+  marker,
   children,
 }: {
   className?: string;
   mono?: boolean;
   justify?: "center" | "left";
+  /**
+   * A `data-*` attribute name to hang on the row, for the one aside whose text cannot be predicted.
+   *
+   * Every other `Meta` caller is findable by its words. A time separator's words are a clock time in
+   * the reader's own locale and timezone, so a test that located it by text would have to rebuild
+   * the very formatting it is checking — and would then pass whatever that formatting said.
+   */
+  marker?: string;
   children: ReactNode;
 }) {
   return (
     <div className="flex w-full justify-center">
       <div
+        {...(marker === undefined ? {} : { [marker]: "" })}
         className={cn(
           "min-w-0 max-w-[min(75ch,92%)] whitespace-pre-wrap break-words text-xs leading-relaxed",
           justify === "left" ? "w-full text-left" : "text-center",
@@ -779,17 +790,92 @@ const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <M
 const BindingChangedPart: DataMessagePartComponent<CadreBindingChangedData> = ({ data }) => {
   const t = useT();
   const target = data.target === "" ? t("session.transcript.bindingUnnamed") : data.target;
-  // Literal keys rather than one computed from the branch: the key space is typed, and a template
-  // literal would opt this call out of the check that catches a renamed key at build time.
-  const line = data.restarted
-    ? t("session.transcript.bindingRestarted", { target })
-    : data.isModel
-      ? t("session.transcript.bindingSwitchedModel", { target })
-      : t("session.transcript.bindingSwitched", { target });
+  const who = data.by;
+  // Six literal keys rather than one composed from the branches, and it is the same reason as
+  // before: the key space is typed, so a template literal would opt this call out of the check that
+  // catches a renamed key at build time. The attributed and unattributed forms are separate strings
+  // rather than one with a prefix glued on, because a translator needs the whole sentence — Chinese
+  // puts the actor and the verb together in a way no interpolated fragment can express.
+  const line =
+    who === undefined
+      ? data.restarted
+        ? t("session.transcript.bindingRestarted", { target })
+        : data.isModel
+          ? t("session.transcript.bindingSwitchedModel", { target })
+          : t("session.transcript.bindingSwitched", { target })
+      : data.restarted
+        ? t("session.transcript.bindingRestartedBy", { target, who })
+        : data.isModel
+          ? t("session.transcript.bindingSwitchedModelBy", { target, who })
+          : t("session.transcript.bindingSwitchedBy", { target, who });
   const lost = data.lost === undefined || data.lost.length === 0
     ? undefined
     : t("session.transcript.bindingLost", { lost: data.lost.join(", ") });
   return <Meta>{lost === undefined ? line : `${line} ${lost}`}</Meta>;
+};
+
+/** A week, in ms — the band inside which a weekday name still locates a day for a reader. */
+const WEEK_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * The centred line that says how much time passed before the run beneath it.
+ *
+ * `Meta`, like `BindingChangedPart` beside it, because the request was for "the same format" and
+ * because it is the same *kind* of thing: an aside about the session rather than something a
+ * participant said. Which is also why it carries no marker and no icon — a separator that draws
+ * attention is a separator competing with the conversation it is punctuating.
+ *
+ * # Two forms, and the day is what chooses between them
+ *
+ * A gap **inside one day** prints the clock time alone. Repeating "Today" above every hour-long
+ * pause is the same noise `binding_changed` was cut down for in #442: the reader already knows what
+ * day it is, and the row would spend its width saying so.
+ *
+ * A **day change** has to name the day, because that is the fact the reader does not have. `Today` /
+ * `Yesterday` / a weekday within the past week / otherwise a full date with the year — narrowing as
+ * the distance grows, because "Tuesday" locates a day only while the reader still holds the week in
+ * their head, and an archive can be opened years after it was written.
+ *
+ * # Everything numeric goes through `Intl`, with the UI's locale handed to it
+ *
+ * A clock time is not a translatable string — no catalog can hold "4:12 PM" against "16:12" — so the
+ * formatter has to do it, and it has to be *told* the locale. Every `Intl` and `toLocale*` API falls
+ * back to the **host** locale when given `undefined`, which would render a Chinese UI's timestamps
+ * in English on an English machine and pass every English test while doing it. Only the two day
+ * *words* come from the catalog, because those genuinely are words.
+ *
+ * `Date.now()` is read at render, so "Today" is answered against the reader's clock and their
+ * timezone. It does not re-run at midnight — a window left open overnight keeps yesterday's label
+ * until something else re-renders it. Accepted rather than overlooked: `relativeTime` in the session
+ * list has the identical property, and a timer per divider to fix a label nobody is looking at costs
+ * more than it buys.
+ */
+const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data }) => {
+  const t = useT();
+  const locale = useLocale();
+  const at = Date.parse(data.at);
+  // Unreachable from the converter, which refuses to emit a divider it could not parse a `ts` for.
+  // Guarded rather than asserted: `Invalid Date` is what `Intl` would otherwise print here.
+  if (Number.isNaN(at)) return null;
+  const when = new Date(at);
+  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(when);
+  if (!data.dayChanged) return <Meta marker="data-cadre-time-divider">{time}</Meta>;
+
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  // Whole local days back, from midnight to midnight — never `(now - at) / DAY`, which would call
+  // an event twenty-three hours ago "today" whenever it happened to fall the other side of midnight.
+  const startOfThatDay = new Date(when.getFullYear(), when.getMonth(), when.getDate()).getTime();
+  const back = midnight - startOfThatDay;
+  const day =
+    back === 0
+      ? t("session.transcript.timeToday")
+      : back === 24 * 60 * 60_000
+        ? t("session.transcript.timeYesterday")
+        : back > 0 && back < WEEK_MS
+          ? new Intl.DateTimeFormat(locale, { weekday: "long" }).format(when)
+          : new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }).format(when);
+  return <Meta marker="data-cadre-time-divider">{t("session.transcript.timeOnDay", { day, time })}</Meta>;
 };
 
 /**
@@ -806,6 +892,7 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.approvalResolved)]: ApprovalResolvedPart as DataMessagePartComponent,
   [partName(DATA_PART.permissionWithdrawn)]: PermissionWithdrawnPart as DataMessagePartComponent,
   [partName(DATA_PART.bindingChanged)]: BindingChangedPart as DataMessagePartComponent,
+  [partName(DATA_PART.timeDivider)]: TimeDividerPart as DataMessagePartComponent,
   [partName(DATA_PART.plan)]: PlanPart as DataMessagePartComponent,
   [partName(DATA_PART.unknown)]: UnknownPart as DataMessagePartComponent,
 };

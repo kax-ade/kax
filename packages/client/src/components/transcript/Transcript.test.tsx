@@ -226,6 +226,70 @@ describe("transcript rendering", () => {
     expect(container.textContent).not.toContain("sonnet");
   });
 
+  /**
+   * **Who switched it, by name — never `You`, and never an id.**
+   *
+   * A shared machine's scrollback is read by several people, and it is the same bytes for all of
+   * them: "You switched the model" would render differently per viewer, so two of them discussing
+   * the same line would be discussing two different sentences. The name is the one rendering that
+   * means the same thing to everybody, and it is what `ApprovalResolvedPart` already does one line
+   * away for exactly this reason.
+   */
+  it("names whoever asked for the model switch, before the switch itself", () => {
+    mount([
+      evt(0, "binding_changed", {
+        tier: "T0",
+        from: { vendor: "claude", mode: "sdk", model: "sonnet" },
+        to: { vendor: "claude", mode: "sdk", model: "opus" },
+        restarted: false,
+        by: { userId: "u-ada", name: "Ada" },
+      }),
+    ]);
+    const line = screen.getByText("Ada switched the model to opus");
+    expect(line.className).toContain("text-center");
+    expect(line.className).toContain("text-muted-foreground");
+    // The id is the daemon's business, not the reader's.
+    expect(document.body.textContent).not.toContain("u-ada");
+  });
+
+  /**
+   * The unattributed reading, which every archive written before `by` existed produces — and so does
+   * a local rebind whose connection never identified itself. It must read as a *fact about the
+   * session* rather than as a missing field: the old sentence, unchanged, is exactly that.
+   */
+  it("keeps the plain sentence when the rebind names nobody", () => {
+    mount([
+      evt(0, "binding_changed", {
+        tier: "T0",
+        from: { vendor: "claude", mode: "sdk", model: "sonnet" },
+        to: { vendor: "claude", mode: "sdk", model: "opus" },
+        restarted: false,
+      }),
+    ]);
+    expect(screen.getByText("Switched model to opus")).toBeDefined();
+    expect(document.body.textContent).not.toContain("undefined");
+    expect(document.body.textContent).not.toContain("anonymous");
+  });
+
+  it("names the actor on a mode change and on a restart too", () => {
+    const { unmount } = mount([
+      evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: false, by: { userId: "u-1", name: "Bo" } }),
+    ]);
+    expect(screen.getByText("Bo switched to pty")).toBeDefined();
+    unmount();
+
+    mount([
+      evt(0, "binding_changed", {
+        tier: "T1",
+        to: { mode: "pty" },
+        restarted: true,
+        lost: ["replay buffer"],
+        by: { userId: "u-1", name: "Bo" },
+      }),
+    ]);
+    expect(screen.getByText("Bo restarted it on pty - lost replay buffer")).toBeDefined();
+  });
+
   /** The one thing the cull kept, and as words: a move that cost something has to say so inline. */
   it("names the mode when a rebind carries no model, and what the restart gave up", () => {
     mount([

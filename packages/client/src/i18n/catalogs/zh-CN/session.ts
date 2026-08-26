@@ -250,7 +250,14 @@ export const session = {
     bindingSwitchedModel: "已将模型切换为 {{target}}",
     bindingSwitched: "已切换为 {{target}}",
     bindingRestarted: "已在 {{target}} 上重启",
+    bindingSwitchedModelBy: "{{who}} 将模型切换为 {{target}}",
+    bindingSwitchedBy: "{{who}} 切换为 {{target}}",
+    bindingRestartedBy: "{{who}} 在 {{target}} 上重启了会话",
     bindingUnnamed: "新的绑定",
     bindingLost: "— 丢失了 {{lost}}",
+    timeToday: "今天",
+    timeYesterday: "昨天",
+    /** No preposition, and the two halves adjacent: "昨天 23:03" is how a date and a time join here. */
+    timeOnDay: "{{day}} {{time}}",
   },
 };
