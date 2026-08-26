@@ -20,7 +20,7 @@ use cadre_daemon_support::conversation::store::{
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, ClientCommand, EventKind, McpServerConfig,
     McpServerConfigStdio, PermissionDecision, PermissionDecisionDecision, PermissionDecisionScope,
-    RebindTarget, RebindTier, RoleGrant, SessionAttach, SessionMode, SessionOccupant,
+    RebindActor, RebindTarget, RebindTier, RoleGrant, SessionAttach, SessionMode, SessionOccupant,
     SessionOccupantKind, SessionRebind, SessionSetModel, SessionSpawn, SessionState, SessionSummary,
     SpawnArgs, TurnAcquire, Vendor,
 };
@@ -410,11 +410,72 @@ async fn changes_the_model_without_restarting_and_records_it_in_the_normalized_l
             to: BindingSpec { model: Some("opus".to_string()), ..sdk_binding() },
             restarted: false,
             lost: Vec::new(),
+            // The harness context is `Some(("u", "U"))`, which is what a connection that sent
+            // `client.hello` looks like — and over the relay, what the relay stamped.
+            by: Some(RebindActor { user_id: "u".to_string(), name: "U".to_string() }),
         }]
     );
     // Continuous seq: the event lands on the same stream, one after the last.
     assert_eq!(h.summary().last_seq, seq_before + 1);
     assert_eq!(h.summary().model.as_deref(), Some("opus"));
+    h.manager.stop_all().await;
+}
+
+/// **A rebind nobody identified themselves for names nobody — it does not name `anonymous`.**
+///
+/// [`identity_of`] exists to give every command *some* caller, and its fallback is
+/// `anon-<connId>` / `"anonymous"`. That is the right answer for a role check and the wrong one
+/// here: `by` is read straight into a sentence a person sees, and "anonymous switched the model to
+/// opus" claims an actor where there is none. So this path reads `ctx.identity` directly and leaves
+/// the field absent instead, which is the same shape every archive written before `by` existed has.
+///
+/// Reachable in production two ways: a local socket that never sent `client.hello`, and
+/// [`ReplyContext::direct`], which is what the daemon's own internal callers use.
+#[tokio::test]
+async fn a_rebind_by_an_unidentified_connection_names_nobody() {
+    let h = spawn_default().await;
+    let anonymous = ctx("conn-anon", None, &h.out);
+
+    h.manager.handle(set_model("opus"), &anonymous).await;
+
+    let events = h.binding_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].by, None, "an unidentified caller is unattributed, not `anonymous`");
+    h.manager.stop_all().await;
+}
+
+/// **The actor follows the connection, so two callers of the same session are told apart.**
+///
+/// Deliberately *not* claiming to test relay stamping, which is not this file's to test and is not
+/// what this change touches: `senderUserId` → `ctx.identity` lives in `cadre-forwarder`, is covered
+/// there (`tests/channel.rs`, `tests/live_relay.rs`, which assert the relay overwrites whatever the
+/// sender put in the field), and this code only *consumes* the result. A copy of those assertions
+/// here would be testing the forwarder through a keyhole.
+///
+/// What is this file's to prove is the seam: the event is attributed from the context the command
+/// arrived on and from nothing else, which is what makes a relay-stamped identity reach the
+/// transcript unaltered. Two connections, two rebinds, two different names on the two events — a
+/// build that read the actor from anywhere else could not produce that.
+///
+/// Note also what `set_model` does *not* carry: `SessionSetModel` is `{ sessionId, model }`, so
+/// unlike `session.input` there is no self-declared `userId` on the command for `identity_of`'s
+/// asserted-id fallback to reach even if this path had used it.
+#[tokio::test]
+async fn the_actor_follows_the_connection_the_command_arrived_on() {
+    let h = spawn_default().await;
+    let ada = ctx("conn-ada", Some(("u-ada", "Ada")), &h.out);
+    let bo = ctx("conn-bo", Some(("u-bo", "Bo")), &h.out);
+
+    h.manager.handle(set_model("opus"), &ada).await;
+    h.manager.handle(set_model("haiku"), &bo).await;
+
+    assert_eq!(
+        h.binding_events().into_iter().map(|e| e.by).collect::<Vec<_>>(),
+        vec![
+            Some(RebindActor { user_id: "u-ada".to_string(), name: "Ada".to_string() }),
+            Some(RebindActor { user_id: "u-bo".to_string(), name: "Bo".to_string() }),
+        ]
+    );
     h.manager.stop_all().await;
 }
 
@@ -504,6 +565,7 @@ async fn restarts_the_agent_resumes_in_place_and_keeps_the_conversation_continuo
             to: BindingSpec { endpoint: Some("https://proxy.test".to_string()), ..sdk_binding() },
             restarted: true,
             lost: Vec::new(),
+            by: Some(RebindActor { user_id: "u".to_string(), name: "U".to_string() }),
         }]
     );
     // No two events may share a seq. The announcement is the *new* session's first event, so

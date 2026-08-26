@@ -48,6 +48,28 @@ export function minutesAgo(minutes: number): string {
 }
 
 /**
+ * A wall-clock time on a **local calendar day** relative to today: `dayAt(1, 9, 15)` is 09:15
+ * yesterday.
+ *
+ * For the time separators, which are the one fixture where neither {@link FIXED_NOW} nor
+ * {@link minutesAgo} works. A separator's day word is chosen against `Date.now()`, so a fixture
+ * pinned to `FIXED_NOW` would only ever exercise the *absolute date* branch — the two branches worth
+ * looking at, `Today` and `Yesterday`, would never appear in a shot. And `minutesAgo` moves the
+ * clock time with the run, so the rendered string would differ between two captures of the same
+ * scenario.
+ *
+ * This holds both still: the day label is fixed because the offset is in whole local days, and the
+ * time is fixed because the hour and minute are given rather than derived. `setDate` after
+ * `setHours` so a DST boundary between then and now shifts the label, not the printed time.
+ */
+export function dayAt(daysAgo: number, hour: number, minute: number): string {
+  const at = new Date();
+  at.setHours(hour, minute, 0, 0);
+  at.setDate(at.getDate() - daysAgo);
+  return at.toISOString();
+}
+
+/**
  * `MachineRow`, not `MachineInfo`: a local daemon also reports `unavailable` - the vendors it cannot
  * launch, with the resolver's own reason - and the terminal notes read it to tell a missing CLI from
  * a missing `node-pty`. A scenario that could not seed it could not pose the case at all.
