@@ -814,8 +814,30 @@ const BindingChangedPart: DataMessagePartComponent<CadreBindingChangedData> = ({
   return <Meta>{lost === undefined ? line : `${line} ${lost}`}</Meta>;
 };
 
-/** A week, in ms — the band inside which a weekday name still locates a day for a reader. */
-const WEEK_MS = 7 * 24 * 60 * 60_000;
+/** The band, in whole days, inside which a weekday name still locates a day for a reader. */
+const WEEKDAY_BAND_DAYS = 7;
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * Whole calendar days between two **local midnights**, from `fromMs` up to `toMs`.
+ *
+ * `Math.round`, and it is the whole reason this is a function rather than a subtraction at the call
+ * site. Two local midnights are *not* reliably 24 hours apart: a spring-forward day is 23 hours long
+ * and an autumn one is 25, so `(to - from) === DAY_MS` is false for the day either side of every DST
+ * transition — and the label that test picks is "Yesterday", so in half the world the transcript
+ * would drop to a weekday name twice a year for no reason a reader could understand. A week is off
+ * by the same hour, which would put a seven-day-old event in the weekday band or a six-day-old one
+ * outside it.
+ *
+ * Rounding is exact rather than approximately right: the error is bounded by the largest DST shift
+ * any zone applies (an hour, two in the handful that use a double shift), and rounding only goes
+ * wrong past twelve. Written as a separate function so the arithmetic can be checked directly with
+ * 23- and 25-hour spans, which no test running in a fixed timezone could otherwise produce.
+ */
+export function calendarDaysBetween(fromMs: number, toMs: number): number {
+  return Math.round((toMs - fromMs) / DAY_MS);
+}
 
 /**
  * The centred line that says how much time passed before the run beneath it.
@@ -862,17 +884,18 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
   if (!data.dayChanged) return <Meta marker="data-cadre-time-divider">{time}</Meta>;
 
   const now = new Date();
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  // Whole local days back, from midnight to midnight — never `(now - at) / DAY`, which would call
-  // an event twenty-three hours ago "today" whenever it happened to fall the other side of midnight.
+  // Midnight to midnight, never `(now - at) / DAY`, which would call an event twenty-three hours ago
+  // "today" whenever it happened to fall the other side of midnight — and see
+  // `calendarDaysBetween` for why the span between two midnights cannot simply be divided.
   const startOfThatDay = new Date(when.getFullYear(), when.getMonth(), when.getDate()).getTime();
-  const back = midnight - startOfThatDay;
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const back = calendarDaysBetween(startOfThatDay, midnight);
   const day =
     back === 0
       ? t("session.transcript.timeToday")
-      : back === 24 * 60 * 60_000
+      : back === 1
         ? t("session.transcript.timeYesterday")
-        : back > 0 && back < WEEK_MS
+        : back > 0 && back < WEEKDAY_BAND_DAYS
           ? new Intl.DateTimeFormat(locale, { weekday: "long" }).format(when)
           : new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }).format(when);
   return <Meta marker="data-cadre-time-divider">{t("session.transcript.timeOnDay", { day, time })}</Meta>;

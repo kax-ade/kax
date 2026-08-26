@@ -444,20 +444,37 @@ async fn a_rebind_by_an_unidentified_connection_names_nobody() {
     h.manager.stop_all().await;
 }
 
-/// The relay's own path, in the one respect this feature depends on: whatever identity reached
-/// [`ReplyContext`] is what lands on the event, and it is not read off the command. `cadre-forwarder`
-/// builds that identity from the relay-stamped `senderUserId` (`RelayFrame`), which the relay
-/// overwrites on every client → machine frame, so a client cannot answer this question about itself.
+/// **The actor follows the connection, so two callers of the same session are told apart.**
+///
+/// Deliberately *not* claiming to test relay stamping, which is not this file's to test and is not
+/// what this change touches: `senderUserId` → `ctx.identity` lives in `cadre-forwarder`, is covered
+/// there (`tests/channel.rs`, `tests/live_relay.rs`, which assert the relay overwrites whatever the
+/// sender put in the field), and this code only *consumes* the result. A copy of those assertions
+/// here would be testing the forwarder through a keyhole.
+///
+/// What is this file's to prove is the seam: the event is attributed from the context the command
+/// arrived on and from nothing else, which is what makes a relay-stamped identity reach the
+/// transcript unaltered. Two connections, two rebinds, two different names on the two events — a
+/// build that read the actor from anywhere else could not produce that.
+///
+/// Note also what `set_model` does *not* carry: `SessionSetModel` is `{ sessionId, model }`, so
+/// unlike `session.input` there is no self-declared `userId` on the command for `identity_of`'s
+/// asserted-id fallback to reach even if this path had used it.
 #[tokio::test]
-async fn the_actor_is_the_connection_identity_not_anything_the_command_carried() {
+async fn the_actor_follows_the_connection_the_command_arrived_on() {
     let h = spawn_default().await;
     let ada = ctx("conn-ada", Some(("u-ada", "Ada")), &h.out);
+    let bo = ctx("conn-bo", Some(("u-bo", "Bo")), &h.out);
 
     h.manager.handle(set_model("opus"), &ada).await;
+    h.manager.handle(set_model("haiku"), &bo).await;
 
     assert_eq!(
-        h.binding_events()[0].by,
-        Some(RebindActor { user_id: "u-ada".to_string(), name: "Ada".to_string() })
+        h.binding_events().into_iter().map(|e| e.by).collect::<Vec<_>>(),
+        vec![
+            Some(RebindActor { user_id: "u-ada".to_string(), name: "Ada".to_string() }),
+            Some(RebindActor { user_id: "u-bo".to_string(), name: "Bo".to_string() }),
+        ]
     );
     h.manager.stop_all().await;
 }

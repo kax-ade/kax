@@ -4,6 +4,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { changeLocale } from "../../i18n/index.js";
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
+import { calendarDaysBetween } from "./parts.js";
 
 /**
  * The words a time separator puts on the screen, and the locale it puts them in.
@@ -52,6 +53,39 @@ function dividerText(): string {
   if (!node) throw new Error(`no time divider in:\n${document.body.textContent}`);
   return node.textContent ?? "";
 }
+
+/**
+ * **The day arithmetic, checked directly, because the failing input cannot be produced any other
+ * way.** The bug this guards against only appears in a timezone that observes DST, on the two days a
+ * year it shifts: two local midnights are then 23 or 25 hours apart rather than 24, and code that
+ * asks whether the span *equals* a day answers "no" for a date that plainly was yesterday. No test
+ * running through `new Date()` in a fixed timezone can reproduce that — this machine's zone has no
+ * DST at all — so the spans are handed to the function as numbers instead.
+ */
+describe("counting calendar days across a DST shift", () => {
+  const HOUR = 60 * 60_000;
+  const DAY = 24 * HOUR;
+
+  it("calls a 23-hour span one day, because a spring-forward day is 23 hours long", () => {
+    expect(calendarDaysBetween(0, 23 * HOUR)).toBe(1);
+  });
+
+  it("calls a 25-hour span one day, because an autumn one is 25", () => {
+    expect(calendarDaysBetween(0, 25 * HOUR)).toBe(1);
+  });
+
+  it("keeps a week a week when the week contains a shift", () => {
+    expect(calendarDaysBetween(0, 7 * DAY - HOUR)).toBe(7);
+    expect(calendarDaysBetween(0, 7 * DAY + HOUR)).toBe(7);
+    // And the day before it is still inside the weekday band, from either side of the shift.
+    expect(calendarDaysBetween(0, 6 * DAY + HOUR)).toBe(6);
+  });
+
+  it("is zero for two instants on the same local day, and exact with no shift at all", () => {
+    expect(calendarDaysBetween(0, 0)).toBe(0);
+    expect(calendarDaysBetween(0, 3 * DAY)).toBe(3);
+  });
+});
 
 describe("a time separator", () => {
   it("says only the clock time for a gap inside one day, because the day has not changed", () => {

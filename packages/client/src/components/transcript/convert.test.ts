@@ -867,16 +867,22 @@ describe("eventsToMessages - time separators", () => {
   });
 
   /**
-   * Two dividers can never land in a row, because a divider is emitted only as the prefix of a
-   * message and the message always follows it. The assertion is on the shape of `out` rather than on
-   * the count, so a future rearrangement that decoupled the two would be caught here.
+   * **Somebody's words directly under every divider — not merely "not another divider".**
+   *
+   * The weaker form of this assertion is the trap: a divider followed by a status row, a plan or a
+   * tool call satisfies "no two in a row" while still being a separator that announces a run and
+   * then does not open one. So the claim is the strong one — a `text` part, which is what a
+   * `user_message` and an `assistant_text` produce and what no `data-*` aside can be — and it is
+   * checked against a stream that deliberately mixes machinery in between.
    */
-  it("always puts a message directly after a divider", () => {
+  it("always puts somebody's words directly after a divider", () => {
     const messages = eventsToMessages(
       [
         evt(0, "user_message", { text: "a" }, NOON),
-        evt(1, "user_message", { text: "b" }, after(120)),
-        evt(2, "user_message", { text: "c" }, after(300)),
+        evt(1, "status", { phase: "compacting" }, after(119)),
+        evt(2, "user_message", { text: "b" }, after(120)),
+        evt(3, "plan", { entries: [{ content: "one" }] }, after(121)),
+        evt(4, "user_message", { text: "c" }, after(300)),
       ],
       SESSION,
     );
@@ -884,7 +890,8 @@ describe("eventsToMessages - time separators", () => {
     types.forEach((type, index) => {
       if (type !== DATA_PART.timeDivider) return;
       expect(index).toBeLessThan(types.length - 1);
-      expect(types[index + 1]).not.toBe(DATA_PART.timeDivider);
+      expect(types[index + 1]).toBe("text");
+      expect(firstPart(messages[index + 1]).text.trim().length).toBeGreaterThan(0);
     });
     expect(dividers(messages)).toHaveLength(2);
   });
