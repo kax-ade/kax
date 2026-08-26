@@ -931,6 +931,51 @@ function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
 }
 
 /**
+ * The interface-mode badge on the title row, opened.
+ *
+ * Clicked at the real control rather than seeded, for the reason {@link ScenarioOpenBoard} gives:
+ * the disclosure is component state with no prop behind it, and a hand-built open panel would be a
+ * picture of markup nobody ships. The query is scoped by the badge's own accessible name because
+ * this pane holds other `aria-expanded` controls (the agent board is one), and an unscoped
+ * `button[aria-expanded='false']` would click whichever rendered first and then wait forever.
+ *
+ * Scoped by **`data-testid`, not by the accessible name.** The name is translated (`interface mode:
+ * Chat` / `界面模式：对话`), so a selector on it is a fixture that hangs forever the moment the page
+ * is opened under `zh-CN` - which is the trap the harness has already been caught by once. Raised by
+ * an independent review of this change.
+ */
+function ScenarioOpenModeBadge({ sessionId, width }: { sessionId: string; width?: string }) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const badge = document.querySelector<HTMLButtonElement>("[data-testid='session-mode-badge'] button");
+      if (badge?.getAttribute("aria-expanded") === "true") {
+        setOpened(true);
+        return;
+      }
+      badge?.click();
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  const pane = <SessionPanel sessionId={sessionId} />;
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the mode badge to open" hidden />}
+      {width === undefined
+        ? pane
+        // A pane narrower than the panel is wide, which is what a split editor hands this surface.
+        : <div className="h-full border-x border-border" style={{ width }}>{pane}</div>}
+    </>
+  );
+}
+
+/**
  * A session running in a terminal, with real bytes coming down the real channel.
  *
  * The frames go out through `MockSessionTransport`, so they travel the production path -
@@ -4079,6 +4124,126 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The banner that is no longer there.** Every chat session used to open with four lines about
+     * the Preview pty gate above its transcript; the shot to look at here is the *absence* of that,
+     * and the small `CHAT` mark at the right-hand end of the title row that replaced it.
+     */
+    id: "session-mode-badge",
+    title: "Session - the interface mode, folded away",
+    description:
+      "The mode badge closed, where a four-line paragraph about the Preview terminal gate used to "
+      + "sit across the top of every conversation. Same weight as the `this machine` mark on a "
+      + "machine row - one word, 9px, no vertical padding, so the title row's height is unchanged.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * ...and the same badge opened, which is the assertion that the paragraph was moved rather than
+     * deleted: the mode's name, what the mode is, and every clause of the gate sentence, one click
+     * from a control that is a real button rather than a hover target.
+     */
+    id: "session-mode-badge-open",
+    title: "Session - the interface mode, opened",
+    description:
+      "One click in: the mode's name, what a chat binding is, and - under its own heading - the "
+      + "whole of the Preview gate paragraph that used to be a standing banner.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <ScenarioOpenModeBadge sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The distinction the move had to keep.** `terminalAvailability` resolves `cli-missing` before
+     * it ever consults the gate, so this machine is told about its own missing CLI - with the
+     * daemon's own resolution failure verbatim - and is told nothing about a Preview decision that
+     * is not its problem. A reader who has simply never installed Claude Code hunting `node-pty` or
+     * waiting for a gate to lift is the failure this shot exists to catch.
+     */
+    id: "session-mode-badge-cli-missing",
+    title: "Session - the mode explained by a machine that cannot run the CLI",
+    description:
+      "The same badge on a machine whose daemon found no usable claude executable. \"Why this one\" "
+      + "names the CLI and quotes the daemon; the Preview gate is not mentioned, because it is not "
+      + "the reason here.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      seedMachines(store, [{
+        machineId: "machine-studio",
+        name: "Studio Workstation",
+        online: true,
+        lastSeenAt: "2026-06-15T09:00:00.000Z",
+        pathStyle: "windows",
+        // No `claude` in `capabilities` is what makes this `cli-missing` rather than a missing PTY
+        // adapter: the daemon could not resolve the executable at all, and said why.
+        capabilities: ["codex"],
+        adapters: [{ vendor: "codex", mode: "sdk" }],
+        unavailable: [{
+          vendor: "claude",
+          reason: "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.",
+        }],
+      }]);
+      return renderComponent(store, controller, <ScenarioOpenModeBadge sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The panel is wider than the pane**, which is the case a split editor hands this surface
+     * every day and the one an independent review flagged: the disclosure is 20rem and opens
+     * leftward from a badge at the right-hand edge, so a 17rem pane has nowhere to put it.
+     *
+     * The claim under test is that it *spills* rather than being clipped - a paragraph cut off by an
+     * ancestor's `overflow: hidden` is information that became unreachable, which is the one thing
+     * this whole change is not allowed to do.
+     */
+    id: "session-mode-badge-narrow",
+    title: "Session - the mode badge in a pane narrower than its panel",
+    description:
+      "The disclosure opened in a 17rem pane. It is anchored to the badge at the right edge and is "
+      + "wider than the pane, so it hangs off the left - readable in full, rather than clipped.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioOpenModeBadge sessionId={sessionId} width="17rem" />,
+      );
+    },
+  },
+  {
+    /**
+     * The overflow case, because a badge beside a title is only small until somebody names a session
+     * in a sentence. The input is `flex-1 min-w-0` and the badge is `shrink-0`, so the *name* is what
+     * gives way - the badge must still be on the row, at its right-hand end, at its own size.
+     */
+    id: "session-mode-badge-long-title",
+    title: "Session - the mode badge beside a title that will not fit",
+    description:
+      "A session named far past the width of the row. The name truncates and the badge holds its "
+      + "place and its size, rather than being pushed off the end or wrapping the header onto two lines.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", {
+          machineId: "machine-studio",
+          name: "Investigate why the archive epoch rotates twice on a relay reconnect, work out whether the chunk index or the key grant is the one lying about it, and land the fix with a test that fails without it",
+        }),
+        { active: true },
+      );
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

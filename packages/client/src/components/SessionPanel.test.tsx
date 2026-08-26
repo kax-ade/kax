@@ -665,6 +665,20 @@ describe("saying why there is no terminal", () => {
     return screen.queryByLabelText("terminal unavailable");
   }
 
+  /**
+   * The badge on the title row, opened.
+   *
+   * Three of the sentences this block used to assert on the bar live here now: the reasons that hold
+   * whatever anybody does (`cli-missing`, `no-pty-adapter`, the Preview gate) are properties of the
+   * *mode* rather than of this moment, and as a bar they were an unchanging paragraph above every
+   * transcript. The assertions kept their shape and moved with them, which is the point - moving a
+   * sentence out of the way must not be a way of deleting it.
+   */
+  function openModeBadge(): HTMLElement {
+    fireEvent.click(screen.getByRole("button", { name: /interface mode/i }));
+    return screen.getByRole("group", { name: /interface/i });
+  }
+
   it.skipIf(PTY_GATED)("names the process holding a session, and takes it over from there", () => {
     const store = createSessionStore();
     seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
@@ -787,8 +801,14 @@ describe("saying why there is no terminal", () => {
    * What the copy still has to do is unchanged, which is why the assertions keep their shape: name a
    * decision rather than a breakage, say what the conversation can be instead, and close off the three
    * instincts "no adapter" provokes - retry, another machine, file a bug.
+   *
+   * **Where it is said changed, and that is what the first two assertions are.** Since D9 this arm was
+   * every chat session's arm, so the paragraph was a standing banner over every transcript - four lines
+   * of unchanging product policy above the thing the reader opened the tab for. It is on the mode badge
+   * beside the title now, and the rest of this test is the guarantee that "out of the way" did not
+   * quietly become "gone".
    */
-  it("states the terminal gate as CADRE's decision, with what the conversation can be instead", () => {
+  it("keeps the terminal gate off the transcript and says all of it on the mode badge", () => {
     for (const vendor of ["codex", "claude"] as const) {
       const store = createSessionStore(); seed(store, "dead", { vendor, mode: undefined });
       const { unmount } = render(
@@ -796,14 +816,14 @@ describe("saying why there is no terminal", () => {
           <SessionPanel sessionId="s-1" onOpenView={vi.fn()} />
         </AppProvider>,
       );
-      const text = note()?.textContent ?? "";
+      expect(note()).toBeNull();
+      expect(document.body.textContent).not.toMatch(/gated off for the CADRE Preview/i);
+
+      const text = openModeBadge().textContent ?? "";
       expect(text).toMatch(/gated off for the CADRE Preview/i);
       expect(text).toMatch(/chat binding/i);
       expect(text).toMatch(/no other machine running this build will differ/i);
       expect(text).not.toMatch(/CADRE has no terminal adapter/i);
-      // Nothing to press: no take-over produces a terminal while the gate stands, so offering one
-      // would be a route that does not exist.
-      expect(within(note()!).queryByRole("button")).toBeNull();
       unmount();
     }
   });
@@ -819,18 +839,23 @@ describe("saying why there is no terminal", () => {
    * (`session-panel-a11y.spec.ts`), and this note is the only place the pane names the process it would
    * stop: `scenarios.spec.ts` caught its loss end to end.
    *
-   * So both are said, in that order, and the assertions pin both halves - without the appended gate
-   * sentence the reader is invited to take over for a terminal they will not get, and without the
-   * occupancy sentence the pane no longer says whose process it is about.
+   * So both are still said - and the split is now by *surface* rather than by clause order. The
+   * occupancy sentence cannot leave this bar: it is the only place the pane names the process it
+   * would stop, and it sits beside the button that stops it. The gate half went with the rest of the
+   * gate copy onto the badge, where it is reachable from every session rather than only from the arm
+   * a reader happened to land in - so both assertions are still here, pointing at two surfaces.
    */
-  it("names the process and then says the terminal is gated anyway, rather than only one of the two", () => {
+  it("names the process in the bar and leaves the gate to the badge, rather than only one of the two", () => {
     const store = createSessionStore();
     seed(store, "occupied", { vendor: "codex", mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     panel(store, noop());
     expect(note()?.textContent).toMatch(/pid 4821/);
-    expect(note()?.textContent).toMatch(/gated off for the CADRE Preview/i);
+    // Not a second copy in the bar: that is the banner this change removed.
+    expect(note()?.textContent).not.toMatch(/gated off for the CADRE Preview/i);
     expect(within(note()!).getByRole("button", { name: /take over/i })).toBeDefined();
     expect(screen.getByText(/Take over \(stops that process\)/)).toBeDefined();
+    // ...and the reader is still not invited to take over for a terminal they will not get.
+    expect(openModeBadge().textContent).toMatch(/gated off for the CADRE Preview/i);
   });
 
   /**
@@ -865,15 +890,18 @@ describe("saying why there is no terminal", () => {
    * either - so it would send an observer to ask for a role that will not help. It used to be false
    * only for Codex; it is now false for every vendor, which is why this asserts it for `claude`.
    */
-  it("leads with the terminal gate over the observer's role, which is not the reason", () => {
+  it("still refuses to blame an observer's role, and answers them from the badge instead", () => {
     const store = createSessionStore(); seed(store, "alive", { vendor: "claude", mode: "sdk" });
     store.getState().setUserId("u-me");
     store.getState().applyEvent({
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
     });
     panel(store, noop());
-    expect(note()?.textContent).toMatch(/gated off for the CADRE Preview/i);
-    expect(note()?.textContent).not.toMatch(/collaborator/i);
+    // The unsupported arm still outranks the observer arm - it just renders nothing now, so the
+    // false sentence is absent for the same reason it was before rather than for a new one.
+    expect(note()).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Only a collaborator can run this in a terminal/i);
+    expect(openModeBadge().textContent).toMatch(/gated off for the CADRE Preview/i);
   });
 
   /**
@@ -908,10 +936,13 @@ describe("saying why there is no terminal", () => {
     }]);
     panel(store, noop());
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
-    expect(note()?.textContent).toMatch(/This machine can run Claude, but not in a terminal/i);
-    expect(note()?.textContent).toMatch(/node-pty/);
-    expect(note()?.textContent).toMatch(/Another machine may still offer one/i);
-    expect(note()?.textContent).not.toMatch(/known limitation of CADRE/i);
+    // On the badge, with the other two reasons - see `SessionModeBadge.test.tsx`, which covers the
+    // same case without the pane around it.
+    const said = openModeBadge().textContent ?? "";
+    expect(said).toMatch(/This machine can run Claude, but not in a terminal/i);
+    expect(said).toMatch(/node-pty/);
+    expect(said).toMatch(/Another machine may still offer one/i);
+    expect(said).not.toMatch(/known limitation of CADRE/i);
   });
 
   /**
@@ -922,7 +953,7 @@ describe("saying why there is no terminal", () => {
    * native-module hunt for somebody who has simply never installed Claude Code. `capabilities` is
    * what separates the two, and `unavailable` carries the daemon's own words about it.
    */
-  it.skipIf(PTY_GATED)("names the missing CLI, not node-pty, when the machine cannot launch the vendor at all", () => {
+  it("names the missing CLI, not node-pty and not the Preview gate, when the machine cannot launch the vendor at all", () => {
     const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
     const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
     store.getState().setMachines([{
@@ -932,11 +963,19 @@ describe("saying why there is no terminal", () => {
     }]);
     panel(store, noop());
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
-    expect(note()?.textContent).toMatch(/This machine cannot run Claude at all/i);
-    expect(note()?.textContent).toMatch(/nothing to attach a terminal to/i);
-    expect(note()?.textContent).toContain(said);
-    expect(note()?.textContent).not.toMatch(/node-pty/);
-    expect(note()?.textContent).not.toMatch(/known limitation of CADRE/i);
+    /**
+     * **No longer `skipIf(PTY_GATED)`, and that is the point of asserting it here.** `cli-missing` is
+     * resolved *before* the gate is consulted (`terminalAvailability` reads `vendorAvailability`
+     * first), so this arm is reachable while the gate stands - which makes it the case that proves
+     * the badge does not answer every chat session with the Preview paragraph.
+     */
+    const badge = openModeBadge().textContent ?? "";
+    expect(badge).toMatch(/This machine cannot run Claude at all/i);
+    expect(badge).toMatch(/nothing to attach a terminal to/i);
+    expect(badge).toContain(said);
+    expect(badge).not.toMatch(/node-pty/);
+    expect(badge).not.toMatch(/known limitation of CADRE/i);
+    expect(badge).not.toMatch(/gated off for the CADRE Preview/i);
   });
 
   it.skipIf(PTY_GATED)("still offers the terminal for the vendor that has one", () => {

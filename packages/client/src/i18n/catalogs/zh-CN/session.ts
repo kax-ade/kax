@@ -39,6 +39,9 @@ export const session = {
     unavailableBody:
       "守护进程不再列出它。在磁盘上发现的会话一旦超出新鲜度窗口就会消失，已结束的会话也不会永久保留。关闭此标签页即可将其移除。",
     terminalUnavailableAria: "终端不可用",
+    modeBadgeAria: "界面模式：{{mode}}",
+    modeBadgePanelAria: "关于“{{mode}}”界面",
+    modeWhyHeading: "为什么是这个",
     takingOver: "接管中…",
     terminalModeAria: "终端模式",
     terminalModeNote:
