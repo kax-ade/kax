@@ -917,6 +917,34 @@ export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
  */
 export const DAEMON_NODE_VERSION_NONE = "none";
 
+/**
+ * Which **source revision** a `cadred` was built from — the identity `cadreVersion` cannot be.
+ *
+ * `cadreVersion` and `protocolVersion` are both the static `0.1.0` and have never been bumped, so
+ * a daemon built three weeks ago reports the same two strings as one built a minute ago. That is
+ * the whole of #451: nothing on the wire changed when the code did, so nothing could tell a client
+ * it was talking to an engine that predates its own build.
+ *
+ * **A commit, not a build timestamp**, and the choice is the design. A build timestamp moves every
+ * time anything is rebuilt — restarting a dev server, relinking after touching an unrelated crate —
+ * so it reports *churn* rather than *drift*, and a diagnostic that fires on churn is one people
+ * learn to ignore. A commit moves only when the code does, which is exactly the question being
+ * asked. It is also the reproducible-build-safe choice by construction: two builds of the same
+ * revision stamp identically, so this adds no source of nondeterminism to an artifact.
+ *
+ * **Both halves are load-bearing.** `commit` is what a bug report quotes and what makes the claim
+ * checkable (`git log 14a58b1`). `committedAt` is the only thing that *orders* two builds: a client
+ * holding two SHAs and no repository to ask cannot tell which came first, and "which came first" is
+ * the entire question — see the client's `engineBuildSkew`.
+ */
+export const DaemonBuild = z.object({
+  /** Abbreviated git commit SHA. Abbreviated because it is meant to be read and typed. */
+  commit: z.string().min(1),
+  /** The commit's own author/commit date, not the moment the binary was linked. */
+  committedAt: Timestamp,
+});
+export type DaemonBuildMsg = z.infer<typeof DaemonBuild>;
+
 export const DaemonInfoResult = z.object({
   type: z.literal("daemon.info.result"),
   pid: z.number().int().nonnegative(),
@@ -997,6 +1025,23 @@ export const DaemonInfoResult = z.object({
    * and is answered by {@link usesWindowsPaths} rather than by the reader's own platform.
    */
   pathStyle: PathStyleField,
+  /**
+   * The source revision this daemon was built from. See {@link DaemonBuild}.
+   *
+   * Optional, and absent means "this daemon does not say" rather than "no revision": a daemon that
+   * predates the field omits it, and so does one built outside a git checkout, which genuinely has
+   * no revision to name. A reader must stay silent for both — a diagnostic that fires on *absence*
+   * would fire on every release built from a source tarball.
+   *
+   * **On `daemon.info.result` alone, and that placement is the answer to the local/remote crux.**
+   * This message is only ever answered over a *loopback* socket — a relayed client is told
+   * outright that `daemon.info` is not answered for it and learns capabilities from `uplink.hello`
+   * instead (see `MachineModelsReadCmd`'s note). So a reader that compares this against its own
+   * build is comparing two artifacts from the same disk, where disagreement is a mistake. A remote
+   * machine running a different build is normal, expected, and by construction cannot reach this
+   * field. Nothing was added to `uplink.hello` or `MachineInfo`, deliberately.
+   */
+  build: DaemonBuild.optional(),
   bindings: z.array(DaemonBindingInfo),
 });
 export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;

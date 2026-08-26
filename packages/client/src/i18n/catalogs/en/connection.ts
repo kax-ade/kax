@@ -67,6 +67,29 @@ export const connection = {
   },
 
 
+  /**
+   * #451: the engine on this machine was built from an older commit than the app.
+   *
+   * The copy names an **action**, not a condition. "Version mismatch" is what the reader already
+   * had — a fact with nothing to do about it — and the whole failure this replaces is a person
+   * concluding a feature does not exist. `body` therefore ends in the remedy, and the button
+   * beside it performs it.
+   *
+   * Both revisions are in the sentence because the claim has to be checkable: `git log <sha>` says
+   * what is actually missing, and a bug report can quote the pair.
+   */
+  staleEngine: {
+    ariaLabel: "engine older than this app",
+    title: "This machine's engine is older than the app",
+    body: "It was built from commit {{engineCommit}} ({{engineDate}}); this app was built from {{appCommit}}. Anything added in between will look like it does not exist. Restarting the engine loads the build this app ships.",
+    restart: "Restart engine",
+    restarting: "Restarting...",
+    dismiss: "Dismiss",
+    /** The same fact in Settings, where a reader is already looking at the engine. */
+    settingsAria: "engine build skew",
+    settingsNote: "This engine was built from {{engineCommit}} ({{engineDate}}); this app from {{appCommit}}. Restart it to load the build this app ships.",
+  },
+
   daemonUnavailable: {
     sectionAria: "daemon unavailable",
     titleNoDaemon: "No daemon reachable",

@@ -23,9 +23,11 @@ import {
   canOfferStart,
   canOfferStop,
   daemonOriginNote,
+  engineBuildSkew,
   protocolSkew,
   skewNote,
 } from "../daemon/status.js";
+import { APP_BUILD, type BuildStamp } from "../platform/buildVersion.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 import { Button } from "./ui/button.js";
@@ -340,6 +342,14 @@ function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
   if (spawnsNode) {
     segments.push(`node ${node}`);
   }
+  // #451, and the correction to the two segments in front of it: both are the static `0.1.0` that
+  // has never been bumped, so this line described *every build ever made* identically. The revision
+  // is the part that can tell two engines apart. Omitted, never `build undefined`, for an engine
+  // that names none - one older than the field, or a release built from a source tarball.
+  const build: unknown = info.build;
+  if (typeof build === "object" && build !== null && typeof (build as { commit?: unknown }).commit === "string") {
+    segments.push(`build ${(build as { commit: string }).commit}`);
+  }
   const vendors = info.capabilities.length > 0 ? ` - ${info.capabilities.join(", ")}` : "";
   return `${segments.join(" · ")}${vendors}`;
 }
@@ -349,7 +359,10 @@ function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
  * managed, because `DaemonUnavailable` only exists while the connection is broken - an adopted
  * `cadre up` is a healthy, connected state and still needs to explain that the app will not stop it.
  */
-export function LocalDaemonSettings(): ReactElement | null {
+export function LocalDaemonSettings({
+  /** Injectable for the same reason `StaleEngineNotice`'s is: a test must not depend on HEAD. */
+  appBuild = APP_BUILD,
+}: { appBuild?: BuildStamp | null } = {}): ReactElement | null {
   const tr = useT();
   const daemon = useLocalDaemonControls();
   if (!daemon.available) return null;
@@ -359,6 +372,11 @@ export function LocalDaemonSettings(): ReactElement | null {
   const failure = status?.state === "failed" ? status.error : undefined;
   const origin = daemonOriginNote(status);
   const skew = protocolSkew(status);
+  // #451. The same fact `StaleEngineNotice` puts in the sidebar, repeated here on purpose: that one
+  // is for the reader who is not looking for it, this one is for the reader who came to this page
+  // to manage the engine. **Not dismissible** — it is a fact about the very thing this section
+  // describes, and the Restart button that answers it is a few pixels below.
+  const buildSkew = engineBuildSkew(status, appBuild);
   const stoppable = canOfferStop(status);
 
   return (
@@ -381,6 +399,15 @@ export function LocalDaemonSettings(): ReactElement | null {
       {origin !== null ? <Note label={tr("connection.daemonControls.originAria")} tone="warning">{origin}</Note> : null}
       {skew !== undefined ? (
         <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew)}</Note>
+      ) : null}
+      {buildSkew !== undefined ? (
+        <Note label={tr("connection.staleEngine.settingsAria")} tone="warning">
+          {tr("connection.staleEngine.settingsNote", {
+            engineCommit: buildSkew.engineCommit,
+            engineDate: buildSkew.engineCommittedAt.slice(0, 10),
+            appCommit: buildSkew.appCommit,
+          })}
+        </Note>
       ) : null}
       {failure !== undefined ? <FailureDetails error={failure} lines={daemon.logLines ?? failure.logTail ?? null} /> : null}
       {daemon.actionError !== null ? (
