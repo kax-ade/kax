@@ -465,6 +465,24 @@ impl AgentSession for ClaudeSdkSession {
 /// remembering.
 fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::ClaudeOptions {
     let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
+    // **Which conversation this is**, and the three daemon-owned args that say so. Read here rather
+    // than left to `cliArgs`, because they are refused *in* `cliArgs`
+    // (`cadre_protocol::binding::reserved_cli_flags`): the daemon mints the id and derives the
+    // transcript path from it, so a caller-supplied identity flag would decouple the running process
+    // from the conversation CADRE believes it is executing.
+    //
+    // The mapping is `crate::pty::adapter::claude_pty_argv`'s, deliberately identical — a resume
+    // wins over a pin, and a fork is a resume that says so. Reading neither key (which is what this
+    // function did) turned every awakening into a fresh session under the old session's id.
+    if let Some(resume) = opts.arg_str("resume") {
+        options = options.resume(resume);
+        // §3.3: a rebind and an awakening must not fork, so the daemon never sets this for them.
+        if opts.arg_true("forkSession") {
+            options = options.fork_session(true);
+        }
+    } else if let Some(session_id) = opts.arg_str("sessionId") {
+        options = options.session_id(session_id);
+    }
     if let Some(model) = &opts.model {
         options = options.model(model);
     }
@@ -490,6 +508,15 @@ fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `SpawnOptions` carrying exactly the daemon-supplied `args` under test. Same helper, same
+    /// name, as `crate::pty::adapter`'s — the two argv builders are the two halves of one mapping
+    /// and their tests read as a pair.
+    fn opts_with(args: serde_json::Value) -> SpawnOptions {
+        let mut opts = SpawnOptions::new("/tmp");
+        opts.args = args.as_object().unwrap().clone();
+        opts
+    }
 
     /// **The argv half of the `settings-file` fence.** Its other half is
     /// `cadred::providers::tests::a_settings_file_that_ungates_approvals_contributes_only_auth`,
@@ -551,6 +578,78 @@ mod tests {
         assert_eq!(
             cadre_protocol::binding::reserved_cli_flag(Vendor::Claude, &smuggled),
             Some("--setting-sources"),
+        );
+    }
+
+    /*
+        **The port regression that made every awakened Claude conversation a new one.**
+
+        The daemon's `awaken` inserts `resume` (and a fork inserts `forkSession`), and `spawn`
+        inserts `sessionId` — all three as spawn args, because the daemon owns the identity flags
+        (`cadre_protocol::binding::reserved_cli_flags`). The TypeScript adapter this replaced spread
+        `opts.args` wholesale into the vendor SDK's options, so `resume` reached it. This one reads
+        the keys it models and drops the rest, and it modelled neither — so a resume started a fresh
+        `claude` with none of the conversation, under the id of the one it was meant to continue, and
+        said nothing about it. That is the state behind "this session is no longer running": the
+        client refused to send rather than trigger it.
+
+        `resume` wins over `sessionId` for the reason `claude_pty_argv` gives: a rebind carries both,
+        and `--session-id` for a conversation that already exists is refused by the CLI.
+    */
+    #[test]
+    fn the_identity_args_the_daemon_owns_reach_the_command_line() {
+        let resumed = claude_options(
+            "/nonexistent/claude".to_string(),
+            &opts_with(json!({ "resume": "abc-123" })),
+        )
+        .build_args();
+        assert!(
+            resumed.windows(2).any(|w| w == ["--resume", "abc-123"]),
+            "an awakening must continue the conversation it names, not start a new one: {resumed:?}"
+        );
+        assert!(!resumed.iter().any(|a| a == "--fork-session"), "{resumed:?}");
+
+        let forked = claude_options(
+            "/nonexistent/claude".to_string(),
+            &opts_with(json!({ "resume": "s-new", "forkSession": true, "sessionId": "s-new" })),
+        )
+        .build_args();
+        assert!(forked.windows(2).any(|w| w == ["--resume", "s-new"]), "{forked:?}");
+        assert!(forked.iter().any(|a| a == "--fork-session"), "{forked:?}");
+
+        let spawned = claude_options(
+            "/nonexistent/claude".to_string(),
+            &opts_with(json!({ "sessionId": "11111111-2222-3333-4444-555555555555" })),
+        )
+        .build_args();
+        assert!(
+            spawned
+                .windows(2)
+                .any(|w| w == ["--session-id", "11111111-2222-3333-4444-555555555555"]),
+            "the daemon derives the transcript path from the id it minted, so the CLI has to use \
+             it: {spawned:?}"
+        );
+
+        // Both: the rebind shape. The resume decides, and the pin is dropped rather than refused.
+        let both = claude_options(
+            "/nonexistent/claude".to_string(),
+            &opts_with(json!({ "sessionId": "s-1", "resume": "s-1" })),
+        )
+        .build_args();
+        assert_eq!(both.iter().filter(|a| *a == "--session-id").count(), 0, "{both:?}");
+        assert!(both.windows(2).any(|w| w == ["--resume", "s-1"]), "{both:?}");
+    }
+
+    /// Nothing is added when the daemon named nothing — the base argv is a vendor contract
+    /// (`cadre-claude-sdk`'s `the_base_argv_matches_the_vendor_sdk`) and a stray identity flag on an
+    /// ordinary spawn would be a session the CLI refuses to start.
+    #[test]
+    fn a_spawn_that_names_no_conversation_carries_no_identity_flag() {
+        let args = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
+            .build_args();
+        assert!(
+            !args.iter().any(|a| a == "--resume" || a == "--session-id" || a == "--fork-session"),
+            "{args:?}"
         );
     }
 
