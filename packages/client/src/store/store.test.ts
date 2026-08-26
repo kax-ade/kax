@@ -1703,6 +1703,29 @@ describe("drafts: durability and the active marker", () => {
   });
 
   /**
+   * ...and the next write shortens it, deliberately. Pinned so the trade-off is a decision rather
+   * than a surprise: raised by an independent review of #438, and argued out in `persistableDrafts`.
+   *
+   * The store keeps the text whole for the session, so the message still *sends* whole. What the
+   * document cannot do is stay over a cap it does not know how to come back down from.
+   */
+  it("shortens an over-cap draft it inherited at the next write, whatever caused the write", () => {
+    const written = "y".repeat(MAX_DRAFT_TEXT * 2);
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/cadre", text: written } } }),
+    );
+    const store = createSessionStore();
+
+    // Nothing to do with drafts at all: the settings document is rewritten whole either way.
+    store.getState().setThemeMode("dark");
+
+    expect(store.getState().drafts["m-1"].text).toBe(written);
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect((persisted.drafts as Record<string, { text: string }>)["m-1"].text).toHaveLength(MAX_DRAFT_TEXT);
+  });
+
+  /**
    * The way in, not only the way out. A build shipped before the durability rule wrote folderless
    * drafts into this document, and nothing rewrites the whole map on load, so an unfiltered load
    * would bring a legacy entry back on every launch -- a sidebar row for a machine whose new chat was

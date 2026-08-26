@@ -132,6 +132,24 @@ export function durableDrafts(drafts: DraftMap): DraftMap {
  * ({@link draftTextOverflows}).
  *
  * A draft that fits is passed through by identity rather than copied: this runs on every keystroke.
+ *
+ * ## What this does not save you from, and why it does not try
+ *
+ * A draft longer than *this* build's cap loads whole and then loses its tail at the next write -- and
+ * that write can be anything, a theme change or a collapsed machine, with nobody looking at the
+ * composer. Raised by an independent review, considered, and accepted rather than fixed:
+ *
+ * - It needs a **downgrade** to happen at all. Nothing this build writes can exceed the cap, so the
+ *   only way to hold an over-cap draft is to have run a build whose cap was larger.
+ * - The alternative is "never shorten a draft below what we found", which is a document with no
+ *   upper bound at all and no way back down once one build has shipped a large cap. That trades a
+ *   rare loss for a permanent one.
+ * - The store keeps the text whole for the whole session either way, so the message still *sends*
+ *   whole; what is lost is only what a restart brings back, which is what the note names.
+ *
+ * `trim` already does the same thing one level up -- a 33rd machine evicts a whole draft on the next
+ * write, text and all, with no note anywhere -- so this is the document's existing contract rather
+ * than a new concession.
  */
 export function persistableDrafts(drafts: DraftMap): DraftMap {
   const kept: DraftMap = {};
