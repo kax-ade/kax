@@ -4206,7 +4206,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         claudeSession(sessionId, "C:/work/cadre", {
           machineId: "machine-studio",
-          name: "Investigate why the archive epoch rotates twice on a relay reconnect and land the fix",
+          name: "Investigate why the archive epoch rotates twice on a relay reconnect, work out whether the chunk index or the key grant is the one lying about it, and land the fix with a test that fails without it",
         }),
         { active: true },
       );
