@@ -2321,31 +2321,51 @@ function seedSidebar(store: StoreApi<SessionState>): void {
  * where the disk held 323. With no window and no cap the sidebar has to render the whole history,
  * and this is the shot that says whether it does.
  *
- * 320 rows, dated across four months, which is the reporter's own project to within three. The
- * fixture is deliberately *not* prettied up: half the rows carry no name, because a discovered
- * conversation the client has never attached to has no transcript to derive a title from, and the
- * placeholder repeating down the column is a real property of this list rather than something the
- * fixture chose to hide.
+ * 320 rows, dated across four months, which is the reporter's own project to within three.
+ *
+ * **The fixture was half placeholders until #436.** Every discovered conversation was named after its
+ * folder, so a column of three hundred said the same word three hundred times — which is the whole
+ * of that issue, and is what this shot was used to argue. Now the daemon derives a title behind the
+ * roster: Claude's own `ai-title` where the vendor wrote one (measured, 69.5% of the transcripts on
+ * this machine), the first thing the human said otherwise. The mix below is that measurement — a
+ * roughly two-to-one split, with a handful of rows left on the folder name because the transcript
+ * offered neither, which is the honest tail rather than a fixture that hid it.
  */
 function seedDeepHistory(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
 
-  const titles = [
-    "Fix the transport race", "Port the CLI smoke test", "Trim the archive manifest",
-    "Bump the bundle budget", "Sketch the ingest endpoint", "Rewrite the worktree probe",
-    "Chase the relay reconnect", "Audit the key grants",
+  // The vendor tier: short, declarative, the shape Claude Code actually writes.
+  const vendorTitles = [
+    "Replace SSH key on remote host", "Migrate Perforce server to new host",
+    "Uninstall Codex installed via winget", "Trim the archive manifest",
+    "Rewrite the worktree probe", "Audit the key grants",
+  ];
+  // The first-message tier: longer, lower case, and sometimes cut — a person typing, not a summary.
+  const prompts = [
+    "why does the relay drop the second uplink when two machines share a binding",
+    "port the CLI smoke test to the new runner",
+    "the deploy server is throwing oauth errors again, have a look",
+    "bump the bundle budget and tell me what grew",
   ];
   for (let index = 0; index < 320; index++) {
     // Roughly half an hour apart, so the newest are minutes old and the oldest are four months
     // back -- the span is the point, since every row past the first day is one the old window hid.
     const age = 3 + index * 34;
+    // 6 of 10 vendor, 3 of 10 first-message, 1 of 10 neither: the measured split, rounded.
+    const tier = index % 10;
+    const title =
+      tier < 6 ? vendorTitles[index % vendorTitles.length]!
+      : tier < 9 ? prompts[index % prompts.length]!
+      : undefined;
     seedSession(store, claudeSession(`deep-${String(index).padStart(3, "0")}`, "C:/work/cadre", {
       machineId: "machine-studio",
       projectId: "project-cadre",
       vendor: index % 3 === 0 ? "codex" : "claude",
-      // Unnamed on the odd rows: see the note above.
-      name: index % 2 === 0 ? `${titles[index % titles.length]!} #${index}` : "",
+      // The daemon resolves the chain into `name`, so this is exactly what the wire carries: the
+      // title when there is one, the folder when there is not.
+      name: title ?? "cadre",
+      title,
       startedAt: minutesAgo(age + 20),
       modifiedAt: minutesAgo(age),
       status: age > 60 ? "ended" : "running",
@@ -2354,6 +2374,56 @@ function seedDeepHistory(store: StoreApi<SessionState>): void {
       lastSeq: 12,
     }));
   }
+}
+
+/**
+ * The four tiers of issue #436's title chain, one row each, in the order they are tried.
+ *
+ * A scenario rather than four assertions because the thing worth looking at is whether the *list*
+ * reads: a vendor title, a first prompt and a person's own name have different lengths, registers and
+ * casing, and a column mixing them either looks like one list or looks like a bug. The fourth row is
+ * the last resort — the folder — which is what all 323 of the reporter's conversations said before
+ * this, and it is here so the difference is visible in one shot rather than remembered.
+ *
+ * The Codex row is deliberately a first-prompt one: Codex records no title of its own (an exhaustive
+ * scan of 1,137 rollouts found nothing), so that tier is empty for it by construction and every Codex
+ * row in the product is one of these or a folder name.
+ */
+function seedTitleTiers(store: StoreApi<SessionState>): void {
+  seedMachines(store, [MACHINES[0]]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+
+  const rows: [string, Partial<SessionSummary>][] = [
+    // Tier 1. `title` is carried alongside, which is what a cleared name falls back to.
+    ["title-renamed", { name: "the deploy one", title: "Replace SSH key on remote host" }],
+    // Tier 2, Claude's own `ai-title`.
+    ["title-vendor", { name: "Migrate Perforce server to new host", title: "Migrate Perforce server to new host" }],
+    // Tier 3, and on Codex the only tier there is.
+    ["title-prompt-codex", {
+      vendor: "codex",
+      name: "the deploy server is throwing oauth errors again, have a look",
+      title: "the deploy server is throwing oauth errors again, have a look",
+    }],
+    // Tier 3 again, non-ASCII: 6 of the 386 vendor titles on this machine are Chinese, and a cap that
+    // counted bytes would have split one.
+    ["title-prompt-cjk", { name: "修复部署服务器的登录错误，并补上回归测试", title: "修复部署服务器的登录错误，并补上回归测试" }],
+    // Tier 4: neither a vendor title nor a human turn inside the read budget.
+    ["title-folder", { name: "cadre" }],
+  ];
+  rows.forEach(([id, over], index) => {
+    const age = 4 + index * 37;
+    seedSession(store, claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-studio",
+      projectId: "project-cadre",
+      startedAt: minutesAgo(age + 20),
+      modifiedAt: minutesAgo(age),
+      status: "ended",
+      state: "dead",
+      tracked: false,
+      lastSeq: 12,
+      ...over,
+    }));
+  });
 }
 
 /**
@@ -7149,10 +7219,23 @@ export const SCENARIOS: Scenario[] = [
     description:
       "320 conversations in one project, dated across four months. Discovery used to adopt only the "
       + "last 24 hours and list at most 200; this is the list that could not exist before, newest "
-      + "first, nothing truncated.",
+      + "first, nothing truncated - and, since #436, telling one row from the next.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedDeepHistory(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-title-tiers",
+    title: "Sidebar - Where A Title Comes From",
+    description:
+      "The four answers to \"what is this conversation called\", one row each: a name a person typed, "
+      + "the vendor's own title, the first thing the human said (including on Codex, which ships no "
+      + "title of its own), and the folder when the transcript offered neither.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedTitleTiers(store);
       return renderComponent(store, controller, sidebarFrame());
     },
   },
