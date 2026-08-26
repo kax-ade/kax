@@ -399,8 +399,34 @@ export const MachineModelsWriteCmd = z.object({
    * whole-list replace was chosen for, and it is not being traded away for merge-safety.
    *
    * See {@link MachineModelVersion} for why the token is opaque and derived from the file.
+   *
+   * **It covers {@link MachineModelsWriteCmd.defaultModel} too.** The token is a digest of the
+   * whole `models` section for that vendor, so two people setting different defaults race exactly
+   * as two people adding different ids do, and the loser is refused rather than silently dropped.
    */
   expectedVersion: z.string().min(1).optional(),
+  /**
+   * The model this machine should start `vendor` with when a spawn names none —
+   * {@link MachineModelDefault}, as a write.
+   *
+   * **Three states, and absence is not the clearing one.** This command is a whole-list replace of
+   * `ids`, and every caller older than this field sends exactly that; if absence cleared the
+   * default, adding one model id would silently discard it. So:
+   *
+   * - **absent** — keep whatever the machine has stored. What an older client always sends.
+   * - **`""`** — clear it, so the vendor resolves its own default again. The distinction absence
+   *   cannot express, and the reason this is not `z.string().min(1)`.
+   * - **anything else** — store it verbatim, with one normalisation: `"default"` is CADRE's
+   *   sentinel rather than a model id, so it is stored as *no default* (see
+   *   {@link MachineModelDefault}).
+   *
+   * The same shape, for the same reason, as {@link ProviderProfileInput}'s `token`.
+   *
+   * **Not validated, and it cannot be.** `set_model` answers success for an id no vendor serves and
+   * only the turn fails, and which ids work is a property of the endpoint rather than of the
+   * machine — so this stores an intent, never a guarantee.
+   */
+  defaultModel: z.string().optional(),
   requestId: RequestId.optional(),
 });
 export type MachineModelsWriteCmdMsg = z.infer<typeof MachineModelsWriteCmd>;
