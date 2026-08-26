@@ -196,6 +196,8 @@ fn store_for(
                 token: Some(token.to_string()),
                 models: Vec::new(),
             }],
+            // Unconditional: no second editor exists in a test that owns its own state dir.
+            None,
         )
         .expect("the profile was written to the temporary state dir");
     Arc::new(store)
@@ -428,7 +430,7 @@ fn settings_file_store(
 
     let store = ProvidersStore::with_home(dir.join("state"), &home);
     store
-        .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[])
+        .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None)
         .expect("the mode was written to the temporary state dir");
     Arc::new(store)
 }
@@ -574,7 +576,7 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
 fn codex_settings_file_store(dir: &std::path::Path) -> Arc<ProvidersStore> {
     let store = ProvidersStore::new(dir);
     store
-        .set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[])
+        .set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None)
         .expect("the mode was written to the temporary state dir");
     Arc::new(store)
 }
@@ -620,6 +622,8 @@ fn a_stored_token_reaches_no_second_file_under_the_state_dir() {
                 token: Some(secret.to_string()),
                 models: Vec::new(),
             }],
+            // Unconditional: no second editor exists in a test that owns its own state dir.
+            None,
         )
         .expect("write");
     // Reading it back is what a spawn does, so anything a read caches would appear here too.

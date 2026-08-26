@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -1035,6 +1035,14 @@ export const MachineProvidersResult = z.object({
    * the token it must send back with a `machine.models.write`.
    */
   modelVersions: MachineModelVersionsField,
+  /**
+   * What to send back as `expectedVersion` on the next {@link MachineProvidersWriteCmd} (#419).
+   *
+   * Carried on this message alone, because this is the only one that carries `providers` — a token
+   * without the configuration it describes would be a licence with nothing to check it against.
+   * See {@link MachineProviderVersionsField}.
+   */
+  providerVersions: MachineProviderVersionsField,
 });
 export type MachineProvidersResultMsg = z.infer<typeof MachineProvidersResult>;
 

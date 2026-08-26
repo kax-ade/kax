@@ -44,6 +44,7 @@ const SNAPSHOT: MachineProvidersSnapshot = {
   models: MODELS,
   harvest: [{ vendor: "claude", outcome: "ok" }],
   modelVersions: [{ vendor: "claude", version: "v-claude-1" }],
+  providerVersions: [{ vendor: "claude", version: "v-claude-auth-1" }],
 };
 
 function project(): ProjectInfo {

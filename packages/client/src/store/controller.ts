@@ -7,6 +7,7 @@ import type {
   MachineModelHarvest,
   MachineModelVersion,
   MachineProvider,
+  MachineProviderVersion,
   OrgCheckoutInfo,
   OrgEvent,
   OrgProjectNode,
@@ -74,6 +75,15 @@ export interface MachineProvidersSnapshot {
   harvest: readonly MachineModelHarvest[] | undefined;
   /** See {@link MachineModelsSnapshot.modelVersions}. */
   modelVersions: readonly MachineModelVersion[] | undefined;
+  /**
+   * The compare-and-swap tokens for the **auth** half, one per vendor (#419).
+   *
+   * A separate array from `modelVersions` because they describe different files — `providers.json`
+   * and `config.json` — and one token over both would refuse a models edit for a provider write
+   * nobody raced. `undefined` only for a daemon built before the field, exactly as `modelVersions`
+   * is.
+   */
+  providerVersions: readonly MachineProviderVersion[] | undefined;
 }
 
 /**
@@ -92,12 +102,14 @@ export interface MachineModelsSnapshot {
 /**
  * The token to send back with the next write of `vendor`, or `undefined` when there is not one.
  *
- * A free function rather than a method on the snapshot so the two surfaces that hold a snapshot —
- * the Providers page and anything that reads models directly — cannot disagree about how a vendor is
- * looked up in it.
+ * A free function rather than a method on the snapshot so the surfaces that hold one — the Providers
+ * page, and anything that reads models directly — cannot disagree about how a vendor is looked up in
+ * it. Structurally typed rather than taking `MachineModelVersion[]`, so the models tokens and the
+ * provider ones (#419) are looked up by the same three lines: two implementations of "find the row
+ * for this vendor" is exactly the drift a shared token shape exists to avoid.
  */
-export function modelVersionFor(
-  versions: readonly MachineModelVersion[] | undefined,
+export function versionFor(
+  versions: readonly { readonly vendor: Vendor; readonly version: string }[] | undefined,
   vendor: Vendor,
 ): string | undefined {
   return versions?.find((entry) => entry.vendor === vendor)?.version;
@@ -324,7 +336,7 @@ export interface Controller {
    * one id therefore sends the other ones back.
    *
    * `expectedVersion` is what makes the replace *conditional* rather than incremental (#370): pass
-   * the token that came beside the list this replace was computed from — `modelVersionFor(snapshot
+   * the token that came beside the list this replace was computed from — `versionFor(snapshot
    * .modelVersions, vendor)` — and the daemon refuses instead of overwriting a list somebody else
    * has moved. **The rejection is the point**, so a caller must show it and re-read rather than
    * retrying with the same token; retrying an unchanged write is safe, retrying a changed one is
@@ -364,11 +376,19 @@ export interface Controller {
    * machine has stored, and `token: ""` clears it. That is what lets this client send a profile
    * list back having never received the secrets in it — the read shape carries `hasToken` and
    * nothing more.
+   *
+   * `expectedVersion` makes the replace *conditional*, exactly as {@link writeMachineModels}'s does
+   * and for a larger stake (#419): pass `versionFor(snapshot.providerVersions, vendor)` and the
+   * daemon refuses rather than overwriting a configuration somebody else has moved, which on this
+   * command would drop a profile and the credential in it. **The rejection is the point**, so a
+   * caller must show it and re-read rather than retrying with the same token. Omitting it writes
+   * unconditionally, which is what a caller talking to an older daemon has to do.
    */
   writeMachineProviders(
     machineId: string,
     vendor: Vendor,
     config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfileInput[] },
+    expectedVersion?: string,
   ): Promise<MachineProvidersSnapshot>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
@@ -1614,6 +1634,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         models: event.models,
         harvest: event.harvest,
         modelVersions: event.modelVersions,
+        providerVersions: event.providerVersions,
       });
     }
     if (event.type === "project.list.result") {
@@ -2649,13 +2670,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         requestId,
       }));
     },
-    writeMachineProviders(machineId, vendor, config) {
+    writeMachineProviders(machineId, vendor, config, expectedVersion) {
       return askProviders(machineId, `machine.providers.write ${machineId}`, (requestId) => ({
         type: "machine.providers.write",
         machineId,
         vendor,
         mode: config.mode,
         ...(config.activeProfileId === undefined ? {} : { activeProfileId: config.activeProfileId }),
+        // Spread rather than always-present, for the reason `writeMachineModels` spreads its own:
+        // the field is `.optional()`, and a transport that serialises `undefined` as `null` would
+        // fail the daemon's parse rather than mean "no token".
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
         // Copied, for the reason `writeMachineModels` copies its ids: the command is validated as a
         // mutable array, and a caller must not be able to change what was sent after it is queued.
         // **Including the nested `models`**, which a spread does not reach — an independent review

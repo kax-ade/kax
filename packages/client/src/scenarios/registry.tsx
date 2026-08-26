@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelHarvest, MachineModelVersion, MachineProvider, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -2452,6 +2452,13 @@ const MACHINE_MODEL_VERSIONS: MachineModelVersion[] = [
   { vendor: "claude", version: "scenario-claude-1" },
   { vendor: "codex", version: "scenario-codex-1" },
   { vendor: "gemini", version: "scenario-gemini-1" },
+];
+
+/** The same stand-ins for the auth half's compare-and-swap (#419). */
+const MACHINE_PROVIDER_VERSIONS: MachineProviderVersion[] = [
+  { vendor: "claude", version: "scenario-claude-auth-1" },
+  { vendor: "codex", version: "scenario-codex-auth-1" },
+  { vendor: "gemini", version: "scenario-gemini-auth-1" },
 ];
 
 function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
@@ -5244,6 +5251,7 @@ export const SCENARIOS: Scenario[] = [
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
           }),
         },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
@@ -5268,6 +5276,7 @@ export const SCENARIOS: Scenario[] = [
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
           }),
         },
         <MachineSettingsModal
@@ -5297,6 +5306,7 @@ export const SCENARIOS: Scenario[] = [
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
           }),
         },
         // Opens on Codex's page, which is the only one with a profile on it.
@@ -5333,6 +5343,7 @@ export const SCENARIOS: Scenario[] = [
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
           }),
         },
         <div className="h-full w-[640px] overflow-y-auto p-4">
@@ -5372,6 +5383,7 @@ export const SCENARIOS: Scenario[] = [
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
           }),
         },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
@@ -5398,6 +5410,7 @@ export const SCENARIOS: Scenario[] = [
             // attempted" -- the third state, and a different sentence again.
             harvest: [{ vendor: "gemini", outcome: "unsupported" }],
             modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
           }),
         },
         <MachineSettingsModal

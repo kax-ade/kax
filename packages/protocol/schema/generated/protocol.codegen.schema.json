@@ -3202,6 +3202,36 @@
       ],
       "additionalProperties": false
     },
+    "MachineProviderVersion": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "vendor",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderVersionsField": {
+      "anyOf": [
+        {
+          "not": {}
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineProviderVersion"
+          }
+        }
+      ]
+    },
     "MachineProvidersReadCmd": {
       "type": "object",
       "properties": {
@@ -3249,6 +3279,9 @@
         },
         "modelVersions": {
           "$ref": "#/$defs/MachineModelVersionsField"
+        },
+        "providerVersions": {
+          "$ref": "#/$defs/MachineProviderVersionsField"
         }
       },
       "required": [
@@ -3282,6 +3315,10 @@
           "items": {
             "$ref": "#/$defs/ProviderProfileInput"
           }
+        },
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"

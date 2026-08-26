@@ -448,6 +448,25 @@ export const MachineProvidersWriteCmd = z.object({
   activeProfileId: z.string().optional(),
   /** The complete set of profiles for `vendor`. An empty array removes them all. */
   profiles: z.array(ProviderProfileInput),
+  /**
+   * The `providerVersions` entry for `vendor` that came with the configuration this write was
+   * computed from (#419).
+   *
+   * Present: the daemon writes **only** if the stored configuration is still the one that token
+   * describes, and otherwise refuses and changes nothing. Absent: it writes unconditionally, which
+   * is what shipped before this field and is what an older client will always send.
+   *
+   * The same field, with the same retry guarantee, as {@link MachineModelsWriteCmd.expectedVersion}
+   * — a stale token whose write is a no-op is accepted, so a relay that delivers this frame twice
+   * gets a success both times. What is at stake here is larger: a replace that lands on a
+   * configuration somebody else moved does not lose a model id, it loses a profile and the
+   * credential in it.
+   *
+   * **A refusal does not collapse `token` absent into `token: ""`.** Nothing is written at all, so
+   * the merge rule {@link ProviderProfileInput} documents applies unchanged to the write that
+   * follows the re-read.
+   */
+  expectedVersion: z.string().min(1).optional(),
   requestId: RequestId.optional(),
 });
 export type MachineProvidersWriteCmdMsg = z.infer<typeof MachineProvidersWriteCmd>;

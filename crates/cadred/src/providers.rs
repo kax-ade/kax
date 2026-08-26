@@ -122,8 +122,31 @@ impl ProvidersStore {
     /// would be indistinguishable from a daemon that does not know the vendor.
     #[must_use]
     pub fn providers(&self) -> Vec<MachineProvider> {
+        self.describe().0
+    }
+
+    /// The page's configuration **and the tokens that describe it**, from one reading of the file.
+    ///
+    /// One reading is the whole point, and it is `crate::models::consistent_reading`'s defect
+    /// avoided by construction rather than by re-reading: the list and the tokens beside it are two
+    /// statements about the same file, and a write landing between two reads would ship a client the
+    /// *old* configuration beside the *new* token — a licence to overwrite the very edit that token
+    /// exists to protect. The models path cannot do it this way because its list costs a `PATH` walk
+    /// per adapter; this one is a single sub-kilobyte read, so the two halves simply come from the
+    /// same map.
+    #[must_use]
+    pub fn describe(
+        &self,
+    ) -> (Vec<MachineProvider>, Vec<cadre_protocol::generated::MachineProviderVersion>) {
         let stored = crate::paths::read_providers_config(&self.state_dir);
-        VENDORS
+        let versions = VENDORS
+            .into_iter()
+            .map(|vendor| cadre_protocol::generated::MachineProviderVersion {
+                vendor,
+                version: crate::paths::provider_config_version(stored.get(vendor_wire_name(vendor))),
+            })
+            .collect();
+        let providers = VENDORS
             .into_iter()
             .map(|vendor| {
                 let entry = stored.get(vendor_wire_name(vendor));
@@ -170,7 +193,8 @@ impl ProvidersStore {
                     reference: self.reference(vendor),
                 }
             })
-            .collect()
+            .collect();
+        (providers, versions)
     }
 
     /// What the vendor's own installation says, or `None` when CADRE reads nothing for it.
@@ -519,100 +543,124 @@ impl ProvidersStore {
             .map_or(default, str::to_string)
     }
 
-    /// Replace one vendor's stored configuration.
+    /// Replace one vendor's stored configuration, optionally only if it has not moved.
     ///
     /// **A profile whose input carries no `token` keeps the stored one.** That is what lets a
     /// client which has never received a secret send a whole profile list back without erasing the
     /// credentials in it — the property the read shape's missing `token` field depends on. An
     /// explicit empty string clears one, which absence cannot express.
     ///
+    /// `expected` is the token a client was given beside the configuration it computed this write
+    /// from — see [`Self::version`] and `MachineProviderVersion`. `None` writes unconditionally,
+    /// which is what an older client asks for and what every caller did before #419. **The check
+    /// does not change the merge**: a refused write is not written at all, so absence still means
+    /// *keep* and `""` still means *clear* on the attempt that follows it.
+    ///
     /// # Errors
     ///
     /// Whatever [`crate::paths::write_stored_provider`] reports — notably `InvalidData` for a
-    /// `providers.json` that does not parse, which is refused rather than overwritten.
+    /// `providers.json` that does not parse, which is refused rather than overwritten, and the
+    /// [`crate::paths::StaleProviderConfig`] refusal when `expected` no longer describes the file.
     pub fn set(
         &self,
         vendor: Vendor,
         mode: &ProviderAuthMode,
         active_profile_id: Option<&str>,
         profiles: &[ProviderProfileInput],
+        expected: Option<&str>,
     ) -> std::io::Result<PathBuf> {
         /*
-          **Read-modify-write, held under one lock for the whole daemon.**
+          **Read-modify-write, under the lock `write_stored_provider` takes for this file.**
 
-          Every write to this file is a read of the current state, a merge (a profile with no token
-          keeps the stored one) and a replace. Two of those interleaved lose the earlier one — and
-          what is lost here is a credential, not a preference, so the ordinary "last writer wins on
-          a whole-list replace" trade this codebase accepts for model ids is not good enough.
+          Every write is a read of the current state, a merge (a profile with no token keeps the
+          stored one) and a replace. Two of those interleaved lose the earlier one — and what is lost
+          here is a credential, not a preference, so the ordinary "last writer wins on a whole-list
+          replace" trade this codebase accepts for model ids is not good enough.
 
-          Every writer is this process: a client, local or relayed, reaches the file only through
-          `machine.providers.write`. So a process-wide lock closes it completely. `static` rather
-          than a field, because the store is constructed per command from a state directory.
-          (Raised by an independent review.)
+          The lock closes that inside one process; it cannot close it *across round trips*, which is
+          #419 and is what `expected` is for. The merge is a closure so that both the lock and the
+          version check see the same reading of the file. (The lock was raised by an independent
+          review; the closure is #419's.)
         */
-        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        // `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no
-        // invariant across a panic — it re-reads the file every time — so refusing every later
-        // write because one panicked would be a worse outcome than continuing.
-        let _guard = WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = crate::paths::read_providers_config(&self.state_dir);
-        let previous = previous.get(vendor_wire_name(vendor));
-        let mut next = Vec::new();
-        for input in profiles.iter().take(MAX_PROFILES_PER_VENDOR) {
-            let id = input.id.trim();
-            let name = input.name.trim();
-            if id.is_empty() || name.is_empty() {
-                continue;
-            }
-            if next.iter().any(|seen: &StoredProfile| seen.id == id) {
-                continue;
-            }
-            let stored = previous.and_then(|p| p.profiles.iter().find(|profile| profile.id == id));
-            let token = match input.token.as_deref() {
-                None => stored.and_then(|profile| profile.token.clone()),
-                Some("") => None,
-                Some(token) => Some(token.to_string()),
-            };
-            next.push(StoredProfile {
-                // Bounded on the way *in* as well as on the way out, so a client cannot make the
-                // file itself unbounded and a later reader cannot be handed a frame it must
-                // truncate. (Raised by an independent review.)
-                id: bounded(id),
-                name: bounded(name),
-                base_url: input
-                    .base_url
-                    .as_ref()
-                    .map(|url| bounded(url.trim()))
-                    .filter(|url| !url.is_empty()),
-                token,
-                models: input
-                    .models
-                    .iter()
-                    .take(MAX_MODELS_PER_PROFILE)
-                    .map(|id| bounded(id.trim()))
-                    .filter(|id| !id.is_empty())
-                    .collect(),
-            });
-        }
-        // A selection that names no surviving profile is dropped rather than stored: a dangling
-        // `activeProfileId` would render as "profile" mode with nothing selected, which is a state
-        // no user asked for and the page cannot explain.
-        let active = active_profile_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty() && next.iter().any(|profile| profile.id == *id))
-            .map(str::to_string);
         crate::paths::write_stored_provider(
             &self.state_dir,
             vendor_wire_name(vendor),
-            &StoredProvider {
-                // `cli` is the default, so storing it is storing nothing — and an entry that holds
-                // only the default is removed, which keeps a hand-edited file from accumulating
-                // husks.
-                mode: (*mode != ProviderAuthMode::Cli).then(|| mode.to_string()),
-                active_profile_id: active,
-                profiles: next,
+            expected,
+            |previous| {
+                let mut next = Vec::new();
+                for input in profiles.iter().take(MAX_PROFILES_PER_VENDOR) {
+                    let id = input.id.trim();
+                    let name = input.name.trim();
+                    if id.is_empty() || name.is_empty() {
+                        continue;
+                    }
+                    if next.iter().any(|seen: &StoredProfile| seen.id == id) {
+                        continue;
+                    }
+                    let stored =
+                        previous.and_then(|p| p.profiles.iter().find(|profile| profile.id == id));
+                    let token = match input.token.as_deref() {
+                        None => stored.and_then(|profile| profile.token.clone()),
+                        Some("") => None,
+                        Some(token) => Some(token.to_string()),
+                    };
+                    next.push(StoredProfile {
+                        // Bounded on the way *in* as well as on the way out, so a client cannot make
+                        // the file itself unbounded and a later reader cannot be handed a frame it
+                        // must truncate. (Raised by an independent review.)
+                        id: bounded(id),
+                        name: bounded(name),
+                        base_url: input
+                            .base_url
+                            .as_ref()
+                            .map(|url| bounded(url.trim()))
+                            .filter(|url| !url.is_empty()),
+                        token,
+                        models: input
+                            .models
+                            .iter()
+                            .take(MAX_MODELS_PER_PROFILE)
+                            .map(|id| bounded(id.trim()))
+                            .filter(|id| !id.is_empty())
+                            .collect(),
+                    });
+                }
+                // A selection that names no surviving profile is dropped rather than stored: a
+                // dangling `activeProfileId` would render as "profile" mode with nothing selected,
+                // which is a state no user asked for and the page cannot explain.
+                let active = active_profile_id
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && next.iter().any(|profile| profile.id == *id))
+                    .map(str::to_string);
+                StoredProvider {
+                    // `cli` is the default, so storing it is storing nothing — and an entry that
+                    // holds only the default is removed, which keeps a hand-edited file from
+                    // accumulating husks.
+                    mode: (*mode != ProviderAuthMode::Cli).then(|| mode.to_string()),
+                    active_profile_id: active,
+                    profiles: next,
+                }
             },
         )
+    }
+
+    /// The token that describes this vendor's stored configuration right now.
+    #[must_use]
+    pub fn version(&self, vendor: Vendor) -> String {
+        crate::paths::provider_config_version(
+            crate::paths::read_providers_config(&self.state_dir).get(vendor_wire_name(vendor)),
+        )
+    }
+
+    /// One token per vendor, for the result frame.
+    ///
+    /// **Every vendor, not only the configured ones**, for the reason
+    /// [`crate::models::ModelsStore::versions`] gives: a vendor with nothing stored still has a
+    /// configuration — the empty one — and the very first profile somebody adds is exactly the write
+    /// most worth making conditional.
+    #[must_use]
+    pub fn versions(&self) -> Vec<cadre_protocol::generated::MachineProviderVersion> {
+        self.describe().1
     }
 }
 
@@ -812,8 +860,26 @@ pub fn answer(
                     now,
                 ));
             }
-            match store.set(cmd.vendor, &cmd.mode, cmd.active_profile_id.as_deref(), &cmd.profiles) {
+            match store.set(
+                cmd.vendor,
+                &cmd.mode,
+                cmd.active_profile_id.as_deref(),
+                &cmd.profiles,
+                cmd.expected_version.as_deref(),
+            ) {
                 Ok(_) => Some(result(store, advertised, cmd.request_id.clone())),
+                // **Its own sentence**, for the reason `crate::models::answer` gives one to the
+                // stale model list: every other error here is "the machine could not save this",
+                // and this one is "the machine has something newer than what you were looking at".
+                // Folding it into the generic message would tell somebody their edit failed when
+                // what happened is that somebody else's succeeded — and on this page what the other
+                // edit stored may be a credential.
+                Err(err) if crate::paths::is_stale_provider_config(&err) => Some(error(
+                    "this machine's provider configuration changed while you were editing it, so \
+                     nothing was saved; the page has been refreshed, so try again",
+                    cmd.request_id.clone(),
+                    now,
+                )),
                 Err(err) => Some(error(
                     &format!("this machine's providers could not be saved: {err}"),
                     cmd.request_id.clone(),
@@ -839,9 +905,15 @@ fn result(
 ) -> DaemonEvent {
     let models = crate::models::ModelsStore::new(store.state_dir());
     let (advertised, model_versions) = crate::models::consistent_reading(&models, advertised);
+    // One reading for both halves of the auth answer — see [`ProvidersStore::describe`].
+    let (providers, provider_versions) = store.describe();
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
         r#type: MachineProvidersResult::TYPE.to_string(),
-        providers: store.providers(),
+        providers,
+        // **The token the next write of this vendor will be checked against** (#419). Omitting it
+        // would leave the page permanently unable to send one, which reads to a user as the lost
+        // update it was meant to stop — and what is lost on this page is a credential.
+        provider_versions: Some(provider_versions),
         models: advertised.models,
         // `Some` even when empty, for the reason `crate::models::result` gives: absent means *this
         // daemon does not report harvest state*, which is a claim only an older build may make.
@@ -901,6 +973,11 @@ mod tests {
             token: token.map(str::to_string),
             models: vec!["claude-fable-5".to_string()],
         }
+    }
+
+    /// The same input with its model list replaced — the one field [`input`] fixes.
+    fn with_models(profile: ProviderProfileInput, models: &[&str]) -> ProviderProfileInput {
+        ProviderProfileInput { models: models.iter().map(|m| (*m).to_string()).collect(), ..profile }
     }
 
     fn provider_for(providers: &[MachineProvider], vendor: Vendor) -> &MachineProvider {
@@ -1144,7 +1221,7 @@ mod tests {
         .unwrap();
         let store = ProvidersStore::with_home(&state, &home);
         store
-            .set(Vendor::Codex, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(None, Some("sk-live"))])
+            .set(Vendor::Codex, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(None, Some("sk-live"))], None)
             .expect("write");
         let env = store.session_env(Vendor::Codex);
         assert_eq!(env.get("MY_PROXY_KEY").map(String::as_str), Some("sk-live"));
@@ -1239,7 +1316,7 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-secret"))])
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-secret"))], None)
             .expect("write");
 
         let claude = provider_for(&store.providers(), Vendor::Claude).clone();
@@ -1257,12 +1334,12 @@ mod tests {
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-secret"))])
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-secret"))], None)
             .expect("write");
 
         // A rename sent back from a client that never received the secret.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", None)])
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", None)], None)
             .expect("write");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].name, "Renamed");
@@ -1270,11 +1347,426 @@ mod tests {
 
         // And the one thing absence cannot say.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", Some(""))])
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Renamed", Some(""))], None)
             .expect("write");
         let stored = crate::paths::read_providers_config(&state);
         assert_eq!(stored["claude"].profiles[0].token, None);
         assert!(!provider_for(&store.providers(), Vendor::Claude).profiles[0].has_token);
+    }
+
+    // ------------------------------------------ the conditional write (#419)
+
+    /// **The defect #419 names, and it costs a credential rather than a preference.**
+    ///
+    /// Both editors read the same configuration and hold the same token. A adds a profile and stores
+    /// its token; B, working from what A has already superseded, sends the one profile *it* saw.
+    /// Measured before the fix: B's write was accepted and the file held `ids=["p1"]`,
+    /// `tokens=[Some("sk-one")]` — A's profile *and* the credential in it were gone, with nothing
+    /// said to either of them. That does not read as a lost edit; it reads as auth that stopped
+    /// working.
+    ///
+    /// With the token B is refused and A's profile survives, which is the whole trade: losing a
+    /// credential silently is the failure, refusing a write loudly is not.
+    #[test]
+    fn a_second_editor_working_from_a_stale_configuration_is_refused_rather_than_dropping_a_profile()
+    {
+        let dir = temp_dir("stale-write");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-one"))], None)
+            .expect("the configuration on screen for both");
+        // One read, two clients: they hold the same token because they saw the same page.
+        let seen_by_both = store.version(Vendor::Claude);
+
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", None), input("p2", "Gateway", Some("sk-two"))],
+                Some(&seen_by_both),
+            )
+            .expect("the first editor's write lands");
+
+        let err = store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Renamed", None)],
+                Some(&seen_by_both),
+            )
+            .expect_err("the second editor must be refused");
+        assert!(crate::paths::is_stale_provider_config(&err), "{err:?}");
+
+        let stored = crate::paths::read_providers_config(&state);
+        let ids: Vec<&str> = stored["claude"].profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["p1", "p2"], "the first editor's profile was dropped");
+        assert_eq!(
+            stored["claude"].profiles[1].token.as_deref(),
+            Some("sk-two"),
+            "the credential the first editor stored is gone"
+        );
+    }
+
+    /// **Idempotence across a relay retry, which the version token must not cost.**
+    ///
+    /// The retried frame carries the token that described the state *before* its own first delivery,
+    /// so a naive compare-and-swap would refuse it — and report a conflict with nobody. It is
+    /// accepted because the write it asks for changes nothing, and the second delivery must not
+    /// append a second copy of the profile either.
+    #[test]
+    fn a_retried_write_is_still_accepted_although_its_token_is_now_stale() {
+        let dir = temp_dir("retry");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        let before = store.version(Vendor::Claude);
+        let frame = |expected: &str| {
+            store.set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Proxy", Some("sk-one"))],
+                Some(expected),
+            )
+        };
+        frame(&before).expect("the first delivery");
+        frame(&before).expect("a retried frame must not be refused");
+        let stored = crate::paths::read_providers_config(&state);
+        assert_eq!(stored["claude"].profiles.len(), 1, "the retry appended a second copy");
+        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"));
+
+        // …and a retried *removal* too, where the entry the second delivery finds is absent rather
+        // than merely equal. Absent and empty are the same statement about this file.
+        let emptied = store.version(Vendor::Claude);
+        let clear = |expected: &str| {
+            store.set(Vendor::Claude, &ProviderAuthMode::Cli, None, &[], Some(expected))
+        };
+        clear(&emptied).expect("the first delivery");
+        clear(&emptied).expect("a retried removal must not be refused");
+        assert!(!crate::paths::read_providers_config(&state).contains_key("claude"));
+    }
+
+    /// **A hand edit moves the token exactly as a CADRE write does.**
+    ///
+    /// The comparison is against what is on disk, never against anything CADRE remembers writing —
+    /// `providers.json` is documented as hand-editable and the shape is flat so that it can be. A
+    /// profile somebody added in an editor is therefore protected by the same refusal a second
+    /// client gets.
+    #[test]
+    fn a_profile_added_by_hand_between_the_read_and_the_write_is_not_overwritten() {
+        let dir = temp_dir("hand-edit");
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        let read = store.version(Vendor::Claude);
+        std::fs::write(
+            crate::paths::providers_path(&state),
+            r#"{"providers":{"claude":{"mode":"profile","activeProfileId":"typed",
+                "profiles":[{"id":"typed","name":"Typed in an editor","token":"sk-by-hand"}]}}}"#,
+        )
+        .expect("a hand edit");
+
+        let err = store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "From the GUI", None)], Some(&read))
+            .expect_err("must refuse");
+        assert!(crate::paths::is_stale_provider_config(&err), "{err:?}");
+        let stored = crate::paths::read_providers_config(&state);
+        assert_eq!(stored["claude"].profiles[0].id, "typed");
+        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-by-hand"));
+    }
+
+    /// A write carrying **no** token is unconditional — the shape an older client sends.
+    ///
+    /// A newer daemon must not refuse it: the token is how a client opts *in* to the check, and
+    /// treating its absence as a conflict would break every client built before the field existed.
+    #[test]
+    fn a_write_with_no_token_still_replaces_whatever_is_there() {
+        let dir = temp_dir("unconditional");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "First", None)], None)
+            .expect("write");
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p2"), &[input("p2", "Second", None)], None)
+            .expect("an older client's write");
+        let stored = crate::paths::read_providers_config(&state);
+        assert_eq!(stored["claude"].profiles[0].id, "p2");
+    }
+
+    /// **The refusal keeps *absent* and *cleared* apart, because it writes nothing at all.**
+    ///
+    /// A refused write that had collapsed the two would be the defect the check exists to stop,
+    /// wearing the check's own clothes: a profile sent back with no token would have had its
+    /// credential erased on the way to being refused. Nothing is written, so the distinction is
+    /// whatever the next write says it is — asserted here in both directions after a refusal.
+    #[test]
+    fn a_refusal_writes_nothing_and_leaves_absent_and_cleared_meaning_what_they_did() {
+        let dir = temp_dir("refusal-merge");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-one"))], None)
+            .expect("write");
+        let stale = store.version(Vendor::Claude);
+        // Somebody else moves the configuration, so `stale` no longer describes it.
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None), input("p2", "Gateway", None)], None)
+            .expect("somebody else's write");
+
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None)], Some(&stale))
+            .expect_err("refused");
+        let stored = crate::paths::read_providers_config(&state);
+        assert_eq!(stored["claude"].profiles.len(), 2, "a refused write reached the disk");
+        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"), "the token was cleared on the way to a refusal");
+
+        // The re-read, and then the same edit against the token it came back with: absence still
+        // keeps the stored secret.
+        let fresh = store.version(Vendor::Claude);
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None), input("p2", "Gateway", None)], Some(&fresh))
+            .expect("accepted against the token it was given");
+        let stored = crate::paths::read_providers_config(&state);
+        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"));
+
+        // …and the one thing absence cannot say still says it.
+        let fresh = store.version(Vendor::Claude);
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("")), input("p2", "Gateway", None)], Some(&fresh))
+            .expect("accepted");
+        assert_eq!(crate::paths::read_providers_config(&state)["claude"].profiles[0].token, None);
+    }
+
+    /// The token tracks the stored configuration, is per vendor, and does not move for a write that
+    /// re-states what is already there.
+    #[test]
+    fn the_token_moves_with_the_stored_configuration_and_with_nothing_else() {
+        let dir = temp_dir("token-shape");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        let empty = store.version(Vendor::Claude);
+        assert!(!empty.is_empty(), "an unconfigured vendor still needs a token to compare against");
+        // Per vendor: two unconfigured vendors are the same configuration, so the same token. What
+        // must not happen is one vendor's write moving another vendor's token.
+        assert_eq!(store.version(Vendor::Codex), empty);
+
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", None)], None)
+            .expect("write");
+        let after = store.version(Vendor::Claude);
+        assert_ne!(after, empty, "the token did not move with the configuration");
+        assert_eq!(store.version(Vendor::Codex), empty, "one vendor's write moved another's token");
+
+        // Re-stating the same configuration changes nothing, including the token -- which is what
+        // lets a client keep editing after a write that turned out to be a no-op.
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("  p1  "), &[input("  p1  ", " Proxy ", None)], Some(&after))
+            .expect("a re-statement");
+        assert_eq!(store.version(Vendor::Claude), after, "normalisation moved the token");
+
+        // Every field the read shape carries moves it, because every one of them is something a
+        // second editor's write could be computed from.
+        let mut seen = std::collections::BTreeSet::from([empty.clone(), after.clone()]);
+        for (what, mode, active, profiles) in [
+            ("the mode", ProviderAuthMode::SettingsFile, Some("p1"), vec![input("p1", "Proxy", None)]),
+            ("the name", ProviderAuthMode::Profile, Some("p1"), vec![input("p1", "Renamed", None)]),
+            ("the selection", ProviderAuthMode::Profile, Some("p2"), vec![input("p1", "Proxy", None), input("p2", "Gateway", None)]),
+            ("a token appearing", ProviderAuthMode::Profile, Some("p1"), vec![with_models(input("p1", "Proxy", Some("sk-one")), &[])]),
+            ("a token being cleared", ProviderAuthMode::Profile, Some("p1"), vec![with_models(input("p1", "Proxy", Some("")), &[])]),
+            ("the model list", ProviderAuthMode::Profile, Some("p1"), vec![with_models(input("p1", "Proxy", None), &["claude-fable-5", "extra"])]),
+        ] {
+            store.set(Vendor::Claude, &mode, active, &profiles, None).expect("write");
+            assert!(seen.insert(store.version(Vendor::Claude)), "{what} did not move the token");
+        }
+    }
+
+    /// **The token is never derived from a token's *value*, and that is a security rule.**
+    ///
+    /// It is handed to every client that may *read* the page, which on a shared machine includes
+    /// people who may not write it — `ProviderProfile` has no `token` field for exactly that reason,
+    /// and a version computed over the stored bytes would put a guessing oracle back through the
+    /// side door. So two files that differ only in what a token *is* have the same token, and two
+    /// that differ in whether one is stored do not.
+    #[test]
+    fn the_version_is_not_derived_from_a_token_value() {
+        let dir = temp_dir("token-privacy");
+        let version_with = |name: &str, token: Option<&str>| {
+            let state = dir.join(name);
+            let store = ProvidersStore::with_home(&state, dir.join("home"));
+            store
+                .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", token)], None)
+                .expect("write");
+            store.version(Vendor::Claude)
+        };
+        let one = version_with("one", Some("sk-one"));
+        let other = version_with("other", Some("a-completely-different-secret"));
+        assert_eq!(one, other, "the version moves with a secret's value");
+        assert_ne!(one, version_with("none", None), "a token appearing must move the version");
+
+        // And nothing that leaves the daemon is a function of the secret: the whole frame, token
+        // included, carries no image of it.
+        let state = dir.join("one");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        let (providers, versions) = store.describe();
+        let frame = serde_json::to_string(&(&providers, &versions)).unwrap();
+        assert!(!frame.contains("sk-one"), "{frame}");
+    }
+
+    /// **Nor is the *outcome* of a write, which is the same leak through a slower channel.**
+    ///
+    /// Raised by an independent review, and it was right. The retry escape used to compare whole
+    /// stored entries, and a stored entry holds the token — so a caller could pair a deliberately
+    /// stale version with a guessed secret and read the answer off the reply: accepted meant the
+    /// guess was right, refused meant it was wrong. One bit per round trip of exactly what the
+    /// version refuses to encode.
+    ///
+    /// The escape is measured with the version now, so the answer is the same whatever the guess is.
+    #[test]
+    fn a_stale_write_cannot_be_used_to_test_a_guess_at_the_stored_token() {
+        let dir = temp_dir("token-oracle");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-real"))], None)
+            .expect("write");
+        // A token from before that write: stale, and paired with a guess at what it protects.
+        let stale = crate::paths::provider_config_version(None);
+        let guess = |token: &str| {
+            store
+                .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some(token))], Some(&stale))
+                .is_ok()
+        };
+        assert_eq!(
+            guess("sk-real"),
+            guess("sk-wrong"),
+            "the outcome of a write told the caller whether their guess at the token was right"
+        );
+    }
+
+    /// **A vendor entry the typed reader would choke on does not wedge the check.**
+    ///
+    /// The hazard #418 documents for `config.json`, and it is worse here: a typed round trip
+    /// reports *every* vendor as absent the moment one key anywhere has the wrong type, so a token
+    /// computed that way and a check computed from the document would never agree and the page would
+    /// be permanently unsaveable — with a credential in it. Both sides walk the document, so they
+    /// agree, and a nonsense entry costs its own vendor alone.
+    #[test]
+    fn a_neighbouring_vendor_entry_the_typed_reader_chokes_on_does_not_wedge_the_check() {
+        let dir = temp_dir("mixed-types");
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            crate::paths::providers_path(&state),
+            r#"{"providers":{"codex":{"profiles":7},
+                "claude":{"mode":"profile","activeProfileId":"p1",
+                  "profiles":[{"id":"p1","name":"Proxy","token":"sk-one"}]}}}"#,
+        )
+        .unwrap();
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        // The neighbour costs itself and nothing else: claude is still rendered…
+        assert_eq!(provider_for(&store.providers(), Vendor::Claude).profiles.len(), 1);
+        assert!(provider_for(&store.providers(), Vendor::Codex).profiles.is_empty());
+        // …and still saveable, against the token the page was given.
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[input("p1", "Renamed", None)],
+                Some(&store.version(Vendor::Claude)),
+            )
+            .expect("a write against a file the typed reader cannot parse");
+        let stored = crate::paths::read_providers_config(&state);
+        assert_eq!(stored["claude"].profiles[0].name, "Renamed");
+        assert_eq!(stored["claude"].profiles[0].token.as_deref(), Some("sk-one"), "the merge lost the stored token");
+    }
+
+    /// The command half of #419: a stale write is **refused and answered**, and changes nothing.
+    ///
+    /// Answered rather than dropped for the reason every refusal on this path is answered — a
+    /// silence is indistinguishable from a daemon that does not know the command, and the client
+    /// would sit on its deadline and then report a timeout, which is the one thing this was not.
+    #[test]
+    fn a_stale_write_is_refused_with_its_own_sentence_and_leaves_the_configuration_alone() {
+        let dir = temp_dir("stale-cmd");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        let seen = store.version(Vendor::Claude);
+        let write = |expected: &str, name: &str| {
+            ClientCommand::MachineProvidersWriteCmd(cadre_protocol::generated::MachineProvidersWriteCmd {
+                r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                vendor: Vendor::Claude,
+                mode: ProviderAuthMode::Profile,
+                active_profile_id: Some("p1".to_string()),
+                profiles: vec![input("p1", name, Some("sk-one"))],
+                expected_version: Some(expected.to_string()),
+                request_id: Some("w-1".to_string()),
+            })
+        };
+        answer(&store, &advertisement, true, &now, &write(&seen, "First")).expect("the first write is answered");
+
+        let refusal = answer(&store, &advertisement, true, &now, &write(&seen, "Second"))
+            .expect("the second must be answered too");
+        let DaemonEvent::SessionEvent(event) = refusal else {
+            panic!("a stale write must not answer with a result: {refusal:?}")
+        };
+        assert_eq!(event.request_id.as_deref(), Some("w-1"));
+        assert_eq!(event.event.kind, EventKind::Error);
+        let message = event.event.data.expect("data")["message"].as_str().expect("a message").to_string();
+        assert!(message.contains("changed while you were editing it"), "{message}");
+        // Not the generic save failure: the reader's action is to look again, not to fix a file.
+        assert!(!message.contains("could not be saved"), "{message}");
+        assert_eq!(crate::paths::read_providers_config(&state)["claude"].profiles[0].name, "First");
+    }
+
+    /// A result carries the token for the state it describes, on a **write** as well as on a read.
+    ///
+    /// Without this a client could make exactly one conditional edit per read: the second would echo
+    /// the token of the pre-write configuration and be refused for a race it ran against itself.
+    #[test]
+    fn a_result_carries_the_token_for_the_state_it_describes() {
+        let dir = temp_dir("result-token");
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        let token = |event: &DaemonEvent| {
+            let DaemonEvent::MachineProvidersResult(result) = event else { panic!("{event:?}") };
+            result
+                .provider_versions
+                .clone()
+                .expect("the token must reach the client")
+                .into_iter()
+                .find(|entry| entry.vendor == Vendor::Claude)
+                .expect("a row per vendor")
+                .version
+        };
+        let read = ClientCommand::MachineProvidersReadCmd(cadre_protocol::generated::MachineProvidersReadCmd {
+            r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            request_id: None,
+        });
+        let before = token(&answer(&store, &advertisement, true, &now, &read).expect("an answer"));
+
+        let write = |expected: &str, name: &str| {
+            ClientCommand::MachineProvidersWriteCmd(cadre_protocol::generated::MachineProvidersWriteCmd {
+                r#type: cadre_protocol::generated::MachineProvidersWriteCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                vendor: Vendor::Claude,
+                mode: ProviderAuthMode::Profile,
+                active_profile_id: Some("p1".to_string()),
+                profiles: vec![input("p1", name, None)],
+                expected_version: Some(expected.to_string()),
+                request_id: None,
+            })
+        };
+        // That token authorises exactly one write, and the write's own answer authorises the next.
+        let after = token(&answer(&store, &advertisement, true, &now, &write(&before, "First")).expect("an answer"));
+        assert_ne!(after, before, "the write answered with the token of the state it replaced");
+        answer(&store, &advertisement, true, &now, &write(&after, "Second")).expect("an answer");
+        let providers = store.providers();
+        assert_eq!(provider_for(&providers, Vendor::Claude).profiles[0].name, "Second");
     }
 
     #[test]
@@ -1282,7 +1774,7 @@ mod tests {
         let dir = temp_dir("dangling");
         let state = dir.join("state");
         let store = ProvidersStore::with_home(&state, dir.join("home"));
-        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("gone"), &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("gone"), &[], None).expect("write");
         assert!(provider_for(&store.providers(), Vendor::Claude).active_profile_id.is_none());
     }
 
@@ -1309,6 +1801,7 @@ mod tests {
                 &ProviderAuthMode::Profile,
                 Some("p1"),
                 &[profile_with(Some("http://10.0.0.1:18789"), Some("sk-live"))],
+                None,
             )
             .expect("write");
 
@@ -1334,6 +1827,7 @@ mod tests {
                     &ProviderAuthMode::Profile,
                     Some("p1"),
                     &[profile_with(Some("https://proxy.example/v1"), Some("sk-live"))],
+                None,
                 )
                 .expect("write");
         }
@@ -1364,6 +1858,7 @@ mod tests {
                 &ProviderAuthMode::Cli,
                 Some("p1"),
                 &[profile_with(Some("http://proxy"), Some("sk-live"))],
+                None,
             )
             .expect("write");
         assert!(store.session_env(Vendor::Claude).is_empty(), "cli mode must resolve its own auth");
@@ -1376,6 +1871,7 @@ mod tests {
                 &ProviderAuthMode::SettingsFile,
                 Some("p1"),
                 &[profile_with(Some("http://proxy"), Some("sk-live"))],
+                None,
             )
             .expect("write");
         assert!(
@@ -1384,14 +1880,14 @@ mod tests {
         );
 
         // Profile mode, but the selection is dropped by `set` because nothing survives it.
-        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[], None).expect("write");
         assert!(store.session_env(Vendor::Claude).is_empty(), "no profile is selected");
 
         // Profile mode with a profile that carries a URL and no token: the URL still applies,
         // because "point at my proxy and let the CLI's own login authenticate" is a real
         // configuration and half of one is not a reason to ignore the other half.
         store
-            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(Some("http://proxy"), Some(""))])
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile_with(Some("http://proxy"), Some(""))], None)
             .expect("write");
         let env = store.session_env(Vendor::Claude);
         assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://proxy"));
@@ -1422,7 +1918,7 @@ mod tests {
             r#"{"env": {"ANTHROPIC_BASE_URL": "http://10.0.0.9:18789", "ANTHROPIC_AUTH_TOKEN": "sk-from-file"}}"#,
         );
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         let env = store.session_env(Vendor::Claude);
         assert_eq!(env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://10.0.0.9:18789"));
@@ -1431,7 +1927,7 @@ mod tests {
 
         // …and the same file under `cli` mode contributes nothing, which is what makes the mode a
         // choice rather than a description.
-        store.set(Vendor::Claude, &ProviderAuthMode::Cli, None, &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::Cli, None, &[], None).expect("write");
         assert!(store.session_env(Vendor::Claude).is_empty(), "cli mode must resolve its own auth");
     }
 
@@ -1467,7 +1963,7 @@ mod tests {
             }"#,
         );
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         let env = store.session_env(Vendor::Claude);
         assert_eq!(
@@ -1499,13 +1995,13 @@ mod tests {
             let home = dir.join(name);
             claude_settings(&home, body);
             let store = ProvidersStore::with_home(dir.join(format!("state-{name}")), &home);
-            store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+            store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
             assert!(store.session_env(Vendor::Claude).is_empty(), "{name} produced an injection");
         }
 
         // And no file at all.
         let store = ProvidersStore::with_home(dir.join("state-absent"), dir.join("nowhere"));
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
         assert!(store.session_env(Vendor::Claude).is_empty());
     }
 
@@ -1544,7 +2040,7 @@ mod tests {
         let key = codex_settings(&home, Some("OPENAI_API_KEY"));
 
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         let env = store.session_env(Vendor::Codex);
         assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.100:18789/v1"));
@@ -1575,7 +2071,7 @@ mod tests {
         codex_settings(&home, Some("MY_PROXY_KEY"));
 
         let store = ProvidersStore::with_home(dir.join("state"), &home);
-        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         let env = store.session_env(Vendor::Codex);
         assert_eq!(env.get("OPENAI_BASE_URL").map(String::as_str), Some("http://192.0.2.100:18789/v1"));
@@ -1588,7 +2084,7 @@ mod tests {
         let bare = dir.join("bare");
         codex_settings(&bare, None);
         let store = ProvidersStore::with_home(dir.join("state-bare"), &bare);
-        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Codex, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
         assert!(store.session_env(Vendor::Codex).contains_key("OPENAI_API_KEY"));
     }
 
@@ -1599,7 +2095,7 @@ mod tests {
     fn gemini_has_no_settings_file_to_read_and_says_so_by_injecting_nothing() {
         let dir = temp_dir("settings-file-gemini");
         let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
-        store.set(Vendor::Gemini, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Gemini, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
         assert!(store.session_env(Vendor::Gemini).is_empty());
         assert!(!ProvidersStore::reads_a_settings_file(Vendor::Gemini));
         assert!(ProvidersStore::reads_a_settings_file(Vendor::Claude));
@@ -1629,6 +2125,7 @@ mod tests {
                     &ProviderAuthMode::Profile,
                     Some("p1"),
                     &[profile_with(Some("https://proxy.example/v1"), Some("sk-live"))],
+                None,
                 )
                 .expect("write");
         }
@@ -1679,10 +2176,10 @@ mod tests {
         let store = ProvidersStore::with_home(dir.join("state"), &home);
         for vendor in VENDORS {
             store
-                .set(vendor, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-cadre"))])
+                .set(vendor, &ProviderAuthMode::Profile, Some("p1"), &[input("p1", "Proxy", Some("sk-cadre"))], None)
                 .expect("write");
         }
-        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[]).expect("write");
+        store.set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None).expect("write");
 
         for (path, body) in &files {
             assert_eq!(&std::fs::read_to_string(path).unwrap(), body, "{} was modified", path.display());
@@ -1714,6 +2211,7 @@ mod tests {
             mode: ProviderAuthMode::Profile,
             active_profile_id: Some("p1".to_string()),
             profiles: vec![input("p1", "Proxy", Some("sk-secret"))],
+            expected_version: None,
             request_id: Some("r2".to_string()),
         });
         let refusal = answer(&store, &advertisement, false, &now, &write).expect("a refusal is answered");
@@ -1754,6 +2252,7 @@ mod tests {
                     token: None,
                     models: Vec::new(),
                 }],
+                None,
             )
             .expect("write");
 
@@ -1801,7 +2300,7 @@ mod tests {
         .unwrap();
         let store = ProvidersStore::with_home(&state, dir.join("home"));
         store
-            .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[])
+            .set(Vendor::Claude, &ProviderAuthMode::SettingsFile, None, &[], None)
             .expect("write");
         let raw = std::fs::read_to_string(crate::paths::providers_path(&state)).unwrap();
         assert!(raw.contains("futureSecret"), "an untouched vendor's unknown key was dropped: {raw}");

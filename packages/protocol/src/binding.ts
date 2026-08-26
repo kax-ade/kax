@@ -565,6 +565,48 @@ export const MachineProvider = z.object({
 export type MachineProvider = z.infer<typeof MachineProvider>;
 
 /**
+ * One vendor's **provider configuration as it currently stands on disk**, as an opaque token.
+ *
+ * {@link MachineModelVersion}'s mechanism applied to the file that holds credentials (#419), and
+ * deliberately that one rather than a second of its own: two mechanisms guarding one setting
+ * disagree eventually. Everything that schema says about opacity, hand edits and retry-idempotence
+ * is true here word for word, so read it first.
+ *
+ * **What differs is what the token is computed over, and one exclusion is a rule.** It covers
+ * exactly the fields {@link ProviderProfile} puts on the wire — the mode, the selection, and per
+ * profile the id, name, base URL, model ids and `hasToken` — and **never a token's value**:
+ *
+ * - a digest over a stored secret is an offline oracle against which a guess can be checked, and
+ *   this token goes to every client that may *read* the page, which on a shared machine includes
+ *   people who may not write it. `ProviderProfile` has no `token` field for that reason, and a
+ *   version derived from one would put it back through the side door;
+ * - and there is nothing to compare anyway. A compare-and-swap protects a write **computed from** a
+ *   snapshot, and the snapshot a client holds carries `hasToken` and no value. A `token` in
+ *   {@link ProviderProfileInput} is therefore new intent rather than a re-statement of something
+ *   read, and last-writer-wins on new intent is the right answer rather than a lost update.
+ *
+ * The presence bit is what makes the credential-losing edits refusable: a profile appearing or
+ * vanishing, a token stored where there was none, a token cleared. What it cannot see is two people
+ * typing *different new values* into one profile in the same window — stated rather than hidden,
+ * because it is the one case in which neither party can observe what the other had.
+ */
+export const MachineProviderVersion = z.object({
+  vendor: Vendor,
+  /** Compared for equality and never parsed. Its derivation is the daemon's business. */
+  version: z.string().min(1),
+});
+export type MachineProviderVersion = z.infer<typeof MachineProviderVersion>;
+
+/**
+ * The per-vendor provider tokens. **Optional, and absent means "this daemon does not offer the
+ * check"** — an older build, exactly as {@link MachineModelVersionsField} documents.
+ *
+ * One entry per vendor rather than one for the file, so two people configuring *different* vendors
+ * on one machine do not refuse each other for a race neither of them ran.
+ */
+export const MachineProviderVersionsField = z.array(MachineProviderVersion).optional();
+
+/**
  * A vendor CADRE supports here but cannot launch, and why.
  *
  * The other half of `capabilities`. That field lists what a machine *can run*, so a vendor whose CLI
