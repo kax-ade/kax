@@ -2252,6 +2252,50 @@ function seedSidebar(store: StoreApi<SessionState>): void {
 }
 
 /**
+ * The regime removing the discovery bounds creates: a project with **months** of conversations in
+ * it, not a day's.
+ *
+ * Discovery used to adopt only transcripts modified in the last 24 hours and list at most 200 of
+ * them, so this list could not exist -- on the machine the defect was reported from it held 6 rows
+ * where the disk held 323. With no window and no cap the sidebar has to render the whole history,
+ * and this is the shot that says whether it does.
+ *
+ * 320 rows, dated across four months, which is the reporter's own project to within three. The
+ * fixture is deliberately *not* prettied up: half the rows carry no name, because a discovered
+ * conversation the client has never attached to has no transcript to derive a title from, and the
+ * placeholder repeating down the column is a real property of this list rather than something the
+ * fixture chose to hide.
+ */
+function seedDeepHistory(store: StoreApi<SessionState>): void {
+  seedMachines(store, [MACHINES[0]]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+
+  const titles = [
+    "Fix the transport race", "Port the CLI smoke test", "Trim the archive manifest",
+    "Bump the bundle budget", "Sketch the ingest endpoint", "Rewrite the worktree probe",
+    "Chase the relay reconnect", "Audit the key grants",
+  ];
+  for (let index = 0; index < 320; index++) {
+    // Roughly half an hour apart, so the newest are minutes old and the oldest are four months
+    // back -- the span is the point, since every row past the first day is one the old window hid.
+    const age = 3 + index * 34;
+    seedSession(store, claudeSession(`deep-${String(index).padStart(3, "0")}`, "C:/work/cadre", {
+      machineId: "machine-studio",
+      projectId: "project-cadre",
+      vendor: index % 3 === 0 ? "codex" : "claude",
+      // Unnamed on the odd rows: see the note above.
+      name: index % 2 === 0 ? `${titles[index % titles.length]!} #${index}` : "",
+      startedAt: minutesAgo(age + 20),
+      modifiedAt: minutesAgo(age),
+      status: age > 60 ? "ended" : "running",
+      state: age > 60 ? "dead" : "alive",
+      tracked: false,
+      lastSeq: 12,
+    }));
+  }
+}
+
+/**
  * A relay workspace whose one project is checked out on both machines, plus a second workspace the
  * window is not scoped to.
  *
@@ -6985,6 +7029,19 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-deep-history",
+    title: "Sidebar - Months Of History",
+    description:
+      "320 conversations in one project, dated across four months. Discovery used to adopt only the "
+      + "last 24 hours and list at most 200; this is the list that could not exist before, newest "
+      + "first, nothing truncated.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedDeepHistory(store);
       return renderComponent(store, controller, sidebarFrame());
     },
   },

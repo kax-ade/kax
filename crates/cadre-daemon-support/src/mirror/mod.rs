@@ -10,22 +10,24 @@
 //! Unchanged from the TypeScript, in the order it runs:
 //!
 //! 1. **`scan_once`** — for every source, for every root, walk the tree for `*.jsonl`
-//!    ([`walk::find_jsonl`]) and `visit` each. Guarded against re-entry, because it is invoked
-//!    un-awaited from both the interval and the watcher flush.
+//!    ([`walk::find_jsonl`]), `stat` each, then `visit` them **newest first**. Guarded against
+//!    re-entry, because it is invoked un-awaited from both the interval and the watcher flush.
+//!    `start` runs the same pass with a budget on how many *new* transcripts it adopts, and
+//!    hydrates the remainder behind the daemon's boot.
 //! 2. **`scan_paths`** — the same `visit`, over exactly the paths a watcher reported, with no
 //!    sweep. A full sweep costs ~74 ms over 1,245 files and a live agent writes continuously, so
 //!    sweeping per wakeup would burn several percent of a core.
 //! 3. **`visit`** — `stat`; for a tracked path, advance `modifiedAt` monotonically and, on
-//!    *growth*, either re-list it or flip it back to running; for an untracked one, adopt it if
-//!    its mtime is inside the freshness window.
+//!    *growth*, either re-list it or flip it back to running; for an untracked one, adopt it —
+//!    unconditionally, unless somebody configured a freshness window.
 //! 4. **`adopt`** — `locate()` (a bounded 64 KiB read in the adapter), then register a **summary
 //!    only**: the tail adapter is handed over as a factory the manager runs on the first
 //!    `session.attach`. A machine with hundreds of fresh transcripts therefore costs a `readdir`
 //!    + `stat` + one bounded read per candidate and nothing more.
-//! 5. **`make_room`** — the listed set is capped globally across sources at
-//!    [`DEFAULT_MAX_LISTED_MIRRORS`], evicting the least-recently-active listed mirror. A
-//!    candidate that is itself the least recently active stays tracked-but-unlisted rather than
-//!    displacing something newer.
+//! 5. **`make_room`** — nothing, by default. The listed set *can* be capped globally across sources
+//!    ([`MirrorTuning::max_listed_mirrors`]), in which case the least-recently-active listed mirror
+//!    is evicted and a candidate that is itself the least recently active stays
+//!    tracked-but-unlisted rather than displacing something newer. No cap ships.
 //! 6. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
 //!    signal: no growth for `idleMs` ends it. But `lastActivityMs` only starts counting at
 //!    adoption, so a daemon that has *never* seen a given file grow would call every transcript it
@@ -84,32 +86,55 @@
 //!
 //! # Measured, on this machine
 //!
-//! `examples/mirror_footprint.rs`, release build, against the real vendor roots — **1,067 files /
-//! 3.40 GB** under `~/.claude/projects` and **858 files / 1.98 GB** under `~/.codex/sessions`
-//! (1,925 files, 5.38 GB, a ~55% larger corpus than the 1,245 / 4.67 GB the footprint design
-//! measured), Windows 11 Pro 26200, 2026-08-15:
+//! Against the real vendor roots — **1,373 files / 3.78 GB** under `~/.claude/projects` and
+//! **1,134 files / 2.06 GB** under `~/.codex/sessions` (2,507 files, 5.84 GB), Windows 11 Pro
+//! 26200, 2026-08-26.
+//!
+//! ## What removing the bounds costs
+//!
+//! A real `cadre up` against those roots, same binary both columns, the left one with
+//! `{"mirror":{"freshnessHours":24,"maxListedMirrors":200}}` in `config.json` to reinstate the old
+//! behaviour:
+//!
+//! | | old bounds | no bounds |
+//! | --- | --- | --- |
+//! | conversations listed | **75** | **573** |
+//! | daemon answers `session.list` | 295 ms | 293 ms |
+//! | first conversation on the roster | 554 ms | 551 ms |
+//! | roster complete | 554 ms | 1.9 s warm / ~25 s cold, **off the boot path** |
+//! | daemon RSS | 23.2 MB | 26.5 MB |
+//!
+//! So the price of seven and a half times the conversations is **+3.3 MB of RSS** — about 7 KB per
+//! conversation, which is the summary, the tracked entry and the deferred factory — and a hydrate
+//! that runs behind the daemon rather than in front of it. Time to a usable daemon did not move.
+//!
+//! The cold/warm spread is the OS file cache, not the algorithm: a `locate` is a seek and a read,
+//! and the first pass of the day pays for 2,507 of them. It is also why
+//! [`crate::mirror::MirrorTuning::initial_adopt`] exists — without it that cold pass was **28
+//! seconds of blocked boot**.
+//!
+//! ## The sweep itself
+//!
+//! `examples/mirror_footprint.rs`, release build (its locator is a simplified first-line read, so it
+//! adopts more files than the real one and is a measure of the *walk*, not of the roster):
 //!
 //! | | cold | warm | warm |
 //! | --- | --- | --- | --- |
-//! | sweep | 1,435.9 ms | 98.0 ms | 96.1 ms |
-//! | mirrors adopted | 137 | 137 | 137 |
-//! | process RSS | 7.5 MB | 7.4 MB | 7.5 MB |
-//! | RSS above pre-scan baseline (6.4 MB) | +1.1 MB | +1.0 MB | +1.1 MB |
+//! | sweep | 28,164 ms | 180.7 ms | 178.3 ms |
+//! | mirrors adopted | 1,955 | 1,955 | 1,955 |
+//! | RSS above pre-scan baseline (6.4 MB) | +3.8 MB | +3.6 MB | +3.7 MB |
 //!
-//! Read it as three separate claims, because they are:
+//! Two claims worth keeping separate:
 //!
-//! 1. **+1.1 MB for 137 adopted mirrors, flat across passes.** The design's own prediction for the
-//!    post-D1 TypeScript is "~1 MB at idle" (§5 D7), so this is not a language win — it is the
-//!    algorithm change, reproduced. The 417–425 MB is *not* a number this code can produce in
-//!    either language, because the allocation was `adapter.start()` and it is no longer called.
-//! 2. **96–98 ms warm per sweep**, against the TypeScript's measured 74 ms — but over 1,925 files
-//!    rather than 1,245, i.e. **50 µs/file here against 59 µs/file there**. Per file this port is
-//!    slightly cheaper; per sweep it is slower because the corpus grew. At the 15 s `rescanMs` that
-//!    is 0.65% of one core.
-//! 3. **This measures discovery, not a daemon.** It is `scan_once` + `locate` against a recording
-//!    manager. The 6.4 MB baseline is a `tokio` runtime and this crate, not `cadred`; T1's
-//!    "< 150 MB for `cadre up`" is a whole-process target and only the composition root can be
-//!    weighed against it.
+//! 1. **+3.8 MB for 1,955 adopted mirrors, flat across passes.** The 417–425 MB §3.4 attributed to
+//!    this feature is *not* a number this code can produce in either language, because the
+//!    allocation was `adapter.start()` and it is no longer called. Adoption is a summary and a
+//!    factory; the transcript is not read until somebody attaches.
+//! 2. **~180 ms warm per sweep** over 2,507 files — 72 µs/file, against the TypeScript's measured
+//!    59 µs over a corpus half the size. At the 15 s `rescanMs` that is 1.2% of one core.
+//!
+//! And one thing this does not measure: it is `scan_once` + `locate` against a recording manager,
+//! not a daemon. The whole-process numbers are the table above it.
 
 mod walk;
 mod watch;
@@ -129,8 +154,6 @@ use cadre_protocol::generated::Vendor;
 
 use watch::{RootWatcher, Wakeup};
 
-/// Only adopt transcripts modified within this window.
-pub const DEFAULT_FRESHNESS: Duration = Duration::from_secs(60 * 60 * 24);
 /// Flip a mirror to `ended` after this much idle time.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(60 * 5);
 /// Tail poll interval handed to the tail adapter.
@@ -142,9 +165,20 @@ pub const DEFAULT_RESCAN: Duration = Duration::from_secs(15);
 pub const FALLBACK_RESCAN: Duration = Duration::from_secs(2);
 /// Debounce for watcher wakeups: an agent writing a transcript fires many events.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
-/// Listed mirrors across all sources. Generous: 200 summaries are ~60 KB, and the busiest machine
-/// measured had 39. Bounds roster growth over long uptime.
-pub const DEFAULT_MAX_LISTED_MIRRORS: usize = 200;
+/// Transcripts [`MirrorDiscovery::start`] adopts before returning, newest first.
+///
+/// **Not a bound on what is reachable.** The rest is hydrated by a task started immediately
+/// afterwards and nothing is dropped; this is only the answer to "how long may `cadre up` take",
+/// because everything the daemon does after `start()` — the relay uplinks — waits behind it.
+///
+/// Measured on this machine, cold: a `locate` costs tens of milliseconds, so the awaited slice is
+/// roughly that times this number. 64 keeps it comfortably inside a second, against 8.7 s at 200.
+///
+/// The floor comes from the other side: the mirror-indexing design measured **39** conversations
+/// open at once on the busiest machine it saw, so 64 is more than one of those and the slice is, in
+/// practice, everything a person is about to look at. Everything else is history, and history can
+/// arrive over the next few seconds.
+pub const DEFAULT_INITIAL_ADOPT: usize = 64;
 
 /// Where a transcript's session metadata was found. `@cadre/adapter`'s `MirrorLocation`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,23 +291,50 @@ pub trait MirrorManager<Tail>: Send + Sync {
 /// that reading one is a `serde` derive rather than a re-plumbing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MirrorTuning {
-    pub freshness: Duration,
+    /// Refuse to adopt a transcript older than this. **`None`, and `None` is the default**: a
+    /// conversation the user had is a conversation they can open, whenever they had it.
+    ///
+    /// It defaulted to 24 hours, which on the machine this was reported from listed 6 of the 323
+    /// conversations in one project and said nothing about the other 317. That was a **cost** bound
+    /// and never a correctness one -- the design that introduced it calls the discovery set "live +
+    /// recently-modified transcripts", and the 417 MB it was protecting was the eager
+    /// `adapter.start()` that design D1 removed. What refuses a file that is not really a session is
+    /// `locate()` and the `(mtime, size)` refusal memo, neither of which consults this.
+    ///
+    /// Kept as a knob, because `~/.cadre/config.json`'s `mirror.freshnessHours` is a file users
+    /// already have, and someone who set it meant it.
+    pub freshness: Option<Duration>,
     pub idle: Duration,
     pub poll: Duration,
     pub rescan: Duration,
     pub backfill_bytes: Option<u64>,
-    pub max_listed_mirrors: usize,
+    /// Cap on the listed set across all sources. **`None`, and `None` is the default**: see
+    /// [`Self::freshness`]. It was 200, which is a silent truncation the moment a machine has more
+    /// history than that -- and with the freshness window gone it would have become the binding
+    /// constraint immediately.
+    ///
+    /// A summary is ~600 bytes, so an uncapped roster costs about that per conversation on the disk:
+    /// ~1.5 MB for the 2,507-file corpus measured. `max_listed_mirrors` remains for anyone who wants
+    /// the ceiling back.
+    pub max_listed_mirrors: Option<usize>,
+    /// How many transcripts [`MirrorDiscovery::start`] adopts before it returns, newest first.
+    ///
+    /// **A boot-latency knob, not a cap**: everything beyond it is adopted by a task that starts
+    /// immediately afterwards, so the reachable set is the same either way. See
+    /// [`DEFAULT_INITIAL_ADOPT`] for how the number was chosen.
+    pub initial_adopt: usize,
 }
 
 impl Default for MirrorTuning {
     fn default() -> Self {
         Self {
-            freshness: DEFAULT_FRESHNESS,
+            freshness: None,
             idle: DEFAULT_IDLE,
             poll: DEFAULT_POLL,
             rescan: DEFAULT_RESCAN,
             backfill_bytes: None,
-            max_listed_mirrors: DEFAULT_MAX_LISTED_MIRRORS,
+            max_listed_mirrors: None,
+            initial_adopt: DEFAULT_INITIAL_ADOPT,
         }
     }
 }
@@ -404,39 +465,98 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
     }
 
-    /// One deterministic scan pass over every root: adopt new fresh transcripts, refresh activity.
+    /// One deterministic scan pass over every root: adopt every new transcript, refresh activity.
     /// This is the safety net; watchers drive the common case.
     pub async fn scan_once(&self) {
+        self.sweep(usize::MAX).await;
+    }
+
+    /// A sweep that adopts at most `budget` **new** transcripts, most recently modified first, and
+    /// reports how many it left behind — or `None` when another sweep held the guard and this one
+    /// did not run at all.
+    ///
+    /// The `None` is load-bearing rather than tidy. Folding it into `Some(0)` would tell
+    /// [`MirrorDiscovery::start`] "there is nothing left to hydrate" on the one path where the
+    /// opposite is true — nothing was adopted — and the history would then wait for the next rescan
+    /// tick instead of starting immediately. (Raised by an independent review.)
+    ///
+    /// The budget exists for one caller — [`MirrorDiscovery::start`] — and for one reason: with the
+    /// freshness window gone, the candidate set is the whole corpus rather than a day of it, and a
+    /// cold first sweep over 2,507 transcripts is seconds of disk. Blocking the daemon's boot on all
+    /// of it would trade a silent cap for a startup nobody would accept, so boot takes the recent
+    /// slice and the rest is hydrated behind it.
+    ///
+    /// **Refreshes are never budgeted.** A tracked path costs a `stat` and no read, and skipping one
+    /// would stall the `modifiedAt` of a session somebody is watching right now — which is the
+    /// opposite of what a budget is for. Only adoption, which costs a `locate`, is rationed.
+    ///
+    /// Ordering is by mtime descending, which is *not* how the walk yields files. That is the whole
+    /// point: a budget applied in `readdir` order would hydrate whichever project happens to sort
+    /// first in the filesystem, and the answer to "which conversations matter now" is the recent
+    /// ones. It also makes the partial state a client sees during hydration the useful end of the
+    /// list rather than an arbitrary sample of it.
+    async fn sweep(&self, budget: usize) -> Option<usize> {
         let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
-            return;
+            return None;
         };
         let now = (self.now_ms)();
         let mut seen = HashSet::new();
         // Whether every root enumerated cleanly. Retirement below depends on it: see `find_jsonl`.
         let mut complete = true;
-        for source in &self.opts.sources {
+        // Enumerate and `stat` everything before visiting anything. Two reasons, and the first is
+        // the pre-existing one: `visit` awaits, and interleaving that with the tree walk would
+        // change which files a concurrently-written directory yields. The second is the ordering
+        // above — mtime is what sorts, and a `stat` is what supplies it.
+        let mut candidates: Vec<(usize, PathBuf, StatInfo)> = Vec::new();
+        for (index, source) in self.opts.sources.iter().enumerate() {
             for root in &source.roots {
-                // Collected per root rather than visited inline: `visit` awaits (stat, locate,
-                // drop_mirror) and interleaving those with the tree walk would change which
-                // files a concurrently-written directory yields. The TypeScript collects for the
-                // same reason, whether or not it knows it.
                 let mut paths = Vec::new();
                 complete &= walk::find_jsonl(root, |path| paths.push(path)).await;
                 for path in paths {
                     seen.insert(path.clone());
-                    self.visit(source, &path, now).await;
+                    // A file that vanished between the walk and the `stat` is simply not there;
+                    // `visit` took the same view when it did its own stat.
+                    if let Some(info) = safe_stat(&path).await {
+                        candidates.push((index, path, info));
+                    }
                 }
             }
         }
+        let tracked: HashSet<PathBuf> = {
+            let state = self.state.lock().expect("mirror state");
+            state.tracked.keys().cloned().collect()
+        };
+        // Newest first, with the path as the tiebreak so two transcripts written in the same
+        // millisecond -- which a burst of `cadre run` produces -- do not reorder between sweeps.
+        candidates.sort_by(|(_, left_path, left), (_, right_path, right)| {
+            right
+                .modified_ms
+                .cmp(&left.modified_ms)
+                .then_with(|| left_path.cmp(right_path))
+        });
+        let mut left_behind = 0usize;
+        let mut spent = 0usize;
+        for (index, path, info) in candidates {
+            if !tracked.contains(&path) {
+                if spent >= budget {
+                    left_behind += 1;
+                    continue;
+                }
+                spent += 1;
+            }
+            self.visit(&self.opts.sources[index], &path, &info, now).await;
+        }
         // A full sweep is authoritative about what exists, so it is the one place that can retire a
-        // refusal. Two reasons to drop one: the path is gone, or it has aged past the freshness
-        // window, where `visit` returns before `adopt` and so would never consult the memo again.
-        // Dropping the stale ones is what actually bounds this map by the freshness window rather
-        // than by every file the daemon has ever refused. `scan_paths` must never prune — it
-        // visits a subset by definition, and would forget every refusal outside the watcher's
-        // report.
-        let freshness_ms =
-            i64::try_from(self.opts.tuning.freshness.as_millis()).unwrap_or(i64::MAX);
+        // refusal. Two reasons to drop one: the path is gone, or it has aged past a configured
+        // freshness window, where `visit` returns before `adopt` and so would never consult the memo
+        // again. `scan_paths` must never prune — it visits a subset by definition, and would forget
+        // every refusal outside the watcher's report.
+        //
+        // **With no window — the default — this map is bounded by the filesystem instead.** It used
+        // to be bounded by the window, which was the tighter of the two; it is now one entry per
+        // refused *file on disk*, which on the corpus measured (2,507 transcripts, ~1,500 of them
+        // refused as subagent files or non-interactive rollouts) is a few hundred kilobytes and
+        // cannot grow with uptime. The same shape as `tracked`, and the same argument.
         // **A mirror whose file is gone is retired here, and only here.** `drop_mirror` existed with
         // exactly one caller — `make_room`, evicting on the listed cap — so a session whose transcript
         // had been deleted stayed in the roster across every later sweep: measured on a real machine,
@@ -453,9 +573,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // agent must not remove the session from the roster while the process is still there.
         let vanished: Vec<String> = {
             let mut state = self.state.lock().expect("mirror state");
-            state.rejected.retain(|path, &mut (mtime, _)| {
-                seen.contains(path) && now - mtime <= freshness_ms
-            });
+            let freshness = self.opts.tuning.freshness;
+            state
+                .rejected
+                .retain(|path, &mut (mtime, _)| seen.contains(path) && !stale(freshness, mtime, now));
             // **Nothing is retired on an incomplete sweep.** A root this process could not enumerate
             // yields no paths, and treating that as "every mirror under it is gone" would let one
             // permission error or an unmounted home wipe the roster. The refusal memo above is
@@ -488,6 +609,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         for session_id in vanished {
             self.opts.manager.drop_mirror(&session_id).await;
         }
+        Some(left_behind)
     }
 
     /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
@@ -499,8 +621,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         };
         let now = (self.now_ms)();
         for path in paths {
+            // Unbudgeted, and it must stay that way: a watcher reported this file *because it just
+            // changed*, which is the strongest signal there is that somebody is working in it.
             if let Some(source) = self.source_for(&path) {
-                self.visit(source, &path, now).await;
+                let Some(info) = safe_stat(&path).await else { continue };
+                self.visit(source, &path, &info, now).await;
             }
         }
     }
@@ -569,7 +694,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             .find(|source| source.roots.iter().any(|root| path.starts_with(root)))
     }
 
-    async fn visit(&self, source: &MirrorSource<Tail>, path: &Path, now: i64) {
+    /// `info` is supplied by the caller rather than `stat`ed here: [`Self::sweep`] needs every
+    /// candidate's mtime *before* it can decide the order to visit them in, and stat'ing twice for
+    /// 2,507 files to keep the signature tidy is not a trade worth making.
+    async fn visit(&self, source: &MirrorSource<Tail>, path: &Path, info: &StatInfo, now: i64) {
         if self
             .state
             .lock()
@@ -579,9 +707,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         {
             return;
         }
-        let Some(info) = safe_stat(path).await else {
-            return;
-        };
+        let info = *info;
 
         let existing = self
             .state
@@ -661,10 +787,8 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             }
         }
 
-        let freshness_ms =
-            i64::try_from(self.opts.tuning.freshness.as_millis()).unwrap_or(i64::MAX);
-        if now - info.modified_ms > freshness_ms {
-            return; // stale
+        if stale(self.opts.tuning.freshness, info.modified_ms, now) {
+            return;
         }
         self.adopt(source, path, &info, now).await;
     }
@@ -801,6 +925,12 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// Returns false when the incoming candidate is itself the least recently active, in which
     /// case it stays tracked-but-unlisted rather than displacing something newer.
     async fn make_room(&self, activity_ms: i64) -> bool {
+        // No cap configured — the default — so there is nothing to make room for and nothing to
+        // evict. Returned before the walk rather than as a `usize::MAX` comparison inside it,
+        // because "there is no cap" and "the cap is very large" should not be the same code path:
+        // the second still pays a scan of every tracked entry on every adoption, which over an
+        // uncapped roster is quadratic in the size of the corpus.
+        let Some(cap) = self.opts.tuning.max_listed_mirrors else { return true };
         let victim = {
             let mut state = self.state.lock().expect("mirror state");
             let mut listed = 0usize;
@@ -824,7 +954,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     ));
                 }
             }
-            if listed < self.opts.tuning.max_listed_mirrors {
+            if listed < cap {
                 return true;
             }
             match victim {
@@ -925,12 +1055,40 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             tasks: vec![interval, flusher],
         });
 
-        self.scan_once().await; // initial discovery
-                                // **Before the first scan publishes anything.** A probe that has never been read reports
-                                // no occupants, and no occupants is `dead` — so without this every conversation
-                                // discovered in the first sweep would be published as awakenable while its process is
-                                // running, which is exactly the second-writer hazard the model is meant to make visible.
+        // Initial discovery, in two parts.
+        //
+        // The awaited part is the most recently modified `initial_adopt` transcripts, which is what
+        // makes the roster useful the instant the daemon is: those are the conversations somebody is
+        // about to look for. Everything older is hydrated by the task below, so a machine with years
+        // of history costs a boot proportional to the slice rather than to the archive. Before this
+        // split -- with the freshness window removed and nothing in its place -- a cold sweep over
+        // 2,507 transcripts held boot for 28 seconds.
+        let swept = self.sweep(self.opts.tuning.initial_adopt).await;
+        // **Before the first scan publishes anything.** A probe that has never been read reports no
+        // occupants, and no occupants is `dead` — so without this every conversation discovered in
+        // the first sweep would be published as awakenable while its process is running, which is
+        // exactly the second-writer hazard the model is meant to make visible.
         self.opts.manager.refresh_liveness().await;
+        // `Some(0)` is the only answer that means "everything is already adopted". `None` -- a
+        // watcher flush held the guard, so the initial pass never ran -- must hydrate too, and
+        // hydrate *more* urgently than the ordinary case.
+        if swept != Some(0) {
+            // The remainder, off the boot path. It is one `scan_once` rather than a paging loop
+            // because a sweep already visits every candidate and now does so newest-first: the
+            // recent slice is a re-`stat` and no read, and the rest adopts in the order a reader
+            // would want it. Every `locate` inside it is an `.await` on a file read, so this task
+            // yields continuously and the daemon serves throughout.
+            let discovery = Arc::clone(self);
+            let hydrate = tokio::spawn(async move {
+                discovery.scan_once().await;
+                discovery.opts.manager.refresh_liveness().await;
+            });
+            // Tracked like the interval and the flusher, so `stop` aborts it. A hydrate still
+            // running when the daemon shuts down would otherwise keep reading the disk.
+            if let Some(running) = self.running.lock().expect("mirror running").as_mut() {
+                running.tasks.push(hydrate);
+            }
+        }
     }
 
     /// Returns false when a scan was in flight, meaning the caller should retry.
@@ -1044,6 +1202,17 @@ fn system_time_ms(time: SystemTime) -> i64 {
 
 fn now_ms() -> i64 {
     system_time_ms(SystemTime::now())
+}
+
+/// Is a transcript with this mtime outside the configured freshness window?
+///
+/// **`None` is not "zero" — it is "no window", and it is the shipped default.** Written as a free
+/// function rather than a method so the two callers (adoption, and pruning the refusal memo) cannot
+/// drift: they disagreed once already, which is how the memo came to be bounded by a window that
+/// adoption no longer consults.
+fn stale(freshness: Option<Duration>, modified_ms: i64, now: i64) -> bool {
+    let Some(freshness) = freshness else { return false };
+    now - modified_ms > i64::try_from(freshness.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// `new Date(ms).toISOString()` — always UTC, always three fractional digits, always `Z`.

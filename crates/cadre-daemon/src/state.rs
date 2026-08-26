@@ -44,6 +44,22 @@ pub const OUT_OF_BAND_SEQ: i64 = -1;
 /// the number of vendors. See design D6.
 pub(crate) const DEFAULT_MAX_LIVE_MIRRORS: usize = 8;
 
+/// Replay bytes retained across **all** evicted mirrors, so carrying a ring through eviction is not
+/// a second unbounded table.
+///
+/// A live session's own ring is capped at 4 MB ([`crate::session::DEFAULT_BUFFER_BYTES_LIMIT`]), and
+/// the number of mirrors that can ever have been materialised is bounded only by how many the user
+/// opened — so retaining every ring unconditionally is 4 MB × that, which is not a bound. This is,
+/// and it is generous against the real shape: a mirror's ring is what one backfill window
+/// (1 MB / 500 lines) normalized to, so 32 MB holds tens of conversations and the cases beyond it
+/// are the ones nobody has looked at in the longest time.
+///
+/// **Releasing a ring is not the old bug returning.** The mirror that loses one also loses its
+/// `start_offset`, so its next materialise re-reads the backfill window exactly as a first attach
+/// does. The cost of that branch is duplicated content for a viewer that still holds the earlier
+/// seqs, which is why it is the fallback and not the design.
+pub(crate) const DEFAULT_DEFERRED_SEED_BYTES: usize = 32 * 1024 * 1024;
+
 /// Composite key for the escalation map: requestIds are unique per session, not globally.
 ///
 /// NUL as the separator rather than a dash or a colon: both of those occur inside real sessionIds
@@ -122,8 +138,23 @@ pub(crate) struct DeferredMirror {
     pub factory: MirrorFactory,
     /// Continues seq numbering across evict / re-materialise.
     pub start_seq: i64,
+    /// Where the evicted tailer had read to. `None` means "re-read the backfill window", which is
+    /// what a mirror that has never been materialised wants — and what one whose [`Self::seed`] was
+    /// released needs, since resuming past events nobody holds any more renders an empty
+    /// conversation.
     pub start_offset: Option<u64>,
     pub last_attached_tick: u64,
+    /// The replay ring the evicted tailer had built, handed back to the session that replaces it.
+    ///
+    /// Eviction is a cache decision about the **tailer** — the file handle and the poll — and was
+    /// silently a decision about the conversation too: the ring went with it, while
+    /// [`Self::start_offset`] made the resumed tailer skip everything it had already read. The
+    /// result was a session whose summary advertised a `lastSeq` for events that existed nowhere,
+    /// and which replayed nothing to every later attach, for good. Measured on a real machine: 42 of
+    /// 76 listed sessions, the count growing with each pass over the roster.
+    pub seed: Vec<Buffered>,
+    /// `seed`'s estimated payload bytes, so the global budget is a sum rather than a walk.
+    pub seed_bytes: usize,
 }
 
 pub(crate) struct LiveMirror {
@@ -1036,6 +1067,41 @@ impl State {
     }
 
     // ---------------------------------------------------------- registration
+
+    /// Hold the retained replay rings of evicted mirrors under
+    /// [`DEFAULT_DEFERRED_SEED_BYTES`], releasing the least-recently-attached first.
+    ///
+    /// A released ring takes its mirror's `start_offset` with it, so the next materialise re-reads
+    /// the backfill window instead of resuming past events nothing holds. That is what keeps this a
+    /// memory decision rather than a quiet return of the empty-conversation defect: **every** branch
+    /// out of here still renders.
+    pub fn trim_deferred_seeds(&mut self) {
+        let mut total: usize = self.deferred_mirrors.values().map(|m| m.seed_bytes).sum();
+        while total > DEFAULT_DEFERRED_SEED_BYTES {
+            // `min_by_key` keeps the *first* of several equal minima and `OrderedMap` iterates in
+            // insertion order, so a tie -- which is the common case, since every mirror evicted
+            // before its first attach shares tick 0 -- resolves to the longest-held ring rather than
+            // to an arbitrary one. Same convention as `make_room`'s `(last_activity_ms, seq)`.
+            let victim = self
+                .deferred_mirrors
+                .keys()
+                .into_iter()
+                .filter_map(|id| {
+                    let mirror = self.deferred_mirrors.get(&id)?;
+                    (mirror.seed_bytes > 0).then_some((id, mirror.last_attached_tick))
+                })
+                .min_by_key(|(_, tick)| *tick)
+                .map(|(id, _)| id);
+            // Nothing left holding a ring: the budget cannot be met and there is nothing to release.
+            let Some(victim) = victim else { return };
+            if let Some(mirror) = self.deferred_mirrors.get_mut(&victim) {
+                total = total.saturating_sub(mirror.seed_bytes);
+                mirror.seed = Vec::new();
+                mirror.seed_bytes = 0;
+                mirror.start_offset = None;
+            }
+        }
+    }
 
     /// Register a started agent under `session_id` and begin pumping its events.
     ///

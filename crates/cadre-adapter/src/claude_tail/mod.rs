@@ -42,12 +42,17 @@ use crate::types::{
 /// that is that session's directory, and the invariant is relied on rather than enforced.
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
-    for line in crate::mirror::head_lines(path, HEAD_BUDGET).await {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+    // The **first** record carrying a `cwd` decides, so the read stops there rather than filling
+    // `HEAD_BUDGET` for every candidate. Same answer as scanning the whole head; see
+    // `mirror::head_lines_until` for why the difference matters now that discovery has no freshness
+    // window and the candidate set is the whole corpus.
+    let mut decided: Option<Option<String>> = None;
+    crate::mirror::head_lines_until(path, HEAD_BUDGET, |line| {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else { return false };
         let Some(found) =
             record.get("cwd").and_then(serde_json::Value::as_str).filter(|c| !c.is_empty())
         else {
-            continue;
+            return false;
         };
         // Claude Code 2.1.x writes Task-tool subagent transcripts to
         // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
@@ -59,17 +64,23 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         // subagent transcript flags *every* record, so its cwd-bearing record is flagged and this still
         // refuses it — while a main transcript is not refused by some unrelated later record that
         // happens to carry the flag. (Narrowed from "any record scanned" by an independent review.)
-        if record.get("isSidechain") == Some(&serde_json::json!(true)) {
-            return None;
-        }
-        return Some(MirrorLocation {
-            vendor: Vendor::Claude,
-            session_id: session_id.clone(),
-            resume_id: session_id,
-            cwd: found.to_owned(),
-        });
-    }
-    None
+        decided = Some(
+            (record.get("isSidechain") != Some(&serde_json::json!(true)))
+                .then(|| found.to_owned()),
+        );
+        true
+    })
+    .await;
+    // `None` from the read means no record in the budget carried a `cwd`; `Some(None)` means one did
+    // and it was a subagent's. Both refuse, and keeping them distinct is what stops the sidechain
+    // rule from being expressible as "ran out of budget".
+    let cwd = decided??;
+    Some(MirrorLocation {
+        vendor: Vendor::Claude,
+        session_id: session_id.clone(),
+        resume_id: session_id,
+        cwd,
+    })
 }
 
 /// How much of a transcript `locate_claude` reads looking for a `cwd`.

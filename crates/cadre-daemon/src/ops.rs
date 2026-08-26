@@ -523,7 +523,16 @@ impl SessionManager {
             }
             state.deferred_mirrors.insert(
                 session_id.to_string(),
-                DeferredMirror { factory, start_seq: 0, start_offset: None, last_attached_tick: 0 },
+                DeferredMirror {
+                    factory,
+                    start_seq: 0,
+                    start_offset: None,
+                    last_attached_tick: 0,
+                    // Never materialised, so there is nothing to carry: the first attach reads the
+                    // backfill window.
+                    seed: Vec::new(),
+                    seed_bytes: 0,
+                },
             );
             state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
         });
@@ -572,8 +581,18 @@ impl SessionManager {
     async fn start_deferred_mirror(&self, session_id: &str) -> Result<(), AgentError> {
         let plan = self.inner.with_state(|state| {
             let has_summary = state.summaries.contains_key(session_id);
+            // The ring is **cloned**, not taken. A factory that fails leaves the mirror deferred so
+            // a later attach can retry, and moving the ring out here would mean that retry -- and
+            // every attach after it -- replayed nothing: the failure would silently convert into the
+            // empty conversation this whole path exists to prevent.
             let deferred = state.deferred_mirrors.get(session_id).map(|d| {
-                (Arc::clone(&d.factory), d.start_seq, d.start_offset, d.last_attached_tick)
+                (
+                    Arc::clone(&d.factory),
+                    d.start_seq,
+                    d.start_offset,
+                    d.last_attached_tick,
+                    d.seed.clone(),
+                )
             });
             if deferred.is_none() || !has_summary {
                 state.deferred_mirrors.remove(session_id);
@@ -581,7 +600,7 @@ impl SessionManager {
             }
             deferred
         });
-        let Some((factory, start_seq, start_offset, last_tick)) = plan else { return Ok(()) };
+        let Some((factory, start_seq, start_offset, last_tick, seed)) = plan else { return Ok(()) };
         self.evict_live_mirrors().await;
         // A factory that fails leaves the mirror deferred: the error goes to the requester and a
         // later attach can retry, rather than stranding a listed summary whose every attach answers
@@ -597,7 +616,11 @@ impl SessionManager {
                 LiveMirror { factory, last_attached_tick: tick.max(last_tick) },
             );
             let binding_id = state.session_bindings.get(session_id).cloned();
-            state.register(session_id, summary, started, binding_id, Some((start_seq, Vec::new())));
+            // The ring the evicted tailer built, carried into its replacement. `Vec::new()` here is
+            // what made an evicted mirror render empty for good: the resumed tailer starts at the
+            // byte offset it had reached, so nothing re-reads the transcript and nothing refills the
+            // buffer.
+            state.register(session_id, summary, started, binding_id, Some((start_seq, seed)));
         });
         Ok(())
     }
@@ -655,6 +678,11 @@ impl SessionManager {
             // Snapshot AFTER stopping: `stop` drains lines already read from the file, and those
             // consume seqs and are covered by the tailer's offset.
             let start_offset = session.tail_offset();
+            // And the replay ring with it. Keeping the offset without the ring is the combination
+            // that renders an empty conversation: the resumed tailer skips what it already read, and
+            // there is nothing left to replay in its place.
+            let seed = session.snapshot();
+            let seed_bytes = seed.iter().map(|entry| entry.bytes).sum();
             state.deferred_mirrors.insert(
                 session_id.to_string(),
                 DeferredMirror {
@@ -662,8 +690,11 @@ impl SessionManager {
                     start_seq: session.last_seq() + 1,
                     start_offset,
                     last_attached_tick: live.last_attached_tick,
+                    seed,
+                    seed_bytes,
                 },
             );
+            state.trim_deferred_seeds();
         });
     }
 
