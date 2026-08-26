@@ -42,6 +42,40 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
     }
 }
 
+/// A `thinking` block, promoted to the one status every Claude normalizer agrees on.
+///
+/// **The live path used to drop these and the transcript path promoted them**, which is why the
+/// thinking line rendered perfectly on a *mirrored* session and was dead on every session CADRE
+/// spawned: the renderer keys on this event, and nothing on the live path ever emitted one. The
+/// asymmetry was described in a comment here as deliberate; it was not, it was inherited, and the
+/// frame table two crates over had already documented `thinking` as a block "CADRE's normalizer
+/// reads". Now it does.
+///
+/// One helper and three callers, for the reason [`todo_write_plan`] gives: two copies of a mapping
+/// drifting is exactly the shape of #197. The three are this module's two normalizers -- the
+/// `Value` one for transcripts and the typed one for the live SDK -- and `claude_tail`, which had
+/// the only correct copy.
+///
+/// **Whitespace-only yields nothing**, which is not fussiness: an empty status still sets the
+/// renderer's thinking flag, so it would put a bare `Thinking...` on the activity line and an empty
+/// disclosure in the transcript, both claiming the model said something it did not.
+///
+/// `redacted_thinking` is not routed here and must not be. It is encrypted by the API, so there are
+/// no words behind the marker -- see the arm in `claude_tail::normalize` that drops it.
+pub fn thinking_status(text: &str) -> Vec<NormalizedEvent> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    vec![NormalizedEvent::new(
+        EventKind::Status,
+        json!({ "phase": THINKING_PHASE, "detail": text }),
+    )]
+}
+
+/// The `status.phase` a promoted thinking block carries. The renderer matches on this exact string
+/// (`convert.ts`'s `THINKING_PHASE`), so it is named rather than spelled in three places.
+pub const THINKING_PHASE: &str = "thinking";
+
 /// The tool name Claude uses for its own checklist. Not a CADRE concept and not configurable:
 /// it is what the CLI calls the tool, and the only reason this crate knows the string.
 pub const TODO_WRITE: &str = "TodoWrite";
@@ -135,6 +169,10 @@ fn assistant_block(block: &Value) -> Vec<NormalizedEvent> {
             out.extend(todo_write_plan(name.as_str().unwrap_or_default(), &input));
             out
         }
+        Some("thinking") => {
+            thinking_status(block.get("thinking").and_then(Value::as_str).unwrap_or_default())
+        }
+        // `redacted_thinking`, and anything the model API adds next.
         _ => Vec::new(),
     }
 }
@@ -196,10 +234,9 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
                     out.extend(todo_write_plan(name, input));
                     out
                 }
-                // `thinking`, `redacted_thinking` and anything the model API adds next. The SDK
-                // normalizer has always dropped these; the *transcript* normalizer promotes
-                // `thinking` to a status, and that difference is deliberate — see
-                // `claude_tail::normalize`.
+                ContentBlock::Thinking { thinking } => thinking_status(thinking),
+                // `redacted_thinking`, and anything the model API adds next. See
+                // [`thinking_status`] for why this arm no longer swallows `thinking` with them.
                 _ => Vec::new(),
             })
             .collect(),
@@ -257,6 +294,9 @@ mod tests {
             "type": "assistant",
             "message": { "role": "assistant", "content": [
                 { "type": "text", "text": "hi" },
+                // Held out of this fence until now, which is how the two drifted for as long as
+                // they did: a fence cannot fail on a block it is never handed.
+                { "type": "thinking", "thinking": "weighing it up" },
                 { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } },
             ] },
         });
@@ -351,10 +391,84 @@ mod tests {
                 { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } },
             ] },
         }));
-        assert_eq!(events.len(), 2, "the thinking block is not SDK conversation: {events:?}");
+        // Three, and it used to be two: this test carried the assertion that "the thinking block is
+        // not SDK conversation", which is what made the thinking line unreachable on a live session.
+        assert_eq!(events.len(), 3, "every block is one event, in block order: {events:?}");
         assert_eq!(events[0].kind, EventKind::AssistantText);
-        assert_eq!(events[1].kind, EventKind::ToolCall);
-        assert_eq!(events[1].data["toolCallId"], json!("t1"));
+        assert_eq!(events[1].kind, EventKind::Status);
+        assert_eq!(events[1].data["phase"], json!("thinking"));
+        assert_eq!(events[2].kind, EventKind::ToolCall);
+        assert_eq!(events[2].data["toolCallId"], json!("t1"));
+    }
+
+    /// **The defect this fixes, stated as the renderer sees it.** `activity.ts` and `convert.ts`
+    /// both match `status { phase: "thinking" }` carrying a non-empty `detail` and nothing else; the
+    /// live adapter emitted no such event for any input, so the thinking block and the words on the
+    /// activity line were both unreachable on a session CADRE spawned. Asserted on the *typed* path
+    /// specifically, because that is the one a default spawn runs.
+    #[test]
+    fn a_live_thinking_block_becomes_the_status_the_renderer_matches_on() {
+        let raw = json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [
+                { "type": "thinking", "thinking": "The ack lands before the flush." },
+            ] },
+        });
+        let cadre_claude_sdk::Inbound::Message(typed) =
+            cadre_claude_sdk::Inbound::from_value(raw.clone())
+        else {
+            panic!("the SDK wire router did not read this as a message");
+        };
+        let events = normalize_sdk_message(&typed);
+        assert_eq!(events.len(), 1, "one status, not a dropped block: {events:?}");
+        assert_eq!(events[0].kind, EventKind::Status);
+        assert_eq!(events[0].data["phase"], json!("thinking"));
+        assert_eq!(events[0].data["detail"], json!("The ack lands before the flush."));
+        // `structured` absent is load-bearing: `thinkingPiece` refuses a status that carries one.
+        assert!(events[0].data.get("structured").is_none(), "{events:?}");
+    }
+
+    /// A thought with no words in it. The status would still flip the renderer's thinking flag, so
+    /// emitting one puts a bare `Thinking…` on the line and an empty disclosure in the transcript.
+    #[test]
+    fn a_whitespace_only_thought_says_nothing() {
+        for text in ["", "   ", "\n\t"] {
+            assert!(
+                thinking_status(text).is_empty(),
+                "{text:?} was promoted to a status with no words behind it",
+            );
+        }
+    }
+
+    /// Encrypted by the API, so the marker has no text to show. Dropped on every path, and the arm
+    /// that drops it must not be the one that used to drop `thinking` alongside it.
+    #[test]
+    fn a_redacted_thought_stays_dropped() {
+        let events = normalize_claude(&json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "redacted_thinking", "data": "AAAA" }] },
+        }));
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    /// The same drop, on the typed path, which has no `redacted_thinking` variant at all: the SDK
+    /// enum stops at `Unknown { block_type, raw }`, so a redacted marker arrives there and is
+    /// dropped by the wildcard arm. Pinned separately because that wildcard is precisely the arm
+    /// `thinking` was rescued from -- the next block moved out of it should have to say so here.
+    #[test]
+    fn a_live_redacted_thought_stays_dropped() {
+        let raw = json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [
+                { "type": "redacted_thinking", "data": "AAAA" },
+            ] },
+        });
+        let cadre_claude_sdk::Inbound::Message(typed) = cadre_claude_sdk::Inbound::from_value(raw)
+        else {
+            panic!("the SDK wire router did not read this as a message");
+        };
+        let events = normalize_sdk_message(&typed);
+        assert!(events.is_empty(), "an encrypted marker has no words to show: {events:?}");
     }
 
     #[test]
