@@ -41,6 +41,30 @@ export const machine = {
      * one with a placeholder, because they are two sentences rather than one with a word swapped.
      */
     noAccess: "You have no access to this machine, so nothing here can be changed.",
+    /**
+     * And the third answer, which is neither of the first two: the relay was never heard from.
+     *
+     * Worded as the client's own ignorance rather than as a refusal, because it is not one -- the
+     * `GET /machines/access` behind it failed, or answered without mentioning this machine, and
+     * calling that "you may only read here" would put words in the relay's mouth. "Until it does"
+     * is doing work: it says the state is expected to end, which is what
+     * {@link accessRetry} is for.
+     */
+    accessUnknown: "CADRE does not know what you may do on this machine, so its settings are read-only until it does.",
+    /**
+     * The way out of {@link accessUnknown}. The access fetch has no automatic retry -- deliberately,
+     * see `refreshMachineAccess` -- so without this the lock would be a dead end.
+     */
+    accessRetry: "Check again",
+    /**
+     * And the state that is *not* a lock: the first fetch is in flight and the page is still
+     * editable, because an owner must not be told they lack access for the length of one request.
+     *
+     * Said out loud anyway. This line is the only thing that distinguishes a page open because the
+     * relay said you may write from one open because nobody has said otherwise yet, and a reader
+     * whose click is about to be refused deserves to have seen it coming.
+     */
+    accessChecking: "Checking what you may do on this machine…",
   },
 
   /**
