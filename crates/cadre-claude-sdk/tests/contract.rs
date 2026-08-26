@@ -435,3 +435,56 @@ fn extra_args_come_last_so_a_caller_can_override() {
     assert_eq!(positions.len(), 2, "both models present: {args:?}");
     assert_eq!(args[positions[1] + 1], "claude-haiku-4-5", "the caller's copy must be last");
 }
+
+/// **Resuming is what makes a stopped conversation continuable, and this crate could not do it.**
+///
+/// The daemon awakens a `dead` conversation by starting the vendor CLI again against the same
+/// transcript (`cadre_daemon::ops::SessionManager::awaken`, which inserts a `resume` arg). Without
+/// a flag for it here, that resume started a *fresh* `claude` that had never heard of the
+/// conversation — the same id in CADRE, none of the history in the agent — and nothing said so.
+/// The PTY adapter has always spelled it (`claude_pty_argv`); the SDK path is the one that ships.
+#[test]
+fn resuming_names_the_conversation_on_the_command_line() {
+    let args = ClaudeOptions::new("/nonexistent/claude").resume("abc-123").build_args();
+    let at = args.iter().position(|a| a == "--resume").expect("--resume present: {args:?}");
+    assert_eq!(args[at + 1], "abc-123");
+    // A resume is not a fork unless it is asked to be: §3.3 makes an awakening continue the same
+    // conversation, and a stray `--fork-session` would branch the transcript instead.
+    assert!(!args.iter().any(|a| a == "--fork-session"), "{args:?}");
+}
+
+/// Forking is the one resume that branches on purpose, and it has to be expressible separately —
+/// `session.fork` restores an archive and then resumes it *as a new conversation*.
+#[test]
+fn forking_is_a_resume_that_says_so() {
+    let args = ClaudeOptions::new("/nonexistent/claude").resume("abc-123").fork_session(true).build_args();
+    assert!(args.windows(2).any(|w| w == ["--resume", "abc-123"]), "{args:?}");
+    assert!(args.iter().any(|a| a == "--fork-session"), "{args:?}");
+}
+
+/// Pinning the id is the other half: the daemon mints the session id itself and derives the
+/// transcript path from it (§3.1), so a CLI that picked its own would leave the daemon tailing a
+/// file nobody writes — and would make the id CADRE later tries to `--resume` one `claude` has
+/// never heard of.
+///
+/// **`--resume` wins when both are present**, exactly as `claude_pty_argv` decides it: a rebind
+/// carries the original spawn's `sessionId` *and* the daemon's `resume`, and `--session-id` for a
+/// conversation that already exists is what makes the CLI refuse rather than continue.
+#[test]
+fn a_pinned_session_id_reaches_the_command_line_and_yields_to_a_resume() {
+    let pinned = ClaudeOptions::new("/nonexistent/claude").session_id("11111111-2222-3333-4444-555555555555").build_args();
+    assert!(
+        pinned.windows(2).any(|w| w == ["--session-id", "11111111-2222-3333-4444-555555555555"]),
+        "{pinned:?}"
+    );
+
+    let both = ClaudeOptions::new("/nonexistent/claude")
+        .session_id("11111111-2222-3333-4444-555555555555")
+        .resume("abc-123")
+        .build_args();
+    assert!(both.windows(2).any(|w| w == ["--resume", "abc-123"]), "{both:?}");
+    assert!(
+        !both.iter().any(|a| a == "--session-id"),
+        "naming a conversation that already exists is refused by the CLI: {both:?}"
+    );
+}

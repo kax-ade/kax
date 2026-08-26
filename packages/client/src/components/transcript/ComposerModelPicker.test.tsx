@@ -272,11 +272,24 @@ describe("composer model picker", () => {
   it("offers an observer no switch", () => {
     setup({ machine: MACHINE, observer: true });
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+    // And says which of the reasons it is, rather than sitting grey.
+    expect(screen.getByText("This session cannot be written to from here.")).toBeDefined();
   });
 
-  it("will not switch a session that has ended", () => {
-    setup({ machine: MACHINE, summary: { status: "ended" } });
-    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+  /**
+   * **A stopped conversation still takes a model**, because the model is what its resume runs under.
+   *
+   * The case this replaces asserted the opposite over a summary the daemon never publishes -
+   * `status: "ended"` beside the fixture's `state: "alive"`. `state_of` cannot return `alive` for a
+   * session whose process is gone, so the combination does not occur; what the assertion actually
+   * pinned was the pane reading `status`, which made every real stopped session unwritable.
+   *
+   * `session.setModel` against a `dead` conversation is a rebind the daemon answers by awakening it
+   * with that model (`ops.rs::awaken` honours the rebind target's `model`), so the control works.
+   */
+  it("still switches a stopped session, because that is the model it resumes under", () => {
+    setup({ machine: MACHINE, summary: { status: "ended", state: "dead" } });
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
   });
 
   /**

@@ -207,23 +207,88 @@ describe("SessionPanel", () => {
   });
 
   /**
-   * A disabled composer used to be `disabled:opacity-50` and nothing else - the explanatory prop
-   * existed but was never passed outside the tests, so in production a user met a field that would
-   * not take typing and no way to find out why.
+   * **A session that has stopped is not a session that cannot be continued.**
+   *
+   * The composer was gated on `status`, which is the liveness of a *binding*, and refused every
+   * session whose process was gone with "This session is no longer running, so it accepts no more
+   * input." The daemon's own answer to the same message is the opposite: `ops.rs::input` routes a
+   * `dead` conversation to `Next::Awaken`, resumes it in place at the same id, and then delivers the
+   * text. So the pane was refusing the one command the daemon would have honoured -- and every
+   * mirrored transcript reaches this state five minutes after anyone last typed in it
+   * (`cadre-daemon-support`'s `DEFAULT_IDLE`), which is why the report was about *many* sessions.
    */
-  it("says why the composer is disabled on an ended session", () => {
+  it("takes input on a stopped session, because the daemon resumes it on send", async () => {
     const store = createSessionStore();
-    store.getState().applyEvent({
-      type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const },
-    });
-    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    seed(store, "dead", { status: "ended" });
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
     // `Message`, not `getByRole("textbox")`: `SessionHeader`'s rename box is one too.
     const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    expect(box.disabled).toBe(false);
+    // And it says what sending will do, because a resume restarts the agent process - naming the
+    // agent it restarts, and promising the continuity that makes the restart safe to accept.
+    const note = screen.getByRole("note", { name: "session resumes on send" }).textContent ?? "";
+    expect(note).toMatch(/Claude/);
+    expect(note).toMatch(/nothing is lost/i);
+
+    fireEvent.change(box, { target: { value: "carry on" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    // `waitFor`: the composer awaits its (empty) attachment tasks before calling through.
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "carry on"));
+  });
+
+  /**
+   * The other direction: a conversation that genuinely cannot be continued has to say **why** and
+   * what to do instead. `takeoverRefusal` is D12 -- an ACP vendor's conversation cannot be adopted,
+   * because adoption works by tailing a transcript file an ACP agent need not write -- so the daemon
+   * refuses the awakening outright (`ops.rs`, the `Origin::Discovered` gate).
+   */
+  it.each([
+    // Discovered: `awaken`'s `Origin::Discovered` gate refuses it by name.
+    ["discovered", { tracked: false }],
+    // **And one CADRE started itself**, which is the case an origin-shaped test would miss. The
+    // take-over gate does not fire here, so `awaken` proceeds -- into an ACP driver that never
+    // calls `session/load` for any conversation ("CADRE does not resume ACP sessions",
+    // `cadre-acp/src/interop.rs::LOAD_SESSION`) and answers with a fresh `session/new`. A live
+    // composer here would be the silent history loss this whole change exists to avoid.
+    ["spawned", { tracked: true }],
+    // A daemon too old to report the field. `tracked` is `.optional()` and an absent claim is not
+    // a claim, so it must not buy a writable composer.
+    ["unreported", {}],
+  ])("says what to do instead when a %s ACP conversation cannot be brought back", (_kind, extra) => {
+    const store = createSessionStore();
+    seed(store, "dead", { status: "ended", vendor: "gemini", ...extra });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
     expect(box.disabled).toBe(true);
     const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-    expect(described?.textContent).toMatch(/no longer running/i);
+    // Not "no longer running", which sends a reader looking for a way to start it again: there
+    // isn't one for this conversation, and the sentence has to offer the one that exists.
+    expect(described?.textContent).not.toMatch(/no longer running/i);
+    expect(described?.textContent).toMatch(/start a new/i);
+  });
+
+  /**
+   * **The hole `status` opened at the other end.** An `occupied` session's take-over block was
+   * gated on `status === "running"` as well as on the state -- and a transcript somebody else's
+   * `claude` has not written to for five minutes flips to `ended` while that process is still
+   * running. The pane then dropped the occupancy sentence and the take-over, and said "no longer
+   * running" about a live process instead.
+   */
+  it("still offers the take-over when an occupied session's transcript has gone quiet", () => {
+    const store = createSessionStore();
+    seed(store, "occupied", {
+      status: "ended",
+      tracked: false,
+      occupant: { kind: "process", pid: 4821, cwd: "/home/dev/acme" },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    expect(screen.getByText(/pid 4821/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Take over/ })).toBeTruthy();
+    expect(screen.queryByLabelText("Message")).toBeNull();
   });
 
   it("says why the composer is disabled for an observer", () => {
