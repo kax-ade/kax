@@ -717,6 +717,33 @@ impl ProvidersStore {
         )
     }
 
+    /// One profile's endpoint and credential, for [`crate::discovery`] and **nothing else**.
+    ///
+    /// # Why this exists when [`Self::describe`] deliberately does not carry a token
+    ///
+    /// Because discovery is the one operation that has to *use* the credential without a session
+    /// existing. Every other consumer either injects it into a child's environment
+    /// ([`Self::session_env`]) or reports its mere presence to a client (`has_token`).
+    ///
+    /// So the shape is chosen to make misuse visible rather than convenient: it is keyed by profile
+    /// id, it is not `pub`lished through any wire type, and its only caller hands the token straight
+    /// to an `Authorization` header. `None` means the profile is not on this machine — which is a
+    /// real state a client can reach, because a page can be several seconds old.
+    ///
+    /// **Not gated on `mode`, and that is deliberate.** Asking what an endpoint serves is how a
+    /// person decides whether to *switch* to it; requiring that the profile already be active would
+    /// make the feature useless exactly when it is most wanted. Nothing is authenticated as a result
+    /// of this call — no session starts, no configuration changes.
+    fn profile_endpoint(&self, vendor: Vendor, profile_id: &str) -> Option<StoredProfile> {
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        stored
+            .get(vendor_wire_name(vendor))?
+            .profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+    }
+
     /// The token that describes this vendor's stored configuration right now.
     #[must_use]
     pub fn version(&self, vendor: Vendor) -> String {
@@ -961,6 +988,96 @@ pub fn answer(
             }
         }
         _ => None,
+    }
+}
+
+/// The answer to `machine.providers.discover`, or `None` when the command is not that one.
+///
+/// **Async, and therefore a second function rather than an arm of [`answer`]**, which is the whole
+/// reason this feature has its own command: [`answer`] is synchronous because every other
+/// `machine.providers.*` operation is a sub-kilobyte read of one local file, and folding a request
+/// to a third-party host into it would make the *page's* read `await` something the network owns.
+/// Both call sites — `crate::host::DaemonHost` on the local socket and
+/// `crate::models::RelayModelsHost` on a relay binding — reach this the same way they reach
+/// [`answer`], so the semantics have one implementation.
+///
+/// # It writes nothing
+///
+/// Not `providers.json`, not `config.json`, and (as everywhere in this module) not a vendor's own
+/// file. The discovered ids go back to the client, which stores them — if the person wants them —
+/// with an ordinary `machine.providers.write` carrying `expectedVersion`. So #419's
+/// compare-and-swap remains the only writer of a profile, there is no second concurrency mechanism
+/// to keep in step with it, and a fetch that fails leaves nothing behind because there was never
+/// anything to leave.
+///
+/// # Owner only
+///
+/// `may_write` gates it, using the same permit a provider *write* uses, and not because a model
+/// list is sensitive — it is not. Sending the request **spends the machine owner's credential
+/// against a third-party host**, which is a capability rather than a reading, and one a viewer with
+/// `read` on a shared machine has not been given.
+/// `now` is `Send + Sync` here where [`answer`]'s is not, and that is the await's doing rather than
+/// a style choice: this future is boxed into a `ForwarderHost::handle` that must be `Send`, so
+/// everything held across the request has to be too.
+pub async fn answer_discovery(
+    store: &ProvidersStore,
+    transport: &(dyn cadre_archive::HttpTransport + Send + Sync),
+    may_write: bool,
+    now: &(dyn Fn() -> String + Send + Sync),
+    command: &ClientCommand,
+) -> Option<DaemonEvent> {
+    let ClientCommand::MachineProviderModelsDiscoverCmd(cmd) = command else { return None };
+    if !may_write {
+        return Some(error(
+            "only the machine's owner can ask an endpoint which models it serves, because the \
+             request goes out with this machine's stored credential",
+            cmd.request_id.clone(),
+            now,
+        ));
+    }
+    let Some(profile) = store.profile_endpoint(cmd.vendor, &cmd.profile_id) else {
+        // Reachable rather than defensive: the page a person pressed the button on may be older
+        // than the configuration, and a profile somebody else removed is exactly that case.
+        return Some(error(
+            "that profile is not on this machine any more, so there was no endpoint to ask",
+            cmd.request_id.clone(),
+            now,
+        ));
+    };
+    let Some(base_url) = profile.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty())
+    else {
+        return Some(error(
+            &crate::discovery::DiscoveryFailure::NoEndpoint.message(""),
+            cmd.request_id.clone(),
+            now,
+        ));
+    };
+    match crate::discovery::discover(transport, base_url, profile.token.as_deref()).await {
+        Ok(found) => Some(DaemonEvent::MachineProviderModelsDiscovered(
+            cadre_protocol::generated::MachineProviderModelsDiscovered {
+                r#type:
+                    cadre_protocol::generated::MachineProviderModelsDiscovered::TYPE.to_string(),
+                request_id: cmd.request_id.clone(),
+                vendor: cmd.vendor,
+                profile_id: bounded(&cmd.profile_id),
+                endpoint: bounded(&found.endpoint),
+                // Bounded on the way out for the reason every other string here is: this one comes
+                // from a third party's JSON rather than from a hand-edited file, which is if
+                // anything the stronger case. `crate::discovery` has already dropped anything
+                // over-long or control-carrying, so this is the second fence rather than the first.
+                model_ids: found.ids.iter().map(|id| bounded(id)).collect(),
+                // `i64` on the wire; the count is bounded by the response size cap long before it
+                // could approach the conversion's edge, and saturating is the honest direction.
+                reported: i64::try_from(found.reported).unwrap_or(i64::MAX),
+            },
+        )),
+        // **A failure is the ordinary out-of-band error**, exactly as a refused write is, so a
+        // client has one place to render "that did not work" and no way to read an empty list as
+        // one. The sentence is `DiscoveryFailure`'s, which never carries the token, the transport's
+        // own error or a byte of the response body.
+        Err((failure, endpoint)) => {
+            Some(error(&failure.message(&endpoint), cmd.request_id.clone(), now))
+        }
     }
 }
 
@@ -2532,5 +2649,247 @@ mod tests {
         fn state_dir_has_providers(&self) -> bool {
             crate::paths::providers_path(&self.state_dir).exists()
         }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Discovery — `machine.providers.discover` (#450)
+     *
+     * `crate::discovery` proves what one `GET` does with a body. These prove what the *command*
+     * does with a machine: which profile's credential it spends, who is allowed to spend it, and
+     * — the property the whole design rests on — that nothing it can do writes a file.
+     * ------------------------------------------------------------------ */
+
+    /// A transport that records what it was asked and answers from a script.
+    struct FakeHttp {
+        response: std::sync::Mutex<Option<Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError>>>,
+        seen: std::sync::Mutex<Vec<cadre_archive::HttpRequest>>,
+    }
+
+    impl FakeHttp {
+        fn answering(status: u16, body: &str) -> Self {
+            Self {
+                response: std::sync::Mutex::new(Some(Ok(cadre_archive::HttpResponse {
+                    status,
+                    body: body.as_bytes().to_vec(),
+                }))),
+                seen: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn requests(&self) -> Vec<cadre_archive::HttpRequest> {
+            self.seen.lock().expect("lock").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_archive::HttpTransport for FakeHttp {
+        async fn send(
+            &self,
+            request: cadre_archive::HttpRequest,
+        ) -> Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError> {
+            self.seen.lock().expect("lock").push(request);
+            self.response
+                .lock()
+                .expect("lock")
+                .take()
+                .unwrap_or_else(|| Err(cadre_archive::ArchiveError::Transport("no script".into())))
+        }
+    }
+
+    const LIST_BODY: &str = r#"{"data":[{"id":"claude-fable-5"},{"id":"claude-opus-5"}]}"#;
+
+    fn discover_cmd(profile_id: &str) -> ClientCommand {
+        ClientCommand::MachineProviderModelsDiscoverCmd(
+            cadre_protocol::generated::MachineProviderModelsDiscoverCmd {
+                r#type: cadre_protocol::generated::MachineProviderModelsDiscoverCmd::TYPE.to_string(),
+                machine_id: "m-1".to_string(),
+                vendor: Vendor::Claude,
+                profile_id: profile_id.to_string(),
+                request_id: Some("r-discover".to_string()),
+            },
+        )
+    }
+
+    /// A store holding one claude profile, with the base URL and token given.
+    fn store_with_profile(name: &str, base_url: Option<&str>, token: Option<&str>) -> (PathBuf, ProvidersStore) {
+        let dir = temp_dir(name);
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        let profile = ProviderProfileInput {
+            id: "p1".to_string(),
+            name: "Proxy".to_string(),
+            base_url: base_url.map(str::to_string),
+            token: token.map(str::to_string),
+            models: Vec::new(),
+        };
+        store
+            .set(Vendor::Claude, &ProviderAuthMode::Profile, Some("p1"), &[profile], None)
+            .expect("write");
+        (dir, store)
+    }
+
+    fn error_message(event: DaemonEvent) -> String {
+        let DaemonEvent::SessionEvent(event) = event else { panic!("expected an error event") };
+        assert_eq!(event.request_id.as_deref(), Some("r-discover"), "the refusal is correlated");
+        event
+            .event
+            .data
+            .and_then(|data| data.get("message").and_then(serde_json::Value::as_str).map(str::to_string))
+            .expect("a message")
+    }
+
+    #[tokio::test]
+    async fn a_discovery_reports_what_the_endpoint_serves_and_writes_nothing() {
+        // **The property the whole design rests on.** Discovery is read-only, so the #419
+        // compare-and-swap stays the only writer of `providers.json` -- storing these ids is a
+        // separate, ordinary `machine.providers.write`. Asserted against the version digest rather
+        // than a modified time, because that digest is exactly what a concurrent write would move.
+        let (_dir, store) = store_with_profile("discover-ok", Some("https://gw.example/v1"), Some("sk-1"));
+        let before = store.version(Vendor::Claude);
+        let http = FakeHttp::answering(200, LIST_BODY);
+        let event = answer_discovery(&store, &http, true, &now, &discover_cmd("p1"))
+            .await
+            .expect("a discovery is answered");
+        let DaemonEvent::MachineProviderModelsDiscovered(found) = event else {
+            panic!("expected a discovered event")
+        };
+        assert_eq!(found.request_id.as_deref(), Some("r-discover"));
+        assert_eq!(found.vendor, Vendor::Claude);
+        assert_eq!(found.profile_id, "p1");
+        assert_eq!(found.model_ids, ["claude-fable-5", "claude-opus-5"]);
+        assert_eq!(found.reported, 2);
+        assert_eq!(found.endpoint, "https://gw.example/v1/models");
+        assert_eq!(store.version(Vendor::Claude), before, "a discovery must not write a profile");
+        // And the profile's own list is still what it was: empty.
+        assert!(provider_for(&store.providers(), Vendor::Claude).profiles[0].models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_credential_it_spends_is_the_named_profiles_and_it_crosses_as_a_header() {
+        let (_dir, store) = store_with_profile("discover-auth", Some("https://gw.example/v1"), Some("sk-stored"));
+        let http = FakeHttp::answering(200, LIST_BODY);
+        answer_discovery(&store, &http, true, &now, &discover_cmd("p1")).await.expect("answered");
+        let request = http.requests().into_iter().next().expect("one request");
+        // The endpoint the *profile* stores, never one a client named: the command carries a
+        // profile id and no URL, so nothing on the wire can point a machine's credential elsewhere.
+        assert_eq!(request.url, "https://gw.example/v1/models");
+        assert_eq!(request.headers, [("authorization".to_string(), "Bearer sk-stored".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_viewer_who_may_not_write_cannot_spend_the_machines_credential() {
+        // Not because a model list is sensitive -- it is not -- but because sending the request
+        // spends the owner's credential against a third-party host. The refusal must happen
+        // *before* the request, which is why the transport is asserted on rather than the message.
+        let (_dir, store) = store_with_profile("discover-role", Some("https://gw.example/v1"), Some("sk-1"));
+        let http = FakeHttp::answering(200, LIST_BODY);
+        let message = error_message(
+            answer_discovery(&store, &http, false, &now, &discover_cmd("p1")).await.expect("refused"),
+        );
+        assert!(message.contains("owner"), "{message}");
+        assert!(http.requests().is_empty(), "a refused discovery must not reach the network");
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_names_no_endpoint_is_refused_rather_than_asked_of_the_vendors_own_api() {
+        // "No opportunistic calls to endpoints the user has not configured": a profile with no base
+        // URL names none, and falling back to `api.anthropic.com` would be a request to a host
+        // nobody chose on this machine.
+        let (_dir, store) = store_with_profile("discover-no-url", None, Some("sk-1"));
+        let http = FakeHttp::answering(200, LIST_BODY);
+        let message = error_message(
+            answer_discovery(&store, &http, true, &now, &discover_cmd("p1")).await.expect("refused"),
+        );
+        assert!(message.contains("no base URL"), "{message}");
+        assert!(http.requests().is_empty(), "nothing was asked");
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_is_not_there_any_more_is_said_so_rather_than_guessed_at() {
+        // Reachable: the page a person pressed the button on may be older than the configuration.
+        let (_dir, store) = store_with_profile("discover-gone", Some("https://gw.example/v1"), Some("sk-1"));
+        let http = FakeHttp::answering(200, LIST_BODY);
+        let message = error_message(
+            answer_discovery(&store, &http, true, &now, &discover_cmd("p-nope")).await.expect("refused"),
+        );
+        assert!(message.contains("not on this machine any more"), "{message}");
+        assert!(http.requests().is_empty(), "nothing was asked");
+    }
+
+    #[tokio::test]
+    async fn every_way_a_discovery_can_fail_leaves_the_profile_exactly_as_it_was() {
+        // "Do not half-populate." There is no partial state to leave, because discovery does not
+        // write -- and this is the fence that says so across the whole failure surface.
+        for (status, body) in [(401u16, "{}"), (404, ""), (500, "boom"), (200, "<html/>"), (200, r#"{"data":[]}"#)] {
+            let (_dir, store) =
+                store_with_profile("discover-fail", Some("https://gw.example/v1"), Some("sk-1"));
+            let before = store.version(Vendor::Claude);
+            let http = FakeHttp::answering(status, body);
+            let event = answer_discovery(&store, &http, true, &now, &discover_cmd("p1"))
+                .await
+                .expect("answered");
+            let message = error_message(event);
+            assert!(!message.contains("sk-1"), "a failure leaked the token: {message}");
+            assert_eq!(store.version(Vendor::Claude), before, "status {status} wrote something");
+            assert!(provider_for(&store.providers(), Vendor::Claude).profiles[0].models.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_discovery_never_touches_a_vendor_file() {
+        // `a_write_never_touches_a_vendor_file`'s rule, applied to the one operation in this module
+        // that reaches the network. It opens no file at all, and that is easier to keep true than
+        // to notice being broken.
+        let dir = temp_dir("discover-no-vendor-write");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let files = [
+            (home.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"a@example.com"}}"#.to_string()),
+            (home.join(".claude").join("settings.json"), r#"{"env":{"ANTHROPIC_API_KEY":"sk-vendor"}}"#.to_string()),
+            (home.join(".codex").join("config.toml"), "model_provider = \"cliproxyapi\"\n".to_string()),
+            (home.join(".codex").join("auth.json"), r#"{"OPENAI_API_KEY":"sk-vendor"}"#.to_string()),
+        ];
+        for (path, body) in &files {
+            std::fs::write(path, body).unwrap();
+        }
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[ProviderProfileInput {
+                    id: "p1".to_string(),
+                    name: "Proxy".to_string(),
+                    base_url: Some("https://gw.example/v1".to_string()),
+                    token: Some("sk-cadre".to_string()),
+                    models: Vec::new(),
+                }],
+                None,
+            )
+            .expect("write");
+        let http = FakeHttp::answering(200, LIST_BODY);
+        answer_discovery(&store, &http, true, &now, &discover_cmd("p1")).await.expect("answered");
+        for (path, body) in &files {
+            assert_eq!(&std::fs::read_to_string(path).unwrap(), body, "{} was modified", path.display());
+        }
+        // And the credential that crossed is CADRE's own, not the one sitting in the vendor's file.
+        let request = http.requests().into_iter().next().expect("one request");
+        assert_eq!(request.headers, [("authorization".to_string(), "Bearer sk-cadre".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn nothing_but_the_discover_command_reaches_this_function() {
+        // The contract `answer` has, kept here too: returning `None` is what lets the two call
+        // sites chain the handlers without either of them claiming the other's commands.
+        let (_dir, store) = store_with_profile("discover-passthrough", Some("https://gw.example/v1"), None);
+        let http = FakeHttp::answering(200, LIST_BODY);
+        let read = ClientCommand::MachineProvidersReadCmd(cadre_protocol::generated::MachineProvidersReadCmd {
+            r#type: cadre_protocol::generated::MachineProvidersReadCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            request_id: None,
+        });
+        assert!(answer_discovery(&store, &http, true, &now, &read).await.is_none());
+        assert!(http.requests().is_empty());
     }
 }
