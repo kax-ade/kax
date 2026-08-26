@@ -891,15 +891,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        * marked with {@link TERMINAL_FOCUS_ATTR}. Both markers are opt-in and a pane has exactly one
        * kind, so the selector list cannot pick the wrong one; document order does not come into it.
        *
-       * **The terminal arm is not independently falsifiable, and this says so on purpose.** Measured:
-       * drop `TERMINAL_FOCUS_ATTR` from the selector and the whole suite stays green, because
-       * `TerminalView` focuses itself when its terminal becomes ready and the browser keeps that focus
-       * across a tab switch - remove *both* and `e2e/app-boot.spec.ts` fails. It is kept because this
-       * is the only path that covers a pane whose terminal already existed when the tab was activated
-       * (a restored layout, where the view's own focus ran while the pane was hidden and declined),
-       * and the fact is recorded so nobody reads a passing suite as evidence that this line is
-       * load-bearing on its own, or deletes it believing the tests would object. `engine.ts` carries
-       * the same note about the same kind of pair.
+       * **The terminal arm is independently falsifiable now, and it did not used to be.** Measured
+       * while this was driven through the group's tab: drop `TERMINAL_FOCUS_ATTR` from the selector
+       * and the whole suite stayed green, because `TerminalView` focuses itself when its terminal
+       * becomes ready and the browser keeps that focus across a tab switch, so only removing *both*
+       * markers failed anything. The gate moved to the **chat list's row** when buddy mode stopped
+       * showing that tab (#429), and a row is a real focus steal: the click lands on a `<button>` in
+       * the sidebar, so the terminal's own focus is genuinely gone by the time the pane is asked to
+       * put it back. Measured again after the move: dropping this one marker turns
+       * `e2e/app-boot.spec.ts` red on its own. Recorded because the opposite fact was recorded here
+       * for as long, and somebody weighing whether to delete this line deserves the current answer.
+       * `engine.ts` carries a note about the same kind of pair, which this does not speak for.
        */
       override focus(): void {
         super.focus();
