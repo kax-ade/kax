@@ -924,6 +924,30 @@ describe("MachineSettingsModal - providers", () => {
   });
 
   /**
+   * **A stored default spelled as one of a row's *other* advertised ids is that row.**
+   *
+   * Caught by looking at the first screenshot of this control rather than by a test: a live claude
+   * advertises `sonnet`, `sonnet[1m]` and `claude-sonnet-5` for one model, and a default stored as
+   * the third matched no option — so the page reported a perfectly serviceable id as "not offered
+   * here any more", which is the opposite of true.
+   */
+  it("recognises a default stored under any spelling the machine advertised", async () => {
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () =>
+        snapshot({ modelDefaults: [{ vendor: "claude", modelId: "claude-sonnet-5" }] }),
+      ),
+    });
+    renderProviders(seed(), controller);
+    const picker = (await screen.findByLabelText(
+      "the model Claude starts with on this machine",
+    )) as HTMLSelectElement;
+    expect(picker.value).toBe("claude-sonnet-5");
+    expect(screen.queryByText("claude-sonnet-5 (not offered here any more)")).toBeNull();
+    // And it is the Sonnet row wearing that spelling, not a nameless extra entry.
+    expect(picker.selectedOptions[0]?.textContent).toBe("Sonnet — claude-sonnet-5");
+  });
+
+  /**
    * A stored id nothing offers any more is **kept in the list and named as such**. Dropping it would
    * make the `select` fall to its first option, which reports the machine as set to something it is
    * not — and the next edit would then make that misreport true.

@@ -2744,6 +2744,20 @@ const MACHINE_MODEL_VERSIONS: MachineModelVersion[] = [
 ];
 
 /**
+ * The same advertisement from a machine that **has** chosen a default.
+ *
+ * One field differs, and it is the whole of what a composer ever sees of this setting: the `default`
+ * row's description. `cadred::models::describe_default` replaces the vendor's own sentence, because
+ * with a machine default configured "currently Opus 4.8" is no longer true of that row. The id stays
+ * `default`, so a spawn still drops the key and the machine still does the substituting.
+ */
+const MACHINE_MODELS_MACHINE_DEFAULT: MachineModel[] = MACHINE_MODELS_HARVESTED.map((model) =>
+  model.id === "default"
+    ? { ...model, description: "This machine is set to start claude-sonnet-5." }
+    : model,
+);
+
+/**
  * A machine that has chosen the model claude starts with when a spawn names none.
  *
  * Codex and gemini are deliberately absent rather than present-and-empty: a vendor missing from
@@ -4885,6 +4899,52 @@ export const SCENARIOS: Scenario[] = [
         path: SIDEBAR_PROJECT.path,
         vendor: "claude",
         model: "claude-opus-5[1m]",
+        runIn: "worktree.new",
+        text: "Trace the epoch table read on a resumed tail.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-model-unpicked",
+    title: "New chat - nobody picked a model, so it is Default",
+    description:
+      "The reported defect, fixed. A draft nobody had touched had **no** model: the picker drew a "
+      + "placeholder and the line under the card said \"Choose a model.\", so a new chat could not be "
+      + "sent until somebody opened a menu and chose the entry that means \"do what you would have "
+      + "done anyway\". `resolveModel` now lands on `default` whenever the list offers it - which is "
+      + "every vendor, since claude's own `initialize` lists it and CADRE's floor leads with it - so "
+      + "this draft has never had its model control touched and Send is live. Nothing about the wire "
+      + "changed: `modelArgs` still drops `default`, so this spawn carries no `model` key at all.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        runIn: "worktree.new",
+        text: "Have a look at the failing transport test and tell me what you find.",
+      });
+      return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "spawn-draft-machine-default",
+    title: "New chat - Default, on a machine that has chosen what Default means",
+    description:
+      "The same card against a machine whose settings name a default model. `default` is still the "
+      + "selection and still dropped from the spawn - the substitution happens **on the machine**, in "
+      + "`BridgedAdapter::start`, so it applies to `cadre run` in a terminal there and to anyone else "
+      + "sharing the box just as much as to this composer. What changes is what the row *says*: the "
+      + "daemon replaces the vendor's own \"currently Opus 4.8\" with what it will really start, "
+      + "because leaving the vendor's sentence there would make it a lie. Open the model menu to read "
+      + "it; the trigger carries the label alone, since a one-line pill cannot hold a sentence.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_MACHINE_DEFAULT }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
         runIn: "worktree.new",
         text: "Trace the epoch table read on a resumed tail.",
       });

@@ -1203,12 +1203,20 @@ function ModelsGroup({
    *
    * `default` is filtered out because it is CADRE's sentinel rather than a model: it is what the
    * *empty* choice already means, and the daemon stores it as no default anyway.
+   *
+   * **A row whose stored default is one of its *other* spellings takes that spelling as its value**,
+   * and that is not a nicety — it is what stops the control lying. A live claude advertises `sonnet`,
+   * `sonnet[1m]` and (under a failed harvest) `claude-sonnet-5` for one model; a default stored as
+   * `claude-sonnet-5` is that row, and without this it matched no option and fell through to the
+   * "not offered here any more" branch below, which is false and was visible in the first screenshot
+   * of this control. Re-spelling the row costs nothing: every string in `advertisedIds` is one the
+   * machine said it would take, so the option still sends what the machine advertised.
    */
   const options: { value: string; text: string }[] = [
     ...rows.offered
       .filter((row) => row.advertisedIds[0] !== undefined && row.advertisedIds[0] !== DEFAULT_MODEL_ID)
       .map((row) => {
-        const value = row.advertisedIds[0] as string;
+        const value = (row.advertisedIds.includes(defaultModel) ? defaultModel : row.advertisedIds[0]) as string;
         // The vendor's name for it *and* the string that will be sent, because on this page they
         // are routinely different — `Sonnet 5` is the row `sonnet` is displayed under. A custom id
         // is its own label, so repeating it would read as "mine — mine".
