@@ -1848,9 +1848,16 @@ describe("store notifications per inbound event", () => {
         let calls = 0;
         const fetchImpl = vi.fn(async () => {
           calls += 1;
-          // The first two are the pool's dial and the org-tree refresh, in whichever order they
-          // interleave; both fail. The third can only be the retry dial, and it never answers.
-          if (calls <= 2) return { ok: false, status: 503, json: async () => ({}) };
+          /*
+            The first three are the pool's dial, the org-tree refresh, and the access fetch that
+            follows it, in whichever order they interleave; all three fail. The fourth can only be
+            the retry dial -- it is armed by a timer that fires after the other three have settled
+            -- and it never answers.
+
+            Counted rather than matched on the url because every one of them opens with
+            `/auth/challenge`, so the request line does not say which caller it belongs to.
+          */
+          if (calls <= 3) return { ok: false, status: 503, json: async () => ({}) };
           return new Promise(() => {});
         });
         const controller = createController(store, engine, {
@@ -1867,20 +1874,20 @@ describe("store notifications per inbound event", () => {
 
         await vi.advanceTimersByTimeAsync(1_000);
 
-        expect(calls).toBe(3);
+        expect(calls).toBe(4);
         /*
           One timer, and it is the in-flight request's own deadline rather than a re-arm.
 
           `withRequestTimeout` arms a `setTimeout` per request and clears it when the response
           starts, so a dial that never answers legitimately holds one - which is what this whole
           case is about, from the other side. The assertion that carries the intent is the second
-          one: crossing the retry window produces no fourth dial. It stops short of the request
+          one: crossing the retry window produces no dial beyond the retry. It stops short of the request
           deadline deliberately, because firing *that* would fail the hung dial and schedule a
           retry, which is correct behaviour and a different test.
         */
         expect(vi.getTimerCount()).toBe(1);
         await vi.advanceTimersByTimeAsync(2_000);
-        expect(calls).toBe(3);
+        expect(calls).toBe(4);
 
         controller.dispose?.();
       } finally {
