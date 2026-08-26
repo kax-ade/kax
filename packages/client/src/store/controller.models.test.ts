@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createSessionStore } from "./store.js";
-import { createController, modelVersionFor } from "./controller.js";
+import { createController, versionFor } from "./controller.js";
 
 /**
  * `machine.models.read` / `.write`, the pair machine settings edits a model list through.
@@ -191,7 +191,7 @@ describe("controller machine.models", () => {
       modelVersions: [{ vendor: "claude", version: "v-1" }, { vendor: "codex", version: "v-2" }],
     });
     const snapshot = await read;
-    expect(modelVersionFor(snapshot.modelVersions, "claude")).toBe("v-1");
+    expect(versionFor(snapshot.modelVersions, "claude")).toBe("v-1");
 
     void controller.writeMachineModels("m-1", "claude", ["claude-next"], "v-1");
     expect(sent().expectedVersion).toBe("v-1");
@@ -208,7 +208,7 @@ describe("controller machine.models", () => {
     const read = controller.readMachineModels("m-1");
     engine.emit({ type: "machine.models.result", requestId: sent().requestId, models: [CUSTOM] });
     const snapshot = await read;
-    expect(modelVersionFor(snapshot.modelVersions, "claude")).toBeUndefined();
+    expect(versionFor(snapshot.modelVersions, "claude")).toBeUndefined();
 
     void controller.writeMachineModels("m-1", "claude", ["claude-next"], undefined);
     expect("expectedVersion" in sent()).toBe(false);

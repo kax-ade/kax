@@ -10,7 +10,7 @@ import {
 } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
-import { modelVersionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
+import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineReadOnlyReason, useMachineWritable } from "../MachinePermissionIcon.js";
 import { modelIdentity } from "../modelIdentity.js";
 import { Button } from "../ui/button.js";
@@ -254,10 +254,11 @@ export function harvestNotice(
  * retry, so an incremental edit could double an entry and a replace cannot.
  *
  * The cost of a replace is that one built from the list this page last read would drop a change a
- * second editor made in between. **The models half no longer pays it** (#370): the write carries
- * `modelVersions`' token for that vendor, and the daemon refuses rather than overwriting a list that
- * has moved, after which this page re-reads. The auth half still pays it, and convergence is still
- * what it relies on -- the daemon answers a write with the state *after* it, and that answer
+ * second editor made in between. **Neither half pays it now.** The models write carries
+ * `modelVersions`' token for that vendor (#370) and the auth write carries `providerVersions`'
+ * (#419); the daemon refuses rather than overwriting something that has moved, and this page
+ * re-reads after any failed write so the refusal is recoverable. Convergence is still what makes the
+ * accepted case agree -- the daemon answers a write with the state *after* it, and that answer
  * replaces the whole page state.
  *
  * The token is the one field that does not round-trip, and it must not: the read shape has no
@@ -357,7 +358,7 @@ export function ProvidersSection({
         `undefined` against a daemon older than the field, which then behaves exactly as it did
         before it existed.
       */
-      const expected = modelVersionFor(loaded.snapshot?.modelVersions, forVendor);
+      const expected = versionFor(loaded.snapshot?.modelVersions, forVendor);
       try {
         const written = await controller.writeMachineModels(machineId, forVendor, ids, expected);
         // The daemon's answer, not the `ids` that were sent: it drops a custom id the vendor already
@@ -417,8 +418,21 @@ export function ProvidersSection({
       setNotice(undefined);
       setBusy(true);
       const mine = ++generation.current;
+      /*
+        **The token that came with the configuration this replace was computed from** (#419).
+
+        The models half's argument, one step worse: without it the daemon writes unconditionally and
+        the second of two people editing one machine drops the first one's profile — and the
+        credential in it, which does not read as a lost edit but as auth that stopped working. With
+        it that write is refused and the `catch` re-reads, so the next attempt is computed from, and
+        carries the token of, what the machine actually holds.
+
+        `undefined` against a daemon older than the field, which then behaves exactly as it did
+        before it existed.
+      */
+      const expected = versionFor(loaded.snapshot?.providerVersions, forVendor);
       try {
-        const next = await controller.writeMachineProviders(machineId, forVendor, config);
+        const next = await controller.writeMachineProviders(machineId, forVendor, config, expected);
         if (generation.current === mine) setLoaded({ snapshot: next });
       } catch (err) {
         if (generation.current === mine) {
@@ -428,11 +442,15 @@ export function ProvidersSection({
             }),
           );
         }
+        // Re-read after any failed write, for the reason `writeModels` states in full: a page left
+        // holding the configuration its edit was refused for disagreeing with would send the same
+        // stale token on every retry. After the notice, deliberately — `read` bumps the generation.
+        read();
       } finally {
         setBusy(false);
       }
     },
-    [writable, controller, machineId, t],
+    [writable, controller, machineId, t, loaded.snapshot?.providerVersions, read],
   );
 
   if (offline) {

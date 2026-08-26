@@ -2676,6 +2676,18 @@ pub struct MachineProvider {
     pub vendor: Vendor,
 }
 
+/// `#/$defs/MachineProviderVersion`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderVersion {
+    pub vendor: Vendor,
+    pub version: String,
+}
+
+/// `#/$defs/MachineProviderVersionsField`
+pub type MachineProviderVersionsField = Vec<MachineProviderVersion>;
+
 /// `#/$defs/MachineProvidersReadCmd`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -2703,6 +2715,8 @@ pub struct MachineProvidersResult {
     #[serde(rename = "modelVersions", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model_versions: Option<MachineModelVersionsField>,
     pub models: Vec<MachineModel>,
+    #[serde(rename = "providerVersions", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub provider_versions: Option<MachineProviderVersionsField>,
     pub providers: Vec<MachineProvider>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
@@ -2721,6 +2735,8 @@ impl MachineProvidersResult {
 pub struct MachineProvidersWriteCmd {
     #[serde(rename = "activeProfileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub active_profile_id: Option<String>,
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub mode: ProviderAuthMode,
