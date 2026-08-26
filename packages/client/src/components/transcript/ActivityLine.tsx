@@ -6,12 +6,22 @@ import { useController } from "../../react/context.js";
 import { sessionActivity, type ActivityVerb, type SessionActivity } from "./activity.js";
 
 /**
- * The one line pinned above the composer that says what the agent is doing.
+ * The one line at the foot of the transcript that says what the agent is doing.
  *
  * Between "you pressed send" and "the answer appeared" a CADRE pane looked *identical* to an idle
  * one — the transcript is append-only, so nothing moved until a whole block landed, and there was
- * no way at all to stop a turn that had gone wrong. This is the strip Claude Code and Codex both
- * put there: verb, target, elapsed, and a way out.
+ * no way at all to stop a turn that had gone wrong. This is the line Claude Code and Codex both
+ * show: verb, target, elapsed, and a way out.
+ *
+ * **It is the transcript's last row, not a strip above the composer** - `TranscriptThread`'s
+ * `activity` slot renders it inside the scroll box, after the last message. It was pinned to the
+ * bottom of the pane for one release, and pinned is the wrong place: a reply belongs under the
+ * message that asked for it. In the thread it appears directly beneath the user's own bubble, which
+ * is where the eye already is after pressing send, and it scrolls with the conversation instead of
+ * sitting in a band the reader has to look away to check. The cost is that the interrupt can be
+ * scrolled out of view; Esc is unaffected, and the viewport auto-scrolls to the end when a turn
+ * begins, so the control is on screen exactly when a reader is watching the turn they might want
+ * to stop.
  *
  * Three decisions worth stating, because each had a tempting alternative:
  *
@@ -22,17 +32,19 @@ import { sessionActivity, type ActivityVerb, type SessionActivity } from "./acti
  * - **The seconds are outside the live region.** They tick once a second, and a live region that
  *   contains them makes a screen reader announce a number every second — which is not a status
  *   update, it is a denial of service on the reader. The region carries the verb and the target.
- * - **A visible `Stop` button, not just the Esc binding.** A keyboard-only interrupt is an
- *   affordance no pointer user can discover and no screen reader announces. Esc is the accelerator;
- *   the button is the control.
+ * - **The Esc binding *is* the button.** Something clickable has to carry the interrupt - a
+ *   keyboard-only one is an affordance no pointer user can discover and no screen reader announces -
+ *   but for one release that meant a filled `Stop` pill *and* a grey `esc to interrupt` beside it,
+ *   which is one action written twice. So the hint became the control: a plain-text button reading
+ *   `esc to interrupt`, no fill, in the row's own grey. Claude Code says it once and so does this.
  *
  * **No fill, and the model's own words on it.** This was a `bg-accent` pill reading `Thinking…`,
  * which is a widget where Claude Code puts a quiet grey line, and which said nothing the spinner
  * beside it had not already said. So: no background, and `activity.thought` - the newest line of the
  * reasoning, already collapsed and clipped by `activity.ts` - shown *in place of* the translated verb
  * whenever there is one. That is model output on a line of chrome, hence `truncate` beside `min-w-0`:
- * without the second the first does nothing, and a long thought pushes `Stop` off the right edge
- * instead of ending in an ellipsis.
+ * without the second the first does nothing, and a long thought pushes the interrupt off the right
+ * edge instead of ending in an ellipsis.
  *
  * **The thought is shown, not announced**, which is the second decision above applied to a faster
  * signal than the clock. A streamed thought changes on every chunk, so a live region carrying it
@@ -68,7 +80,13 @@ export function ActivityLine({
   return (
     <div
       data-testid="agent-activity"
-      className="mx-2 mb-1 flex min-w-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+      /*
+        No `mx`/`px` of its own any more: it is inside the viewport now, which already pads the
+        column, and a margin here would inset the line from the messages it belongs to. `mt-4` is
+        the gap `AssistantMessage` uses, so the line sits off the last turn by the same distance one
+        turn sits off another.
+      */
+      className="mt-4 flex w-full min-w-0 items-center gap-2 text-xs text-muted-foreground"
     >
       {activity.kind === "running" ? (
         <span aria-hidden className="shrink-0 animate-pulse leading-none motion-reduce:animate-none">
@@ -81,6 +99,13 @@ export function ActivityLine({
         sentence a reader is in the middle of. It carries the verb even when a thought is on screen -
         see the header - and goes `sr-only` rather than away, because a region removed from the tree
         is a region that announces nothing when the verb next changes.
+
+        The *explicit* attribute is load-bearing now that this row is inside the transcript, and was
+        not before: the viewport is `role="log"` with `aria-live="off"`, deliberately (streaming
+        output through a live region is a per-token flood), and `aria-live` applies to a subtree. An
+        explicit value on a descendant wins for its own subtree, which is what keeps this span
+        speaking - so relying on `role="status"`'s implicit politeness here would be relying on the
+        thing the ancestor has just turned off.
       */}
       <span
         role="status"
@@ -95,26 +120,50 @@ export function ActivityLine({
           {thought}
         </span>
       )}
-      <span aria-hidden className="ml-auto shrink-0 tabular-nums">
-        {elapsed}
-      </span>
+      {/*
+        The tail of the sentence, and *where* it sits is the change: it follows the text instead of
+        being pushed to the far side of the pane. `ml-auto` used to live on the elapsed span, which
+        pinned both it and the button to the right edge - so on a wide window the interrupt sat an
+        inch of empty grey away from the verb it interrupts, in the corner the eye is least likely
+        to be in. Claude Code writes the whole row as one phrase, `✻ Working… (esc to interrupt ·
+        12s)`; without `ml-auto` these shrink up against the thought and read the same way.
+
+        The accessible name is the visible text *and then* the action - `esc to interrupt, stop the
+        agent`. Naming only the action would be better prose and a WCAG 2.5.3 failure: the visible
+        label has to appear in the accessible name, or a speech-input user saying the words they can
+        see activates nothing. Naming only the key would leave a screen-reader user told which key to
+        press and never what the control does. So both, hint first, joined in the catalog because the
+        comma between them is punctuation.
+
+        The seconds stay last. They are the one part that changes width - `9s` to `10s` to `1:05` -
+        and anything after them would be a click target that slides sideways while it is aimed at.
+
+        `py-1 -my-1` and no horizontal padding: a line of `text-xs` is a 16px-tall target, which is
+        under the 24px WCAG 2.2 asks for even though inline text is excepted from that rule. The
+        padding buys the height, the negative margin keeps it out of the row's own height, and
+        neither touches the horizontal rhythm the `gap-2` sets for everything else on the line.
+      */}
       {canStop ? (
         <>
           <button
             type="button"
-            aria-label={t("session.agent.stopAria")}
-            className="h-control shrink-0 rounded bg-muted px-2 font-medium text-foreground hover:opacity-90"
+            aria-label={t("session.agent.stopAria", { hint: t("session.agent.stopHint") })}
+            className={
+              "-my-1 shrink-0 rounded py-1 underline-offset-2 hover:text-foreground hover:underline"
+              + " focus-visible:text-foreground focus-visible:underline"
+            }
             onClick={() => controller.interrupt(sessionId)}
           >
-            {t("session.agent.stop")}
-          </button>
-          {/* The keyboard route, said once. `aria-hidden` because the button beside it is the
-              accessible control and announcing both would name one action twice. */}
-          <span aria-hidden className="hidden shrink-0 opacity-70 sm:inline">
             {t("session.agent.stopHint")}
+          </button>
+          <span aria-hidden className="shrink-0 opacity-60">
+            {"·"}
           </span>
         </>
       ) : null}
+      <span aria-hidden className="shrink-0 tabular-nums">
+        {elapsed}
+      </span>
     </div>
   );
 }

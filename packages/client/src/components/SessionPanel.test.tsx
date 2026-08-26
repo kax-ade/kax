@@ -1607,14 +1607,14 @@ describe("SessionPanel - agent activity", () => {
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.getByText("Reading convert.ts…")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Stop the agent" }));
+    fireEvent.click(screen.getByRole("button", { name: /stop the agent/i }));
     expect(controller.interrupt).toHaveBeenCalledWith("s-1");
   });
 
   it("shows nothing at all while the session is idle", () => {
     const store = createSessionStore(); seed(store, "alive");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(screen.queryByRole("button", { name: "Stop the agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /stop the agent/i })).toBeNull();
   });
 
   /** The accelerator, and the reason the button exists beside it rather than instead of it. */
@@ -1668,7 +1668,7 @@ describe("SessionPanel - agent activity", () => {
     const store = createSessionStore(); seed(store, "alive"); working(store); observer(store);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(screen.queryByRole("button", { name: "Stop the agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /stop the agent/i })).toBeNull();
     fireEvent.keyDown(screen.getByText("hello world"), { key: "Escape" });
     expect(controller.interrupt).not.toHaveBeenCalled();
   });
