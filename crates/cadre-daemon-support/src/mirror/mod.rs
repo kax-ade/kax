@@ -117,6 +117,28 @@
 //! [`crate::mirror::MirrorTuning::initial_adopt`] exists — without it that cold pass was **28
 //! seconds of blocked boot**.
 //!
+//! ## What adding titles costs (issue #436)
+//!
+//! Same rig, same roots, warm, three interleaved runs of each binary — the left column is `main` at
+//! 23841c8b and the right is with [`MirrorDiscovery::derive_titles`]:
+//!
+//! | | no titles | with titles |
+//! | --- | --- | --- |
+//! | daemon answers `session.list` | 75 / 78 / 75 ms | **76 / 82 / 75 ms** |
+//! | first conversation on the roster | 155 / 162 / 163 ms | **158 / 164 / 155 ms** |
+//! | roster complete (575 conversations) | 588 / 605 / 605 ms | 588–605 ms, unchanged |
+//! | first *titled* conversation | — | 602 / 609 / 571 ms |
+//! | everything settled, titles included | 588 / 605 / 605 ms | 853 / 887 / 816 ms |
+//! | conversations carrying a title | 0 | **567 of 575 (98.6%)** |
+//!
+//! Boot did not move, which is the whole point of the pass being separate: `adopt_recent` is what
+//! `start` awaits and it reads no transcript bodies at all. What the titles cost is ~250 ms of
+//! background work *after* the roster is already complete, and every conversation on it is titled
+//! within a second of the daemon coming up.
+//!
+//! The eight without one are Codex rollouts whose first human turn is past the read budget or which
+//! have none; **no Claude conversation on this machine falls back to the folder**.
+//!
 //! ## The sweep itself
 //!
 //! `examples/mirror_footprint.rs`, release build (its locator is a simplified first-line read, so it
