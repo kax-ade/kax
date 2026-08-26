@@ -6,7 +6,9 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "predev": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
     "dev": "vite",
+    "prescenarios": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
     "build": "tsc -b && vite build",
     "build:web": "tsc -b && vite build --mode web",
     "build:sidecar": "node scripts/pack-sidecar.mjs",
