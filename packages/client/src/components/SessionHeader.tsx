@@ -149,9 +149,18 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
 
   return (
     <div className="flex items-center gap-2 px-3 py-1">
+      {/*
+        A text field that has to *look* like one, because of where it is now.
+
+        In buddy mode this row is portaled into the strip the editor tabs used to fill (`titleBarSlot`),
+        and a bare transparent input sitting where a tab label used to sit reads as a caption: nothing
+        about it says the name can be changed, so nobody tries. The hover fill is the affordance - the
+        same `bg-accent` the header's own buttons rest on - and the negative margin pays back the
+        padding it needs, so the name stays where it was drawn before it grew a hover state.
+      */}
       <input
         aria-label={t("session.sessionHeader.nameAria")}
-        className={`min-w-0 flex-1 bg-transparent text-sm font-medium focus:underline ${FOCUS_RING}`}
+        className={`-mx-1 min-w-0 flex-1 rounded bg-transparent px-1 text-sm font-medium hover:bg-accent focus:underline ${FOCUS_RING}`}
         value={name}
         onChange={(e) => setName(e.target.value)}
         onBlur={commitRename}
@@ -164,7 +173,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           {project.vcs.refKind} {worktree.ref}
         </span>
       ) : null}
-      <span className="shrink-0 text-[10px] text-muted-foreground">{session.vendor}</span>
       {isVcs && worktree && project.vcs.capabilities.merge ? (
         <button
           className={HEADER_ACTION}
