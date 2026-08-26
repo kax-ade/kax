@@ -2,8 +2,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { BUILD_VERSION } from "./buildVersion.js";
+import { APP_BUILD, BUILD_VERSION } from "./buildVersion.js";
 import { webPlatform } from "./platform.web.js";
 
 /**
@@ -30,5 +31,28 @@ describe("the version this bundle was built from", () => {
     // The relay-served build has no Tauri runtime to ask. It used to answer the literal string
     // "web" in the slot labelled Version, which no bug report can quote.
     return expect(webPlatform.getAppVersion()).resolves.toBe(CONF_VERSION);
+  });
+});
+
+/**
+ * #451's app half. `BUILD_VERSION` above is `0.1.0` in every build ever made, which is precisely why
+ * it cannot answer "is the engine I am talking to older than me".
+ */
+describe("the source revision this bundle was built from", () => {
+  it("is the checkout's own HEAD, carried across by the define", () => {
+    // The whole mechanism is one `define`, and a define that stops being applied fails **silently**:
+    // `APP_BUILD` drops to null, `engineBuildSkew` then returns undefined for every input, and the
+    // diagnostic is gone with nothing red. This is the test that notices.
+    const head = execFileSync("git", ["log", "-1", "--format=%h%n%cI"], { cwd: here, encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .map((line) => line.trim());
+    expect(APP_BUILD).toEqual({ commit: head[0], committedAt: head[1] });
+  });
+
+  it("is orderable, which is the only thing the comparison needs of it", () => {
+    // `engineBuildSkew` calls `Date.parse` on this. A stamp it cannot parse makes the diagnostic
+    // silently unreachable rather than wrong, so the shape is pinned here rather than inferred.
+    expect(Number.isNaN(Date.parse(APP_BUILD?.committedAt ?? ""))).toBe(false);
   });
 });

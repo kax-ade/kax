@@ -8,6 +8,7 @@
  */
 
 import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { APP_BUILD, type BuildStamp } from "../platform/buildVersion.js";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 
 /** 7.2: the app re-probes on this cadence while it is open. One number, used by one poller. */
@@ -137,6 +138,69 @@ export function protocolSkew(status: DaemonStatus | null): { expected: string; a
   const actual = status.info?.protocolVersion;
   if (actual === undefined || actual === PROTOCOL_VERSION) return undefined;
   return { expected: PROTOCOL_VERSION, actual };
+}
+
+/** What {@link engineBuildSkew} reports, and everything the copy needs. */
+export interface EngineBuildSkew {
+  engineCommit: string;
+  engineCommittedAt: string;
+  appCommit: string;
+}
+
+/**
+ * The engine on this machine is running code **older than the app's own build** (#451).
+ *
+ * # Why this cannot be `protocolSkew` with different fields
+ *
+ * `protocolVersion` is `0.1.0` and has never been bumped; neither has `cadreVersion`. So the skew
+ * check above detects a wire-format change that has not happened yet, while the failure people
+ * actually hit — an engine built before the feature they are looking for merged — moves neither
+ * string. A feature was reported "missing" five times in one session for precisely this reason.
+ * `build` is the first field on `daemon.info.result` that differs between two builds at all.
+ *
+ * # Why a remote daemon cannot trip it
+ *
+ * On another machine over the relay, a different build is *normal*, and a warning that fires all
+ * day in multi-machine use is worse than silence — it trains people to ignore the surface. The
+ * defence is structural rather than a condition to get wrong: `DaemonStatus` is
+ * `cadre daemon status --json`, a loopback probe of a process on this machine, and `daemon.info` is
+ * not answered for a relayed client at all (see the field's own note in `packages/protocol`).
+ * Nothing carrying a build stamp crosses the relay, so there is no remote value here to compare.
+ *
+ * # Why almost every branch is silence
+ *
+ * - **Either side names no revision.** An engine older than the field says nothing, and so does a
+ *   release built from a source tarball with no git to ask. Absence is "did not say", never "old";
+ *   reading it as old would warn forever on every such install with no action that could clear it.
+ * - **Same commit.** The identity, whatever the timestamps say — an amended or rebased commit date
+ *   is not a different build.
+ * - **The engine is newer.** The ordinary shape of a machine where the CLI was updated more
+ *   recently than the app was packaged. The protocol degrades in that direction on purpose: unknown
+ *   fields are dropped and open enums fall back, so an app talking to a newer engine loses nothing
+ *   it knows how to ask for. Only the older direction silently withholds a feature.
+ * - **A timestamp that will not parse.** An unorderable stamp is an unanswerable question, and
+ *   guessing is how skew resurfaces later as an unrelated symptom.
+ *
+ * Instants, not strings: `git log --format=%cI` emits the committer's local offset, so two stamps
+ * minutes apart can sort the wrong way lexicographically.
+ */
+export function engineBuildSkew(
+  status: DaemonStatus | null,
+  app: BuildStamp | null = APP_BUILD,
+): EngineBuildSkew | undefined {
+  if (status?.state !== "running") return undefined;
+  const engine = status.info?.build;
+  if (engine === undefined || app === null) return undefined;
+  if (engine.commit === app.commit) return undefined;
+  const engineAt = Date.parse(engine.committedAt);
+  const appAt = Date.parse(app.committedAt);
+  if (Number.isNaN(engineAt) || Number.isNaN(appAt)) return undefined;
+  if (engineAt >= appAt) return undefined;
+  return {
+    engineCommit: engine.commit,
+    engineCommittedAt: engine.committedAt,
+    appCommit: app.commit,
+  };
 }
 
 /** 8.4's `version-skew` copy, with the tail that depends on whether the app may restart it. */

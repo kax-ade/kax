@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ClientCommand, ClientHello } from "./commands.js";
 import { DaemonEvent, DaemonInfoResult } from "./events.js";
+import { MachineInfo, UplinkHello } from "./relay.js";
 
 const info = {
   type: "daemon.info.result",
@@ -126,6 +127,32 @@ describe("daemon control messages", () => {
     }).success).toBe(false);
     expect(DaemonInfoResult.safeParse({ ...info, build: { commit: "14a58b1", committedAt: "yesterday" } }).success)
       .toBe(false);
+  });
+
+  /**
+   * The build stamp stays **off the two messages that cross a relay**, and this is the guard that
+   * keeps it there.
+   *
+   * On the local machine an engine older than the app is a mistake, and #451 warns about it. On
+   * another machine over the relay a different build is *normal* — a colleague's laptop is not
+   * expected to track your checkout — and a warning that fires all day in multi-machine use trains
+   * people to ignore the surface. The defence is that the value simply never arrives: `daemon.info`
+   * is answered over loopback and never for a relayed client, while `uplink.hello` and
+   * `MachineInfo` are how a remote machine describes itself.
+   *
+   * So adding `build` to either of these would be the bug, and it would be an easy one to make
+   * while "finishing the feature". It would also break the Go relay, which decodes both field by
+   * field. Both parse permissively, so an added key is silently dropped today — this asserts that
+   * it is dropped rather than carried, which is what turns a future addition red here first.
+   */
+  it("keeps the build stamp off uplink.hello and MachineInfo, where a differing build is normal", () => {
+    const build = { commit: "14a58b1", committedAt: "2026-08-25T09:31:02.000Z" };
+    const machine = MachineInfo.parse({
+      machineId: "m-1", name: "laptop", online: true, lastSeenAt: "2026-08-25T09:31:02.000Z", build,
+    });
+    expect(machine).not.toHaveProperty("build");
+    const hello = UplinkHello.parse({ type: "uplink.hello", sessions: [], build });
+    expect(hello).not.toHaveProperty("build");
   });
 
   it("treats the client.hello token as optional so an untokened daemon keeps working", () => {
