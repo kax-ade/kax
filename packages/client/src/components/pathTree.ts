@@ -52,17 +52,16 @@ export interface PathTreeSource {
 
 export interface PathTreeOptions {
   source: PathTreeSource;
-  /** Which entries may be selected. Files are always *shown*; this decides whether they are inert. */
-  select: "directory" | "file" | "both";
   /**
-   * Whether dotfiles are listed, read **at listing time** rather than captured.
+   * Which entries may be selected -- and, for `"directory"`, which are listed at all.
    *
-   * A function, so toggling it is a `refresh()` and not a rebuild. It was a boolean, which made it a
-   * dependency of the effect that constructs the widget: every toggle disposed the tree and threw
-   * away every branch the user had opened. Raised by an independent review, and the reason
-   * `refresh()` exists at all.
+   * A directory picker **hides files outright** rather than rendering them inert. Every path it can
+   * return is a folder, so a file on screen is a row that exists only to be refused: it pads the
+   * list, it swallows a click, and in a folder of a hundred files it buries the handful of
+   * subdirectories that are the actual choices. `"file"` and `"both"` still show directories, inert
+   * where they cannot be chosen, because there a folder is the way *to* the answer.
    */
-  showDotfiles(): boolean;
+  select: "directory" | "file" | "both";
   /** The machine's path separator, used to compare paths the way that filesystem does. */
   separator: string;
   /** The widget's accessible name. Passed in because this module has no `t`. */
@@ -88,8 +87,6 @@ export interface PathTreeHandle {
    * report nothing at all.
    */
   reveal(path: string): Promise<boolean>;
-  /** Re-read every expanded directory -- what the dotfile toggle and a retry both need. */
-  refresh(): Promise<void>;
   layout(): void;
   dispose(): void;
 }
@@ -143,6 +140,24 @@ export async function createPathTree(
   */
   const inFlight = new Set<AbortController>();
 
+  /**
+   * The path a `reveal` is currently walking towards, if any.
+   *
+   * The dotfile filter and the reveal read the *same* listing, so hiding `.config` also hid it from
+   * the walk -- and a path typed into the field came back as "no such folder on this machine" for a
+   * folder that plainly exists. A path you have named is not a browse: the filter's job is to keep
+   * out what you did not ask for, and this is asked for by name. So an entry on the way to the
+   * target survives the filter, and nothing else about it changes.
+   */
+  let revealing: string | undefined;
+
+  /** Whether `candidate` is the reveal target or one of its ancestors. */
+  function onTheWay(candidate: string): boolean {
+    if (revealing === undefined) return false;
+    const key = pathKey(candidate, options.separator);
+    return revealing === key || revealing.startsWith(`${key}/`);
+  }
+
   async function listing(
     load: (signal: AbortSignal) => Promise<{ entries: PathNode[]; truncated?: boolean }>,
     path: string,
@@ -152,7 +167,21 @@ export async function createPathTree(
     try {
       const answer = await load(attempt.signal);
       if (answer.truncated) options.onTruncated(path);
-      return options.showDotfiles() ? answer.entries : answer.entries.filter((e) => !e.name.startsWith("."));
+      // Files are dropped here rather than at render, so they are absent from focus, type-ahead and
+      // the row count as well as from the screen -- an inert row is still a row the keyboard has to
+      // step over.
+      const visible = options.select === "directory" ? answer.entries.filter((e) => e.isDir) : answer.entries;
+      /*
+        Dotted entries are hidden, with no switch to unhide them.
+
+        There was one -- a `dotfiles` checkbox in the header -- and what it bought, once a directory
+        picker stopped listing files at all, was the ability to *browse* to a dot-directory. That is
+        a rare enough errand to be worth one line of typing rather than a permanent control on a
+        dialog whose other three widgets are the answer, the tree, and Cancel. `onTheWay` is what
+        makes the trade honest: a path you name reaches `~/.config/nvim` whether or not anything
+        would have listed it, so hiding costs discoverability and never reachability.
+      */
+      return visible.filter((e) => !e.name.startsWith(".") || onTheWay(e.path));
     } catch (err) {
       // An abort is not a failure to report: the picker is closing, or the user asked for something
       // else. Anything else is this directory's own problem and is named as such.
@@ -198,8 +227,8 @@ export async function createPathTree(
           const entry = node.element;
           tpl.label.textContent = entry.name;
           tpl.icon.textContent = entry.isDir ? "\u{1F4C1}" : "\u{1F4C4}";
-          // Shown but inert, exactly as the flat list rendered a file in directory mode: hiding them
-          // would make a folder look empty when it is not.
+          // Reached only in `file`/`both` mode now -- a directory picker filters files out of the
+          // listing entirely -- so this marks the folders a file picker can open but not return.
           tpl.row.classList.toggle("cadre-path-row--inert", !selectable(entry, options.select));
         },
         disposeTemplate() {
@@ -337,48 +366,14 @@ export async function createPathTree(
         as far as the path was real.
       */
       const target = pathKey(path, options.separator);
-      let current: TreeInput | PathNode = TREE_ROOT;
-      /*
-        A progress guard, not decoration. Every iteration must descend, and the only evidence of that
-        available here is the key getting longer. A daemon that answered a directory with itself --
-        or with a symlink loop presented as a child -- would otherwise spin this loop forever inside
-        a dialog with no way out.
-      */
-      // `-1`, not `""`. A POSIX root's key *is* the empty string -- `pathKey("/", "/")` strips the
-      // only separator it has -- so seeding this with a string made the guard reject the root itself
-      // and every reveal on a POSIX machine failed at the first step.
-      let depth = -1;
-      for (;;) {
-        // Annotated, not inferred: `current` is reassigned from `next` at the foot of the loop, and
-        // inference then chases its own tail through `getNode`.
-        const children: PathNode[] = tree.getNode(current).children.map((child) => child.element);
-        const next: PathNode | undefined = children.find((child) => {
-          const candidate = pathKey(child.path, options.separator);
-          // The boundary matters: `/foo` must not match a sibling called `/foobar`.
-          return target === candidate || target.startsWith(`${candidate}/`);
-        });
-        if (!next) return false;
-        const key = pathKey(next.path, options.separator);
-        if (key.length <= depth) return false;
-        depth = key.length;
-        const reached = key === target;
-        if (reached) {
-          // Opened *and* selected. The flat picker showed the contents of the folder it opened on,
-          // and a tree that revealed a collapsed row would be offering less: the whole point of
-          // opening here is to choose something at or under it.
-          if (next.isDir) await tree.expand(next);
-          tree.setSelection([next]);
-          tree.setFocus([next]);
-          tree.reveal(next);
-          if (selectable(next, options.select)) options.onSelect(next);
-          return true;
-        }
-        await tree.expand(next);
-        current = next;
+      // Set for the whole walk and cleared in `finally`, because every `expand` below re-enters
+      // `listing` and each level has to be able to hold a hidden segment.
+      revealing = target;
+      try {
+        return await walk(target);
+      } finally {
+        revealing = undefined;
       }
-    },
-    async refresh() {
-      await tree.updateChildren(TREE_ROOT, true);
     },
     layout,
     dispose() {
@@ -387,4 +382,63 @@ export async function createPathTree(
       tree.dispose();
     },
   };
+
+  /** The walk itself, split out only so `reveal` can bracket it with `revealing`. */
+  async function walk(target: string): Promise<boolean> {
+    let current: TreeInput | PathNode = TREE_ROOT;
+    /*
+      A progress guard, not decoration. Every iteration must descend, and the only evidence of that
+      available here is the key getting longer. A daemon that answered a directory with itself --
+      or with a symlink loop presented as a child -- would otherwise spin this loop forever inside
+      a dialog with no way out.
+    */
+    // `-1`, not `""`. A POSIX root's key *is* the empty string -- `pathKey("/", "/")` strips the
+    // only separator it has -- so seeding this with a string made the guard reject the root itself
+    // and every reveal on a POSIX machine failed at the first step.
+    let depth = -1;
+    for (;;) {
+      // Annotated, not inferred: `current` is reassigned from `next` at the foot of the loop, and
+      // inference then chases its own tail through `getNode`.
+      const segment = (): PathNode | undefined => {
+        const children: PathNode[] = tree.getNode(current).children.map((child) => child.element);
+        return children.find((child) => {
+          const candidate = pathKey(child.path, options.separator);
+          // The boundary matters: `/foo` must not match a sibling called `/foobar`.
+          return target === candidate || target.startsWith(`${candidate}/`);
+        });
+      };
+      let next: PathNode | undefined = segment();
+      if (!next) {
+        /*
+          Re-read this level once before concluding the path is not there.
+
+          The walk reads the listing the tree already has, which may predate the question: a hidden
+          folder was filtered out before this reveal named it -- `onTheWay` only reaches listings
+          made *during* the walk -- and a folder created since the last listing is in the same
+          position. One re-read per level is cheap against reporting "no such folder" for a folder
+          that exists.
+        */
+        await tree.updateChildren(current, false);
+        next = segment();
+      }
+      if (!next) return false;
+      const key = pathKey(next.path, options.separator);
+      if (key.length <= depth) return false;
+      depth = key.length;
+      const reached = key === target;
+      if (reached) {
+        // Opened *and* selected. The flat picker showed the contents of the folder it opened on,
+        // and a tree that revealed a collapsed row would be offering less: the whole point of
+        // opening here is to choose something at or under it.
+        if (next.isDir) await tree.expand(next);
+        tree.setSelection([next]);
+        tree.setFocus([next]);
+        tree.reveal(next);
+        if (selectable(next, options.select)) options.onSelect(next);
+        return true;
+      }
+      await tree.expand(next);
+      current = next;
+    }
+  }
 }

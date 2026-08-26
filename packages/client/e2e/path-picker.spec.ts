@@ -30,33 +30,111 @@ test.describe("path picker", () => {
 
     // The chain down from the root, then `/home/u`'s own entries: a tree reveals a path by expanding
     // every ancestor, which is what makes those intermediate directories real traffic.
-    await expect(page.locator(LABEL)).toHaveText(["/", "home", "u", "code", "notes.txt", "empty", "hidden"]);
+    // `notes.txt` is absent: this is a directory picker, and it lists only what it can return.
+    await expect(page.locator(LABEL)).toHaveText(["/", "home", "u", "code", "empty", "hidden"]);
   });
 
-  test("hides dotfiles until asked, and lists them on request", async ({ page }) => {
+  test("dotted entries are not listed, and there is no switch that lists them", async ({ page }) => {
     await gotoScenario(page, "path-picker");
     await openedOnHome(page);
 
-    // `.dotcfg` is in `/home/u` and absent from the rows above.
+    // Both the dot-directory and the dot-file in `/home/u`, absent from the rows above.
+    await expect(page.locator(LABEL).filter({ hasText: ".dotdir" })).toHaveCount(0);
     await expect(page.locator(LABEL).filter({ hasText: ".dotcfg" })).toHaveCount(0);
-
-    await page.getByLabel("show dotfiles").check();
-    await expect(page.locator(LABEL).filter({ hasText: ".dotcfg" })).toHaveCount(1);
+    // The `dotfiles` checkbox is gone: browsing to a hidden folder was all it did once files stopped
+    // being listed, and naming one in the field does that without a permanent control in the header.
+    await expect(page.getByLabel("show dotfiles")).toHaveCount(0);
   });
 
-  test("a file is shown but not selectable while choosing a directory", async ({ page }) => {
+  test("a file is not listed at all while choosing a directory", async ({ page }) => {
     await gotoScenario(page, "path-picker");
     await openedOnHome(page);
 
-    const file = page.locator(ROW).filter({ hasText: "notes.txt" });
-    await expect(file).toHaveCount(1);
-    await expect(file.locator(".cadre-path-row--inert")).toHaveCount(1);
+    /*
+      `/home/u/notes.txt` is in the fixture and is not on screen. It used to render as an inert row,
+      which meant a folder of a hundred files showed a hundred rows that existed only to be refused
+      -- and the keyboard had to step over every one of them to reach the subdirectory beside them.
+      A directory picker can only ever return a folder, so a file is not a dimmed choice: it is not a
+      choice.
+    */
+    await expect(page.locator(ROW).filter({ hasText: "notes.txt" })).toHaveCount(0);
+    // And with nothing inert left to render, the whole tree is live rows.
+    await expect(page.locator(".cadre-path-row--inert")).toHaveCount(0);
+  });
 
-    await file.click();
-    // Still the folder the picker opened on. A click on a row that cannot be chosen leaves the choice
-    // alone rather than clearing it: throwing away the folder the user had picked, because of a click
-    // that could not mean anything, is a worse answer than ignoring the click.
+  test("a typed path is revealed, expanded and selected", async ({ page }) => {
+    await gotoScenario(page, "path-picker");
+    await openedOnHome(page);
+
+    // The point of the field: `/home/u/code` without expanding a thing. Enter is the gesture.
+    await page.getByTestId("path-input").fill("/home/u/code");
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/code");
+    // Revealed *and* expanded, exactly as `initialPath` arrives: the reason to go somewhere is to
+    // choose something at or under it.
+    await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
+    // Focus followed, so the keyboard carries on from where the field put you.
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/code/cadre");
+  });
+
+  test("the Go button does what Enter does", async ({ page }) => {
+    await gotoScenario(page, "path-picker");
+    await openedOnHome(page);
+
+    // Disabled while there is nothing to go to, so the button never offers a no-op.
+    await page.getByTestId("path-input").fill("");
+    await expect(page.getByRole("button", { name: "Go" })).toBeDisabled();
+
+    await page.getByTestId("path-input").fill("/home/u/empty");
+    await page.getByRole("button", { name: "Go" }).click();
+    await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/empty");
+  });
+
+  test("a typed path that is not there is named, and the tree stays put", async ({ page }) => {
+    await gotoScenario(page, "path-picker");
+    await openedOnHome(page);
+
+    await page.getByTestId("path-input").fill("/home/u/nowhere");
+    await page.keyboard.press("Enter");
+
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("/home/u/nowhere");
+    await expect(alert).toContainText("no such folder on this machine");
+    // The walk stops at the last real ancestor rather than clearing the choice: what you had is
+    // still what `Select` takes, so a typo costs nothing.
     await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u");
+  });
+
+  test("a typed path reaches a hidden folder without the dotfile toggle", async ({ page }) => {
+    await gotoScenario(page, "path-picker");
+    await openedOnHome(page);
+
+    /*
+      `.dotdir` is filtered out of the listing, and the reveal walks that same listing -- so asking
+      for a path *through* a hidden folder used to end in "no such folder on this machine" for a
+      folder that plainly exists. A path you typed is not a browse: you have named the thing, so the
+      filter that hides what you did not ask for has nothing left to say about it.
+    */
+    await page.getByTestId("path-input").fill("/home/u/.dotdir");
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/.dotdir");
+    // Shown once revealed, so the selection is not a row the user cannot see.
+    await expect(page.locator(LABEL).filter({ hasText: ".dotdir" })).toHaveCount(1);
+    // And only the one asked for: the dotfile *file* beside it is still filtered.
+    await expect(page.locator(LABEL).filter({ hasText: ".dotcfg" })).toHaveCount(0);
+  });
+
+  test("the field follows the selection, and is editable from there", async ({ page }) => {
+    await gotoScenario(page, "path-picker");
+    await openedOnHome(page);
+
+    await expect(page.getByTestId("path-input")).toHaveValue("/home/u");
+    await page.locator(ROW).filter({ hasText: "code" }).click();
+    // A path bar that went stale on a click would name a folder `Select` is not taking.
+    await expect(page.getByTestId("path-input")).toHaveValue("/home/u/code");
   });
 
   test("clicking a folder selects it rather than navigating into it", async ({ page }) => {
@@ -131,18 +209,20 @@ test.describe("path picker", () => {
     await expect(page.getByRole("button", { name: "Select" })).toBeEnabled();
   });
 
-  test("the dotfile toggle keeps the branches already open", async ({ page }) => {
+  test("revealing a hidden folder keeps the branches already open", async ({ page }) => {
     await gotoScenario(page, "path-picker");
     await openedOnHome(page);
 
     await page.locator(ROW).filter({ hasText: "code" }).locator(".monaco-tl-twistie").click();
     await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
 
-    await page.getByLabel("show dotfiles").check();
+    await page.getByTestId("path-input").fill("/home/u/.dotdir");
+    await page.keyboard.press("Enter");
 
-    // A refresh of what is open, not a rebuild: `code` is still expanded, and `.dotcfg` has appeared
-    // beside it. Toggling used to dispose the whole widget and collapse everything.
-    await expect(page.locator(LABEL).filter({ hasText: ".dotcfg" })).toHaveCount(1);
+    // The re-read the walk does on a miss is one level's children, not a rebuild: `.dotdir` appears
+    // and `code` is still expanded beside it. The old dotfile toggle refreshed the whole tree for
+    // this, and an earlier cut of that toggle disposed the widget and collapsed everything.
+    await expect(page.locator(LABEL).filter({ hasText: ".dotdir" })).toHaveCount(1);
     await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
   });
 

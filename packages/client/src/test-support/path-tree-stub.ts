@@ -10,7 +10,7 @@ import type { PathTreeHandle, PathTreeOptions } from "../components/pathTree.js"
  * produced nothing, because the widget measures children it generates itself. The tree's own
  * behaviour is therefore covered in Playwright (`e2e/path-picker.spec.ts`), where layout is real.
  *
- * What this preserves is everything *around* the widget: the dialog, the dotfile toggle, the
+ * What this preserves is everything *around* the widget: the dialog, the path field, the
  * selection line, the enablement of `Select`, and the callback the caller gets. Those are the parts
  * `MachineSettingsModal` and `AddProjectDialog` are actually asserting about, and mocking
  * `PathPicker` wholesale would have thrown them away along with the widget.
@@ -46,7 +46,6 @@ export function stubPathTree() {
         // machine", which the picker turns into a message rather than opening somewhere else silently.
         return true;
       },
-      async refresh() {},
       dispose() {
         disposed[index] = true;
       },
@@ -55,7 +54,7 @@ export function stubPathTree() {
 
   return {
     createPathTree,
-    /** The options the picker built the tree with -- `select`, `showDotfiles`, and the callbacks. */
+    /** The options the picker built the tree with -- `select`, `separator`, and the callbacks. */
     calls,
     /** Whether each tree built has been disposed, so a test can prove the picker cleans up. */
     disposed,
