@@ -506,12 +506,24 @@
    trap `chrome.ts` documents at length for `--editor-group-tab-height`. Forty
    pixels of chrome holding the group's actions is the price of not reproducing
    that bug for a strip the eye reads as a toolbar anyway.
+
+   **An unsent chat keeps its tab, and that exception is the whole of `:not()`
+   below.** Every sentence above rests on the tab being redundant -- a second
+   name above a header that already says it. A draft has no header to hoist
+   (`panes.tsx`, `body`): there is no session yet to name, rename or file, so the
+   strip it was given was simply empty, and the tab it lost was not a duplicate of
+   anything. It was the **close button**, which since #431 is the only discard an
+   unsent chat has: "closing the tab is the gesture people already reach for ...
+   an unsent chat lasts as long as the pane showing it". Both changes were right
+   and they landed within minutes of each other; together they left a new chat on
+   screen with no way at all to be rid of it, and `e2e/app-boot.spec.ts` has been
+   red on `main` ever since. `DRAFT_PANE_ATTR` is what tells the two apart.
    --------------------------------------------------------------------------- */
 .monaco-workbench
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .editor-group-container:has(.cadre-session-pane)
+  .editor-group-container:has(.cadre-session-pane:not([data-cadre-draft]))
   > .title
   .tabs-and-actions-container
   > .monaco-scrollable-element:has(.tabs-container) {

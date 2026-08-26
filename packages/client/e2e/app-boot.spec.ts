@@ -470,11 +470,23 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
    *
    * The editor pane focuses one opted-in element (`workbench/panes.tsx`), and until PTY mode landed
    * the only marker it knew was the transcript composer - so a terminal would have taken focus on
-   * the container and typed nowhere. Driven through the tab rather than the switch, because it is
+   * the container and typed nowhere. Driven through something other than the switch, because it is
    * the pane's own `focus()` that is under test and a click on a switch button lands on the button.
+   *
+   * **The chat's row, not its tab.** This used to click the tab, and the tab is gone: buddy mode
+   * hides the session group's tab strip (#429), so the click waited thirty seconds on an element
+   * that is in the DOM and will never be visible. The row is the gesture that replaced it - `#433`
+   * made it open the editor itself, deliberately without a `kind` so that clicking a conversation
+   * cannot drag a reader out of the terminal they were working in - and it reaches `focus()` by the
+   * same route the tab did, `openSessionEditor` without `preserveFocus`. The view assertion below
+   * the focus one is therefore load-bearing twice over: it says the row put the keyboard in the
+   * terminal *and* left the terminal on screen.
    */
   await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
-  await page.locator(".tabs-container .tab", { hasText: PTY_SESSION.name! }).first().click();
+  await chats.getByRole("button", { name: /^open session Run it in a terminal/ }).click();
+  await expect(
+    page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
+  ).toHaveCount(1);
   await expect
     .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-cadre-terminal")))
     .toBe("");
