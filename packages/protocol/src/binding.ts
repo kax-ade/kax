@@ -436,6 +436,70 @@ export type MachineModelVersion = z.infer<typeof MachineModelVersion>;
 export const MachineModelVersionsField = z.array(MachineModelVersion).optional();
 
 /**
+ * **The model one machine starts one vendor with when a spawn names none** — the machine default.
+ *
+ * # What it is, and where it acts
+ *
+ * A spawn whose picker sits on `default` sends **no `model` key at all** (see
+ * {@link DEFAULT_BUILTIN_MODEL}, and `draftSpawn.ts`, which drops it). That has always meant *"let
+ * the agent use whatever it is configured for"*, and this field is the machine saying what it is
+ * configured for. The substitution therefore happens **on the machine**, in
+ * `cadred::adapters::BridgedAdapter::start` — the same layer that already injects the active
+ * provider profile's environment, and for the same reason: it is a property of the box rather than
+ * of the request, so it must apply to every spawn that reaches that box, whether it came from the
+ * desktop app, from `cadre run` on the machine itself, or from another human over a relay.
+ *
+ * Three consequences, each deliberate:
+ *
+ * - **Nothing on the wire changes.** `default` is still dropped rather than sent as a literal, and
+ *   is still never suffixed with `[1m]`. A client that pins a model explicitly is untouched: the
+ *   substitution only fills an *absent* `model`.
+ * - **The `default` row says so.** With a default configured, the vendor's own description of that
+ *   row ("Use the default model (currently …)") would be actively false, so the daemon replaces it
+ *   with its own — see `cadred::models::ModelsStore::describe_default`. That is machine-reported
+ *   data on `MachineModel.description`, exactly like a vendor label, which is why it is not
+ *   translated.
+ * - **It is not a validity claim.** No id is validated anywhere — `set_model` accepts
+ *   `no-such-model-xyz` and only the turn fails, and whether an id works is a property of the
+ *   *endpoint* rather than of the machine. So this says what the machine will ask for, never that
+ *   asking will work.
+ *
+ * # Why `default` is never stored here
+ *
+ * `default` is CADRE's sentinel rather than a model id, so a stored `"default"` would be a
+ * substitution that substitutes the sentinel. `cadred::paths::set_custom_models` normalises it to
+ * *no default at all*, which is the same statement and the one that leaves `config.json` free of a
+ * value nothing can act on.
+ */
+export const MachineModelDefault = z.object({
+  vendor: Vendor,
+  /**
+   * Exactly what the machine will send the vendor. An **advertised** id, in the sense
+   * {@link MachineModel.id} is one — never an alias this client resolved, and never a `[1m]` form
+   * something appended.
+   */
+  modelId: z.string().min(1),
+});
+export type MachineModelDefault = z.infer<typeof MachineModelDefault>;
+
+/**
+ * The machine-default field, spelled once so the two result messages cannot invent two shapes.
+ *
+ * **Two levels of absence, and they mean different things** — the pattern
+ * {@link MachineModelHarvestField} documents. The field absent means *this daemon is older than the
+ * setting*; a vendor absent from a present array means *that vendor has no default here*, which is
+ * the ordinary state of every machine nobody has configured.
+ *
+ * Carried on `machine.models.result` and `machine.providers.result` and **not** on the three
+ * advertisement messages, which is the same scoping decision `MachineModelHarvestField` records:
+ * those carry the *menu*, the Go relay decodes them field by field
+ * (`services/api/internal/relay/uplink.go`), and a composer has no use for the value because the
+ * machine is what applies it. What the composer needs is the sentence on the `default` row, which
+ * rides on `description` — a field the relay already forwards.
+ */
+export const MachineModelDefaultsField = z.array(MachineModelDefault).optional();
+
+/**
  * How one machine authenticates one vendor — the "how to auth" half of a provider.
  *
  * **A list rather than a toggle, because Claude's really is three-valued.** The reference

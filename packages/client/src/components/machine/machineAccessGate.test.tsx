@@ -50,6 +50,7 @@ const SNAPSHOT: MachineProvidersSnapshot = {
   harvest: [{ vendor: "claude", outcome: "ok" }],
   modelVersions: [{ vendor: "claude", version: "v-1" }],
   providerVersions: [{ vendor: "claude", version: "v-a-1" }],
+  modelDefaults: [],
 };
 
 function project(): ProjectInfo {
@@ -75,8 +76,8 @@ function stubController(): Controller {
   return {
     removeProject: vi.fn(),
     addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
-    readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [] })),
-    writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [] })),
+    readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
+    writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => SNAPSHOT),
     writeMachineProviders: vi.fn(async () => SNAPSHOT),
     refreshMachineAccess: vi.fn(async () => {}),

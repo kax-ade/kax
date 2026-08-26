@@ -112,18 +112,79 @@ impl ModelsStore {
         &self,
         vendor: Vendor,
         ids: &[String],
+        default: &crate::paths::DefaultModelWrite,
         expected: Option<&str>,
     ) -> std::io::Result<PathBuf> {
-        crate::paths::set_custom_models(&self.state_dir, vendor_wire_name(vendor), ids, expected)
-    }
-
-    /// The token that describes this vendor's stored list right now.
-    #[must_use]
-    pub fn version(&self, vendor: Vendor) -> String {
-        crate::paths::custom_models_version(&crate::paths::read_custom_models(
+        crate::paths::set_custom_models(
             &self.state_dir,
             vendor_wire_name(vendor),
-        ))
+            ids,
+            default,
+            expected,
+        )
+    }
+
+    /// The token that describes this vendor's stored `models` section right now — **the ids and the
+    /// default together**, for the reason [`crate::paths::custom_models_version`] gives.
+    #[must_use]
+    pub fn version(&self, vendor: Vendor) -> String {
+        let name = vendor_wire_name(vendor);
+        crate::paths::custom_models_version(
+            &crate::paths::read_custom_models(&self.state_dir, name),
+            crate::paths::read_default_model(&self.state_dir, name).as_deref(),
+        )
+    }
+
+    /// The id this machine starts `vendor` with when a spawn names none, or `None` for the
+    /// vendor's own default. See `MachineModelDefault`.
+    #[must_use]
+    pub fn default_model(&self, vendor: Vendor) -> Option<String> {
+        crate::paths::read_default_model(&self.state_dir, vendor_wire_name(vendor))
+    }
+
+    /// Every vendor that has one, for the result frames.
+    ///
+    /// **Only the vendors that have one**, unlike [`Self::versions`], and the asymmetry is the
+    /// contract: a version token is a fact about every vendor's section (the empty one included),
+    /// while a default is a thing somebody set. A vendor absent from this array has no default
+    /// here, which is exactly what `MachineModelDefaultsField` says absence means.
+    #[must_use]
+    pub fn defaults(&self) -> Vec<cadre_protocol::generated::MachineModelDefault> {
+        [Vendor::Claude, Vendor::Codex, Vendor::Gemini]
+            .into_iter()
+            .filter_map(|vendor| {
+                self.default_model(vendor).map(|model_id| {
+                    cadre_protocol::generated::MachineModelDefault { vendor, model_id }
+                })
+            })
+            .collect()
+    }
+
+    /// Make the `default` row of an advertisement say **what this machine will actually start**.
+    ///
+    /// The composer's only window onto this setting, and it has to exist: with a default configured,
+    /// the vendor's own description of that row — claude's *"Use the default model (currently Opus
+    /// 4.8 (1M context))"* — is no longer true, because a spawn that omits `model` now gets the
+    /// machine's id instead. Leaving it would be a lie on the one row this feature is about.
+    ///
+    /// **Only `description`, and only when a default is set.** The id stays `default`, so nothing a
+    /// client sends changes: the sentinel is still dropped from the wire and still never carries
+    /// `[1m]`. With no default configured the vendor's own sentence stands, and under a failed
+    /// harvest the built-in floor's weaker one does — neither is replaced by a guess.
+    ///
+    /// **Not translated, deliberately.** This is machine-reported data on `MachineModel.description`,
+    /// the same field and the same rendering path as a vendor's own English label; the client's own
+    /// chrome around it is translated. And it is worded as a statement about *configuration* rather
+    /// than about validity, because no id is validated anywhere — see `MachineModelDefault`.
+    pub fn describe_default(&self, advertisement: &mut AdapterAdvertisement) {
+        for model in &mut advertisement.models {
+            if model.id != crate::paths::DEFAULT_MODEL_SENTINEL {
+                continue;
+            }
+            if let Some(id) = self.default_model(model.vendor) {
+                model.description = Some(format!("This machine is set to start {id}."));
+            }
+        }
     }
 
     /// One token per vendor, for the result frames.
@@ -263,7 +324,14 @@ pub fn answer(
                     now,
                 ));
             }
-            match store.set(cmd.vendor, &cmd.ids, cmd.expected_version.as_deref()) {
+            match store.set(
+                cmd.vendor,
+                &cmd.ids,
+                // Absent keeps, `""` clears, anything else sets — the shape the command documents,
+                // read in one place so the write and the version check cannot disagree about it.
+                &crate::paths::DefaultModelWrite::from_command(cmd.default_model.as_deref()),
+                cmd.expected_version.as_deref(),
+            ) {
                 // The state *after* the write, so a client never has to re-read to learn what it
                 // now has, and two clients editing one machine converge on the daemon's answer
                 // rather than on what each of them sent.
@@ -311,12 +379,16 @@ fn result(
     advertised: &dyn Fn() -> AdapterAdvertisement,
     request_id: Option<String>,
 ) -> DaemonEvent {
-    let (advertised, model_versions) = consistent_reading(store, advertised);
+    let (advertised, model_versions, model_defaults) = consistent_reading(store, advertised);
     DaemonEvent::MachineModelsResult(MachineModelsResult {
         r#type: MachineModelsResult::TYPE.to_string(),
         models: advertised.models,
         harvest: Some(advertised.harvest),
         model_versions: Some(model_versions),
+        // `Some` even when empty, for the reason `harvest` is: absent means *this daemon is older
+        // than the setting*, which is a claim only an older build gets to make. A current daemon
+        // with nothing configured says so with an empty list.
+        model_defaults: Some(model_defaults),
         request_id,
     })
 }
@@ -354,18 +426,30 @@ const READING_ATTEMPTS: usize = 3;
 /// A token older than its list makes the next conditional write fail the comparison and be refused,
 /// which is the acceptable failure; a token newer than its list is the one that authorises a
 /// silent overwrite, and it is never returned.
+///
+/// # Why the machine defaults come out of here too
+///
+/// The `default` row's description is composed *inside* `advertised()` (see
+/// [`ModelsStore::describe_default`]), so a separate read of the defaults afterwards could report a
+/// value the sentence beside it does not name. Reading them **before** the closing sample brackets
+/// both in one window, so the tokens prove they describe one state of the file.
 pub(crate) fn consistent_reading(
     store: &ModelsStore,
     advertised: &dyn Fn() -> AdapterAdvertisement,
-) -> (AdapterAdvertisement, Vec<cadre_protocol::generated::MachineModelVersion>) {
+) -> (
+    AdapterAdvertisement,
+    Vec<cadre_protocol::generated::MachineModelVersion>,
+    Vec<cadre_protocol::generated::MachineModelDefault>,
+) {
     let mut settled = None;
     for _ in 0..READING_ATTEMPTS {
         let before = store.versions();
         let built = advertised();
+        let defaults = store.defaults();
         if store.versions() == before {
-            return (built, before);
+            return (built, before, defaults);
         }
-        settled = Some((built, before));
+        settled = Some((built, before, defaults));
     }
     settled.expect("READING_ATTEMPTS is not zero")
 }
@@ -597,7 +681,7 @@ mod tests {
         let dir = temp_dir("round-trip");
         let store = ModelsStore::new(&dir);
         assert!(store.custom().is_empty(), "nothing configured yet");
-        store.set(Vendor::Claude, &["claude-opus-5[1m]".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["claude-opus-5[1m]".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let custom = store.custom();
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].id, "claude-opus-5[1m]");
@@ -612,11 +696,11 @@ mod tests {
         // would append a second copy of the same id.
         let dir = temp_dir("replace");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["a".to_string(), "b".to_string()], None).expect("write");
-        store.set(Vendor::Claude, &["b".to_string()], None).expect("replace");
+        store.set(Vendor::Claude, &["a".to_string(), "b".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["b".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("replace");
         let ids: Vec<String> = store.custom().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["b".to_string()]);
-        store.set(Vendor::Claude, &[], None).expect("clear");
+        store.set(Vendor::Claude, &[], &crate::paths::DefaultModelWrite::Keep, None).expect("clear");
         assert!(store.custom().is_empty());
         // Absence, not a written empty: `{"claude": []}` says nothing a reader could act on.
         let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
@@ -627,9 +711,9 @@ mod tests {
     fn one_vendors_write_leaves_the_others_alone() {
         let dir = temp_dir("per-vendor");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["opus".to_string()], None).expect("write claude");
-        store.set(Vendor::Codex, &["sol".to_string()], None).expect("write codex");
-        store.set(Vendor::Claude, &["sonnet".to_string()], None).expect("replace claude");
+        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write claude");
+        store.set(Vendor::Codex, &["sol".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write codex");
+        store.set(Vendor::Claude, &["sonnet".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("replace claude");
         let mut pairs: Vec<(Vendor, String)> =
             store.custom().into_iter().map(|m| (m.vendor, m.id)).collect();
         pairs.sort_by(|a, b| a.1.cmp(&b.1));
@@ -643,7 +727,7 @@ mod tests {
         let dir = temp_dir("invalid");
         std::fs::write(crate::paths::config_path(&dir), "{ not json").expect("write");
         let store = ModelsStore::new(&dir);
-        let err = store.set(Vendor::Claude, &["opus".to_string()], None).expect_err("must refuse");
+        let err = store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect_err("must refuse");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
             std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read"),
@@ -659,7 +743,7 @@ mod tests {
             r#"{"mirror":{"enabled":false},"somethingElse":{"keep":true}}"#,
         )
         .expect("write");
-        ModelsStore::new(&dir).set(Vendor::Codex, &["sol".to_string()], None).expect("patch");
+        ModelsStore::new(&dir).set(Vendor::Codex, &["sol".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("patch");
         assert_eq!(crate::paths::read_mirror_config(&dir).enabled, Some(false));
         let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
         let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
@@ -712,7 +796,7 @@ mod tests {
         // pre-empt.
         let dir = temp_dir("uninstalled");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Gemini, &["gemini-3-pro".to_string()], None).expect("write");
+        store.set(Vendor::Gemini, &["gemini-3-pro".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
         assert!(ad.models.is_empty(), "{:?}", ad.models);
@@ -728,7 +812,7 @@ mod tests {
         // worse row for the same model.
         let dir = temp_dir("duplicate");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["opus".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad =
             advertisement(vec![Vendor::Claude], vec![vendor_model(Vendor::Claude, "opus")]);
         store.merge_into(&mut ad);
@@ -743,7 +827,7 @@ mod tests {
         // way, and collapsing them would drop one machine's real option.
         let dir = temp_dir("cross-vendor");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Codex, &["shared".to_string()], None).expect("write");
+        store.set(Vendor::Codex, &["shared".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad = advertisement(
             vec![Vendor::Claude, Vendor::Codex],
             vec![vendor_model(Vendor::Claude, "shared")],
@@ -782,6 +866,7 @@ mod tests {
             machine_id: "m-1".to_string(),
             vendor: Vendor::Claude,
             ids: ids.iter().map(|s| (*s).to_string()).collect(),
+            default_model: None,
             expected_version: expected.map(str::to_string),
             request_id: Some("w-1".to_string()),
         })
@@ -800,16 +885,287 @@ mod tests {
         // One read, two clients: they hold the same token because they saw the same list.
         let seen_by_both = store.version(Vendor::Claude);
         store
-            .set(Vendor::Claude, &["a-opus".to_string()], Some(&seen_by_both))
+            .set(Vendor::Claude, &["a-opus".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&seen_by_both))
             .expect("the first editor's write lands");
 
         let err = store
-            .set(Vendor::Claude, &["b-sonnet".to_string()], Some(&seen_by_both))
+            .set(Vendor::Claude, &["b-sonnet".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&seen_by_both))
             .expect_err("the second editor must be refused");
         assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
 
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
         assert_eq!(ids, vec!["a-opus".to_string()], "the first editor's addition was dropped");
+    }
+
+    // ------------------------------------------------- the machine default (MachineModelDefault)
+
+    /// The whole of the setting's storage contract, in the three states the command has.
+    #[test]
+    fn a_default_model_is_stored_kept_and_cleared() {
+        use crate::paths::DefaultModelWrite::{Clear, Keep, Set};
+        let dir = temp_dir("default-round-trip");
+        let store = ModelsStore::new(&dir);
+        assert_eq!(store.default_model(Vendor::Claude), None, "nothing configured yet");
+
+        store.set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), None).expect("set");
+        assert_eq!(store.default_model(Vendor::Claude), Some("claude-sonnet-5".to_string()));
+
+        // **Absent keeps.** Every models write by a client older than the field sends exactly this,
+        // so if it cleared, adding one custom id would silently discard somebody's default.
+        store.set(Vendor::Claude, &["mine".to_string()], &Keep, None).expect("keep");
+        assert_eq!(store.default_model(Vendor::Claude), Some("claude-sonnet-5".to_string()));
+
+        store.set(Vendor::Claude, &["mine".to_string()], &Clear, None).expect("clear");
+        assert_eq!(store.default_model(Vendor::Claude), None);
+        // Absence rather than a written empty, the rule the id list follows.
+        let raw = std::fs::read_to_string(crate::paths::config_path(&dir)).expect("read");
+        assert!(!raw.contains("default"), "the key survived as a husk: {raw}");
+    }
+
+    /// **`default` is CADRE's sentinel, not a model id**, so storing it would be a substitution that
+    /// substitutes nothing. It is normalised to *no default*, which is the same statement.
+    #[test]
+    fn the_sentinel_is_never_stored_as_a_default() {
+        let dir = temp_dir("default-sentinel");
+        let store = ModelsStore::new(&dir);
+        store
+            .set(Vendor::Claude, &[], &crate::paths::DefaultModelWrite::Set("default".into()), None)
+            .expect("write");
+        assert_eq!(store.default_model(Vendor::Claude), None);
+        // And a hand-edited file that names it reads the same way, or the two sides of the version
+        // check would disagree about one document and the setting would be unsaveable.
+        std::fs::write(
+            crate::paths::config_path(&dir),
+            r#"{"models":{"default":{"claude":"default","codex":"  "}}}"#,
+        )
+        .expect("hand edit");
+        assert_eq!(store.default_model(Vendor::Claude), None);
+        assert_eq!(store.default_model(Vendor::Codex), None, "a blank is not a default either");
+    }
+
+    /// One vendor's default is not another's, exactly as their id lists are not.
+    #[test]
+    fn one_vendors_default_leaves_the_others_alone() {
+        use crate::paths::DefaultModelWrite::{Keep, Set};
+        let dir = temp_dir("default-per-vendor");
+        let store = ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), None).expect("claude");
+        store.set(Vendor::Codex, &[], &Set("gpt-5.6-sol".into()), None).expect("codex");
+        store.set(Vendor::Claude, &["extra".to_string()], &Keep, None).expect("claude again");
+        assert_eq!(store.default_model(Vendor::Codex), Some("gpt-5.6-sol".to_string()));
+        assert_eq!(
+            store.defaults(),
+            vec![
+                cadre_protocol::generated::MachineModelDefault {
+                    vendor: Vendor::Claude,
+                    model_id: "claude-sonnet-5".to_string(),
+                },
+                cadre_protocol::generated::MachineModelDefault {
+                    vendor: Vendor::Codex,
+                    model_id: "gpt-5.6-sol".to_string(),
+                },
+            ],
+            "only the vendors that have one, and gemini has none",
+        );
+    }
+
+    /// **The default is inside the compare-and-swap, not beside it.**
+    ///
+    /// #370 and #419 were both the same lost update, and a third per-machine setting outside the
+    /// mechanism would be the third. The token has to *move* when the default moves, or two people
+    /// setting different defaults would not refuse each other at all.
+    #[test]
+    fn changing_the_default_moves_the_version_token() {
+        use crate::paths::DefaultModelWrite::{Clear, Set};
+        let dir = temp_dir("default-version");
+        let store = ModelsStore::new(&dir);
+        let empty = store.version(Vendor::Claude);
+        store.set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), None).expect("set");
+        let with = store.version(Vendor::Claude);
+        assert_ne!(with, empty, "setting a default did not move the token");
+        store.set(Vendor::Claude, &[], &Set("claude-opus-4-8".into()), None).expect("change");
+        assert_ne!(store.version(Vendor::Claude), with, "changing it did not move the token");
+        store.set(Vendor::Claude, &[], &Clear, None).expect("clear");
+        assert_eq!(store.version(Vendor::Claude), empty, "clearing did not restore the token");
+        assert_eq!(
+            store.version(Vendor::Codex),
+            empty,
+            "one vendor's default moved another's token",
+        );
+    }
+
+    /// A default cannot be confused with one more custom id, which a naive digest would allow.
+    #[test]
+    fn a_default_and_an_id_of_the_same_name_are_different_states() {
+        assert_ne!(
+            crate::paths::custom_models_version(&["a".to_string()], None),
+            crate::paths::custom_models_version(&[], Some("a")),
+        );
+    }
+
+    /// The #370 defect, reproduced on the default rather than on the list.
+    #[test]
+    fn a_second_editor_working_from_a_stale_default_is_refused() {
+        use crate::paths::DefaultModelWrite::Set;
+        let dir = temp_dir("default-stale");
+        let store = ModelsStore::new(&dir);
+        let seen_by_both = store.version(Vendor::Claude);
+        store
+            .set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), Some(&seen_by_both))
+            .expect("the first editor's write lands");
+        let err = store
+            .set(Vendor::Claude, &[], &Set("claude-opus-4-8".into()), Some(&seen_by_both))
+            .expect_err("the second editor must be refused");
+        assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
+        assert_eq!(
+            store.default_model(Vendor::Claude),
+            Some("claude-sonnet-5".to_string()),
+            "the first editor's default was overwritten",
+        );
+    }
+
+    /// And the property the refusal must not cost: a frame delivered twice is not a conflict.
+    #[test]
+    fn a_retried_default_write_is_still_accepted_although_its_token_is_now_stale() {
+        use crate::paths::DefaultModelWrite::Set;
+        let dir = temp_dir("default-retry");
+        let store = ModelsStore::new(&dir);
+        let before = store.version(Vendor::Claude);
+        store
+            .set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), Some(&before))
+            .expect("first");
+        store
+            .set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), Some(&before))
+            .expect("a retried frame must not be refused");
+        assert_eq!(store.default_model(Vendor::Claude), Some("claude-sonnet-5".to_string()));
+    }
+
+    /// **The one thing a composer can see.** With a default configured, the vendor's own sentence on
+    /// the `default` row ("currently Opus 4.8") is false, so the machine replaces it — and the row's
+    /// *id* is untouched, so the sentinel is still what a client holds and still what it drops.
+    #[test]
+    fn the_default_row_says_what_this_machine_will_start() {
+        use crate::paths::DefaultModelWrite::Set;
+        let dir = temp_dir("default-described");
+        let store = ModelsStore::new(&dir);
+        let vendor_default = MachineModel {
+            vendor: Vendor::Claude,
+            id: "default".to_string(),
+            label: "Default (recommended)".to_string(),
+            description: Some(
+                "Use the default model (currently Opus 4.8 (1M context))".to_string(),
+            ),
+            source: ModelSource::Vendor,
+        };
+
+        // Nothing configured: the vendor's own sentence stands rather than being replaced by a guess.
+        let mut untouched = advertisement(vec![Vendor::Claude], vec![vendor_default.clone()]);
+        store.describe_default(&mut untouched);
+        assert_eq!(
+            untouched.models[0].description.as_deref(),
+            Some("Use the default model (currently Opus 4.8 (1M context))"),
+        );
+
+        store.set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), None).expect("set");
+        let mut ad = advertisement(
+            vec![Vendor::Claude, Vendor::Codex],
+            vec![
+                vendor_default,
+                MachineModel {
+                    vendor: Vendor::Codex,
+                    id: "default".to_string(),
+                    label: "Default".to_string(),
+                    description: Some("codex's own".to_string()),
+                    source: ModelSource::Vendor,
+                },
+            ],
+        );
+        store.describe_default(&mut ad);
+        assert_eq!(ad.models[0].id, "default", "the sentinel was rewritten into a model id");
+        assert_eq!(
+            ad.models[0].description.as_deref(),
+            Some("This machine is set to start claude-sonnet-5."),
+        );
+        assert_eq!(
+            ad.models[1].description.as_deref(),
+            Some("codex's own"),
+            "a vendor with no default here had its sentence replaced",
+        );
+    }
+
+    /// The read half: a client cannot render the control without being told the current value.
+    #[test]
+    fn the_result_frame_carries_the_machine_defaults() {
+        use crate::paths::DefaultModelWrite::Set;
+        let dir = temp_dir("default-result");
+        let store = ModelsStore::new(&dir);
+        store.set(Vendor::Claude, &[], &Set("claude-sonnet-5".into()), None).expect("set");
+        let ad = advertisement(vec![Vendor::Claude], Vec::new());
+        let event = result(&store, &move || ad.clone(), None);
+        let DaemonEvent::MachineModelsResult(answered) = event else { panic!("wrong event") };
+        assert_eq!(
+            answered.model_defaults.as_deref(),
+            Some(
+                [cadre_protocol::generated::MachineModelDefault {
+                    vendor: Vendor::Claude,
+                    model_id: "claude-sonnet-5".to_string(),
+                }]
+                .as_slice()
+            ),
+        );
+    }
+
+    /// A `machine.models.write` carrying a default is answered with the state after it, so the page
+    /// never has to re-read — and the command's own keep/clear/set reading is exercised end to end.
+    #[test]
+    fn a_write_command_sets_the_default_and_the_answer_carries_it() {
+        let dir = temp_dir("default-command");
+        let store = ModelsStore::new(&dir);
+        let ad = advertisement(vec![Vendor::Claude], Vec::new());
+        let event = answer(
+            &store,
+            &move || ad.clone(),
+            true,
+            &now,
+            &default_write_command(Some("claude-sonnet-5")),
+        )
+        .expect("answered");
+        let DaemonEvent::MachineModelsResult(written) = event else { panic!("refused") };
+        assert_eq!(written.model_defaults.unwrap()[0].model_id, "claude-sonnet-5");
+        assert_eq!(store.default_model(Vendor::Claude), Some("claude-sonnet-5".to_string()));
+    }
+
+    /// **A viewer cannot set it.** The same permit every other write on this page passes, asserted
+    /// here because the control that sends it is disabled client-side and a disabled control is not
+    /// an authorization.
+    #[test]
+    fn a_reader_may_not_set_the_default() {
+        let dir = temp_dir("default-readonly");
+        let store = ModelsStore::new(&dir);
+        let ad = advertisement(vec![Vendor::Claude], Vec::new());
+        let event = answer(
+            &store,
+            &move || ad.clone(),
+            false,
+            &now,
+            &default_write_command(Some("claude-sonnet-5")),
+        )
+        .expect("answered");
+        assert!(matches!(event, DaemonEvent::SessionEvent(_)), "a viewer's write was accepted");
+        assert_eq!(store.default_model(Vendor::Claude), None);
+    }
+
+    /// A `machine.models.write` naming a default and nothing else.
+    fn default_write_command(default_model: Option<&str>) -> ClientCommand {
+        ClientCommand::MachineModelsWriteCmd(cadre_protocol::generated::MachineModelsWriteCmd {
+            r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            vendor: Vendor::Claude,
+            ids: Vec::new(),
+            default_model: default_model.map(str::to_string),
+            expected_version: None,
+            request_id: Some("w-1".to_string()),
+        })
     }
 
     /// **Idempotence across a relay retry, which the version token must not cost.**
@@ -822,9 +1178,9 @@ mod tests {
         let dir = temp_dir("retry");
         let store = ModelsStore::new(&dir);
         let before = store.version(Vendor::Claude);
-        store.set(Vendor::Claude, &["opus".to_string()], Some(&before)).expect("the first delivery");
+        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&before)).expect("the first delivery");
         store
-            .set(Vendor::Claude, &["opus".to_string()], Some(&before))
+            .set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&before))
             .expect("a retried frame must not be refused");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
         assert_eq!(ids, vec!["opus".to_string()], "the retry appended a second copy");
@@ -848,7 +1204,7 @@ mod tests {
         .expect("a hand edit");
 
         let err = store
-            .set(Vendor::Claude, &["from-the-gui".to_string()], Some(&read))
+            .set(Vendor::Claude, &["from-the-gui".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&read))
             .expect_err("must refuse");
         assert!(crate::paths::is_stale_model_list(&err), "{err:?}");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
@@ -863,8 +1219,8 @@ mod tests {
     fn a_write_with_no_token_still_replaces_whatever_is_there() {
         let dir = temp_dir("unconditional");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["first".to_string()], None).expect("write");
-        store.set(Vendor::Claude, &["second".to_string()], None).expect("an older client's write");
+        store.set(Vendor::Claude, &["first".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
+        store.set(Vendor::Claude, &["second".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("an older client's write");
         let ids: Vec<String> = store.custom().into_iter().map(|model| model.id).collect();
         assert_eq!(ids, vec!["second".to_string()]);
     }
@@ -881,14 +1237,14 @@ mod tests {
         // what must not happen is one vendor's write moving another vendor's token.
         assert_eq!(store.version(Vendor::Codex), empty);
 
-        store.set(Vendor::Claude, &["opus".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["opus".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let after = store.version(Vendor::Claude);
         assert_ne!(after, empty, "the token did not move with the list");
         assert_eq!(store.version(Vendor::Codex), empty, "one vendor's write moved another's token");
 
         // Re-stating the same list changes nothing, including the token -- which is what lets a
         // client keep editing after a no-op write.
-        store.set(Vendor::Claude, &["  opus  ".to_string()], Some(&after)).expect("a re-statement");
+        store.set(Vendor::Claude, &["  opus  ".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&after)).expect("a re-statement");
         assert_eq!(store.version(Vendor::Claude), after, "normalisation moved the token");
     }
 
@@ -908,7 +1264,7 @@ mod tests {
         .expect("write");
         let store = ModelsStore::new(&dir);
         store
-            .set(Vendor::Claude, &["opus".to_string(), "sonnet".to_string()], Some(&store.version(Vendor::Claude)))
+            .set(Vendor::Claude, &["opus".to_string(), "sonnet".to_string()], &crate::paths::DefaultModelWrite::Keep, Some(&store.version(Vendor::Claude)))
             .expect("a write against a file the typed reader cannot parse");
         let ids = crate::paths::read_custom_models(&dir, "claude");
         assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
@@ -1031,7 +1387,7 @@ mod tests {
     fn a_result_never_pairs_one_reading_of_the_list_with_another_readings_token() {
         let dir = temp_dir("result-consistency");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["mine".to_string()], None).expect("the list being read");
+        store.set(Vendor::Claude, &["mine".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("the list being read");
         // The interference happens on the **first** build only. A second one is what the re-read
         // costs, and a closure that wrote every time would be a writer nothing could outrun — which
         // is a different test, and one whose only possible outcome is the degraded pairing.
@@ -1049,7 +1405,7 @@ mod tests {
                 // pass whenever the write failed. (Both raised by an independent review.)
                 let writing = dir.clone();
                 std::thread::spawn(move || {
-                    ModelsStore::new(&writing).set(Vendor::Claude, &["somebody-elses".to_string()], None)
+                    ModelsStore::new(&writing).set(Vendor::Claude, &["somebody-elses".to_string()], &crate::paths::DefaultModelWrite::Keep, None)
                 })
                 .join()
                 .expect("the writer thread")
@@ -1084,7 +1440,7 @@ mod tests {
         // a fixed value, because what is forbidden is the *pair* disagreeing.
         assert_eq!(
             token,
-            crate::paths::custom_models_version(&listed),
+            crate::paths::custom_models_version(&listed, store.default_model(Vendor::Claude).as_deref()),
             "the token described a list this frame did not carry: {listed:?}"
         );
         // And the second reading is the one that shipped, so the answer is the current truth rather
@@ -1140,7 +1496,7 @@ mod tests {
         // names keeps their own row rather than silently losing it to a shipped default.
         let dir = temp_dir("floor-vs-custom");
         let store = ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
         let mut ad = advertisement(vec![Vendor::Claude], Vec::new());
         store.merge_into(&mut ad);
         merge_builtin_floor(&mut ad);

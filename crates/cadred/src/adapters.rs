@@ -259,6 +259,36 @@ impl dm::AgentAdapter for BridgedAdapter {
     async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
         let mut opts = to_adapter_options(opts);
         if let Some(providers) = &self.providers {
+            /*
+              **The machine default, and only when the spawn named no model at all.**
+
+              A picker sitting on `default` sends no `model` key, which has always meant "let the
+              agent use whatever it is configured for" — and `models.default.<vendor>` in
+              `~/.cadre/config.json` is a machine owner saying what it is configured for. So this is
+              the *substitution* half of `MachineModelDefault`, and it lives here for the reason the
+              profile env below it does: it is a property of the box rather than of the request, so
+              it has to apply to every spawn that reaches this box — the desktop app, `cadre run` in
+              a terminal on the machine itself, or another human over a relay — and this is the one
+              funnel all of those pass through.
+
+              `Some(_)` is left exactly as it is. A caller that pinned a model asked for that model,
+              and a machine default that could override an explicit pick would be a setting nobody
+              could get out of.
+
+              **Below the binding, like the profile's credentials and for a related reason.**
+              `cadre_daemon` records the binding a session is summarised and archived from, and that
+              record is what the *request* said; a machine's own configuration is not part of the
+              request. The visible cost is that a session started this way summarises with no model
+              pinned, which is true of the request and is why the `default` row says what the machine
+              will start instead (`ModelsStore::describe_default`).
+
+              Read per spawn rather than cached, exactly as the profile below is: a default set in
+              the settings page has to apply to the next session without a daemon restart.
+            */
+            if opts.model.is_none() {
+                let models = crate::models::ModelsStore::new(providers.state_dir());
+                opts.model = models.default_model(self.inner.vendor());
+            }
             // Read per spawn rather than cached: a profile edited in the settings page has to
             // apply to the next session without a daemon restart, and this is one small JSON file.
             let mut env = providers.session_env(self.inner.vendor());
@@ -748,6 +778,69 @@ mod tests {
             )
             .expect("write");
         store
+    }
+
+    /// A store over the same state directory, with a machine default configured for claude.
+    fn store_with_default_model(name: &str, model: &str) -> crate::providers::ProvidersStore {
+        let dir = std::env::temp_dir().join(format!("cadred-adapters-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let state = dir.join("state");
+        crate::models::ModelsStore::new(&state)
+            .set(
+                Vendor::Claude,
+                &[],
+                &crate::paths::DefaultModelWrite::Set(model.to_string()),
+                None,
+            )
+            .expect("write the default");
+        crate::providers::ProvidersStore::with_home(state, dir.join("home"))
+    }
+
+    /// **The substitution half of `MachineModelDefault`.**
+    ///
+    /// A picker sitting on `default` sends no `model` key at all, which has always meant "let the
+    /// agent use whatever it is configured for". This is the machine saying what that is — and it
+    /// is asserted at this seam because this is the one funnel every spawn on the machine passes
+    /// through, whichever client (or `cadre run`) started it.
+    #[tokio::test]
+    async fn a_spawn_that_names_no_model_gets_the_machines_default() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_default_model("default-applied", "claude-sonnet-5");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(seen[0].model.as_deref(), Some("claude-sonnet-5"));
+    }
+
+    /// **An explicit pick always wins.** A machine default that could override one would be a
+    /// setting nobody could get out of, and it would silently move a session somebody pinned.
+    #[tokio::test]
+    async fn a_pinned_model_is_never_replaced_by_the_machines_default() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_default_model("default-outranked", "claude-sonnet-5");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        let opts = dm::SpawnOptions { model: Some("claude-haiku-4-5".to_string()), ..Default::default() };
+        dm::AgentAdapter::start(&bridged, opts).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(seen[0].model.as_deref(), Some("claude-haiku-4-5"));
+    }
+
+    /// A machine with nothing configured spawns byte-identically to one built before the setting.
+    #[tokio::test]
+    async fn no_default_configured_leaves_the_spawn_exactly_as_it_was() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let store = store_with_active_profile("default-absent", "http://10.0.0.1:18789", "sk-live");
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(store));
+
+        dm::AgentAdapter::start(&bridged, dm::SpawnOptions::default()).await.expect("started");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert_eq!(seen[0].model, None, "a model was invented for a machine that configured none");
     }
 
     /// **The gap #408 left: storing a profile and acting on it are two things.**

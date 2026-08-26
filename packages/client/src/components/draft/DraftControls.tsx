@@ -275,7 +275,42 @@ export function DraftControls({
         </SelectTrigger>
         <SelectContent>
           {models.map((model) => (
-            <SelectItem key={model.id} value={model.id}>
+            <SelectItem
+              key={model.id}
+              value={model.id}
+              /*
+                **What the row actually resolves to, in the machine's own words.**
+
+                The `default` row is why this is here at all: it is the one entry whose label says
+                nothing about which model runs, and the machine answers that question itself. On a
+                live claude the vendor's own sentence is "Use the default model (currently Opus 4.8
+                (1M context))"; on a machine that has configured a default of its own the daemon
+                replaces it with what it will really start (`cadred::models::describe_default`). So
+                this line is true in both, and it is never composed here out of two half-facts — the
+                client has no business guessing what another box resolves `default` to.
+
+                Where a vendor offers none — under a failed harvest the built-in floor's weaker
+                "Let the agent use whatever model it is configured for", and for every custom id
+                nothing at all — the row degrades to a label alone rather than to an invented
+                resolution. Nothing here is a claim that the id works: no id is validated anywhere.
+
+                Rendered for **every** row that has one rather than only for `default`, because the
+                field is the vendor's description of the model and there is no reason a reader
+                should see it for one row and not the next.
+
+                Untranslated, like the label above it: this is reported by the machine, not chrome.
+
+                `line-clamp-2` with a `title`: a vendor sentence is not length-bounded, and a menu
+                item that grows to five lines pushes the rest of the list off the screen.
+              */
+              description={
+                model.description === undefined ? undefined : (
+                  <span className="line-clamp-2 text-[10px] text-muted-foreground" title={model.description}>
+                    {model.description}
+                  </span>
+                )
+              }
+            >
               {model.label}
             </SelectItem>
           ))}

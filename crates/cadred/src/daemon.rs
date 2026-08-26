@@ -781,6 +781,10 @@ pub(crate) fn advertisement_with_custom(
     let mut advertisement = registry.advertisement();
     models.merge_into(&mut advertisement);
     crate::models::merge_builtin_floor(&mut advertisement);
+    // **Last, after the floor**, because the row it rewrites may only exist because of the floor: a
+    // machine whose harvest has never run has no vendor `default` entry to describe until the line
+    // above puts one there. See `ModelsStore::describe_default`.
+    models.describe_default(&mut advertisement);
     advertisement
 }
 
@@ -1230,7 +1234,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         let store = crate::models::ModelsStore::new(&dir);
-        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], None).expect("write");
+        store.set(Vendor::Claude, &["claude-haiku-4-5".to_string()], &crate::paths::DefaultModelWrite::Keep, None).expect("write");
 
         let advertised = advertisement_with_custom(&registry, &store);
         let by_id = |id: &str| {

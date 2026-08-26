@@ -13,7 +13,7 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
-import { modelIdentity } from "../modelIdentity.js";
+import { DEFAULT_MODEL_ID, modelIdentity } from "../modelIdentity.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { cn } from "../../lib/utils.js";
@@ -337,7 +337,7 @@ export function ProvidersSection({
   const snapshot = loaded.snapshot;
 
   const writeModels = useCallback(
-    async (forVendor: Vendor, ids: readonly string[]) => {
+    async (forVendor: Vendor, ids: readonly string[], defaultModel?: string) => {
       // Belt as well as braces, the same guard `LocalFoldersSection.add` carries: every control that
       // reaches this is disabled, so arriving here means an access answer changed under a form that
       // was already open.
@@ -359,7 +359,7 @@ export function ProvidersSection({
       */
       const expected = versionFor(loaded.snapshot?.modelVersions, forVendor);
       try {
-        const written = await controller.writeMachineModels(machineId, forVendor, ids, expected);
+        const written = await controller.writeMachineModels(machineId, forVendor, ids, expected, defaultModel);
         // The daemon's answer, not the `ids` that were sent: it drops a custom id the vendor already
         // reported, so echoing the request would show a row the machine does not hold. The auth half
         // is untouched by a models write, so it is carried over rather than re-read.
@@ -374,6 +374,10 @@ export function ProvidersSection({
                     // Carried across with the list, or the next edit on this page would echo the
                     // token of the state this write replaced and be refused by its own predecessor.
                     modelVersions: written.modelVersions,
+                    // The same reasoning one field along: the token above covers the default too, so
+                    // showing the pre-write selection beside the post-write token would let the next
+                    // edit send a value the machine has already superseded.
+                    modelDefaults: written.modelDefaults,
                   },
                 },
           );
@@ -510,6 +514,16 @@ export function ProvidersSection({
             vendor={vendor}
             machineName={machineName}
             rows={modelRows(snapshot.models, vendor, snapshot.harvest)}
+            /*
+              `""` for a machine with no default for this vendor **and** for a daemon too old to
+              have the field, which are the same thing as far as this control is concerned: neither
+              has one, and the row that says so is the one it lands on. The distinction matters on
+              the *write* — an older daemon simply ignores `defaultModel` — and nothing here can
+              improve on that by rendering it differently.
+            */
+            defaultModel={
+              snapshot.modelDefaults?.find((entry) => entry.vendor === vendor)?.modelId ?? ""
+            }
             notice={harvestNotice(snapshot.harvest, vendor)}
             busy={busy}
             readOnly={!writable}
@@ -1149,6 +1163,7 @@ function ModelsGroup({
   vendor,
   machineName,
   rows,
+  defaultModel,
   notice,
   busy,
   readOnly,
@@ -1158,6 +1173,8 @@ function ModelsGroup({
   vendor: Vendor;
   machineName: string;
   rows: ReturnType<typeof modelRows>;
+  /** The stored machine default, or `""` for none. See the call site. */
+  defaultModel: string;
   notice: ReturnType<typeof harvestNotice>;
   busy: boolean;
   /**
@@ -1168,11 +1185,56 @@ function ModelsGroup({
    */
   readOnly: boolean;
   onNotice: (message: string | undefined) => void;
-  onWrite: (vendor: Vendor, ids: readonly string[]) => Promise<void>;
+  onWrite: (vendor: Vendor, ids: readonly string[], defaultModel?: string) => Promise<void>;
 }) {
   const t = useT();
   const [draft, setDraft] = useState("");
   const label = VENDOR_LABELS[vendor];
+  const customIds = rows.custom.map((row) => row.id);
+
+  /**
+   * The ids the default may be set to, **as advertised strings rather than as display ids**.
+   *
+   * A row's `id` is the *complete* id this page calls it by (`claude-sonnet-5` for a machine that
+   * advertised `sonnet`), and `modelIdentity.ts` is emphatic that the complete id is a display name
+   * and the advertised string is what a spawn sends. Storing the display id would pin the machine to
+   * a snapshot when the reader chose the pointer — the exact rewrite that module refuses — so the
+   * value is `advertisedIds[0]`, which is what the machine actually said.
+   *
+   * `default` is filtered out because it is CADRE's sentinel rather than a model: it is what the
+   * *empty* choice already means, and the daemon stores it as no default anyway.
+   *
+   * **A row whose stored default is one of its *other* spellings takes that spelling as its value**,
+   * and that is not a nicety — it is what stops the control lying. A live claude advertises `sonnet`,
+   * `sonnet[1m]` and (under a failed harvest) `claude-sonnet-5` for one model; a default stored as
+   * `claude-sonnet-5` is that row, and without this it matched no option and fell through to the
+   * "not offered here any more" branch below, which is false and was visible in the first screenshot
+   * of this control. Re-spelling the row costs nothing: every string in `advertisedIds` is one the
+   * machine said it would take, so the option still sends what the machine advertised.
+   */
+  const options: { value: string; text: string }[] = [
+    ...rows.offered
+      .filter((row) => row.advertisedIds[0] !== undefined && row.advertisedIds[0] !== DEFAULT_MODEL_ID)
+      .map((row) => {
+        const value = (row.advertisedIds.includes(defaultModel) ? defaultModel : row.advertisedIds[0]) as string;
+        // The vendor's name for it *and* the string that will be sent, because on this page they
+        // are routinely different — `Sonnet 5` is the row `sonnet` is displayed under. A custom id
+        // is its own label, so repeating it would read as "mine — mine".
+        return { value, text: row.label === value ? value : t("machine.providers.models.defaultOption", { label: row.label, id: value }) };
+      }),
+    ...customIds.map((id) => ({ value: id, text: id })),
+  ];
+  /*
+    **A stored value the list does not offer is added rather than dropped.**
+
+    Reachable and not rare: the vendor retires an id, a custom id is removed, the harvest starts
+    succeeding and supersedes the floor row somebody picked from. A `select` whose value matches no
+    option silently shows the first one, which would tell the reader their machine is set to
+    something it is not — and the next write would then make that lie true.
+  */
+  if (defaultModel !== "" && !options.some((option) => option.value === defaultModel)) {
+    options.push({ value: defaultModel, text: t("machine.providers.models.defaultUnknown", { id: defaultModel }) });
+  }
 
   const submit = () => {
     const id = draft.trim();
@@ -1196,7 +1258,9 @@ function ModelsGroup({
     }
     onNotice(undefined);
     setDraft("");
-    void onWrite(vendor, [...rows.custom.map((row) => row.id), id]);
+    // No `defaultModel`: absent means *keep*, so adding an id cannot disturb the default. That
+    // asymmetry is the whole reason the command's field is three-valued.
+    void onWrite(vendor, [...customIds, id]);
   };
 
   return (
@@ -1259,6 +1323,59 @@ function ModelsGroup({
           ) : null}
         </>
       )}
+
+      {/*
+        **Which model this machine starts when a spawn names none.**
+
+        A native `select` rather than the Radix one every other picker on this surface uses, for the
+        reason the radios above are native: this page is a dense settings form inside a modal, and a
+        popover menu inside a scrolling dialog is a layering problem to solve for one control that
+        has no per-row decoration to justify it.
+
+        Placed between the offered list and the custom one because it is a statement *about* the list
+        above it, and because it must be readable without scrolling past the ids it names.
+      */}
+      <div className="mt-2 flex flex-col gap-1 rounded bg-accent px-2 py-1.5">
+        <label className="flex flex-wrap items-center gap-2 text-xs" htmlFor={`default-model-${vendor}`}>
+          <span className="font-medium">{t("machine.providers.models.defaultHeading")}</span>
+          <select
+            id={`default-model-${vendor}`}
+            className="h-7 min-w-0 flex-1 rounded border border-input bg-background px-1 text-xs"
+            value={defaultModel}
+            disabled={busy || readOnly}
+            aria-label={t("machine.providers.models.defaultAria", { vendor: label })}
+            onChange={(event) => {
+              onNotice(undefined);
+              /*
+                **The whole custom list goes with it**, because `machine.models.write` replaces that
+                list on every call — sending the default alone with an empty `ids` would delete every
+                custom id on the machine. The default itself is `""` for the first row, which is the
+                command's *clear*, and never `undefined`, which would be *keep* and make this control
+                do nothing.
+              */
+              void onWrite(vendor, customIds, event.target.value);
+            }}
+          >
+            <option value="">{t("machine.providers.models.defaultNone", { vendor: label })}</option>
+            {options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.text}
+              </option>
+            ))}
+          </select>
+        </label>
+        {/*
+          What the setting *does*, and pointedly not a promise that it works — the id is not
+          validated here, on the machine, or anywhere else. Two sentences because the second is the
+          non-obvious half: this is the machine's own answer, so it applies to a session somebody
+          else starts on it and to `cadre run` in a terminal, not only to this app's composer.
+        */}
+        <p className="text-[10px] text-muted-foreground">
+          {defaultModel === ""
+            ? t("machine.providers.models.defaultHintNone", { machine: machineName, vendor: label })
+            : t("machine.providers.models.defaultHint", { machine: machineName, vendor: label })}
+        </p>
+      </div>
 
       <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
         {t("machine.providers.models.customHeading")}

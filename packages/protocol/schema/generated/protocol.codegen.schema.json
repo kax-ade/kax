@@ -2942,6 +2942,36 @@
       ],
       "additionalProperties": false
     },
+    "MachineModelDefault": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "modelId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "vendor",
+        "modelId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineModelDefaultsField": {
+      "anyOf": [
+        {
+          "not": {}
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineModelDefault"
+          }
+        }
+      ]
+    },
     "MachineModelHarvest": {
       "type": "object",
       "properties": {
@@ -3058,6 +3088,9 @@
         },
         "harvest": {
           "$ref": "#/$defs/MachineModelHarvestField"
+        },
+        "modelDefaults": {
+          "$ref": "#/$defs/MachineModelDefaultsField"
         }
       },
       "required": [
@@ -3089,6 +3122,9 @@
         "expectedVersion": {
           "type": "string",
           "minLength": 1
+        },
+        "defaultModel": {
+          "type": "string"
         },
         "requestId": {
           "$ref": "#/$defs/RequestId"
@@ -3288,6 +3324,9 @@
         },
         "providerVersions": {
           "$ref": "#/$defs/MachineProviderVersionsField"
+        },
+        "modelDefaults": {
+          "$ref": "#/$defs/MachineModelDefaultsField"
         }
       },
       "required": [

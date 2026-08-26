@@ -243,14 +243,37 @@ describe("resolveModel", () => {
   });
 
   /**
-   * Degrades to **unset**, not to the default. Switching provider leaves the previous vendor's id in
-   * the draft, and quietly substituting a model the reader did not pick would send a spawn nobody
-   * asked for - where unset makes Send say "Choose a model." and stop.
+   * **The reported defect.** A draft nobody has touched had no model, so the picker drew a
+   * placeholder and Send reported `model` as the blocker — a new chat could not be sent until
+   * somebody opened a menu and chose the entry that means "do what you would have done anyway".
+   * `default` is a real advertised id on every vendor and the one the floor leads with, so an
+   * unmade choice resolves to it.
    */
-  it("reports a model the provider does not offer as unset", () => {
-    expect(resolveModel("claude-opus-4-6", [{ id: "default" }])).toBeUndefined();
+  it("resolves an unmade choice to `default`", () => {
+    expect(resolveModel(undefined, models)).toBe("default");
+  });
+
+  /**
+   * And so does a model this provider does not offer. Switching provider leaves the previous
+   * vendor's id in the draft, and `claude-opus-4-6` is not a thing codex can be asked for — but the
+   * answer is the same as for no choice at all, because it *is* no choice at all as far as this
+   * vendor is concerned. What must never happen is silently substituting some *other* concrete
+   * model, which would send a spawn nobody asked for.
+   */
+  it("falls back to `default` for a model the provider does not offer", () => {
+    expect(resolveModel("claude-opus-4-6", [{ id: "default" }])).toBe("default");
+  });
+
+  /**
+   * The one case that is still unset: a list with no `default` in it. That is a provider nobody has
+   * chosen (`models` is empty until one is), and inventing an id no list carries would make Radix
+   * draw a placeholder over a value Send would have passed on — the disagreement `resolveModel`
+   * exists to end.
+   */
+  it("stays unset when nothing offers `default`", () => {
     expect(resolveModel("default", [])).toBeUndefined();
-    expect(resolveModel(undefined, models)).toBeUndefined();
+    expect(resolveModel(undefined, [])).toBeUndefined();
+    expect(resolveModel(undefined, [{ id: "claude-opus-4-6" }])).toBeUndefined();
   });
 });
 

@@ -977,7 +977,8 @@ fn result(
     request_id: Option<String>,
 ) -> DaemonEvent {
     let models = crate::models::ModelsStore::new(store.state_dir());
-    let (advertised, model_versions) = crate::models::consistent_reading(&models, advertised);
+    let (advertised, model_versions, model_defaults) =
+        crate::models::consistent_reading(&models, advertised);
     // One reading for both halves of the auth answer — see [`ProvidersStore::describe`].
     let (providers, provider_versions) = store.describe();
     DaemonEvent::MachineProvidersResult(MachineProvidersResult {
@@ -996,6 +997,10 @@ fn result(
         // would leave the page permanently unable to send one — which reads to a user as the #370
         // lost update it was meant to stop.
         model_versions: Some(model_versions),
+        // And the setting that write also carries, out of the same reading — see
+        // `crate::models::consistent_reading`. `Some` even when empty: absent is an older daemon's
+        // claim, not this one's.
+        model_defaults: Some(model_defaults),
         request_id,
     })
 }
