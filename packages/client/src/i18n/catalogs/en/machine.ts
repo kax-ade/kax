@@ -317,8 +317,8 @@ export const machine = {
        * one misreading worth pre-empting is "CADRE reads my settings file, so it obeys the
        * permissions in it". It does not, and cannot -- see `cadred::providers`.
        */
-      settingsFileInUse: "In use: {{vendor}} sessions started from now on take their endpoint and key from {{vendor}}'s own settings file. Only those cross over — permissions, hooks and everything else in that file are ignored, so nothing there can change what a tool is allowed to do.",
-      inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile. The credential goes to {{vendor}}'s own process and never to a terminal; sessions already running keep the one they started with.",
+      settingsFileInUse: "In use: {{vendor}} sessions started from now on take the credentials shown above out of {{vendor}}'s own settings file. Only those cross over — permissions, hooks and everything else in that file are ignored, so nothing there can change what a tool is allowed to do.",
+      inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile, as shown above. Whatever it stores goes to {{vendor}}'s own process and never to a terminal; sessions already running keep what they started with.",
       saveFailed: "That change was not saved: {{message}}",
     },
 

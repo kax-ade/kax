@@ -1118,16 +1118,15 @@ describe("MachineSettingsModal - providers", () => {
     const providers = PROVIDERS.map((entry) =>
       entry.vendor === "claude" ? { ...entry, mode: "settings-file" as const } : entry,
     );
-    const { container } = renderProviders(
-      seed(),
-      withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }),
-    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
     const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
     expect(panel.textContent).toContain("stored on this machine");
     // The wire shape carries no key at all, so the page cannot render one — asserted over the whole
-    // rendered document rather than the panel, because the point is that nothing anywhere shows it.
-    expect(container.textContent).not.toContain("sk-");
-    expect(container.textContent).not.toContain("ANTHROPIC_AUTH_TOKEN");
+    // document rather than the panel, because the point is that nothing anywhere shows it.
+    // `document.body`, not the render's `container`: the modal is a portal, so a `container`
+    // assertion would pass without looking at the dialog at all.
+    expect(document.body.textContent).not.toContain("sk-");
+    expect(document.body.textContent).not.toContain("ANTHROPIC_AUTH_TOKEN");
   });
 
   it("refuses to guess what a mode a newer CADRE invented will supply", async () => {
@@ -1153,7 +1152,32 @@ describe("MachineSettingsModal - providers", () => {
     // The note sat below the mode list on `settings-file` unconditionally, so a machine with an
     // empty settings file was told its sessions "take their endpoint and key" from a file that
     // holds neither — the same promise the panel above it exists to stop making.
-    expect(screen.queryByText(/take their endpoint and key/)).toBeNull();
+    expect(screen.queryByText(/take the credentials shown above/)).toBeNull();
+  });
+
+  it("does not promise a key when only an endpoint crosses over", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? {
+            ...entry,
+            mode: "settings-file" as const,
+            // Reachable, and fenced on the daemon side: a codex provider naming an `env_key` CADRE
+            // does not hold gets the endpoint and *not* the key
+            // (`a_codex_key_is_not_renamed_into_a_variable_another_provider_named`), and a claude
+            // settings file may carry `ANTHROPIC_BASE_URL` on its own.
+            settingsFile: { paths: ["/home/u/.claude/settings.json"], baseUrl: "https://gw.example/v1", hasToken: false },
+          }
+        : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // The panel is already exact — endpoint named, key absent…
+    expect(panel.textContent).toContain("https://gw.example/v1");
+    expect(panel.textContent).toContain("none, so nothing is supplied");
+    // …so the note below must not enumerate a key beside it. Asserted over `document.body` rather
+    // than the render's `container`, because the modal is a portal and a `container` assertion
+    // here is vacuous — it matches nothing whatever the page says. (Raised by an independent review.)
+    expect(document.body.textContent).not.toContain("endpoint and key");
   });
 
   it("keeps the In-use note where something really does cross over", async () => {
@@ -1161,7 +1185,7 @@ describe("MachineSettingsModal - providers", () => {
       entry.vendor === "claude" ? { ...entry, mode: "settings-file" as const } : entry,
     );
     renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
-    expect(await screen.findByText(/take their endpoint and key/)).toBeTruthy();
+    expect(await screen.findByText(/take the credentials shown above/)).toBeTruthy();
   });
 
   it("keeps the old wording for a daemon too old to report the path", async () => {
