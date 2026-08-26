@@ -660,6 +660,11 @@ function AuthGroup({
    * list is a fact about an endpoint; those are facts about a machine.
    */
   const askEndpoint = (profile: ProviderProfile) => {
+    // Belt as well as braces, the same guard `writeModels` carries and with the same caveat: the
+    // button's `disabled` reads the same `readOnly` in the same render, so nothing in the DOM can
+    // reach this line — a mutation removing it survives the suite, and that is reported rather than
+    // papered over with a test that calls the handler directly. It stays because the daemon refuses
+    // a non-owner anyway and a control that *asks* and is refused is worse than one that does not.
     if (readOnly) return;
     onNotice(undefined);
     setReport(undefined);
