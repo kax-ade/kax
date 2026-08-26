@@ -254,6 +254,14 @@ test("the panel follows its anchor when a second column takes half the pane", as
   // placement never saw, which is exactly when arithmetic on a stale rect goes wrong.
   expect(box!.x).toBeGreaterThanOrEqual(pane!.x);
   expect(box!.x + box!.width).toBeLessThanOrEqual(pane!.x + pane!.width);
+  /*
+    And the right edge is *at* the gutter rather than merely inside it. Containment alone would be
+    satisfied by a panel that had drifted anywhere leftward - including by a placement that never
+    re-measured and happened to land inside the new bounds - so the exact offset is what says the
+    rect was read again. `PANEL_GUTTER_PX` in `SessionModeBadge.tsx`; 1px of tolerance for the
+    sub-pixel widths a flex row produces.
+  */
+  expect(Math.abs((box!.x + box!.width) - (pane!.x + pane!.width - 12))).toBeLessThanOrEqual(1);
 
   // And still the thing under the cursor, which the first test's argument applies to unchanged.
   const hit = await hitAt(page, box!.x + box!.width / 2, box!.y + box!.height / 2, panelId);

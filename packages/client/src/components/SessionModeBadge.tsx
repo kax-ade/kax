@@ -79,10 +79,27 @@ const PANEL_GAP_PX = 4;
 const PANEL_GUTTER_PX = 12;
 
 /** Viewport coordinates, because the panel is `position: fixed`. */
-interface PanelPlacement {
+export interface PanelPlacement {
   readonly top: number;
   readonly right: number;
   readonly maxWidth: number;
+}
+
+/**
+ * The part of a `DOMRect` this needs - and the reason {@link placePanel} takes rects rather than
+ * elements.
+ *
+ * The arithmetic below is the whole of both rules the panel has to keep, and its interesting cases
+ * are geometries no browser in a test will produce on demand: a row hanging past the right of the
+ * window, a pane laid out before it has a size. Reading the DOM inside the function would put those
+ * behind a fixture that has to fake `getBoundingClientRect` anyway. So the caller does the looking
+ * up and this does the sums.
+ */
+export interface AnchorBox {
+  readonly left: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
 }
 
 /**
@@ -120,10 +137,7 @@ interface PanelPlacement {
  * collapse the panel to nothing, which is the clipping bug again by another route - so the viewport
  * stands in, and the panel is merely unanchored rather than invisible.
  */
-function placePanel(trigger: HTMLElement): PanelPlacement {
-  const view = document.documentElement.clientWidth || window.innerWidth;
-  const badge = trigger.getBoundingClientRect();
-  const row = trigger.closest(`[${MODE_BADGE_ANCHOR_ATTR}]`)?.getBoundingClientRect();
+export function placePanel(badge: AnchorBox, row: AnchorBox | undefined, view: number): PanelPlacement {
   const anchor = row !== undefined && row.width > 0 ? row : badge.width > 0 ? badge : undefined;
   if (anchor === undefined) {
     return {
@@ -132,17 +146,29 @@ function placePanel(trigger: HTMLElement): PanelPlacement {
       maxWidth: Math.max(0, view - PANEL_GUTTER_PX * 2),
     };
   }
-  return {
-    top: anchor.bottom + PANEL_GAP_PX,
-    /*
-      Floored at one gutter so a row whose right edge is off-screen - a pane dragged past the window,
-      a horizontal scroll - cannot push the panel out after it. There is no matching ceiling: the cap
-      below already holds the left edge at `anchor.left + PANEL_GUTTER_PX`, since the box is at most
-      the row's width less two gutters and its right edge is one gutter in.
-    */
-    right: Math.max(PANEL_GUTTER_PX, view - (anchor.right - PANEL_GUTTER_PX)),
-    maxWidth: Math.max(0, Math.min(anchor.width, view) - PANEL_GUTTER_PX * 2),
-  };
+  /*
+    **One band, intersected, rather than a right edge and a width computed apart.**
+
+    The two are a single claim - "between the row's gutters, and on the screen" - and stating them
+    separately let them disagree. The first version floored `right` at a gutter so a row hanging past
+    the window could not push the panel off it, and capped the width at the row's; an independent
+    review then found the case where both fire at once (row [900, 1200] in a 1000px window): the
+    right edge is pulled in to 988 while the width is still the row's 276, which puts the left edge at
+    712 - two hundred pixels left of the row. That is the narrow-pane defect again, reached from the
+    other side. Intersecting first cannot produce it, because there is only one interval.
+  */
+  const left = Math.max(anchor.left, 0) + PANEL_GUTTER_PX;
+  const right = Math.min(anchor.right, view) - PANEL_GUTTER_PX;
+  // An empty band is a row that is not on the screen at all - dragged off, or laid out before the
+  // pane had a size. The viewport stands in, for the reason the no-anchor branch above does.
+  if (right - left <= 0) {
+    return {
+      top: anchor.bottom + PANEL_GAP_PX,
+      right: PANEL_GUTTER_PX,
+      maxWidth: Math.max(0, view - PANEL_GUTTER_PX * 2),
+    };
+  }
+  return { top: anchor.bottom + PANEL_GAP_PX, right: view - right, maxWidth: right - left };
 }
 
 /**
@@ -250,7 +276,18 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
 
   const reposition = useCallback(() => {
     const trigger = triggerRef.current;
-    if (trigger !== null) setPlacement(placePanel(trigger));
+    if (trigger === null) return;
+    /*
+      The row is looked up on **every** measurement rather than captured once. The header is portaled
+      between the pane and the editor group's title strip as the layout mode changes, so the element
+      answering to {@link MODE_BADGE_ANCHOR_ATTR} is not guaranteed to be the one that was there when
+      the panel opened - and a `closest` call is cheaper than the mistake.
+    */
+    setPlacement(placePanel(
+      trigger.getBoundingClientRect(),
+      trigger.closest(`[${MODE_BADGE_ANCHOR_ATTR}]`)?.getBoundingClientRect(),
+      document.documentElement.clientWidth || window.innerWidth,
+    ));
   }, []);
 
   /**
