@@ -149,13 +149,12 @@ fn assistant_record(rec: &Value, opts: &TranscriptNormalizeOptions) -> Vec<Norma
                 ));
                 out
             }
-            Some("thinking") => match block.get("thinking").and_then(Value::as_str) {
-                Some(text) if !text.trim().is_empty() => vec![NormalizedEvent::new(
-                    EventKind::Status,
-                    json!({ "phase": "thinking", "detail": text }),
-                )],
-                _ => Vec::new(),
-            },
+            // The one copy of this mapping, shared with the live path rather than restated here.
+            // This arm was correct and the live one was not, which is the whole of #402's blind
+            // spot: the mirror showed thinking and a spawned session never could.
+            Some("thinking") => crate::claude::normalize::thinking_status(
+                block.get("thinking").and_then(Value::as_str).unwrap_or_default(),
+            ),
             // Encrypted by the API: a marker with no text says nothing a reader can use, so it is
             // dropped rather than emitted as a content-free status.
             Some("redacted_thinking") => Vec::new(),

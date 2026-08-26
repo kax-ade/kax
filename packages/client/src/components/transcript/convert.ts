@@ -138,6 +138,22 @@ export const THINKING_PHASE = "thinking";
  */
 export const RESULT_PHASE = "result";
 
+/**
+ * The `status.phase` that means *"still thinking"* with no words attached yet.
+ *
+ * `claude` streams `system { subtype: "thinking_tokens" }` while it reasons - a running token
+ * estimate and nothing else - and the adapter passes every system subtype through as a phase. Five
+ * to nine of them per turn were measured in `cadre-claude-sdk`'s recorded fixtures, so left alone
+ * they are five to nine `[status] thinking_tokens` rows in the chat: the wall this view was cleaned
+ * up to remove, arriving from the one code path the clean-up never covered.
+ *
+ * They are not noise, though, they are *early*: they land before the `thinking` block does, which
+ * makes them the only thing that can say "thinking" during the pause before the model has produced
+ * a sentence to quote. So the chat draws nothing for them and {@link isThinkingHeartbeat} hands them
+ * to the activity line, which already distinguishes `Thinking…` from `Thinking… <words>`.
+ */
+export const THINKING_HEARTBEAT_PHASE = "thinking_tokens";
+
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
 
@@ -370,6 +386,31 @@ export function thinkingPiece(
   return typeof d.detail === "string" && d.detail.trim().length > 0
     ? { text: d.detail, continues: false }
     : undefined;
+}
+
+/**
+ * Whether an event is the *wordless* thinking signal - see {@link THINKING_HEARTBEAT_PHASE}.
+ *
+ * Deliberately **not** folded into {@link thinkingPiece}. That function's return value is a piece of
+ * text that opens or extends a reasoning run, and a heartbeat has no text: handing back an empty
+ * piece would make a `continues: false` reading *reset* an accumulated run, so a heartbeat arriving
+ * after the words would erase them. Measured order puts the heartbeats first, but a rule that is
+ * only correct in the observed order is a rule that breaks on the first vendor that reorders it.
+ */
+export function isThinkingHeartbeat(
+  kind: SessionEventMsg["event"]["kind"],
+  d: Record<string, unknown>,
+): boolean {
+  return (
+    kind === "status" &&
+    d.phase === THINKING_HEARTBEAT_PHASE &&
+    d.structured === undefined &&
+    // `detail` too, though today's emitter attaches none: the phase alone is not a licence to hide
+    // words. An emitter that starts putting something readable on this frame gets it drawn like any
+    // other status, which is the failure worth having - a visible row nobody wanted beats a
+    // suppressed one nobody can retrieve.
+    d.detail === undefined
+  );
 }
 
 function assistantMessage(id: string, content: ThreadMessageLike["content"]): ThreadMessageLike {
@@ -630,6 +671,11 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // defect #93's degradation notice, and a version-skewed emitter that hangs one on this
         // phase must still reach `StructureNotice` rather than vanish.
         if (d.phase === RESULT_PHASE && d.structured === undefined) break;
+        // The thinking heartbeat, for the reason `THINKING_HEARTBEAT_PHASE` gives: it is a token
+        // counter, it arrives many times a turn, and the activity line is where it belongs. Same
+        // `structured` exception as above, and for the same reason.
+        if (d.phase === THINKING_HEARTBEAT_PHASE && d.structured === undefined && d.detail === undefined)
+          break;
         const data: CadreStatusData = { phase: str(d.phase, "status") };
         if (d.detail !== undefined) data.detail = d.detail;
         // Carried, not folded into `detail`: a renderer has to be able to *style* the difference
