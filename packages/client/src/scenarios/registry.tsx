@@ -5560,6 +5560,70 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /*
+      **The state the report was about, and the one `dead-session` above could not show.** That
+      fixture is `state: "dead"` with `status: "running"` — a transcript the daemon is still watching
+      grow — and its composer has always been live. This is the same conversation five minutes later:
+      `check_idle` flips a mirror to `ended` once nobody has typed in it (`DEFAULT_IDLE`), and the
+      pane used to read `status`, so every human-started session older than five minutes said "This
+      session is no longer running, so it accepts no more input." while the daemon stood ready to
+      resume it on the next message.
+
+      What to look at: the composer is live, and the strip above it says what sending will do —
+      because a resume starts a process, and the reader is entitled to know that before the click
+      rather than from an agent appearing.
+    */
+    id: "stopped-session",
+    title: "Stopped session - resumable",
+    description:
+      "Nothing is running this conversation and its transcript has gone quiet, which used to be a "
+      + "dead end. The composer is live and the note says what sending does: the same conversation "
+      + "continues, nothing forks, nothing is lost.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = deadSession("session-stopped", { status: "ended", name: "Rework the archive reader" });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    /*
+      The other half, and the reason the fix is not "make every composer live": one conversation
+      really cannot be continued, and it has to say so *with the alternative*. CADRE's ACP driver
+      never calls `session/load` (`cadre-acp/src/interop.rs`'s `LOAD_SESSION`), so `session/new` is
+      its only way into a conversation and a stopped one cannot be re-entered.
+
+      **Seeded as a session CADRE started (`tracked: true`)** on purpose. The discovered case is
+      refused by the daemon by name, so it would at least end in a message; this one passes the
+      take-over gate and would come back as a fresh conversation with none of the history, silently
+      -- so it is the one worth having a picture of.
+
+      What to look at: the sentence names a **new** session in the same folder, which is a different
+      thing from a resume. Nothing here implies continuity, because there is none to offer.
+    */
+    id: "unadoptable-session",
+    title: "Stopped session - nothing to resume",
+    description:
+      "A stopped Gemini conversation. It is driven over ACP and CADRE's driver can only begin a new "
+      + "conversation, so there is no resume to offer - and the composer says what to do instead of "
+      + "refusing without a reason.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = deadSession("session-gemini-dead", {
+        status: "ended",
+        vendor: "gemini",
+        tracked: true,
+        name: "Sketch the migration",
+      });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, mirrorTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
     id: "codex-no-terminal",
     title: "Dead session - a vendor with no terminal",
     description:

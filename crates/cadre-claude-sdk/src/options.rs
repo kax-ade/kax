@@ -35,6 +35,31 @@ pub struct ClaudeOptions {
     pub cwd: Option<PathBuf>,
     /// `--model`. `None` leaves the CLI's own default in place.
     pub model: Option<String>,
+    /// `--resume <id>`: continue an existing conversation rather than starting one.
+    ///
+    /// **The flag a stopped conversation is brought back with.** CADRE's daemon awakens a `dead`
+    /// conversation by launching the CLI again against the same transcript, and this is how the CLI
+    /// is told which one — without it the child is a brand-new session that has never heard of the
+    /// conversation it is standing in for, which is history lost in silence.
+    ///
+    /// The id is the vendor's own: for Claude the transcript file's stem, which is also what
+    /// [`ClaudeOptions::session_id`] pins when CADRE starts the conversation itself.
+    pub resume: Option<String>,
+    /// `--fork-session`: resume, but branch into a new conversation instead of continuing this one.
+    ///
+    /// Only ever set beside [`ClaudeOptions::resume`], and only by a caller that means to fork — an
+    /// awakening must continue the conversation it names (CADRE design §3.3), so a stray fork here
+    /// would branch a transcript that was meant to be resumed in place.
+    pub fork_session: bool,
+    /// `--session-id <uuid>`: name the conversation this session creates.
+    ///
+    /// For a caller that derives the transcript path from the id it minted — which CADRE's daemon
+    /// does (§3.1) — letting the CLI pick its own id means tailing a file nobody writes, and means
+    /// the id a later `--resume` names is one `claude` has never heard of.
+    ///
+    /// Ignored when [`ClaudeOptions::resume`] is set: the conversation already exists, and naming an
+    /// existing one is what makes the CLI refuse rather than continue.
+    pub session_id: Option<String>,
     /// `--permission-mode`. Note the CLI *renames* what it receives: passing `manual` was
     /// observed coming back as `"permissionMode":"default"` on the `system/init` frame, so a
     /// caller must read the init frame rather than assume its own string survived.
@@ -136,6 +161,9 @@ impl ClaudeOptions {
             executable: executable.into(),
             cwd: None,
             model: None,
+            resume: None,
+            fork_session: false,
+            session_id: None,
             permission_mode: None,
             gate_tools: true,
             setting_sources: Some(Vec::new()),
@@ -170,6 +198,25 @@ impl ClaudeOptions {
 
     pub fn model(mut self, model: impl Into<String>) -> Self {
         self.model = Some(model.into());
+        self
+    }
+
+    /// Continue the conversation `id` names. See [`ClaudeOptions::resume`].
+    pub fn resume(mut self, id: impl Into<String>) -> Self {
+        self.resume = Some(id.into());
+        self
+    }
+
+    /// Branch rather than continue. See [`ClaudeOptions::fork_session`]; only meaningful with
+    /// [`ClaudeOptions::resume`].
+    pub fn fork_session(mut self, fork: bool) -> Self {
+        self.fork_session = fork;
+        self
+    }
+
+    /// Name the conversation this session creates. See [`ClaudeOptions::session_id`].
+    pub fn session_id(mut self, id: impl Into<String>) -> Self {
+        self.session_id = Some(id.into());
         self
     }
 
@@ -222,6 +269,21 @@ impl ClaudeOptions {
     /// looks identical to a hung model).
     pub fn build_args(&self) -> Vec<String> {
         let mut args = crate::wire::base_args();
+        // The identity of the conversation, first and in `claude_pty_argv`'s order — the two argv
+        // builders in this workspace map the same three daemon-owned facts and must not disagree
+        // about which wins. **Resume beats a pin**: a rebind carries the original spawn's id *and*
+        // the resume, and `--session-id` for a conversation that already exists is what makes the
+        // CLI refuse rather than continue.
+        if let Some(resume) = &self.resume {
+            args.push("--resume".into());
+            args.push(resume.clone());
+            if self.fork_session {
+                args.push("--fork-session".into());
+            }
+        } else if let Some(session_id) = &self.session_id {
+            args.push("--session-id".into());
+            args.push(session_id.clone());
+        }
         if self.gate_tools {
             // The vendor SDK passes exactly this when a `canUseTool` callback is supplied, and
             // refuses to combine it with a named permission-prompt tool. `stdio` is the sentinel

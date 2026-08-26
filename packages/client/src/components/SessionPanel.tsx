@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionState } from "@cadre/protocol";
+import { takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
@@ -29,7 +30,7 @@ const NO_EVENTS: SessionEventMsg[] = [];
  * running here in a terminal" reads like a typo. Falls back to the raw value so a vendor added later
  * is named rather than blank.
  */
-const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
  * The share roles as a reader sees them. Keys rather than words for the usual reason - a table of
@@ -45,14 +46,47 @@ const ROLE_KEYS = {
 /**
  * Why the composer will not take input, in the order the reasons override each other.
  *
- * An ended session is the stronger fact: an observer looking at one cannot send for either reason,
- * and "the session is over" is the one that tells them not to go looking for a role change.
- * `undefined` when there is nothing to explain - a sendable composer needs no note.
+ * **This used to read `status`, and that was the defect.** `status` is the liveness of a *binding*
+ * — `ended` the moment the process behind it goes away — so every conversation whose agent had
+ * exited was refused with "This session is no longer running, so it accepts no more input." The
+ * daemon's answer to the very same message is the opposite one: `ops.rs::input` routes a `dead`
+ * conversation to `Next::Awaken`, resumes it **in place at the same id, appending to the same
+ * transcript**, and then delivers the text. So the pane was declining the one command the daemon
+ * would have honoured, and doing it at scale: a mirrored transcript flips to `ended` five minutes
+ * after anyone last typed into it (`cadre-daemon-support`'s `DEFAULT_IDLE`), which is why the report
+ * was about *many* sessions rather than one.
+ *
+ * So the question this asks is `state`, the axis that says what is *executing* the conversation, and
+ * both of its writable answers are writable: `alive` because a process of ours is running it, `dead`
+ * because typing is what starts one. Neither is a guess — see `SessionState`.
+ *
+ * Order:
+ *
+ * 1. **A conversation CADRE cannot adopt at all**, which outranks the role for the same reason
+ *    `terminal.supported === false` does below: told to an observer, "ask for write access" would be
+ *    false, because no collaborator can continue it either. D12 — take-over is native-only, because
+ *    adoption works by tailing a transcript file an ACP agent need not write, and the daemon refuses
+ *    it outright (`ops.rs`, the `Origin::Discovered` gate). Said with the way out, which is a *new*
+ *    session in the same folder rather than a resume of this one.
+ * 2. **Observer**, which is a role and says so.
+ * 3. **No state at all** — no summary for this id yet. Not "ended": the pane simply has not been
+ *    told anything, and saying a session is over because nothing has arrived about it is the same
+ *    mistake at the other end.
+ *
+ * `undefined` when there is nothing to explain — a sendable composer needs no note.
  */
-function composerReason(status: string | undefined, isObserver: boolean): string | undefined {
-  if (status !== "running") return translate("session.sessionPanel.composerEnded");
-  if (isObserver) return translate("session.sessionPanel.composerObserver");
-  return undefined;
+function composerReason(args: {
+  state: SessionState | undefined;
+  adoptionRefused: boolean;
+  isObserver: boolean;
+  vendorName: string;
+}): string | undefined {
+  if (args.adoptionRefused) {
+    return translate("session.sessionPanel.composerNoAdoption", { vendor: args.vendorName });
+  }
+  if (args.isObserver) return translate("session.sessionPanel.composerObserver");
+  if (args.state === "alive" || args.state === "dead") return undefined;
+  return translate("session.sessionPanel.composerNotLoaded");
 }
 
 /**
@@ -405,6 +439,31 @@ export function SessionPanel({
    */
   const alive = session?.state === "alive";
   const dead = session?.state === "dead";
+  /**
+   * The one `dead` conversation nothing can bring back — and the reason it is asked *here* rather
+   * than left to the daemon.
+   *
+   * **CADRE does not resume ACP conversations at all**, whichever way they started:
+   * `cadre-acp/src/interop.rs`'s `LOAD_SESSION` says the driver never calls `session/load` even when
+   * the agent advertises the capability, and its only route into a conversation is `session/new`. So
+   * a live composer here would take a message, and the daemon would answer it in one of two ways
+   * depending on an origin the reader cannot see: a *discovered* conversation is refused by name
+   * (`ops.rs`, `takeover_refusal` behind the `Origin::Discovered` gate — a refusal in the
+   * scrollback, which is the "learning it from an error" shape #251 was about), and a *spawned* one
+   * passes that gate and comes back as a **brand-new conversation with none of the history**,
+   * silently. The second is the worse of the two by far, and it is the one an origin-shaped
+   * condition here would have let through.
+   *
+   * So the condition is the vendor alone. `takeoverRefusal` rather than a vendor literal, so a
+   * second ACP vendor inherits the answer instead of quietly reaching the resume path — the same
+   * derivation the daemon keys its own refusal on.
+   *
+   * `tracked` is deliberately **not** read. It was, as a stand-in for the daemon's origin gate, and
+   * that was wrong twice over: it made the sentence depend on an axis the limitation does not depend
+   * on, and reading an `.optional()` field's absence as a claim is the thing its own doc-comment
+   * forbids.
+   */
+  const adoptionRefused = dead && session !== undefined && takeoverRefusal(session.vendor) !== undefined;
   const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   /**
    * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a
@@ -497,6 +556,23 @@ export function SessionPanel({
   // `VENDOR_LABELS` stays untranslated - "Claude" and "Codex" are product names in every language.
   // Only the anonymous fallback, which is a description rather than a name, goes through a key.
   const vendorName = VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? t("session.sessionPanel.vendorFallback");
+  /**
+   * Whether this reader may write to this conversation, and the sentence that stands in when they
+   * may not. One derivation, read by the field, the send gate and the model picker, so the three can
+   * never disagree about it — see {@link composerReason}.
+   */
+  const composerBlock = composerReason({ state: session?.state, adoptionRefused, isObserver, vendorName });
+  const writable = composerBlock === undefined;
+  /**
+   * Sending will **start an agent**, not just deliver a message — so it is said before the click
+   * rather than discovered from a process appearing.
+   *
+   * This is the affordance the report was asking for. There is no separate "Resume" command to give
+   * it a button: write intent *is* the trigger (`ops.rs::input`'s header), and a button that sent
+   * nothing but an awakening would be a second way to do what typing already does, with a wire
+   * message behind it that does not exist. So the composer is live and this says what it will do.
+   */
+  const resumesOnSend = writable && dead;
   /*
     Three sentences for three reasons, exactly as `SpawnModeChoice` draws them, because each one sends
     the reader somewhere different. A gated mode is a decision of this build that no retry and no
@@ -1169,7 +1245,7 @@ export function SessionPanel({
         events={events}
         sessionId={sessionId}
         onSend={sendInput}
-        disabled={status !== "running" || isObserver}
+        disabled={!writable}
         attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={typedHere}
@@ -1230,7 +1306,18 @@ export function SessionPanel({
         <AgentBoard events={events} />
         <ActivityLine sessionId={sessionId} events={events} canStop={canStop} />
         <SendFailureNotice sessionId={sessionId} />
-        {occupied && status === "running" ? (
+        {/*
+          **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
+          process CADRE does not manage is executing this conversation — a fact about a *process*,
+          which the transcript's freshness does not report. Somebody else's `claude` that has not
+          written for five minutes flips the mirror to `ended` (`DEFAULT_IDLE`) while it is still
+          running, and the extra condition then dropped the pid, the take-over and the caveat, and
+          fell through to the composer to say "no longer running" about a live process.
+
+          Nothing weakens: the daemon still refuses `input` for an `occupied` conversation
+          (`ops.rs::input`, the `SessionState::Occupied` arm) whatever this pane renders.
+        */}
+        {occupied ? (
           isObserver ? (
             /*
               **Issue #251: the control this replaced was the defect.** An occupied session put
@@ -1278,14 +1365,38 @@ export function SessionPanel({
           </div>
           )
         ) : (
-          /*
+          <>
+          {/*
+            **What sending will do, said before it is done.** A resume stops nothing and loses
+            nothing — the daemon starts the vendor CLI again against the same transcript and hands
+            it the message — but it does start a process, and a composer that took a message on a
+            conversation the reader believes is finished should say so rather than let a running
+            agent be the announcement.
+
+            `role="note"` and not `status`: this is a standing fact about the conversation, exactly
+            as the terminal and observer notes above are, and a live region would re-announce it on
+            every render of an idle pane.
+
+            Rendered only while it is true. The moment the conversation is `alive` this disappears,
+            which is the honest signal that the next message is an ordinary one.
+          */}
+          {resumesOnSend ? (
+            <p
+              role="note"
+              aria-label={t("session.sessionPanel.resumesAria")}
+              className="mx-2 mb-1 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
+            >
+              {t("session.sessionPanel.composerResumes", { vendor: vendorName })}
+            </p>
+          ) : null}
+          {/*
             The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing
             else - no text, and this prop was never passed outside the tests - so a user faced a
             field that would not accept typing and no way to find out why. Both reasons are
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
-          */
+          */}
           <TranscriptComposer
-            reason={composerReason(status, isObserver)}
+            reason={composerBlock}
             problem={attachProblem}
             /*
               The model picker, on the composer's own footer row.
@@ -1298,12 +1409,13 @@ export function SessionPanel({
             footer={
               <ComposerModelPicker
                 sessionId={sessionId}
-                writable={composerReason(status, isObserver) === undefined}
+                writable={writable}
                 busy={turnRunning}
                 vendorName={vendorName}
               />
             }
           />
+          </>
         )}
       </TranscriptRuntimeProvider>
     </div>

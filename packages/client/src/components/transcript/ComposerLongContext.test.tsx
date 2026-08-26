@@ -149,9 +149,24 @@ describe("the 1M-context switch on a live session", () => {
     expect(screen.queryByLabelText("1M context")).toBeNull();
   });
 
-  it("stays dead on a session that has ended", () => {
-    setup({ status: "ended" });
-    expect(toggle().disabled).toBe(true);
-    expect(screen.getByText("This session cannot be written to from here.")).toBeDefined();
+  /**
+   * **A stopped conversation is one you are about to restart, so the switch is live.**
+   *
+   * This case used to assert the opposite, and it did it over a summary the daemon never publishes:
+   * `status: "ended"` with the fixture's `state: "alive"`. `status` is the liveness of a binding and
+   * `state` is what executes the conversation, and `state_of` cannot return `alive` for a session
+   * whose process is gone — so the test was pinning a combination that does not occur, and the pane
+   * read the field that made every *real* stopped session unwritable.
+   *
+   * The real shape is `state: "dead"`, and it is writable: sending resumes the conversation, and the
+   * model chosen here is the one it resumes *under* — `session.setModel` on a dead conversation is a
+   * rebind that the daemon answers by awakening it with that model (`ops.rs::awaken` takes the
+   * rebind target's `model`). A dead switch would be the pane refusing the one moment when choosing
+   * a model is most useful.
+   */
+  it("stays live on a stopped session, because the choice is what it resumes under", () => {
+    setup({ status: "ended", state: "dead" });
+    expect(toggle().disabled).toBe(false);
+    expect(screen.queryByText("This session cannot be written to from here.")).toBeNull();
   });
 });
