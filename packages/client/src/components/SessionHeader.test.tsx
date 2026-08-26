@@ -116,6 +116,43 @@ describe("SessionHeader", () => {
     expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Refactor scheduler");
   });
 
+  /*
+    The vendor is not restated here, and that is a deletion worth pinning.
+
+    This row is the session's *title bar* in buddy mode - portaled into the strip the editor tabs used
+    to fill - so everything on it is paid for in the width the name gets to be read in. "claude" was
+    the one item there that answered a question nobody was asking twice: the composer's model picker
+    names a model only one vendor has, the terminal note names the vendor outright, and the chat list
+    marks each row. A ten-pixel label repeating all three was noise beside the one control the strip
+    exists for.
+
+    Asserted as an absence, which only works because the fixture's vendor string appears nowhere else
+    in the rendered row.
+  */
+  it("does not restate the vendor beside the name", () => {
+    const store = createSessionStore();
+    seedGit(store);
+    const session: SessionSummary = {
+      sessionId: "s-1",
+      machineId: "local",
+      vendor: "claude",
+      cwd: "/wt/feat-x",
+      name: "feat/x",
+      status: "running",
+      startedAt: "2026-06-09T10:00:00Z",
+      lastSeq: 0,
+      state: "alive" as const,
+      projectId: "p-1",
+      worktreeId: "w-x",
+    };
+    render(
+      <AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} /></AppProvider>,
+    );
+
+    expect((screen.getByLabelText(/session name/i) as HTMLInputElement).value).toBe("feat/x");
+    expect(screen.queryByText("claude")).toBeNull();
+  });
+
   it("Merge / Discard / Open Review buttons fire correctly on a feature worktree", () => {
     const store = createSessionStore();
     seedGit(store);

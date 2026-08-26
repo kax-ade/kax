@@ -2353,4 +2353,125 @@ test.describe("buddy mode", () => {
     expect(paint.session.pane).toBe("rgba(0, 0, 0, 0)");
     expect(paint.session.portal).toBe(paint.background);
   });
+
+  /**
+   * The chat column has no tab strip, and the file column still does.
+   *
+   * I1 puts exactly one editor in the session group and the planner closes any second session
+   * that arrives, so the strip there was a permanent one-tab affordance sitting directly above a
+   * pane header that already names the conversation. The file column is the opposite case - I2
+   * puts *every* open file in it - which is why the rule is scoped to one group rather than
+   * turned off at `showTabs`, a part option that would have taken both.
+   *
+   * Both halves are asserted in one case because each alone passes for the wrong reason: hiding
+   * every tab in the window satisfies the first, and changing nothing satisfies the second.
+   */
+  test("the chat has no tab strip, and the file column keeps its own", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const chat = page.locator(".editor-group-container:has(.cadre-session-pane)");
+    await expect(chat).toHaveCount(1);
+    await expect(chat.locator(".tabs-container")).toBeHidden();
+    await expect(page.locator(".tabs-container > .tab").filter({ hasText: "sample.ts" })).toBeVisible();
+
+    /*
+      The strip itself stays, and this is the assertion that says why: Split Editor lives in
+      `.editor-actions` beside the tabs, and it is the route to the file previewer
+      (`splitGuard.ts` takes the command over to answer it). Hiding `.title` outright would have
+      left `Ctrl+\` as the only way to open a file next to the chat.
+    */
+    await expect(chat.locator('[aria-label="Editor actions"]')).toBeVisible();
+
+    /*
+      And the conversation's name is up there in place of the tabs, flush with the left edge rather
+      than adrift in the middle of the column. That last part is a real regression and not polish:
+      `MultiEditorTabsControl` puts its tabs inside a `.monaco-scrollable-element` that is the flex
+      item holding the left of the strip, so hiding only the tabs left the wrapper claiming its share
+      and the header started halfway across. Asserted as a coordinate because "centred" and
+      "left-aligned" are the same DOM.
+    */
+    const name = chat.locator(".cadre-session-titlebar input");
+    await expect(name).toHaveValue("session-second");
+    const edges = await chat.evaluate((group) => ({
+      group: group.getBoundingClientRect().left,
+      name: group.querySelector<HTMLElement>(".cadre-session-titlebar input")!.getBoundingClientRect().left,
+    }));
+    expect(edges.name - edges.group).toBeLessThan(24);
+
+    // One title, not two: hoisting it means the pane below no longer renders a header of its own.
+    await expect(chat.locator(".cadre-session-pane input[aria-label]")).toHaveCount(0);
+
+    /*
+      And the pane still starts below the strip rather than under it. `MultiEditorTabsControl`
+      reports `computeHeight()` to the group's layout while CSS paints the box, so a rule that
+      collapsed the strip here would slide the conversation up by the difference and clip its
+      header - the trap `chrome.ts` documents for `--editor-group-tab-height`. Asserted as
+      geometry because that is the only form the mismatch takes.
+    */
+    const boxes = await chat.evaluate((group) => {
+      const title = group.querySelector(":scope > .title");
+      const pane = group.querySelector(".cadre-session-pane");
+      return {
+        titleBottom: title ? title.getBoundingClientRect().bottom : -1,
+        paneTop: pane ? pane.getBoundingClientRect().top : -1,
+      };
+    });
+    expect(boxes.titleBottom).toBeGreaterThan(0);
+    expect(boxes.paneTop).toBeGreaterThanOrEqual(boxes.titleBottom);
+  });
+
+  /*
+    The hoisted name can still be typed into, which it could not when it first moved up there.
+
+    `EditorGroupView.doTrackFocus` focuses the group on any mousedown inside its title container, and
+    a session pane focuses its composer, so clicking the name put the caret in the message box a frame
+    later and the input's `onBlur` re-committed the name unchanged. It looked like a field and behaved
+    like a caption. `newTitleSlot` stops the event at the header.
+
+    Both halves are asserted because either alone passes for the wrong reason: focus can land on the
+    input and be stolen on the next tick, and a value can change from a `fill()` that never went near
+    the DOM's focus at all. So this clicks like a person, then types like one.
+  */
+  test("the hoisted name still takes the caret and the keystrokes", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const name = page.locator(".cadre-session-titlebar input");
+    await expect(name).toHaveValue("session-second");
+    await name.click();
+    await page.keyboard.type("-renamed");
+
+    await expect(name).toHaveValue("session-second-renamed");
+    await expect(name).toBeFocused();
+  });
+
+  /*
+    The other half of the same rule, and the reason the hoist is scoped rather than unconditional.
+
+    Workbench mode is where tabs mean something -- they are how a reader moves between editors -- so
+    a header up there does not replace them, it halves them. Measured when this shipped unscoped:
+    an 856px strip became 428px of tabs beside 428px of header, with the header naming the very
+    session the tab beside it already named. So leaving buddy mode gives the strip back and returns
+    the name to the pane, and this asserts both ends of that rather than just the absence.
+  */
+  test("leaving buddy mode gives the tab strip back and returns the name to the pane", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const chat = page.locator(".editor-group-container:has(.cadre-session-pane)");
+    await expect(chat.locator(".cadre-session-titlebar")).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
+
+    // Polled, because the slot is re-read on the relayout the mode change causes rather than from a
+    // subscription -- so "not yet" and "never" look alike for a frame.
+    await expect(page.locator(".cadre-session-titlebar")).toHaveCount(0);
+    // Back in the pane, which is where every `SessionPanel` outside a workbench renders it. A slot
+    // that had been detached without this would not fall back, it would make the name disappear.
+    await expect(page.locator(".cadre-session-pane input[aria-label]").first()).toBeVisible();
+    // And the tabs are visible again: the CSS that hides them is scoped to buddy mode too, so both
+    // halves of the change come back together.
+    await expect(page.locator(".tabs-container").first()).toBeVisible();
+  });
 });

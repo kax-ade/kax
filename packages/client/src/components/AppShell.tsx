@@ -21,6 +21,7 @@ import {
   initSessionPanes,
   openSessionEditor,
   refreshSessionLabels,
+  refreshSessionTitleBars,
   setSessionLabelSource,
 } from "../workbench/panes.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
@@ -314,6 +315,22 @@ export function AppShell() {
       handle?.dispose();
     };
   }, [layoutMode, store, workbenchStarted]);
+
+  /**
+   * Tell the session panes the mode moved, because nothing else will.
+   *
+   * Only buddy mode hoists a session's name into the strip its tabs used to fill (see
+   * `titleBarSlot`), and a pane re-reads that on relayout - but a mode switch causes no relayout,
+   * since the effect above leaves the groups exactly as it found them. So the name stayed up there
+   * beside the tabs it had just stopped replacing, each squeezed into half a strip.
+   *
+   * Runs after the commit that writes `data-layout-mode` on the root below, which is what the panes
+   * read; ordering is React's, not luck.
+   */
+  useEffect(() => {
+    if (!workbenchStarted) return;
+    refreshSessionTitleBars();
+  }, [layoutMode, workbenchStarted]);
 
   // The workbench chrome - sidebar, tabs, trees, menus - follows the CADRE
   // palette. Without this the parts render in the stock `vs` palette and a dark
