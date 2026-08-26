@@ -1188,6 +1188,13 @@ describe("MachineSettingsModal - providers", () => {
     expect(await screen.findByText(/take the credentials shown above/)).toBeTruthy();
   });
 
+  /*
+    A **regression fence rather than evidence for this change**, and worth saying so: it passed
+    before the change too, because the old code always rendered this sentence. What it stops is the
+    tempting repair -- synthesising "~/.claude/settings.json" on the client -- which would be a guess
+    about somebody else's $HOME printed on a page whose whole claim is that it names real files.
+    (An independent review flagged it as a test that passes unchanged; kept, for this reason.)
+  */
   it("keeps the old wording for a daemon too old to report the path", async () => {
     const providers = PROVIDERS.map((entry) =>
       entry.vendor === "claude" ? { ...entry, settingsFile: undefined } : entry,
