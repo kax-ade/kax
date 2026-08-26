@@ -350,6 +350,63 @@ test("a new chat highlights its own row, and closing it unfilled throws it away"
 });
 
 /**
+ * Clicking the chat you came from, while the new chat is the one on screen.
+ *
+ * The sidebar's row calls `Controller.openSession`, which is idempotent - and opening a draft never
+ * moved `activeSessionId`, so the session you pressed `+` from is *still* the active one. Clicking
+ * its row therefore said nothing new to the store, the effect keyed on that value never re-ran, and
+ * the draft stayed on screen: the one chat in the list you could not get back to was the one you had
+ * just left. Any *other* row worked, which is why this reads as "same machine is broken" - the chat
+ * you came from is on the machine you are looking at.
+ *
+ * Here rather than in a unit suite for the reason the test above gives: the wire between the store
+ * and the editor area is `AppShell`'s, and nothing but the real entry mounts it.
+ */
+test("clicking the chat you came from puts it back, and throws the unsent draft away", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+  await bootAgainstStubDaemon(page);
+
+  const chats = page.getByRole("region", { name: "chats" });
+  const session = chats.getByRole("button", { name: /^open session Fix the boot ordering/ });
+  const pane = page.locator("[data-cadre-session-pane][data-session-id='boot-session']");
+  await expect(session).toBeVisible({ timeout: 30_000 });
+
+  await session.click();
+  await expect(pane).toBeVisible({ timeout: 15_000 });
+
+  // The draft replaces it, because buddy mode's left group holds exactly one session editor.
+  await chats.getByRole("button", { name: /^new chat on / }).click();
+  const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
+  await expect(draftRow).toBeVisible({ timeout: 15_000 });
+  await expect(pane).toHaveCount(0);
+
+  /*
+    With something typed into it, which is the reader's actual position: the message is written and
+    they have thought better of sending it. An empty draft would prove less - the surface has more
+    reason to stop you when there is something to lose, and a confirmation raised here is a click
+    that does not switch.
+  */
+  await page.getByRole("textbox", { name: "message" }).fill("never mind");
+
+  // And clicking the row you started from brings it back, with no send and nothing to confirm.
+  await session.click();
+  await expect(pane).toBeVisible({ timeout: 15_000 });
+  /*
+    Exactly one pane, not merely one visible. The click opens the editor itself and `AppShell`'s
+    mirror opens it again from the store, so the two are only safe because `panes.openSession`
+    resolves to the tab already there (`SessionEditorInput.matches` is `sessionId` alone). A second
+    pane for one session is what that being untrue would look like.
+  */
+  await expect(pane).toHaveCount(1);
+  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground\/\[0\.16\]/);
+  await expect(draftRow).toHaveCount(0, { timeout: 15_000 });
+
+  expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
+});
+
+/**
  * The terminal, on the entry that ships.
  *
  * Every other terminal gate loads `scenarios.html`, whose entry starts the workbench *before* it

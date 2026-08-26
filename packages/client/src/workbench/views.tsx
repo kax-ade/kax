@@ -44,7 +44,9 @@
 
 import { ChatList } from "../components/ChatList.js";
 import { useController } from "../react/context.js";
+import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
+import { reportWorkbenchProblem } from "./problems.js";
 import {
   CHAT_VIEW_ID,
   EMPTY_EXPLORER_VIEW_ID,
@@ -138,10 +140,41 @@ async function unhideChats(): Promise<void> {
  * callback in from. It reads the controller from context instead - which works
  * precisely because the portal keeps it inside the app's React tree (see
  * `portals.tsx`).
+ *
+ * ## Why the tab is opened here and not left to `AppShell`
+ *
+ * `openSession` only *selects*: `AppShell` mirrors the selection onto the editor
+ * area from an effect keyed on `activeSessionId`, so a click that does not change
+ * that value moves nothing. Opening the new chat is exactly that case - it leaves
+ * `activeSessionId` alone by design (`draftPane.ts`) - so clicking the row of the
+ * chat you pressed `+` from used to do nothing at all: the draft stayed on screen,
+ * and the one conversation in the list you could not get back to was the one you
+ * had just left. Every *other* row worked, which is why it reads as "sessions on
+ * this machine are stuck" - the chat you came from is on the machine you are
+ * looking at.
+ *
+ * So the click says both halves itself. No `kind`, which `panes.openSession`
+ * documents as "just put the conversation on screen": a tab already open is
+ * focused rather than dragged back to the transcript from the terminal the reader
+ * was working in. The draft is then thrown away by its tab closing, in buddy mode
+ * by the layout enforcer and in `workbench` mode not at all - the existing rule,
+ * not a new one.
  */
 function ChatsView() {
   const controller = useController();
-  return <ChatList heading={false} onOpenSession={(id) => controller.openSession(id)} />;
+  return (
+    <ChatList
+      heading={false}
+      onOpenSession={(id) => {
+        controller.openSession(id);
+        void openSessionEditor(id).catch((error: unknown) => {
+          // The reader clicked a chat and no tab appeared. Reported for the reason `AppShell`
+          // reports the same failure: nothing else on screen would say why.
+          reportWorkbenchProblem("Could not open the session", error);
+        });
+      }}
+    />
+  );
 }
 
 let registered: { dispose(): void } | undefined;
