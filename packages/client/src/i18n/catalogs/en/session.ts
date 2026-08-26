@@ -428,6 +428,22 @@ export const session = {
     bindingSwitchedModel: "Switched model to {{target}}",
     bindingSwitched: "Switched to {{target}}",
     bindingRestarted: "Restarted on {{target}}",
+    /**
+     * The same three, with the person who did it — and whole sentences rather than an actor glued
+     * onto the front of the ones above, because a translator needs the sentence: Chinese puts the
+     * subject and the verb together in a way no interpolated prefix can express.
+     *
+     * **A name, never "You".** A shared machine's scrollback is one set of bytes read by several
+     * people, so "You switched the model" would render differently for each of them and two readers
+     * discussing the same line would be discussing two different sentences. It is also what the
+     * approval line one row away already does.
+     *
+     * `{{who}}` is a display name the daemon resolved, never an id — see `CadreBindingChangedData`,
+     * which drops the actor rather than putting `u-1` into prose.
+     */
+    bindingSwitchedModelBy: "{{who}} switched the model to {{target}}",
+    bindingSwitchedBy: "{{who}} switched to {{target}}",
+    bindingRestartedBy: "{{who}} restarted it on {{target}}",
     /** The stand-in for a `binding_changed` that named neither a model nor a mode. */
     bindingUnnamed: "a new binding",
     /**
@@ -436,5 +452,20 @@ export const session = {
      * stops reading the clause that matters.
      */
     bindingLost: "- lost {{lost}}",
+    /**
+     * The two day words a time separator can use, and the frame it sets them in.
+     *
+     * **Only these three are translatable, and the rest of a separator deliberately is not.** The
+     * clock time, a weekday name and a full date all come out of `Intl` with the UI's locale, because
+     * no catalog can hold "4:12 PM" against "16:12" and a hand-written one is how a 24-hour locale
+     * ends up with a meridiem on it. "Today" and "Yesterday" are the two that genuinely are words.
+     *
+     * `timeOnDay` is a frame rather than a concatenation so a locale can order and join its two
+     * halves: English wants "Yesterday at 11:03 PM", Chinese wants them adjacent with no preposition
+     * between them at all.
+     */
+    timeToday: "Today",
+    timeYesterday: "Yesterday",
+    timeOnDay: "{{day}} at {{time}}",
   },
 };

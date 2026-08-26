@@ -40,8 +40,8 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionWithdrawalCause,
-    RebindTarget, RebindTier, SessionLifecycleChange, SessionMode, SessionState, SessionSummary,
-    Vendor,
+    RebindActor, RebindTarget, RebindTier, SessionLifecycleChange, SessionMode, SessionState,
+    SessionSummary, Vendor,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::Value;
@@ -531,6 +531,7 @@ impl SessionManager {
                     to: redact_binding(&plan.next),
                     restarted: false,
                     lost: Vec::new(),
+                    by: rebind_actor(ctx),
                 }),
             );
         });
@@ -692,6 +693,7 @@ impl SessionManager {
                     to: redact_binding(&plan.next),
                     restarted: true,
                     lost: Vec::new(),
+                    by: rebind_actor(ctx),
                 }),
             );
             state.rebinding.remove(session_id);
@@ -869,4 +871,23 @@ fn tier_name(tier: RebindTier) -> &'static str {
 /// for a rename to be missed.
 fn binding_changed_json(data: &BindingChangedData) -> Value {
     serde_json::to_value(data).expect("BindingChangedData serializes")
+}
+
+/// Who to put on a `binding_changed`, from the context that asked for the rebind.
+///
+/// **`ctx.identity` directly, never [`crate::state::identity_of`]** — and the difference is the
+/// whole point of this function existing rather than being one `.map()` at each call site.
+/// `identity_of` guarantees *an* answer because a role check needs one, manufacturing
+/// `anon-<connId>` / `"anonymous"` for a connection that never introduced itself. `by` is not read
+/// by a role check; it is read into a sentence a person sees in the scrollback. "anonymous switched
+/// the model to opus" asserts an actor that does not exist, where saying nothing is both true and
+/// what every archive written before this field carries anyway.
+///
+/// Over the relay this identity is the one `cadre-forwarder` built from the relay-stamped
+/// `senderUserId`, which the relay overwrites on every client → machine frame — so it is not
+/// something the sender can assert about itself.
+fn rebind_actor(ctx: &ReplyContext) -> Option<RebindActor> {
+    ctx.identity
+        .as_ref()
+        .map(|who| RebindActor { user_id: who.user_id.clone(), name: who.name.clone() })
 }
