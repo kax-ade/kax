@@ -53,6 +53,56 @@ describe("sessionActivity", () => {
     expect(activity).not.toHaveProperty("target");
   });
 
+  /*
+   * The gap this whole pair of changes exists for. `claude` sends five to nine
+   * `system { subtype: "thinking_tokens" }` frames before the first word of reasoning arrives, and
+   * the adapter passes each through as a status phase; until they were read here, the seconds a user
+   * stares at said `Working…`.
+   */
+  it("says thinking during the wordless heartbeat, before any words arrive", () => {
+    const activity = sessionActivity([
+      evt(1, "user_message", { text: "go" }),
+      running(2),
+      evt(3, "status", { phase: "thinking_tokens" }),
+      evt(4, "status", { phase: "thinking_tokens" }),
+    ]);
+    expect(activity).toEqual({ kind: "running", since: "2026-08-21T10:00:02Z", verb: "thinking" });
+  });
+
+  it("keeps quoting the thought when a heartbeat lands after the words", () => {
+    // Measured order puts the heartbeats first, so this is the case the observed order never
+    // exercises - and exactly the one that breaks if a heartbeat is allowed to clear the run.
+    const activity = sessionActivity([
+      running(1),
+      evt(2, "status", { phase: "thinking", detail: "weighing the two flush orders" }),
+      evt(3, "status", { phase: "thinking_tokens" }),
+    ]);
+    expect(activity).toMatchObject({ verb: "thinking", thought: "weighing the two flush orders" });
+  });
+
+  it("does not revive a finished thought when a heartbeat follows other work", () => {
+    // Structurally impossible today - every arm but the two thinking ones falls through the reset -
+    // but it is the interleaving that would show a stale quote if one ever gained an early `continue`,
+    // and the assertion costs less than re-deriving that each time the loop is edited.
+    const activity = sessionActivity([
+      running(1),
+      evt(2, "status", { phase: "thinking", detail: "the old thought" }),
+      evt(3, "assistant_text", { text: "here is the answer" }),
+      evt(4, "status", { phase: "thinking_tokens" }),
+    ]);
+    expect(activity).toEqual({ kind: "running", since: "2026-08-21T10:00:01Z", verb: "thinking" });
+  });
+
+  it("does not read a degradation notice as a heartbeat", () => {
+    // `structured` present means #93's notice, which is a real row with a real reason and must go on
+    // clearing the run like any other event.
+    const activity = sessionActivity([
+      running(1),
+      evt(2, "status", { phase: "thinking_tokens", structured: false, reason: "unknown shape" }),
+    ]);
+    expect(activity).toMatchObject({ verb: "working" });
+  });
+
   it("reads a thought newer than the last result as thinking", () => {
     const activity = sessionActivity([
       running(1),
