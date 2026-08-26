@@ -89,6 +89,24 @@ fn no_terminal_driver_refusal(vendor: Vendor) -> String {
     )
 }
 
+/// The refusal `cadre run` owes before it connects to anything, or `None` to go ahead.
+///
+/// **The order is the whole point, which is why this is a function rather than two `if`s inside
+/// [`run_run`].** A build with no terminal driver cannot serve this command from *any* terminal, so
+/// asking about the build first is the difference between one accurate refusal and a wasted trip to
+/// a real console. Written as a pure decision over `(build, environment)` so that order is a thing a
+/// test can state: the driver refusal has to win even when `has_terminal` is `true`, and that is the
+/// case no assertion about the sentences alone can reach.
+fn startup_refusal(vendor: Vendor, has_terminal: bool) -> Option<String> {
+    if !cadre_protocol::binding::vendor_can_run_mode(vendor, SessionMode::Pty) {
+        return Some(no_terminal_driver_refusal(vendor));
+    }
+    if !has_terminal {
+        return Some(NO_TERMINAL.to_owned());
+    }
+    None
+}
+
 /// `cli.ts:539-545` — one sentence assembled from five template fragments.
 fn reserved_flag_refusal(flag: &str) -> String {
     format!(
@@ -162,14 +180,14 @@ pub async fn run_run(args: &RunArgs) -> u8 {
         Ok(parsed) => parsed,
         Err(message) => return usage_refusal(&message),
     };
-    // Before the terminal check, deliberately: see `no_terminal_driver_refusal`. A build with no
-    // terminal driver cannot serve this command from *any* terminal, and saying so first is the
-    // difference between one refusal and a wasted trip to a real console.
-    if !cadre_protocol::binding::vendor_can_run_mode(parsed.vendor, SessionMode::Pty) {
-        eprintln!("{}", no_terminal_driver_refusal(parsed.vendor));
+    // The build question before the environment question — see `startup_refusal`.
+    let terminal = process_terminal();
+    if let Some(refusal) = startup_refusal(parsed.vendor, terminal.is_some()) {
+        eprintln!("{refusal}");
         return 1;
     }
-    let Some(terminal) = process_terminal() else {
+    // `startup_refusal` returned `None`, which it only does when a terminal was found.
+    let Some(terminal) = terminal else {
         eprintln!("{NO_TERMINAL}");
         return 1;
     };
@@ -343,7 +361,10 @@ mod tests {
              reach the terminal check"
         );
 
-        let refusal = no_terminal_driver_refusal(Vendor::Claude);
+        // **With a terminal in hand.** This is the case the old sentence got wrong and the one an
+        // assertion about wording alone cannot reach: finding a console does not help, so the build
+        // refusal has to win here rather than deferring to the environment check.
+        let refusal = startup_refusal(Vendor::Claude, true).expect("a driverless build refuses");
         assert!(refusal.contains("claude"), "{refusal}");
         assert!(
             refusal.contains("cadre spawn --vendor claude"),
@@ -353,6 +374,14 @@ mod tests {
             !refusal.contains("not a TTY"),
             "this is the wrong reason, and the one that wastes a trip to a console: {refusal}"
         );
+
+        // And without one, the same refusal rather than the TTY sentence — the ordering, stated.
+        assert_eq!(
+            startup_refusal(Vendor::Claude, false).as_deref(),
+            Some(refusal.as_str()),
+            "a missing terminal must not shadow the reason a terminal would not help"
+        );
+
         // The sentence a user greps for stays available for the case it is actually about.
         assert!(NO_TERMINAL.contains("not a TTY"));
     }
