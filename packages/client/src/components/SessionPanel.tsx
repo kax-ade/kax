@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
@@ -226,10 +227,25 @@ export function SessionPanel({
   sessionId,
   kind = "chat",
   onOpenView,
+  headerSlot,
 }: {
   sessionId: string;
   kind?: SessionViewKind;
   onOpenView?: (kind: SessionViewKind) => void;
+  /**
+   * Where to put the session's header, when somewhere other than the top of the panel.
+   *
+   * Buddy mode hoists it into the strip the editor tabs used to fill, which is a *position*
+   * decided by the workbench and nothing else: the panel still builds the header, still owns what
+   * is in it, and the three views below still agree on it, because there is exactly one place it
+   * is constructed either way. A `hoistHeader` boolean would have meant a second construction
+   * site up in `panes.tsx` and two headers to keep in step.
+   *
+   * A DOM node rather than a React ref, because the node belongs to VS Code's title control and
+   * this component never renders it. Undefined -- including for a slot that has been detached --
+   * means the header renders where it always did. See `titleBarSlot` in `workbench/panes.tsx`.
+   */
+  headerSlot?: HTMLElement | undefined;
 }) {
   const t = useT();
   const controller = useController();
@@ -720,6 +736,20 @@ export function SessionPanel({
   }
 
   /**
+   * The header, and where it ends up.
+   *
+   * Built once here whatever happens to it, so the three views below can each render the same
+   * expression and none of them has to know whether it is going to travel. A portal keeps it a
+   * child of this component in React's tree even when it is a child of the title bar in the DOM's,
+   * which is what lets the header keep reading this panel's store and locale from context.
+   *
+   * `headerSlot` is only honoured while there is a header to place: a session that has not loaded
+   * yet renders nothing in either position rather than an empty strip.
+   */
+  const header = session ? <SessionHeader session={session} /> : null;
+  const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
+
+  /**
    * The `chat | terminal | diff` switch, and the one action that is not a view change.
    *
    * Rendered in every kind of tab, because a reader who has opened a terminal needs the way back as
@@ -814,7 +844,7 @@ export function SessionPanel({
   if (kind === "terminal") {
     return (
       <div className="flex h-full min-w-0 flex-col bg-background">
-        {session ? <SessionHeader session={session} /> : null}
+        {placedHeader}
         {viewBar}
         {/*
           **What the retired consent dialog was for, said as information rather than as a gate.**
@@ -862,7 +892,7 @@ export function SessionPanel({
   if (kind === "diff") {
     return (
       <div className="flex h-full min-w-0 flex-col bg-background">
-        {session ? <SessionHeader session={session} /> : null}
+        {placedHeader}
         {viewBar}
         {canDiff && session?.worktreeId ? (
           <DiffSummary worktreeId={session.worktreeId} />
@@ -909,7 +939,7 @@ export function SessionPanel({
         event.preventDefault();
       }}
     >
-      {session ? <SessionHeader session={session} /> : null}
+      {placedHeader}
       {viewBar}
       {/*
         §7.2 R1, "terminal leads chat", in both halves.
@@ -1174,7 +1204,15 @@ export function SessionPanel({
         viewerUserId={userId}
         ownsUnattributed={typedHere}
       >
-        <TranscriptThread />
+        {/*
+          The activity line goes *into* the transcript, as its last row, rather than onto the strip
+          above the composer where it used to live. What the agent is doing is a reply to the message
+          that asked for it, and it now reads as one: the thought appears directly under the user's
+          own bubble, in the same column, and scrolls with it. On the strip it was pinned to the
+          bottom of the window, which meant the eye had to leave the conversation to find out whether
+          anything was happening at all.
+        */}
+        <TranscriptThread activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />} />
         {pending?.event.kind === "permission_request" ? (
           resolution ? (
             <PermissionPrompt

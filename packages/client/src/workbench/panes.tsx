@@ -167,10 +167,44 @@ interface PaneEntry {
   portal: PortalHandle;
   /** Show another view of the same session. See {@link showSessionView}. */
   show(kind: SessionViewKind): void;
+  /**
+   * Re-render this pane's subtree unchanged.
+   *
+   * For the one thing that can change *outside* React: whether the group's title bar has taken the
+   * header slot yet. The bar is built after the first editor opens in a group, so the pane's opening
+   * render always runs too early to find it; this is how the answer gets revised without pretending
+   * the session or the view changed. Unlike {@link show} it has no early-out - being a no-op when
+   * nothing moved is the caller's job, and {@link SessionEditorPane.attachTitleSlot} does it.
+   */
+  repaint(): void;
+
+  /**
+   * Re-read whether this pane's group has a title bar to lend, and repaint if the answer moved.
+   *
+   * What {@link SessionEditorPane.layout} does on every relayout, exposed so that
+   * {@link refreshSessionTitleBars} can drive it from an input that causes no relayout at all.
+   */
+  retitle(): void;
 }
 
 /** Live panes, keyed by pane identity (one entry per pane, i.e. per group). */
 const panes = new Map<object, PaneEntry>();
+
+/**
+ * Re-read every open pane's claim on its group's title bar.
+ *
+ * The layout mode is the one input to {@link titleBarSlot} that changes without a pane being
+ * touched: no editor opens, no session changes, and - measured - no relayout happens either,
+ * because leaving buddy mode deliberately leaves the groups exactly as they are. So `layout()`
+ * never hears about it, and the hoisted name sat in a strip that had just got its tabs back,
+ * halving it. `AppShell` calls this when the mode changes.
+ *
+ * A no-op for every pane whose answer did not move: {@link SessionEditorPane.attachTitleSlot}
+ * reports whether it did, and nothing repaints unless it says so.
+ */
+export function refreshSessionTitleBars(): void {
+  for (const entry of panes.values()) entry.retitle();
+}
 
 /**
  * Point every pane showing this session at a view.
@@ -227,15 +261,100 @@ export function refreshSessionLabels(): void {
  * to call `openSessionEditor(sessionId, next)` and report a rejection, because a
  * view switch really was an editor open back when the view was part of identity.
  */
-function body(sessionId: string, kind: SessionViewKind, onOpenView: (next: SessionViewKind) => void): ReactNode {
+function body(
+  sessionId: string,
+  kind: SessionViewKind,
+  onOpenView: (next: SessionViewKind) => void,
+  headerSlot: HTMLElement | undefined,
+): ReactNode {
   /**
    * A draft chat rides this editor under a synthetic id, so the branch is here rather than in a
    * second editor type - see `draftPane.ts` for why. The `kind` is ignored deliberately: a draft has
    * one view, and the switch that would offer the others is `SessionPanel`'s.
+   *
+   * A draft has no `SessionHeader` to hoist -- there is no session yet to name, rename or file - so
+   * the strip above it stays as empty as it is today. Passing the slot anyway would be worse than
+   * useless: `DraftPanel` would have to grow a prop it can only ignore.
    */
   const draftMachineId = draftPaneMachineId(sessionId);
   if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
-  return <SessionPanel sessionId={sessionId} kind={kind} onOpenView={onOpenView} />;
+  return <SessionPanel sessionId={sessionId} kind={kind} onOpenView={onOpenView} headerSlot={headerSlot} />;
+}
+
+/** The class on the node `panes.tsx` lends the editor group's title bar. */
+export const SESSION_TITLEBAR_CLASS = "cadre-session-titlebar";
+
+/**
+ * Claim the strip the session's tabs used to fill, and hand it to the pane's header.
+ *
+ * `.tabs-and-actions-container` is the flex row inside the group's own `.title`. It holds the tabs
+ * on the left and `.editor-actions` on the right, and this inserts one node between them - so the
+ * header takes the space the tabs are no longer using (`styles.css` hides `.tabs-container` for
+ * this group) and Split Editor stays exactly where it was, on the right.
+ *
+ * **Inserted rather than replacing anything.** `.editor-actions` is the route to the file previewer
+ * (`splitGuard.ts` answers the command), and the tabs control still owns every node it renders: a
+ * strip we rebuilt would be a strip VS Code repaints out from under us on the next option change.
+ *
+ * `:scope >` on the title, because a group in a split holds no other group but the *editor part*
+ * above it does - a bare `.title` descendant search from the wrong starting node finds a sibling
+ * group's bar and puts this session's name over somebody else's editor.
+ *
+ * Returns `undefined` when the bar is not there to lend. That is not a failure worth throwing over:
+ * a pane whose group has no title control renders its header inline, which is the same thing every
+ * `SessionPanel` outside a workbench does.
+ */
+/**
+ * The header's own element, carrying the one listener that makes it usable where it now lives.
+ *
+ * `EditorGroupView.doTrackFocus` focuses the group on any mousedown inside its title container - on a
+ * `setTimeout`, so a frame after the click - and {@link SessionEditorPane.focus} focuses the composer.
+ * Hoisted into that container, the session's name therefore took focus on mousedown and lost it again
+ * before a keystroke could land: the caret appeared in the message box, and the input's `onBlur`
+ * committed the name it had never been allowed to change. Measured, not deduced - clicking the name
+ * left `document.activeElement` on the composer's textarea.
+ *
+ * VS Code exempts `.monaco-action-bar` from that rule, and borrowing the class would borrow its
+ * styling with it, so the event is stopped at the header instead. Its listener is on the group's title
+ * container, an ancestor, and the handler is a plain bubbling one, so this single `stopPropagation` is
+ * enough - and it wants to cover the whole header rather than the input alone, since pressing `Done`
+ * has no more business moving the caret into the composer than renaming does.
+ */
+function newTitleSlot(): HTMLElement {
+  const slot = document.createElement("div");
+  slot.addEventListener("mousedown", (event) => event.stopPropagation());
+  return slot;
+}
+
+function titleBarSlot(pane: HTMLElement, existing: HTMLElement | undefined): HTMLElement | undefined {
+  /*
+    **Buddy mode only, and this is the whole reason the check exists.** There the group holds exactly
+    one editor for the life of the session, so its tabs say nothing and the strip is free. Workbench
+    mode is the opposite: tabs are how a reader moves between editors, and measured, hoisting there
+    split a 856px strip into 428px of tabs and 428px of header - a title beside a tab bearing the same
+    title, with both squeezed. So the strip is only claimed where the tabs were already redundant.
+
+    Read from the DOM rather than from the store because this is not a React component and must not
+    grow a subscription: `AppShell` stamps `data-layout-mode` on the element the buddy CSS already
+    hangs off, and `layout()` re-runs on the relayout a mode change causes, which is what makes the
+    attribute enough. A mode change causes no relayout of its own, though - see
+    `refreshSessionTitleBars`, which is how the panes hear about one.
+  */
+  const buddy = pane.closest("[data-layout-mode]")?.getAttribute("data-layout-mode") === "buddy";
+  const group = pane.closest(".editor-group-container");
+  const row = buddy ? group?.querySelector(":scope > .title .tabs-and-actions-container") : undefined;
+  if (!row) {
+    // Detached, not dropped. The node is this pane's, and leaving mode returns the header to the pane
+    // rather than orphaning it - `headerSlot` reads connectivity, so a detached slot is no slot.
+    existing?.remove();
+    return existing;
+  }
+  // Re-attached rather than re-created when it has been evicted, so the React portal pointed at this
+  // node survives a title control that rebuilt its children.
+  const slot = existing ?? newTitleSlot();
+  slot.className = SESSION_TITLEBAR_CLASS;
+  if (slot.parentElement !== row) row.insertBefore(slot, row.querySelector(".editor-actions"));
+  return slot;
 }
 
 /**
@@ -559,6 +678,26 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
     class SessionEditorPane extends EditorPane {
       private host: HTMLElement | undefined;
+      /**
+       * The node lent to the group's title bar, kept so it can be taken back.
+       *
+       * VS Code owns that bar and this pane owns this child of it, which makes removal on dispose a
+       * requirement rather than tidiness: a group outlives the editors in it, so a slot left behind
+       * would still be sitting in the strip when the next thing opens there.
+       */
+      private titleSlot: HTMLElement | undefined;
+
+      /**
+       * The slot as `SessionPanel` may use it: the node, but only while it is in the document.
+       *
+       * A React portal renders into whatever node it is handed, including one nobody can see - so
+       * handing over a detached slot would not fall back to the pane, it would make the header
+       * vanish. Connectivity is therefore the test at every call site, not just at the one that
+       * detaches it.
+       */
+      private get headerSlot(): HTMLElement | undefined {
+        return this.titleSlot?.isConnected === true ? this.titleSlot : undefined;
+      }
 
       constructor(group: ConstructorParameters<typeof EditorPane>[1]) {
         super(SESSION_EDITOR_TYPE_ID, group);
@@ -621,6 +760,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           if (panes.get(this)?.kind === next) return;
           this.render(sessionId, next, input);
         };
+        this.attachTitleSlot();
+        /*
+          Reads `this.titleSlot` when it runs, not when it was built, so a repaint after the bar
+          finally appears picks up the slot without this closure being rebuilt.
+        */
+        const repaint = (): void => {
+          panes.get(this)?.portal.update(body(sessionId, kind, onOpenView, this.headerSlot));
+        };
+        const retitle = (): void => {
+          if (this.attachTitleSlot()) repaint();
+        };
         const entry = panes.get(this);
         if (entry) {
           // Reuse: retarget the existing portal instead of remounting, so the
@@ -628,9 +778,18 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           entry.sessionId = sessionId;
           entry.kind = kind;
           entry.show = show;
-          entry.portal.update(body(sessionId, kind, onOpenView));
+          entry.repaint = repaint;
+          entry.retitle = retitle;
+          entry.portal.update(body(sessionId, kind, onOpenView, this.headerSlot));
         } else {
-          panes.set(this, { sessionId, kind, show, portal: addPortal(host, body(sessionId, kind, onOpenView)) });
+          panes.set(this, {
+            sessionId,
+            kind,
+            show,
+            repaint,
+            retitle,
+            portal: addPortal(host, body(sessionId, kind, onOpenView, this.headerSlot)),
+          });
         }
       }
 
@@ -641,8 +800,32 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         super.clearInput();
       }
 
+      /**
+       * Take the title bar's slot if it is there to take, and say whether that answer just changed.
+       *
+       * Called from `render` *and* from `layout`, because neither alone is enough. The opening
+       * render runs before the group has a title control at all - measured: the row exists a beat
+       * later, and a pane that only looked once left its header in the pane forever, which is a
+       * bug that hides, because the header still renders and merely sits 40px lower than intended.
+       * `layout` is the callback that keeps arriving, so it is where the second look goes.
+       *
+       * Connectivity rather than identity is the signal. {@link titleBarSlot} hands back the same
+       * node it was given whenever it can, so `slot !== previous` is false in exactly the case that
+       * matters - a node built while there was no bar, and adopted once there was one.
+       */
+      private attachTitleSlot(): boolean {
+        const host = this.host;
+        if (!host) return false;
+        const before = this.titleSlot?.isConnected === true;
+        this.titleSlot = titleBarSlot(host, this.titleSlot);
+        return (this.titleSlot?.isConnected === true) !== before;
+      }
+
       override layout(dimension: { width: number; height: number }): void {
         if (!this.host) return;
+        // Before the box is sized, so a header arriving in the strip and the pane being measured for
+        // it happen in one frame rather than two.
+        if (this.attachTitleSlot()) panes.get(this)?.repaint();
         // A definite box: the transcript scrolls itself and needs a resolved
         // height, and the pane's parent is sized by the grid, not by content.
         this.host.style.width = `${dimension.width}px`;
@@ -694,6 +877,10 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       override dispose(): void {
         // Synchronous, and before super.dispose() removes the container.
         this.unmount();
+        // After `unmount()`, which is what disposes the portal rendering into it: removing the node
+        // first would leave React committing to DOM that is no longer in the document.
+        this.titleSlot?.remove();
+        this.titleSlot = undefined;
         panes.delete(this);
         super.dispose();
       }

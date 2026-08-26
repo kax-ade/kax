@@ -478,6 +478,101 @@
 }
 
 /* ---------------------------------------------------------------------------
+   The chat has no tab strip, because it never had a second tab to hold.
+
+   Buddy mode's I1 puts exactly one editor in this group and the planner closes
+   any second session that arrives (`buddyLayout.ts`), so the strip above the
+   conversation was a permanent one-tab affordance: a name and a close button
+   for the thing already filling the column, directly above the pane's own header
+   which says the same name (`panes.tsx` -- "the pane itself duplicates the
+   editor tabs"). Switching conversations happens in the chat list, not up here.
+
+   **The tabs go and the strip stays**, which is the whole shape of this rule.
+   `.title` also holds `.editor-actions`, and the Split Editor button in there is
+   the route to the file previewer (`splitGuard.ts` takes the command over to
+   answer it) -- hiding the bar outright would leave `Ctrl+\` as the only way to
+   open a file beside the chat, which is a feature lost rather than a tab removed.
+
+   Hidden rather than switched off at the source, and that is a real constraint
+   rather than a shortcut: `showTabs` is a *part* option, read by
+   `editorTitleControl.js` to pick one tabs control for every group at once, so
+   `"none"` would take the file column's tabs with it -- and those are
+   load-bearing, since I2 puts *every* open file in that one group. There is no
+   per-group equivalent to reach for.
+
+   The strip keeps its measured height on purpose. `MultiEditorTabsControl`
+   reports `computeHeight()` to the group's layout while CSS paints the box, so
+   collapsing it here would offset the pane below by the difference -- the same
+   trap `chrome.ts` documents at length for `--editor-group-tab-height`. Forty
+   pixels of chrome holding the group's actions is the price of not reproducing
+   that bug for a strip the eye reads as a toolbar anyway.
+   --------------------------------------------------------------------------- */
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .editor-group-container:has(.cadre-session-pane)
+  > .title
+  .tabs-and-actions-container
+  > .monaco-scrollable-element:has(.tabs-container) {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+   The wrapper, not just the tabs inside it.
+
+   `MultiEditorTabsControl` renders `.tabs-container` inside a
+   `.monaco-scrollable-element` that is itself the flex item holding the left of
+   the strip. Hiding only the inner node emptied the tabs and left the wrapper
+   claiming its share of the row, which pushed the header that took the space
+   into the middle of the column and read as a centred title. So the wrapper is
+   what goes, and `:has(> .tabs-container)` says which wrapper is meant rather
+   than trusting child order -- the same bar also holds `.editor-actions`,
+   `.editor-actions-separator` and `.editor-layout-actions`, and none of those
+   may be caught by this.
+   --------------------------------------------------------------------------- */
+
+/* ---------------------------------------------------------------------------
+   The conversation's name, in the strip its tabs used to fill.
+
+   `panes.tsx` lends the group's `.tabs-and-actions-container` one node and
+   `SessionPanel` portals `SessionHeader` into it, so the name, the worktree verbs
+   and `Done` are one row in the chrome rather than a second row pushed into the
+   top of the conversation. It is the same header, moved -- not a
+   copy, which is what a strip showing the name above a header showing the name
+   was.
+
+   `flex: 1` against `.editor-actions`, which stays `flex: 0`: the header takes
+   the width the tabs are no longer using and Split Editor keeps its corner.
+   `min-width: 0` is what lets the rename input inside actually shrink -- a flex
+   item's automatic minimum is its content, so a long session name would push the
+   actions off the right-hand edge instead of eliding.
+
+   No height of its own. The strip is 40px because `chrome.ts` sets it there, and
+   a header that measured taller would paint outside a box VS Code has already
+   reported to the group's layout -- the same desync that file documents. The row
+   centres in what it is given.
+   --------------------------------------------------------------------------- */
+.cadre-session-titlebar {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  overflow: hidden;
+}
+
+/* The header row keeps its horizontal padding -- 12px is about where a tab label
+   started, so the name does not move sideways for having been hoisted -- and gives
+   up its vertical padding, which the 40px strip is already supplying by centring
+   what it is handed. */
+.cadre-session-titlebar > * {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* ---------------------------------------------------------------------------
    `PathPicker`'s VS Code tree, dressed in this app's palette.
 
    The widget is `AsyncDataTree` out of `@codingame/monaco-vscode-api` (see
@@ -515,8 +610,9 @@
   white-space: nowrap;
 }
 
-/* A file while the picker is choosing a directory: shown, because hiding it would
-   make a populated folder look empty, but plainly not a candidate. */
+/* A row the current mode cannot return -- now only a folder while a *file* is being
+   chosen, since a directory picker drops files from the listing entirely. Shown,
+   because a folder is how you reach the file, but plainly not a candidate itself. */
 .cadre-path-row--inert {
   opacity: 0.45;
 }
