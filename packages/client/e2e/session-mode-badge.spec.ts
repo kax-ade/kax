@@ -23,7 +23,10 @@ function badge(page: Page) {
 }
 
 function panel(page: Page) {
-  return page.locator("[data-testid='session-mode-badge'] [role='group']");
+  // Its own testid, not a descendant selector on the badge: the panel is portaled to `document.body`
+  // so that no ancestor's `overflow` can clip it (see `placePanel`, and `session-mode-badge-layer`
+  // for the defect), which puts it outside the badge's subtree.
+  return page.locator("[data-testid='session-mode-badge-panel']");
 }
 
 test("the gate paragraph is folded away, and the keyboard alone opens and closes it", async ({ page }) => {
