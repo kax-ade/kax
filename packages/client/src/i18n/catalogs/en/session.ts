@@ -318,8 +318,14 @@ export const session = {
     fetchingBare: "Fetching…",
     delegatingBare: "Delegating…",
     waiting: "Waiting for you",
-    stop: "Stop",
-    stopAria: "Stop the agent",
+    /*
+     * The interrupt's accessible name, and it *has* to start with the visible text. The control
+     * reads `esc to interrupt`, so a name of "Stop the agent" alone would break WCAG 2.5.3 (Label
+     * in Name): a speech-input user saying what they can see would miss it. Hence the hint first
+     * and the action after it, interpolated rather than concatenated in the component, because the
+     * comma between them is punctuation and punctuation is per-locale.
+     */
+    stopAria: "{{hint}}, stop the agent",
     stopHint: "esc to interrupt",
     boardAria: "plan and sub-agents",
     boardExpand: "Show the plan and sub-agents",

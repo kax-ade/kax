@@ -859,6 +859,47 @@ function ScenarioOpenModelPicker({ sessionId }: { sessionId: string }) {
   );
 }
 
+/**
+ * Renders the pane idle, then announces a running turn one frame later.
+ *
+ * A `requestAnimationFrame` rather than a bare `useEffect`: the effect runs before the browser has
+ * laid the transcript out or scrolled it, so applying the event there would still be "the turn was
+ * already running when the viewport first settled". One frame in, the initial auto-scroll has
+ * happened and the reader is genuinely at the bottom of a transcript that overflows.
+ */
+function ScenarioTurnBegins({
+  store,
+  sessionId,
+  seq,
+}: {
+  store: StoreApi<SessionState>;
+  sessionId: string;
+  seq: number;
+}) {
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (started) return;
+    const frame = requestAnimationFrame(() => {
+      store.getState().applyEvent({
+        type: "session.event",
+        sessionId,
+        seq,
+        ts: new Date().toISOString(),
+        event: { kind: "state_update", data: { state: "running" } },
+      });
+      setStarted(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [started, store, sessionId, seq]);
+
+  return (
+    <>
+      {started ? null : <span data-scenario-loading="the turn to start" hidden />}
+      <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
 function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
   const [opened, setOpened] = useState(false);
   useEffect(() => {
@@ -3991,6 +4032,33 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", agentThinkingTranscript());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The moment the line has to survive now that it lives *inside* the transcript: a turn
+     * beginning on a conversation already scrolled to its end.
+     *
+     * Seeded idle and then started after mount, which is the whole point - a scenario that seeds a
+     * running turn shows the line at the position the *initial* scroll put it, and so would pass
+     * whether or not the viewport follows a row appended later. The event applied is a lone
+     * `state_update`, which adds no message: the line is then the only thing that grew, so anything
+     * keeping it on screen is the viewport following it rather than following a new bubble.
+     */
+    id: "session-agent-turn-begins",
+    title: "Session - a turn starting on a scrolled transcript",
+    description:
+      "The activity line appearing after the fact, at the foot of a conversation the reader is "
+      + "already at the end of. Nothing else changes, so this is the auto-scroll on its own.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const transcript = transcriptSample();
+      const sessionId = seedActiveTranscript(store, "session-claude", transcript);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTurnBegins store={store} sessionId={sessionId} seq={transcript.length} />,
+      );
     },
   },
   {

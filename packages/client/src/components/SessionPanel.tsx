@@ -1250,7 +1250,15 @@ export function SessionPanel({
         viewerUserId={userId}
         ownsUnattributed={typedHere}
       >
-        <TranscriptThread />
+        {/*
+          The activity line goes *into* the transcript, as its last row, rather than onto the strip
+          above the composer where it used to live. What the agent is doing is a reply to the message
+          that asked for it, and it now reads as one: the thought appears directly under the user's
+          own bubble, in the same column, and scrolls with it. On the strip it was pinned to the
+          bottom of the window, which meant the eye had to leave the conversation to find out whether
+          anything was happening at all.
+        */}
+        <TranscriptThread activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />} />
         {pending?.event.kind === "permission_request" ? (
           resolution ? (
             <PermissionPrompt
@@ -1298,13 +1306,13 @@ export function SessionPanel({
           only copy of it left is this notice - assistant-ui clears the composer on submit.
         */}
         {/*
-          The board first, then the one-line status, then the composer's own notice: reading down
-          the strip goes from the slowest-moving thing to the fastest. Both render `null` when they
-          have nothing to say, so a session with no plan and no turn in flight looks exactly as it
-          did before either existed.
+          The board, then the composer's own notice: the slower-moving thing first. The one-line
+          activity status used to sit between them and is now the transcript's last row instead, for
+          the reason given where it is passed in. Both render `null` when they have nothing to say,
+          so a session with no plan and nothing failed to send looks exactly as it did before either
+          existed.
         */}
         <AgentBoard events={events} />
-        <ActivityLine sessionId={sessionId} events={events} canStop={canStop} />
         <SendFailureNotice sessionId={sessionId} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
