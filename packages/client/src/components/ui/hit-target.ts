@@ -42,25 +42,20 @@
  * margin at each end, inside the row rather than over the session row above it. `hit-targets.spec.ts`
  * asserts the containment and the 28 rather than leaving either as arithmetic here.
  *
- * ## Two exports, because `position` is the one part that cannot be shared
+ * ## One export, and why there were briefly two
  *
  * The square is placed against its control, so the control has to be the pseudo-element's containing
- * block. Most are in normal flow and need `relative` added; `ChatList`'s rename pencil is already
- * `absolute` over the row, and handing it `relative` as well would be a **silent** layout break -
- * both are declarations of `position`, `tailwind-merge` is not in play on a template-literal
- * `className`, and Tailwind emits `.relative` after `.absolute`, so `relative` would win and the
- * pencil would leave its corner and rejoin the row's flow. Hence a positioned variant rather than a
- * comment asking the next author to remember.
- */
-const HIT_TARGET_BOX =
-  "before:absolute before:left-1/2 before:top-1/2 before:-ml-3 before:-mt-3 before:h-6 before:w-6 before:content-['']";
-
-/** For a control laid out in normal flow: the square, plus the containing block it is placed in. */
-export const HIT_TARGET_24 = `relative ${HIT_TARGET_BOX}`;
-
-/**
- * For a control that already carries `absolute` or `fixed`, which is a containing block already.
+ * block - which is the `relative` this constant carries, and every caller is in normal flow.
  *
- * Same square, minus the `relative` that would override the placement the caller depends on.
+ * There was a second, `relative`-less export for one caller: `ChatList`'s rename pencil, which was
+ * `absolute` over the row's right-hand corner and is a containing block already. Handing that one
+ * `relative` as well would have been a **silent** layout break - both are declarations of
+ * `position`, `tailwind-merge` is not in play on a template-literal `className`, and Tailwind emits
+ * `.relative` after `.absolute`, so `relative` would have won and the pencil would have left its
+ * corner and rejoined the row's flow. The pencil is *in* that flow deliberately now (it has to sit
+ * left of a timestamp whose width is its own text's), so nothing here is positioned and the variant
+ * is gone rather than left as an export with no caller. The hazard is why the paragraph stays: bring
+ * the variant back for the next `absolute` control rather than adding `relative` to it.
  */
-export const HIT_TARGET_24_POSITIONED = HIT_TARGET_BOX;
+export const HIT_TARGET_24 =
+  "relative before:absolute before:left-1/2 before:top-1/2 before:-ml-3 before:-mt-3 before:h-6 before:w-6 before:content-['']";

@@ -177,7 +177,7 @@ test("the machine header's three controls are each a 24px target, and they do no
   }
 });
 
-test("the rename pencil is a 24px target and stays in its corner", async ({ page }) => {
+test("the rename pencil is a 24px target and sits between the row and its timestamp", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
   const row = page.locator("li:has(button[aria-label^='open session'])").first();
@@ -200,38 +200,56 @@ test("the rename pencil is a 24px target and stays in its corner", async ({ page
   }
 
   /**
-   * Still `absolute`, still in the row's right-hand gutter.
+   * `relative` now, and the pairing is the point rather than the value.
    *
-   * `HIT_TARGET_24` carries `relative`, and handing it to a control that is already `absolute` is a
-   * silent break: Tailwind emits `.relative` after `.absolute`, so the pencil would rejoin the row's
-   * flex flow and push the title along. `ChatList` uses the positioned variant for exactly that
-   * reason, and this is the assertion that notices if someone swaps it back.
+   * The pencil used to be `absolute` in the row's right-hand corner, over a `pr-7` gutter the row
+   * reserved for it, and took `HIT_TARGET_24_POSITIONED` because `HIT_TARGET_24`'s `relative` would
+   * have silently won (Tailwind emits `.relative` after `.absolute`) and dropped it into the flex
+   * flow. It is *in* that flow deliberately now - it has to sit left of a timestamp whose width is
+   * its own text's - so it needs the variant that brings its containing block with it. Swapping back
+   * to the positioned one would leave the square measured against the row rather than against the
+   * button, which is what this line notices.
    */
-  expect(await pencil.evaluate((element) => getComputedStyle(element).position)).toBe("absolute");
+  expect(await pencil.evaluate((element) => getComputedStyle(element).position)).toBe("relative");
   const rowBox = (await row.boundingBox())!;
-  // Inside the `pr-7` (28px) the row reserves, so the expanded target sits over reserved space
-  // rather than over the title, whose clicks it would otherwise take.
-  expect(box.x).toBeGreaterThanOrEqual(rowBox.x + rowBox.width - 28 - EPSILON);
-  expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + EPSILON);
-  // Vertically too: the pencil is centred on a 32px row, so its 24px square cannot reach the row
-  // above or below however the row's own height changes.
+  const open = row.locator("button[aria-label^='open session']");
+  const openBox = (await open.boundingBox())!;
+  // The age. Picked by *not* carrying a `title`, which the status dot beside it does, so this cannot
+  // silently start measuring the dot; and `span` rules out the row's other two children, since the
+  // open target and the pencil are both `button` elements.
+  const timeBox = (await row.locator("> span:not([title])").boundingBox())!;
+
+  /**
+   * The arrangement, as pixels: the open button, then the pencil, then the age and the status dot.
+   *
+   * `scenarios.spec.ts` asserts the same left-to-right order from the layout's side. Here it is
+   * asserted against the *target* rather than the button's own box, because a 24x24 square around a
+   * 20x20 control is the thing that can reach over a neighbour with nothing on screen moving at all.
+   */
+  expect(box.x + box.width).toBeLessThanOrEqual(timeBox.x + EPSILON);
+  expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + EPSILON);
+  expect(overlaps(box, timeBox), "the pencil's target must not reach over the age").toBe(false);
+  // Claim 2 of this file, in the one place it is genuinely tight: the square overhangs the 20px
+  // button by 2px on each side, and what is on its left is the 6px `gap-1.5` before the open button.
+  // Two pixels of a six-pixel gap is containment; seven would turn a strip of "open" into "rename"
+  // with nothing on screen to show it.
+  expect(overlaps(box, openBox), "the pencil's target must not reach over the open button").toBe(false);
+  // Vertically the pencil is centred on a 32px row, so its 24px square cannot reach the row above or
+  // below however the row's own height changes.
   expect(box.y).toBeGreaterThanOrEqual(rowBox.y - EPSILON);
   expect(box.y + box.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + EPSILON);
 
   /**
-   * The other half of that claim, which containment alone does not make: opening the session still
-   * works where it used to.
+   * And opening the session still works across everything the open button covers.
    *
-   * The row's own button is `w-full` and its `pr-7` is *padding*, so that gutter is part of its hit
-   * area too - the pencil merely sits on top of it. Growing the pencil therefore converts a strip of
-   * "open" into "rename", and the assertion that matters is that the strip stays inside the gutter:
-   * the title, the timestamp and the status dot must all still open the session. Sampled at the
-   * row's midpoint and one pixel left of where the pencil's target begins.
+   * The pencil is a sibling of that button now rather than an overlay on it, so the row reserves no
+   * gutter and the button simply ends where the pencil's column begins. Sampled at the row's
+   * midpoint and at the button's last pixel - the two places where a square that had crept leftwards
+   * would show up as a click that renames instead of opening.
    */
-  const open = row.locator("button[aria-label^='open session']");
   for (const point of [
     { x: rowBox.x + rowBox.width / 2, y: rowBox.y + rowBox.height / 2 },
-    { x: box.x - 1, y: rowBox.y + rowBox.height / 2 },
+    { x: openBox.x + openBox.width - 1, y: rowBox.y + rowBox.height / 2 },
   ]) {
     expect(
       await hits(open, point),

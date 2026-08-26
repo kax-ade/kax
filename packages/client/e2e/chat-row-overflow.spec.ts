@@ -43,9 +43,10 @@ test("a chat title wider than the pane truncates instead of pushing the row's co
 
   // The title is the cell that gave way, so it is genuinely clipped - `truncate` with no width to
   // work against would leave `scrollWidth === clientWidth` and simply overflow instead.
-  // A *direct* child span, not any descendant: the row also holds the vendor icon, the relative
-  // time and the status dot, and `locator("span").first()` would silently start measuring one of
-  // those the day a title gains a wrapper.
+  // A *direct* child span, not any descendant: `locator("span").first()` would silently start
+  // measuring something else the day the title gains a wrapper. It is the button's only child now -
+  // the age and the status dot moved out to the row's own right edge, past the rename pencil - which
+  // makes the row button and the title cell the same width and this assertion the load-bearing one.
   const title = row.locator("> span").filter({ hasText: "Investigate why the relay" });
   expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
@@ -60,4 +61,19 @@ test("a chat title wider than the pane truncates instead of pushing the row's co
   expect(pencilBox).not.toBeNull();
   if (pencilBox === null) return;
   expect(pencilBox.x + pencilBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
+
+  // And the two cells *past* the pencil, which are the ones that go off the end first now that
+  // the pencil is no longer the row's last child. Neither can truncate its way out of trouble -
+  // the dot has no text at all and the age is three unbreakable words - so if the title cell ever
+  // stops giving way these are what leaves the pane, and the pencil measured above would not
+  // notice. `xpath=..` for the row's own list item: CSS cannot climb, and re-finding the item by
+  // its title would restate the long string this test already matched once.
+  const item = row.locator("xpath=..");
+  const dotBox = await item.locator("> span[title]").boundingBox();
+  const ageBox = await item.locator("> span:not([title])").boundingBox();
+  expect(dotBox).not.toBeNull();
+  expect(ageBox).not.toBeNull();
+  if (dotBox === null || ageBox === null) return;
+  expect(ageBox.x + ageBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
+  expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
 });

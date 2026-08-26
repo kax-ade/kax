@@ -3,6 +3,14 @@ import type { Locator, Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /**
+ * The chat row's own right-hand padding, `pr-2` in `ChatList`, in pixels.
+ *
+ * Named because it is the slack the row's last cell is allowed to sit inside, and a number with
+ * no name reads as a tolerance rather than as the one gap that is meant to be there.
+ */
+const ROW_PADDING_RIGHT = 8;
+
+/**
  * The bubble a turn's text is drawn in.
  *
  * Markdown rendering put block elements between a turn's text and the box that carries its fill,
@@ -97,7 +105,11 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   await expect(chats.getByText("Studio Workstation")).toBeVisible();
   await expect(chats.getByText("Travel Laptop")).toBeVisible();
   const rows = chats.locator("li button[aria-label^='open session']");
-  const titles = await rows.allInnerTexts();
+  // Read from the list item, not from the button: the age sits *outside* that button (it has to be
+  // right of the rename pencil, and a button cannot hold another one), so the button's own text is
+  // the title alone.
+  const items = chats.locator("li:has(> button[aria-label^='open session'])");
+  const titles = await items.allInnerTexts();
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
 
@@ -112,26 +124,45 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   expect(firstTitleBox.x).toBeGreaterThan(nameBox.x - 8);
   expect(firstTitleBox.x).toBeLessThanOrEqual(nameBox.x);
 
-  // One line, in order: title, time, status dot - and no badge or icon of any kind. The vendor
-  // badge that used to open the line is gone: it repeated one glyph down every row of a
-  // single-vendor machine, and the row's own accessible name never carried it.
+  // One line, in this order: the open button (the title, and nothing else), the rename pencil, the
+  // age, the status dot. The age and the dot end the row so both line up against the same edge down
+  // the whole list - the eye runs down a column of dots looking for the red one, and a column only
+  // exists if every dot is measured from the same edge rather than from an elastic title. The pencil
+  // sits beside them instead of in a corner past them. No badge or icon opens the line: the vendor
+  // badge that used to is gone, since it repeated one glyph down every row of a single-vendor
+  // machine and the row's own accessible name never carried it.
   const first = rows.first();
-  await expect(first.locator("> *")).toHaveCount(3);
-  const box = await first.boundingBox();
+  const item = items.first();
+  await expect(first.locator("> *")).toHaveCount(1);
+  const box = await item.boundingBox();
   expect(box!.height).toBeLessThan(36);
-  const timeBox = (await first.locator("> *").nth(1).boundingBox())!;
-  const dot = first.locator("> *").nth(2);
+  // By attribute rather than by index: the dot is the one that says what it is, so neither locator
+  // starts silently measuring the other if the two are ever swapped.
+  const dot = item.locator("> span[title]");
   const dotBox = (await dot.boundingBox())!;
-  expect(timeBox.x).toBeLessThan(dotBox.x);
+  const pencilBox = (await item.locator("button[aria-label^='rename session']").boundingBox())!;
+  const timeBox = (await item.locator("> span:not([title])").boundingBox())!;
+  expect(pencilBox.x + pencilBox.width).toBeLessThanOrEqual(timeBox.x);
+  expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(dotBox.x);
+  // The dot is the row's *rightmost* cell, which is the half of "in this order" that an x-ordering
+  // alone does not state: three cells can be in order and still leave a fourth past the last of
+  // them, which is exactly the corner the pencil used to occupy.
+  expect(dotBox.x + dotBox.width).toBeGreaterThan(timeBox.x + timeBox.width);
   // The dot is decorative now, with the status stated in words in the row's own accessible name:
   // an `aria-label` on the button **replaces** its children, so labelling the dot did not expose it.
   await expect(dot).toHaveAttribute("title", "running session");
   await expect(first).toHaveAttribute("aria-label", /running/);
   await expect(chats.getByLabel("read-only")).toHaveCount(0);
 
-  // Neither the time nor the dot is pushed out of the row: a `time.x < dot.x` check alone passes
-  // just as happily when both have overflowed off the end of a narrow sidebar.
+  // Nothing on the row is pushed out of it: an x-ordering alone passes just as happily when the
+  // whole right-hand end has overflowed off the end of a narrow sidebar.
   expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(box!.x + box!.width);
+  expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(box!.x + box!.width);
+  // ...and the end of the row is where the dot actually *is*: `pr-2` of padding past it and
+  // nothing else. Containment on its own is satisfied by all three right-hand cells parked in the
+  // middle of a row with slack at its edge, which is what losing `flex-1` from the title cell
+  // would look like - an order that reads correctly and a column of dots that is not a column.
+  expect(dotBox.x + dotBox.width).toBeGreaterThanOrEqual(box!.x + box!.width - ROW_PADDING_RIGHT - 0.5);
   expect(timeBox.y).toBeGreaterThanOrEqual(box!.y);
   expect(timeBox.y + timeBox.height).toBeLessThanOrEqual(box!.y + box!.height);
 

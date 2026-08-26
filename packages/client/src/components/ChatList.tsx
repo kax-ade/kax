@@ -5,7 +5,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
-import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
 import { MachineSpawnButton } from "./ProjectActions.js";
@@ -376,16 +376,41 @@ function SessionRow({
        * the `hover:` variant wins on specificity order, and an active row would otherwise get
        * *fainter* under the pointer than it is at rest.
        */
+      /* A flex row of four siblings - the open button, the rename pencil, the age, the status dot -
+         rather than one full-width button with the pencil laid absolutely over its right corner.
+
+         The pencil has to sit *left of* the age, and the age's width is whatever its text is: "just
+         now" and "Jun 15" differ by a dozen pixels, and a translation of either by more. An absolute
+         pencil would need that width as its own `right-*` offset, so it could only reserve a fixed
+         column that the short strings pay for out of the title, or drift across the long ones. Flow
+         order states the arrangement instead - and with the last absolutely positioned child gone, so
+         is the `relative` that was here to contain it.
+
+         The dot rides at the far end, past the age. It is the one mark on the row whose *position*
+         has to be predictable rather than merely readable - the eye runs down a column of dots
+         looking for the red one - and a column only exists if every dot is measured from the same
+         edge. Inside the button it was measured from the title's, which is elastic.
+
+         `gap-1.5` (6px) rather than the `gap-2` the button used internally: three gaps now sit where
+         two did, and 6px keeps the row's furniture the same total width as before while leaving the
+         pencil's 24px hit square - 2px wider than its box on each side - inside a gap that answers
+         to nothing.
+
+         What this costs: the pencil, the age and the dot are no longer part of the open-session
+         target, which the old `w-full` button's padding made them. The rest of the row still is, and
+         `e2e/hit-targets.spec.ts` pins where that boundary now falls. */
       className={cn(
-        "group relative rounded-md",
+        "group flex items-center gap-1.5 rounded-md pr-2",
         active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]",
       )}
     >
       <button
         type="button"
-        /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
-           button's children, so the timestamp and the status dot inside it - the two facts that
-           distinguish one row from the next - were invisible to a screen reader. */
+        /* The label carries what the row shows, not just the title. A flat `open session ${title}`
+           **replaces** the button's children, so back when the timestamp and the status dot were
+           among them - the two facts that distinguish one row from the next - both were invisible to
+           a screen reader. They are siblings of the button now and the label is still the only place
+           either is announced, since a sibling that repeated one would announce it twice. */
         /* A done session says so **in the label**, not only in the pixels. Gray-plus-strikethrough
            is a styling-only cue, so a screen reader reading the row above would have no way to tell
            a filed conversation from a live one. Its own key rather than a fragment spliced into the
@@ -393,16 +418,18 @@ function SessionRow({
         aria-label={session.done === true
           ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
           : t("session.chatList.openSessionAria", { title, status: session.status, when })}
-        className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 ${ROW_INDENT} pr-7 text-left`}
+        className={`flex min-w-0 flex-1 items-center rounded-md py-1.5 ${ROW_INDENT} text-left`}
         onClick={() => onOpenSession(session.sessionId)}
       >
-        {/* The only elastic cell on the row: everything to its right is `shrink-0`, so a long title
-            is truncated rather than pushing the time and the dot off the end of a narrow sidebar.
+        {/* This button's only child, and the row's only elastic cell: the pencil, the age and the
+            dot are `shrink-0` siblings outside it, so a long title is truncated rather than pushing
+            any of them off the end of a narrow sidebar.
 
             **Only the title is dimmed and struck through.** The status dot and the timestamp keep
             their own colours deliberately (design §3.3): a session that ended in error is still an
             error after somebody files it, and its age is still its age. Striking the whole row would
-            overwrite two facts to restate one. */}
+            overwrite two facts to restate one - which is now also why they are outside the element
+            that carries the strikethrough rather than exceptions to it. */}
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-sm",
@@ -411,29 +438,42 @@ function SessionRow({
         >
           {title}
         </span>
-        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
-        {/* Decorative now: the row's own label states the status in words, so a second announcement
-            of it would be the same fact twice. Colour alone is fine for a *duplicate* cue. */}
-        <span
-          aria-hidden
-          title={t("session.chatList.statusTitle", { status: session.status })}
-          className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
-        />
       </button>
       <button
         type="button"
         aria-label={t("session.chatList.renameSessionAria", { title })}
         title={t("session.chatList.renameTitle")}
-        /* The *positioned* variant: this button is already `absolute`, and `HIT_TARGET_24`'s
-           `relative` would silently win over it (Tailwind emits `.relative` after `.absolute`, and a
-           template-literal `className` gets no `tailwind-merge` to arbitrate) - dropping the pencil
-           out of its corner and back into the row's flow. Its 20x20 box becomes a 24x24 target
-           inside the `pr-7` the row already reserves, so nothing under it moves. */
-        className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 ${HIT_TARGET_24_POSITIONED}`}
+        /* In the row's flow now, so the plain variant: `HIT_TARGET_24` brings the `relative` its
+           24x24 pseudo-element needs as a containing block, which the old absolute placement was
+           already supplying itself. The square overhangs this 20x20 button by 2px on each side -
+           2px into the 6px `gap-1.5` on either hand, where nothing else answers a click, and inside
+           the row vertically, which the button's `py-1.5` keeps taller than 24px.
+
+           `opacity-0` rather than `hidden`, as before, and it matters more here than it did over a
+           reserved gutter: a control that only *took* space on hover would shove the timestamp
+           sideways under the pointer. */
+        className={`shrink-0 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 ${HIT_TARGET_24}`}
         onClick={() => setDraft(session.name)}
       >
         <Pencil className="h-3 w-3" aria-hidden />
       </button>
+      {/* Right of the pencil, so every age in the list lines up against the same edge - which is
+          what a person scans a column of rows *by*, and what the pencil's empty corner used to hold
+          instead.
+
+          `aria-hidden` because the button's own label already reads the age out. Inside the button
+          that duplication was impossible - an `aria-label` replaces its children - but out here the
+          text would be announced a second time, after the row it belongs to. */}
+      <span aria-hidden className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
+      {/* And the dot last of all. Decorative: the row's own label states the status in words, so a
+          second announcement of it would be the same fact twice, and colour alone is fine for a
+          *duplicate* cue. The `title` is the exception - a pointer can ask what the colour means, and
+          out here it can do so without the surrounding button swallowing the hover. */}
+      <span
+        aria-hidden
+        title={t("session.chatList.statusTitle", { status: session.status })}
+        className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
+      />
     </li>
   );
 }

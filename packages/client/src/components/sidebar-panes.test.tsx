@@ -256,6 +256,17 @@ describe("project switcher", () => {
 });
 
 describe("chat list rows", () => {
+  /**
+   * A row's visible text, read from the list item rather than from the open button inside it.
+   *
+   * The timestamp is a **sibling** of that button: it has to sit to the right of the rename pencil,
+   * and a button cannot contain another one. So the button's own text is the title alone, and a
+   * `toContain("2m ago")` against it would fail for the arrangement rather than for the date.
+   */
+  function rowText(label: RegExp): string {
+    return screen.getByLabelText(label).closest("li")!.textContent ?? "";
+  }
+
   // No vendor badge on a row. It repeated the same glyph down every row of a single-vendor
   // machine, which is where it cost the most and said the least, and the title is what the reader
   // is scanning for. The vendor is still on the session's own pane.
@@ -275,10 +286,15 @@ describe("chat list rows", () => {
     expect(rows.flatMap((row) => [...row.querySelectorAll("[role='img']")])).toEqual([]);
   });
 
-  // The row is one line: title, time, status dot - in that order, and nothing else. The read-only
-  // badge that used to sit on a second line is gone, and so is the vendor icon that used to open the
-  // line; the title says what the row is, and a second line halved how many chats the sidebar shows.
-  it("puts title, time and status dot on one line, time before the dot, with no badge", () => {
+  // The row is one line, and the order across it is title, rename pencil, age, status dot. The age
+  // and the dot go at the end so both line up against the same edge down the whole list - the eye
+  // runs down a column of dots looking for the red one - with the pencil beside them rather than in
+  // a corner past them. The read-only badge that used to sit on a second line is gone, and so is the
+  // vendor icon that used to open the first one.
+  //
+  // jsdom has no layout, so this asserts DOM order and the split between the button and its
+  // siblings; `e2e/scenarios.spec.ts` measures that the same order comes out as pixels.
+  it("puts the title in the open button, then the pencil, the age and the dot beside it", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-06-15T09:02:00.000Z"));
@@ -290,13 +306,33 @@ describe("chat list rows", () => {
       expect(within(chats).queryByLabelText("read-only")).toBeNull();
 
       const row = within(chats).getByLabelText(/open session Fix the transport race/);
-      const cells = [...row.children].map(
-        (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
-      );
-      expect(cells).toEqual(["Fix the transport race", "2m ago", "running session"]);
+      // The button holds the title and nothing else.
+      expect([...row.children].map((child) => child.textContent)).toEqual(["Fix the transport race"]);
+      // The age and the dot are *siblings* of that button rather than children of it: both have to
+      // sit right of the pencil, and a button cannot contain one. Asserted as the whole list item's
+      // order, so the arrangement fails here if any of the three moves.
+      const item = row.closest("li")!;
+      expect(
+        [...item.children].map(
+          (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
+        ),
+      ).toEqual([
+        "open session Fix the transport race, running, active 2m ago",
+        "rename session Fix the transport race",
+        "2m ago",
+        "running session",
+      ]);
       // Both facts the dot and the timestamp carry are also in the row's own accessible name, which
-      // an `aria-label` on the button would otherwise have hidden.
+      // an `aria-label` on the button would otherwise have hidden - and the timestamp is now
+      // `aria-hidden` for the same reason, so that name is the only place it is announced.
       expect(row.getAttribute("aria-label")).toBe("open session Fix the transport race, running, active 2m ago");
+      // Stated as the attribute rather than left implied by the one above: that accessible name is
+      // the *only* place the age and the status are announced only while both siblings stay out of
+      // the tree. Drop either `aria-hidden` and every assertion in this test still passes while a
+      // screen reader reads the age twice and the status twice - Codex asked for this one.
+      const [, , age, statusDot] = [...item.children];
+      expect(age!.getAttribute("aria-hidden")).toBe("true");
+      expect(statusDot!.getAttribute("aria-hidden")).toBe("true");
     } finally {
       vi.useRealTimers();
     }
@@ -338,13 +374,16 @@ describe("chat list rows", () => {
     const title = within(filed).getByText("Bump the bundle budget");
     expect(title.className).toContain("line-through");
     expect(title.className).toContain("text-muted-foreground");
-    // The status dot keeps the colour its own status earns it, not a muted one.
-    expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
+    // The status dot keeps the colour its own status earns it, not a muted one. Looked up on the
+    // list item, since the dot sits outside the button now - past the age, at the row's own edge.
+    const item = filed.closest("li")!;
+    expect(within(item).getByTitle("error session").className).toContain("bg-destructive");
     // And the age is not struck through either. Asserted rather than implied: "only the title" is a
     // claim about the other two cells, so a test that reads one of them proves half of it. Taken
-    // positionally, as the row-shape test above does - title, time, dot - with the text checked so
-    // a reordering cannot make this assert about the wrong cell.
-    const when = [...filed.children][1]!;
+    // positionally, as the row-shape test above does - the list item holds the button, the pencil,
+    // the age, then the dot - with the text checked so a reordering cannot make this assert about
+    // the wrong cell.
+    const when = [...item.children][2]!;
     expect(when.textContent).toBe("Jun 15");
     expect(when.className).not.toContain("line-through");
 
@@ -375,7 +414,7 @@ describe("chat list rows", () => {
       seed(store);
       renderSidebar(store);
 
-      const row = screen.getByLabelText(/open session Fix the transport race/);
+      const row = screen.getByLabelText(/open session Fix the transport race/).closest("li")!;
       expect(row.textContent).toContain("just now");
 
       const before = JSON.stringify(store.getState().sessions.get("s-1"));
@@ -410,8 +449,8 @@ describe("chat list rows", () => {
       });
       renderSidebar(store);
 
-      expect(screen.getByLabelText(/open session Worked on recently/).textContent).toContain("3m ago");
-      expect(screen.getByLabelText(/open session Older daemon/).textContent).toContain("1h ago");
+      expect(rowText(/open session Worked on recently/)).toContain("3m ago");
+      expect(rowText(/open session Older daemon/)).toContain("1h ago");
     } finally {
       vi.useRealTimers();
     }
@@ -460,7 +499,7 @@ describe("chat list rows", () => {
       });
       renderSidebar(store);
 
-      expect(screen.getByLabelText(/open session Mirrored codex run/).textContent).toContain("9m ago");
+      expect(rowText(/open session Mirrored codex run/)).toContain("9m ago");
     } finally {
       vi.useRealTimers();
     }
