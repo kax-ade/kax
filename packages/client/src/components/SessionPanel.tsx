@@ -542,17 +542,25 @@ export function SessionPanel({
    * here that holds whatever anyone does. Told to an observer, "only a collaborator can run this in a
    * terminal" is *false* - no collaborator can either - and it sends them to ask for a role that will
    * not help. Same for "this daemon does not report how the session runs": a daemon that reports it
-   * perfectly still offers no terminal.
+   * perfectly still offers no terminal. **It no longer says anything here**, which is the change
+   * below and not a loosening of the order: the arm still outranks the two under it, and what it
+   * resolves to is `undefined` because `SessionModeBadge` answers it beside the title instead.
    *
-   * **`occupied` is above it, and D9 is why.** The reasoning that put it below still holds on its own
-   * terms - the take-over answers "why is there no terminal" with "stop that process", and the
-   * conversation comes back as a chat binding with the switch still absent - but with `pty` gated for
-   * every vendor that arm became *every* session's arm, and it took the pid and the take-over button
-   * with it. Two controls send `session.takeover` deliberately (this one and the named button above
-   * the composer, guarded together because they are one command), and this note is the only place the
-   * pane says *which process* it would stop. Losing that to a paragraph about a Preview gate is a
-   * worse trade than the one the old order was avoiding, so both are said: the occupancy sentence,
-   * then the gate, so nothing is promised that stopping the process would not deliver.
+   * **What left this bar, and why.** `terminal.supported === false` was, since D9, *every* chat
+   * session's arm - so the pane opened with a four-line paragraph about a Preview gate above every
+   * transcript, saying something that never changes and that the reader did not ask. That paragraph
+   * is now inside the mode badge on the title row, one click away, together with the mode's name and
+   * what the mode is; see {@link SessionModeBadge}, which keeps the three-way `cli-missing` /
+   * `no-pty-adapter` / gated split intact rather than flattening it on the way. Nothing is left in
+   * this bar for the unsupported case, because a note saying "see the badge" is a third statement of
+   * a fact that already has two homes.
+   *
+   * **The `occupied` arm keeps its sentence and loses the appended gate clause.** It used to say the
+   * occupancy and then the gate, so that a reader was not invited to take over for a terminal they
+   * would not get. The gate half moved with the rest of it; the occupancy half cannot, because this
+   * note is the only place the pane names *which process* it would stop, and it sits beside the
+   * button that stops it. Two controls send `session.takeover` deliberately (this one and the named
+   * button above the composer, guarded together because they are one command).
    *
    * Below the unsupported arm, an observer is told about their role rather than about takeover,
    * because takeover is refused for observers too ("observer role is read-only") and pointing them
@@ -590,32 +598,12 @@ export function SessionPanel({
    */
   const resumesOnSend = writable && dead;
   /*
-    Three sentences for three reasons, exactly as `SpawnModeChoice` draws them, because each one sends
-    the reader somewhere different. A gated mode is a decision of this build that no retry and no
-    other machine changes; a machine that cannot launch the CLI needs an install; a machine that can,
-    and still advertises no PTY adapter, has a native module that failed to load. One sentence
-    covering all three would be false to two of the readers, and the wrong one of the three -
-    `node-pty` told to somebody who never installed the CLI - is worse than saying nothing.
-
-    Stated as a limitation rather than as an absence: "no terminal adapter" alone reads as a broken
-    install, and a reader who reads breakage retries, moves machines and files a bug - three things
-    that cannot work for the gated case. The gate's own sentence is the shared catalog key, spelled in
-    `SpawnModeChoice` and shared, because this pane and that dialog and the terminal view all say it.
-
-    `detail` is the daemon's own resolution failure, used verbatim: it names the executable it looked
-    for and the two fixes, which is more than this pane could reconstruct. The sentence in front of it
-    states the *consequence* rather than the cause, because the causes differ - not found on PATH, a
-    `.cmd` shim Node cannot spawn, a path variable that is not absolute - and only the daemon knows
-    which one this machine hit.
+    Three sentences for three reasons - a gated mode, a machine that cannot launch the CLI, and a
+    machine that can but advertises no PTY adapter - **are still drawn, and are drawn by
+    `SessionModeBadge` beside the session title** rather than here. `terminalUnavailableSentence`
+    holds the split; this pane no longer composes one, because since D9 the gated arm was every chat
+    session's arm and the paragraph became a standing banner over every transcript.
   */
-  const unsupportedWhy = terminal.reason === "cli-missing"
-    ? `${t("session.sessionPanel.cliMissing", { vendor: vendorName })} `
-      + (terminal.detail ?? t("session.sessionPanel.cliMissingDetail", { vendor: vendorName }))
-    : terminal.reason === "no-pty-adapter"
-      ? t("session.sessionPanel.noPtyAdapter", { vendor: vendorName })
-      // The translated sentence, not the English `TERMINAL_GATED_NOTE` constant: this banner is
-      // rendered to the user, and the constant exists only because a module-scope `t()` cannot work.
-      : t("spawn.spawnModeChoice.terminalGated");
   const terminalNote: { why: string; takeover: boolean } | undefined =
     status !== "running" || isPty || canEnterPty
       ? undefined
@@ -625,16 +613,14 @@ export function SessionPanel({
             // "take it over ... if that terminal is idle", which put the burden of knowing on the
             // reader; CADRE knows the pid, so it says the pid and says it will be stopped.
             //
-            // ...and then why taking it over still will not produce a terminal, when it will not.
-            // Without that clause this arm answers "why is there no Terminal entry" with a route that
-            // ends in the same place, which is the objection that used to keep it below the gate.
-            //
-            // **The product-wide gate only.** Appending a *machine* diagnosis here reads as a
-            // contradiction and review caught it: "something outside CADRE is running this session
-            // (pid 4821)" beside "this machine cannot run Claude at all" states both that the vendor
-            // is running and that it cannot, and the state is reachable (a daemon whose `PATH` does
-            // not find the executable a user's shell does). The gate is the one reason that is true
-            // *whatever* this machine can launch, so it is the one that can be said alongside.
+            // **The gate clause that used to be appended here has moved to the badge.** It was
+            // there so that a reader was not invited to take over for a terminal they would not get,
+            // and that answer is still one click away on the title row - where it is *always*
+            // reachable, rather than only from the arm the reader happened to land in. Appending a
+            // *machine* diagnosis was never allowed here and still is not: "something outside CADRE
+            // is running this session (pid 4821)" beside "this machine cannot run Claude at all"
+            // states both that the vendor is running and that it cannot, and that state is
+            // reachable (a daemon whose `PATH` does not find the executable a user's shell does).
             //
             // **An observer gets their role instead of the caveat** (issue #251). The caveat is a
             // description of what the button does - "this asks pid 4821 to stop, waits for it to
@@ -642,12 +628,12 @@ export function SessionPanel({
             // saying it would promise the one thing this arm is refusing to offer. Which process
             // holds the conversation is still said, because that is the answer to "why is this
             // read-only" and it is true whatever the reader's role is.
-            why: `${occupancy.says} ${isObserver ? t(OBSERVER_NO_TAKEOVER) : occupancy.caveat}`
-              + (terminal.reason === "vendor" ? ` ${unsupportedWhy}` : ""),
+            why: `${occupancy.says} ${isObserver ? t(OBSERVER_NO_TAKEOVER) : occupancy.caveat}`,
             takeover: !isObserver,
           }
         : !terminal.supported
-          ? { why: unsupportedWhy, takeover: false }
+          // The badge says which of the three reasons it is, beside the title.
+          ? undefined
           : isObserver
             ? { why: t("session.sessionPanel.terminalObserverOnly"), takeover: false }
             : { why: t("session.sessionPanel.terminalUnknownMode"), takeover: false };

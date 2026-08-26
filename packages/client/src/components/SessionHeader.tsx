@@ -6,6 +6,7 @@ import { t as translate, useT } from "../i18n/index.js";
 import { selectViewerUserId } from "../store/context.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
+import { SessionModeBadge } from "./SessionModeBadge.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -168,6 +169,16 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           if (e.key === "Enter") e.currentTarget.blur();
         }}
       />
+      {/*
+        **Immediately to the right of the title**, which is where the instruction put it and where
+        the pane's own standing banner used to be answered from.
+
+        Before the worktree ref and the verbs rather than after them: the ref and `Merge` /
+        `Discard` / `Open review` are all about the *branch* this conversation is cutting, and the
+        interface it runs as belongs to the conversation. The title input is `flex-1 min-w-0`, so a
+        long name gives way and this stays put instead of being pushed off the row.
+      */}
+      <SessionModeBadge session={session} />
       {isVcs && worktree ? (
         <span className="shrink-0 text-[10px] text-muted-foreground">
           {project.vcs.refKind} {worktree.ref}

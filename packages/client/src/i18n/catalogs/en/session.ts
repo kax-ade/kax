@@ -93,6 +93,33 @@ export const session = {
     unavailableBody:
       "The daemon no longer lists it. A session discovered on disk drops out once it falls outside the freshness window, and a session that ended is not kept forever. Close this tab to dismiss it.",
     terminalUnavailableAria: "terminal unavailable",
+    /**
+     * The badge beside the session title, and the three strings it needs that no other surface has.
+     *
+     * `{{mode}}` is the interface's own name (`spawn.spawnModeChoice.optionChat` /
+     * `optionTerminal`), placed rather than re-spelled: the radio group in the spawn dialog names
+     * the same two things, and a second wording for "Chat" is a second thing to translate and a
+     * second thing to get wrong.
+     *
+     * The label **contains** the visible text on purpose. The badge shows the bare mode name, and
+     * an accessible name that replaced it rather than extending it would leave a speech-input user
+     * unable to say what they can see (WCAG 2.5.3).
+     */
+    modeBadgeAria: "interface mode: {{mode}}",
+    /**
+     * The disclosure's own name, so a reader who lands inside it by keyboard is told what they are
+     * inside of rather than hearing a paragraph with no subject.
+     */
+    modeBadgePanelAria: "about the {{mode}} interface",
+    /**
+     * The heading over the *reason*, drawn only when there is one.
+     *
+     * Without it the gate paragraph reads as a fourth sentence of the description - "here is what
+     * chat is" running straight into "here is why you did not get a terminal" - which is how the
+     * banner this replaced came to read as an apology for the product rather than an answer to a
+     * question.
+     */
+    modeWhyHeading: "Why this one",
     takingOver: "Taking over…",
     terminalModeAria: "terminal mode",
     terminalModeNote:
