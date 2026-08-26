@@ -70,6 +70,10 @@ impl MirrorManager<TestTail> for RecordingManager {
         self.push(format!("{status}:{session_id}"));
     }
 
+    fn mark_title(&self, session_id: &str, title: &str) {
+        self.push(format!("title:{session_id}:{title}"));
+    }
+
     fn register_deferred_mirror(&self, mirror: DeferredMirror<TestTail>) {
         self.push(format!("created:{}", mirror.session_id));
         self.registered.lock().unwrap().push(mirror);
@@ -90,10 +94,26 @@ impl MirrorManager<TestTail> for RecordingManager {
 /// does not own.
 struct TestLocator {
     vendor: Vendor,
+    /// How often `title` was asked, so a test can pin *when* titles are derived rather than only
+    /// that they are.
+    title_calls: AtomicUsize,
 }
 
 #[async_trait::async_trait]
 impl MirrorLocator for TestLocator {
+    /// The `title` field of the file's **last** JSON line, and a count of every call.
+    ///
+    /// Deliberately not the real derivation — that lives in `@cadre/adapter`, which is not this crate
+    /// (the same reason `locate` here is a reduced parse). What this double is for is the *schedule*:
+    /// which pass asks, how often, and in what order.
+    async fn title(&self, path: &Path) -> Option<String> {
+        self.title_calls.fetch_add(1, Ordering::SeqCst);
+        let raw = tokio::fs::read_to_string(path).await.ok()?;
+        let last = raw.lines().filter(|l| !l.trim().is_empty()).next_back()?;
+        let value: serde_json::Value = serde_json::from_str(last).ok()?;
+        Some(value.get("title")?.as_str()?.to_string())
+    }
+
     async fn locate(&self, path: &Path) -> Option<MirrorLocation> {
         let stem = path.file_stem()?.to_str()?.to_string();
         let raw = tokio::fs::read_to_string(path).await.ok()?;
@@ -165,6 +185,7 @@ fn claude_source(
         roots: roots.iter().map(|r| r.to_path_buf()).collect(),
         locate: Arc::new(TestLocator {
             vendor: Vendor::Claude,
+            title_calls: AtomicUsize::new(0),
         }),
         adapter,
     }
@@ -176,9 +197,36 @@ fn codex_source(roots: &[&Path], adapter: Arc<CountingAdapter>) -> MirrorSource<
         roots: roots.iter().map(|r| r.to_path_buf()).collect(),
         locate: Arc::new(TestLocator {
             vendor: Vendor::Codex,
+            title_calls: AtomicUsize::new(0),
         }),
         adapter,
     }
+}
+
+/// [`claude_source`] with the locator handed in, so a test can read its `title_calls`.
+fn claude_source_with(
+    roots: &[&Path],
+    adapter: Arc<CountingAdapter>,
+    locate: Arc<TestLocator>,
+) -> MirrorSource<TestTail> {
+    MirrorSource {
+        vendor: Vendor::Claude,
+        roots: roots.iter().map(|r| r.to_path_buf()).collect(),
+        locate,
+        adapter,
+    }
+}
+
+fn claude_locator() -> Arc<TestLocator> {
+    Arc::new(TestLocator { vendor: Vendor::Claude, title_calls: AtomicUsize::new(0) })
+}
+
+/// A transcript whose last line names what the conversation is about, as [`TestLocator::title`]
+/// reads it.
+fn write_titled_transcript(root: &TempDir, session_id: &str, cwd: &str, title: &str) -> PathBuf {
+    let path = write_transcript(root, session_id, cwd);
+    append(&path, &format!(r#"{{"title":"{title}"}}"#));
+    path
 }
 
 fn write_transcript(root: &TempDir, session_id: &str, cwd: &str) -> PathBuf {
@@ -248,6 +296,172 @@ fn build(
 }
 
 // ── Cases ─────────────────────────────────────────────────────────────────────────────────────
+
+/// **new** — issue #436. The roster arrives first and the titles follow it.
+///
+/// The order in `calls` is the whole assertion: `created:` for every row, *then* `title:`. A title
+/// costs a read of the transcript body, and interleaving one per adoption would make each row wait on
+/// the one before it — which over a corpus of hundreds is the difference between a list that fills
+/// and a list that crawls.
+#[tokio::test]
+async fn a_conversation_is_listed_first_and_titled_second() {
+    let root = TempDir::new("cadre-disc");
+    write_titled_transcript(&root, "one", "/home/me/proj", "Replace SSH key on remote host");
+    write_titled_transcript(&root, "two", "/home/me/proj", "Migrate Perforce server");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    let calls = f.manager.calls();
+    let created: Vec<&String> = calls.iter().filter(|c| c.starts_with("created:")).collect();
+    let titles: Vec<&String> = calls.iter().filter(|c| c.starts_with("title:")).collect();
+    assert_eq!(created.len(), 2, "{calls:?}");
+    assert_eq!(titles.len(), 2, "{calls:?}");
+    let last_created = calls.iter().rposition(|c| c.starts_with("created:")).unwrap();
+    let first_title = calls.iter().position(|c| c.starts_with("title:")).unwrap();
+    assert!(last_created < first_title, "every row is listed before any is titled: {calls:?}");
+    assert!(
+        calls.contains(&"title:one:Replace SSH key on remote host".to_string()),
+        "{calls:?}"
+    );
+}
+
+/// **new** — issue #436, and the constraint #435 bought.
+///
+/// The boot pass must not read a transcript body. `adopt_recent` is what `start` awaits, so a title
+/// derived inside it would be paid before the daemon answers its first `session.list` — which on a
+/// cold corpus of 2,507 transcripts is what cost 28 seconds of blocked boot before the split existed.
+#[tokio::test]
+async fn the_boot_pass_lists_without_reading_a_single_transcript_body() {
+    let root = TempDir::new("cadre-disc");
+    write_titled_transcript(&root, "one", "/home/me/proj", "Replace SSH key on remote host");
+    let locate = claude_locator();
+    let probe = Arc::clone(&locate);
+    // The path rather than the `TempDir`: `build` drops the closure, so moving the guard in would
+    // delete the tree before the first scan.
+    let dir = root.path().to_path_buf();
+    let f = build(
+        move |adapter| vec![claude_source_with(&[&dir], adapter, locate)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+
+    f.discovery.adopt_recent(64).await;
+
+    assert_eq!(f.manager.registered_ids(), vec!["one".to_string()], "the row is listed");
+    assert_eq!(
+        probe.title_calls.load(Ordering::SeqCst),
+        0,
+        "the boot pass asked for a title, which is the read it exists not to pay"
+    );
+}
+
+/// **new** — issue #436. `start` titles even when the boot slice adopted everything.
+///
+/// The `swept == Some(0)` branch used to skip the hydrate task entirely, which was right while the
+/// task only had adoption left to do. With titles on it, skipping it means a machine holding fewer
+/// conversations than `initialAdopt` keeps the folder name on every row for the life of the daemon —
+/// and that is *every* machine with a modest history, so the bug would have been the common case.
+#[tokio::test]
+async fn a_machine_smaller_than_the_boot_slice_is_still_titled() {
+    let root = TempDir::new("cadre-disc");
+    write_titled_transcript(&root, "one", "/home/me/proj", "Audit the key grants");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+
+    f.discovery.start().await;
+    // Synchronous, before the spawned hydrate can run: the boot pass adopted everything and titled
+    // nothing, which is the state this asserts the hydrate rescues.
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("title:")),
+        "{:?}",
+        f.manager.calls()
+    );
+
+    let titled = await_call(&f.manager, "title:one:Audit the key grants").await;
+    f.discovery.stop();
+    assert!(titled, "the hydrate never titled the one conversation there was: {:?}", f.manager.calls());
+}
+
+/// **new** — issue #436. A title is derived once, and again only when the transcript grows.
+///
+/// Both halves matter. Re-deriving on every 15-second rescan would re-read the tail of every
+/// transcript on the disk for ever; *not* re-deriving on growth would freeze a live conversation's
+/// title at whatever it was called two minutes in, and Claude rewrites its `ai-title` precisely
+/// because the first answer stops being the right one.
+#[tokio::test]
+async fn a_title_is_derived_once_until_the_transcript_grows() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_titled_transcript(&root, "one", "/home/me/proj", "Look at the log");
+    let locate = claude_locator();
+    let probe = Arc::clone(&locate);
+    // The path rather than the `TempDir`: `build` drops the closure, so moving the guard in would
+    // delete the tree before the first scan.
+    let dir = root.path().to_path_buf();
+    let f = build(
+        move |adapter| vec![claude_source_with(&[&dir], adapter, locate)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+
+    f.discovery.scan_once().await;
+    f.discovery.scan_once().await;
+    assert_eq!(probe.title_calls.load(Ordering::SeqCst), 1, "an unchanged file is not re-read");
+
+    append(&path, r#"{"title":"Replace SSH key on remote host"}"#);
+    f.discovery.scan_once().await;
+    assert_eq!(probe.title_calls.load(Ordering::SeqCst), 2, "growth re-derives");
+    assert!(
+        f.manager.calls().contains(&"title:one:Replace SSH key on remote host".to_string()),
+        "{:?}",
+        f.manager.calls()
+    );
+}
+
+/// **new** — issue #436. A conversation the locator can say nothing about is left alone.
+///
+/// `mark_title` is never called, so the summary keeps the folder name it was registered with. The
+/// alternative — marking it with something — is what "Untitled session" repeated three hundred times
+/// looks like from the other side.
+#[tokio::test]
+async fn a_conversation_with_no_derivable_title_is_not_marked() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "one", "/home/me/proj");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("title:")),
+        "{:?}",
+        f.manager.calls()
+    );
+}
+
+/// Wait up to a second for `call` to show up. The hydrate runs on a spawned task, so the alternative
+/// is a fixed sleep, which is either flaky or slow.
+async fn await_call(manager: &RecordingManager, call: &str) -> bool {
+    for _ in 0..200 {
+        if manager.calls().iter().any(|held| held == call) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    false
+}
 
 /// `dead`, not read-only: discovery registers a *conversation*, and what may be done with it
 /// follows from whether anything can be seen running it — which nothing here can.

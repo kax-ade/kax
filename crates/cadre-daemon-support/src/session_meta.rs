@@ -290,12 +290,19 @@ impl SessionMetaSet {
     ///
     /// Same contract as [`Self::set_done`], and for the same reason: `session.rename` crosses a relay
     /// too, and re-sending the name a session already has must not cost a write.
+    ///
+    /// **A blank name is a clear, not a name.** [`SessionMetaRecord::name`] documents `None` as "nobody
+    /// has renamed this session", which is what leaves the tiers beneath it standing — the derived
+    /// title, then the folder (issue #436). Storing `Some("")` for a cleared name would beat both and
+    /// leave the row permanently nameless, which is the one outcome nobody asked for. A row that says
+    /// nothing else is then deleted by [`Self::update`], exactly as un-doing an unnamed session is.
     pub fn set_name(&mut self, session_id: &str, name: &str, now: &str) -> bool {
+        let next = (!name.trim().is_empty()).then(|| name.to_string());
         self.update(session_id, now, |record| {
-            if record.name.as_deref() == Some(name) {
+            if record.name == next {
                 return false;
             }
-            record.name = Some(name.to_string());
+            record.name = next;
             true
         })
     }

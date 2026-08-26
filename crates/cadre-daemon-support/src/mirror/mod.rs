@@ -28,7 +28,11 @@
 //!    ([`MirrorTuning::max_listed_mirrors`]), in which case the least-recently-active listed mirror
 //!    is evicted and a candidate that is itself the least recently active stays
 //!    tracked-but-unlisted rather than displacing something newer. No cap ships.
-//! 6. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
+//! 6. **`derive_titles`** — the one pass that reads a transcript's *body*. Issue #436: a discovered
+//!    conversation was named after its folder, which was invisible while adoption was capped at a
+//!    day of history and became the whole list once it was not. It runs behind adoption, never in
+//!    front of it, and never on the boot path at all — see [`MirrorDiscovery::adopt_recent`].
+//! 7. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
 //!    signal: no growth for `idleMs` ends it. But `lastActivityMs` only starts counting at
 //!    adoption, so a daemon that has *never* seen a given file grow would call every transcript it
 //!    just adopted active for a full idle window, however long it had really been sitting there —
@@ -219,6 +223,23 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[async_trait::async_trait]
 pub trait MirrorLocator: Send + Sync {
     async fn locate(&self, path: &Path) -> Option<MirrorLocation>;
+
+    /// What to call this conversation, derived from its transcript — issue #436. `None` when nothing
+    /// can be derived, which leaves the folder name standing.
+    ///
+    /// **Not bounded like [`Self::locate`], and therefore never called on the same path.** A `locate`
+    /// stops at the first record carrying a `cwd`, which is a few hundred bytes; a title has to look
+    /// at the file's *end* (Claude rewrites its `ai-title` as the conversation grows) or read far
+    /// enough in to reach the first human turn (a median of 14 KiB on Claude, 49 KiB on Codex). Paying
+    /// that for every candidate at boot is exactly the cost #435 removed, so
+    /// [`MirrorDiscovery::derive_titles`] is a separate pass that runs behind the roster and never in
+    /// front of it.
+    ///
+    /// Defaulted to `None` so a locator with no notion of a title — a test double, or a vendor whose
+    /// files say nothing about what a conversation is — needs no boilerplate to say so.
+    async fn title(&self, _path: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// Builds the tailer for one transcript. **Never called by discovery** — it is handed to the
@@ -281,6 +302,10 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// side, and deliberately silent: the value rides messages the daemon already sends.
     fn mark_modified(&self, session_id: &str, modified_at: &str);
     fn mark_status(&self, session_id: &str, status: MirrorStatus);
+    /// Record what a conversation is about. **Not silent, unlike [`Self::mark_modified`]**: a title
+    /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
+    /// name on every screen until something else happens to it.
+    fn mark_title(&self, session_id: &str, title: &str);
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
@@ -388,6 +413,21 @@ struct Tracked {
     /// False once the summary was dropped to stay under `max_listed_mirrors`. The entry stays
     /// tracked so the next sweep does not re-adopt it and thrash the roster.
     listed: bool,
+    /// The size this transcript had when its title was last derived, or `None` for "never".
+    ///
+    /// The memo that makes [`MirrorDiscovery::derive_titles`] affordable on a 15-second interval: a
+    /// title costs a read of the file's end *and* possibly a quarter-megabyte of its start, and
+    /// re-paying that for 573 unchanged transcripts every rescan would be several percent of a core
+    /// spent re-deriving strings that cannot have changed.
+    ///
+    /// Growth is the trigger, for the same reason it is discovery's signal for everything else —
+    /// and it has to be a trigger rather than a one-shot, because Claude *rewrites* its `ai-title`
+    /// as a conversation develops. A live session's title therefore refreshes at most once per full
+    /// sweep, which is the resolution the row's other fields already have.
+    ///
+    /// The size is recorded from *before* the read, so a file appended to during it is re-derived
+    /// next time rather than memoised at a length it never had.
+    titled_size: Option<u64>,
 }
 
 /// Everything mutable, in one lock.
@@ -465,10 +505,80 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
     }
 
-    /// One deterministic scan pass over every root: adopt every new transcript, refresh activity.
-    /// This is the safety net; watchers drive the common case.
+    /// One deterministic scan pass over every root: adopt every new transcript, refresh activity,
+    /// then title whatever needs it. This is the safety net; watchers drive the common case.
+    ///
+    /// **Adoption first, titles second, and never interleaved.** Both halves walk the same set
+    /// newest-first, so splitting them means the roster fills at the speed it filled before titles
+    /// existed and the labels follow it down the list — rather than every row waiting on a transcript
+    /// read before the row *after* it can appear.
     pub async fn scan_once(&self) {
         self.sweep(usize::MAX).await;
+        self.derive_titles().await;
+    }
+
+    /// The boot pass: adopt at most `budget` new transcripts, newest first, and **derive no titles**.
+    ///
+    /// Named rather than inlined into [`Self::start`] because "the boot pass reads no transcript
+    /// bodies" is the constraint #435 bought and #436 must not spend. A test can call this and assert
+    /// the title seam was never touched; it could not assert that about a private call inside `start`.
+    ///
+    /// Returns how many new transcripts it left behind, or `None` when another sweep held the guard —
+    /// see [`Self::sweep`], where the distinction is load-bearing.
+    pub async fn adopt_recent(&self, budget: usize) -> Option<usize> {
+        self.sweep(budget).await
+    }
+
+    /// Derive a title for every listed mirror that has none, or whose transcript has grown since the
+    /// last one, and hand each to the manager.
+    ///
+    /// **Newest first**, like adoption and for the same reason: a machine with years of history
+    /// titles the conversations somebody is looking at before the ones nobody has opened since spring.
+    ///
+    /// Under the scan guard, so it never runs beside a sweep. A wakeup that arrives mid-pass is not
+    /// lost — it queues, and the flush retries — and a `derive_titles` that loses the guard simply
+    /// returns, because the next full sweep will find the same untitled entries.
+    ///
+    /// Unlisted entries are skipped: `make_room` dropped their summary, so there is nothing for a
+    /// title to land on. They are re-titled by [`Self::relist`] clearing the memo.
+    pub async fn derive_titles(&self) {
+        let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
+            return;
+        };
+        let mut want: Vec<(PathBuf, String, u64, i64)> = {
+            let state = self.state.lock().expect("mirror state");
+            state
+                .tracked
+                .iter()
+                .filter(|(_, entry)| {
+                    entry.listed && entry.titled_size.is_none_or(|at| entry.last_size > at)
+                })
+                .map(|(path, entry)| {
+                    (path.clone(), entry.session_id.clone(), entry.last_size, entry.modified_ms)
+                })
+                .collect()
+        };
+        // Path as the tiebreak, as in `sweep`: two transcripts written in the same millisecond must
+        // not reorder between passes.
+        want.sort_by(|left, right| right.3.cmp(&left.3).then_with(|| left.0.cmp(&right.0)));
+        for (path, session_id, size, _) in want {
+            let Some(locate) = self.source_for(&path).map(|source| Arc::clone(&source.locate))
+            else {
+                continue;
+            };
+            let title = locate.title(&path).await;
+            {
+                // Recorded whether or not a title was found. A transcript with neither a vendor title
+                // nor a human turn is a real answer, and re-asking it on every sweep for the life of
+                // the daemon would be the one case that pays the full read budget forever.
+                let mut state = self.state.lock().expect("mirror state");
+                let Some(entry) = state.tracked.get_mut(&path) else { continue };
+                entry.titled_size = Some(size);
+            }
+            if let Some(title) = title {
+                self.opts.manager.mark_title(&session_id, &title);
+            }
+        }
     }
 
     /// A sweep that adopts at most `budget` **new** transcripts, most recently modified first, and
@@ -615,6 +725,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
     /// ~74 ms over 1,245 files; a live agent writes its transcript continuously, so sweeping per
     /// wakeup would burn several percent of a core.
+    ///
+    /// **No titles here either**, and for the same arithmetic: a wakeup fires per write, so deriving
+    /// a title on each one would read the tail of a growing transcript at typing speed. A newly
+    /// adopted conversation is titled by the next full sweep, which is at most `rescan` (15 s) away.
     pub async fn scan_paths(&self, paths: impl IntoIterator<Item = PathBuf>) {
         let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
             return;
@@ -832,6 +946,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     seen_growth: false,
                     status: MirrorStatus::Running,
                     listed: false,
+                    titled_size: None,
                 },
             );
         }
@@ -878,6 +993,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 return;
             };
             entry.listed = true;
+            // A listing builds a **fresh** summary, which carries no title (see `discovered_summary`).
+            // So the memo is cleared here rather than only on adoption: a mirror `make_room` unlisted
+            // and `relist` brought back would otherwise keep the folder name for good, because the
+            // entry still remembers having been titled while the row it was titled on is gone.
+            entry.titled_size = None;
             (entry.modified_ms, entry.created_ms)
         };
 
@@ -1063,31 +1183,39 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // of history costs a boot proportional to the slice rather than to the archive. Before this
         // split -- with the freshness window removed and nothing in its place -- a cold sweep over
         // 2,507 transcripts held boot for 28 seconds.
-        let swept = self.sweep(self.opts.tuning.initial_adopt).await;
+        let swept = self.adopt_recent(self.opts.tuning.initial_adopt).await;
         // **Before the first scan publishes anything.** A probe that has never been read reports no
         // occupants, and no occupants is `dead` — so without this every conversation discovered in
         // the first sweep would be published as awakenable while its process is running, which is
         // exactly the second-writer hazard the model is meant to make visible.
         self.opts.manager.refresh_liveness().await;
-        // `Some(0)` is the only answer that means "everything is already adopted". `None` -- a
-        // watcher flush held the guard, so the initial pass never ran -- must hydrate too, and
-        // hydrate *more* urgently than the ordinary case.
-        if swept != Some(0) {
+        // The hydrate is **unconditional**, and that is issue #436's doing. `Some(0)` still means
+        // "everything is already adopted" -- but nothing has been *titled*, because
+        // `adopt_recent` deliberately reads no transcript bodies, so a machine with fewer
+        // conversations than `initial_adopt` would have skipped this branch and kept the folder name
+        // on every row for ever. `None` -- a watcher flush held the guard, so the initial pass never
+        // ran -- still hydrates, and more urgently than the ordinary case.
+        let discovery = Arc::clone(self);
+        let everything_adopted = swept == Some(0);
+        let hydrate = tokio::spawn(async move {
+            if everything_adopted {
+                // Titles only: there is provably nothing left to adopt, and a full sweep would be a
+                // second `readdir` over every root to establish that again.
+                discovery.derive_titles().await;
+                return;
+            }
             // The remainder, off the boot path. It is one `scan_once` rather than a paging loop
             // because a sweep already visits every candidate and now does so newest-first: the
             // recent slice is a re-`stat` and no read, and the rest adopts in the order a reader
-            // would want it. Every `locate` inside it is an `.await` on a file read, so this task
-            // yields continuously and the daemon serves throughout.
-            let discovery = Arc::clone(self);
-            let hydrate = tokio::spawn(async move {
-                discovery.scan_once().await;
-                discovery.opts.manager.refresh_liveness().await;
-            });
-            // Tracked like the interval and the flusher, so `stop` aborts it. A hydrate still
-            // running when the daemon shuts down would otherwise keep reading the disk.
-            if let Some(running) = self.running.lock().expect("mirror running").as_mut() {
-                running.tasks.push(hydrate);
-            }
+            // would want it. Every `locate` and every `title` inside it is an `.await` on a file
+            // read, so this task yields continuously and the daemon serves throughout.
+            discovery.scan_once().await;
+            discovery.opts.manager.refresh_liveness().await;
+        });
+        // Tracked like the interval and the flusher, so `stop` aborts it. A hydrate still running
+        // when the daemon shuts down would otherwise keep reading the disk.
+        if let Some(running) = self.running.lock().expect("mirror running").as_mut() {
+            running.tasks.push(hydrate);
         }
     }
 
