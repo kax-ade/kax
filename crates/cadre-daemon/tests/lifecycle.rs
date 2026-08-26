@@ -614,6 +614,106 @@ async fn materialising_past_the_cap_evicts_the_least_recently_attached_unwatched
     assert_eq!(h.manager.list_session_summaries().len(), 2, "and both stay on the roster");
 }
 
+/// A factory that speaks once and is silent afterwards — the real tailer, modelled.
+///
+/// The second and later calls are what a re-materialise really looks like: `evict_mirror` snapshots
+/// the byte offset the tailer reached and hands it back, so the resumed tailer reads the file from
+/// *past* everything it already emitted and produces nothing until the file grows. A test whose
+/// factory replayed the transcript on every call would pass on the fresh emission and prove nothing
+/// about the replay ring, which is the thing under test.
+fn speaks_once(
+    speaking: Arc<FakeAdapter>,
+    silent: Arc<FakeAdapter>,
+) -> cadre_daemon::MirrorFactory {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    Arc::new(move |_offset| {
+        let first = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        let adapter = if first { speaking.clone() } else { silent.clone() };
+        Box::pin(async move { adapter.start(SpawnOptions::default()).await })
+    })
+}
+
+/// A silent tailer: it holds its stream open and says nothing, like one resumed at end-of-file.
+fn silent_adapter() -> Arc<FakeAdapter> {
+    FakeAdapter::new(FakeAdapterOptions {
+        id: "silent-tail".to_string(),
+        keep_open: true,
+        ..FakeAdapterOptions::default()
+    })
+}
+
+/// **A mirror evicted for the live-tailer cap must still render when it is opened again.**
+///
+/// Reported as "many sessions are empty". Eviction is documented as a cache decision about the
+/// *tailer*, and it was silently a decision about the conversation too: `evict_mirror` kept the seq
+/// and the byte offset but threw the replay ring away, and `start_deferred_mirror` re-registered the
+/// session with an empty seed. So the resumed tailer read the transcript from past everything it had
+/// already emitted, into a buffer with nothing in it — and every later attach replayed nothing, for
+/// good, while the summary still advertised a `lastSeq` for events no longer anywhere.
+///
+/// Measured on the reporter's own daemon before the fix: 42 of 76 listed sessions replayed zero
+/// events, and the count *grew* with each pass over the roster, because looking at a session is what
+/// evicts the one before it.
+///
+/// The assertion is deliberately made from a **fresh** sink: the connection that had already seen the
+/// conversation resumes from its own highest seq and would be satisfied by nothing at all, so it
+/// cannot tell a preserved ring from a lost one.
+#[tokio::test]
+async fn a_mirror_evicted_for_the_cap_still_replays_its_conversation_to_a_new_viewer() {
+    let h = Harness::build(HarnessOptions {
+        max_live_mirrors: 1,
+        scripted: vec![(EventKind::UserMessage, json!({ "text": "started outside cadre" }))],
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    let silent = silent_adapter();
+    for id in ["mirror-1", "mirror-2"] {
+        h.manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            "/x",
+            speaks_once(h.adapter.clone(), silent.clone()),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
+    // The broadcast sink, not the attaching connection's: a live event is published to every
+    // subscriber, and only a *replay* is replied to one. This is the fixture check — the mirror
+    // really did say something, so there is a conversation to lose.
+    h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.settle().await;
+    assert!(
+        !h.out.session_events(EventKind::UserMessage).is_empty(),
+        "fixture: the mirror emitted nothing, so there is no replay to lose"
+    );
+
+    h.manager
+        .handle(
+            cadre_protocol::generated::ClientCommand::SessionDetach(
+                cadre_protocol::generated::SessionDetach {
+                    r#type: cadre_protocol::generated::SessionDetach::TYPE.to_string(),
+                    session_id: "mirror-1".to_string(),
+                },
+            ),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.manager.handle(attach("mirror-2"), &quiet_ctx("c-2", Some(("u-2", "Bob")))).await;
+    assert!(h.manager.is_deferred_mirror("mirror-1"), "fixture: mirror-1 was not evicted");
+
+    let reopened = Sink::new();
+    h.manager.handle(attach("mirror-1"), &ctx("c-3", Some(("u-3", "Cara")), &reopened)).await;
+    h.settle().await;
+    assert!(
+        !reopened.session_events(EventKind::UserMessage).is_empty(),
+        "an evicted mirror replayed nothing to a fresh viewer: the conversation renders empty"
+    );
+}
+
 // -------------------------------------------------------- derived liveness
 
 /// State is derived, which would make it *silent* without a refresh sweep: the process occupying a
