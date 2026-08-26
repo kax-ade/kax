@@ -63,6 +63,30 @@
 
 use cadre_archive::{HttpRequest, HttpTransport};
 
+/// The one HTTP client discovery uses, for the life of the process.
+///
+/// # Why a `OnceLock` here rather than a field on the two hosts
+///
+/// [`crate::http::DaemonHttpTransport`] resolves the platform trust store **lazily and once per
+/// transport**, which its own header explains at length. Constructing one per command would re-walk
+/// ~150 anchors on every button press and, worse, could answer differently between two presses.
+/// Constructing one per *host* would mean a new argument on `DaemonHost::new` and on
+/// `RelayModelsHost::new` and a wiring line in `daemon.rs` — three edits whose only purpose is to
+/// hand two call sites the same process-wide object.
+///
+/// It is still **lazy**: a daemon on which nobody presses the button never builds a client and
+/// never reads a trust store, which is the property `crate::lib`'s idle-footprint measurement
+/// depends on.
+///
+/// The policy is the platform one, deliberately and with no seam to widen it: a provider endpoint
+/// is a third-party host on the public internet, and "trust this extra root" is a development
+/// affordance for a *relay*, not for somebody's gateway.
+pub fn shared_transport() -> &'static crate::http::DaemonHttpTransport {
+    static TRANSPORT: std::sync::OnceLock<crate::http::DaemonHttpTransport> =
+        std::sync::OnceLock::new();
+    TRANSPORT.get_or_init(crate::http::DaemonHttpTransport::new)
+}
+
 /// How long one discovery may take, handshake included.
 ///
 /// Much shorter than `crate::http::REQUEST_TIMEOUT`'s 30s, and deliberately: an archive chunk

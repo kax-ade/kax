@@ -453,6 +453,35 @@ impl SessionHost for DaemonHost {
                     }
                 }
             }
+            // **Spawned rather than answered inline**, and the only `machine.*` command that is.
+            // It makes a request to a third-party host, so holding the transport's read loop for
+            // it would stall every other command on this connection behind somebody else's
+            // gateway — which is the same rule that kept discovery off the page's read in the
+            // first place. Ordering is not a property this command needs: it changes nothing.
+            ClientCommand::MachineProviderModelsDiscoverCmd(_) => {
+                if let Some(store) = &self.models {
+                    let providers = crate::providers::ProvidersStore::new(store.state_dir());
+                    let ctx = Arc::clone(ctx);
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::providers::answer_discovery(
+                            &providers,
+                            crate::discovery::shared_transport(),
+                            // The local socket is the person at the keyboard, so the permit is
+                            // unconditional here for the reason the pair above gives; the relay
+                            // path applies the machine share role instead.
+                            true,
+                            &*now,
+                            &command,
+                        )
+                        .await
+                        {
+                            ctx.reply(&event);
+                        }
+                    });
+                    return;
+                }
+            }
             ClientCommand::DaemonShutdownCmd(_) => {
                 // Ack **before** requesting the shutdown, so the frame is on the wire before
                 // anything starts closing sockets (§7.5).

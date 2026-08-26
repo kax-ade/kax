@@ -579,6 +579,22 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     caller.reply(event);
                     return;
                 }
+                // And the discovery command, which is async because it leaves the machine. Awaited
+                // rather than spawned — the local host spawns it to keep a *read loop* free, and
+                // this one is already inside a future whose whole contract is that one
+                // connection's commands stay in arrival order.
+                if let Some(event) = crate::providers::answer_discovery(
+                    &providers,
+                    crate::discovery::shared_transport(),
+                    may_write,
+                    &*self.now,
+                    &command,
+                )
+                .await
+                {
+                    caller.reply(event);
+                    return;
+                }
             }
             // Awaited rather than spawned, for the reason `RelayProjectHost` gives:
             // `ForwarderHost::handle` is async precisely so one connection's commands stay in
