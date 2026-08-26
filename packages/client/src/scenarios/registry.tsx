@@ -938,15 +938,20 @@ function ScenarioOpenBoard({ sessionId }: { sessionId: string }) {
  * picture of markup nobody ships. The query is scoped by the badge's own accessible name because
  * this pane holds other `aria-expanded` controls (the agent board is one), and an unscoped
  * `button[aria-expanded='false']` would click whichever rendered first and then wait forever.
+ *
+ * Scoped by **`data-testid`, not by the accessible name.** The name is translated (`interface mode:
+ * Chat` / `界面模式：对话`), so a selector on it is a fixture that hangs forever the moment the page
+ * is opened under `zh-CN` - which is the trap the harness has already been caught by once. Raised by
+ * an independent review of this change.
  */
-function ScenarioOpenModeBadge({ sessionId }: { sessionId: string }) {
+function ScenarioOpenModeBadge({ sessionId, width }: { sessionId: string; width?: string }) {
   const [opened, setOpened] = useState(false);
   useEffect(() => {
     if (opened) return;
     let cancelled = false;
     const poll = (): void => {
       if (cancelled) return;
-      const badge = document.querySelector<HTMLButtonElement>("button[aria-label^='interface mode']");
+      const badge = document.querySelector<HTMLButtonElement>("[data-testid='session-mode-badge'] button");
       if (badge?.getAttribute("aria-expanded") === "true") {
         setOpened(true);
         return;
@@ -958,10 +963,14 @@ function ScenarioOpenModeBadge({ sessionId }: { sessionId: string }) {
     return () => { cancelled = true; };
   }, [opened]);
 
+  const pane = <SessionPanel sessionId={sessionId} />;
   return (
     <>
       {opened ? null : <span data-scenario-loading="the mode badge to open" hidden />}
-      <SessionPanel sessionId={sessionId} />
+      {width === undefined
+        ? pane
+        // A pane narrower than the panel is wide, which is what a split editor hands this surface.
+        : <div className="h-full border-x border-border" style={{ width }}>{pane}</div>}
     </>
   );
 }
@@ -4186,6 +4195,31 @@ export const SCENARIOS: Scenario[] = [
         }],
       }]);
       return renderComponent(store, controller, <ScenarioOpenModeBadge sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The panel is wider than the pane**, which is the case a split editor hands this surface
+     * every day and the one an independent review flagged: the disclosure is 20rem and opens
+     * leftward from a badge at the right-hand edge, so a 17rem pane has nowhere to put it.
+     *
+     * The claim under test is that it *spills* rather than being clipped - a paragraph cut off by an
+     * ancestor's `overflow: hidden` is information that became unreachable, which is the one thing
+     * this whole change is not allowed to do.
+     */
+    id: "session-mode-badge-narrow",
+    title: "Session - the mode badge in a pane narrower than its panel",
+    description:
+      "The disclosure opened in a 17rem pane. It is anchored to the badge at the right edge and is "
+      + "wider than the pane, so it hangs off the left - readable in full, rather than clipped.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioOpenModeBadge sessionId={sessionId} width="17rem" />,
+      );
     },
   },
   {

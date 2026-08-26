@@ -149,7 +149,14 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
 
   return (
-    <div className="flex items-center gap-2 px-3 py-1">
+    /*
+      `relative` for one reason and one only: it is the containing block {@link SessionModeBadge}'s
+      disclosure is positioned against. Anchoring that panel to the badge itself let a 20rem panel
+      hang off the left of a narrow pane and be clipped; this row is the width of the pane, so a
+      percentage `max-width` on the panel finally means something. See the note on the badge's
+      wrapper for the defect it closes.
+    */
+    <div className="relative flex items-center gap-2 px-3 py-1">
       {/*
         A text field that has to *look* like one, because of where it is now.
 

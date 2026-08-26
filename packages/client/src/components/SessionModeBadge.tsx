@@ -144,7 +144,24 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
   return (
     <span
       ref={wrapRef}
-      className="relative shrink-0"
+      /* Scenario fixtures and the e2e suite find the badge by this rather than by its accessible
+         name, which is translated - see `ScenarioOpenModeBadge`, and the memory of a fixture that
+         clicked an English label and hung forever under `zh-CN`. */
+      data-testid="session-mode-badge"
+      /*
+        **Not `relative`, and that is the fix for a real defect rather than an omission.** The panel
+        below is `absolute`, so its containing block is the nearest positioned ancestor - and while
+        that was this badge-sized span, `max-width` had nothing useful to resolve against: a 20rem
+        panel anchored to a 40px badge at the right-hand edge of a 17rem pane hung off the left and
+        was **clipped**, losing the first four characters of every line of the gate paragraph. That
+        is precisely the "information became unreachable" failure this whole change exists to avoid,
+        and a narrow pane is not exotic - it is what a split editor hands this surface.
+
+        So the containing block is {@link SessionHeader}'s row instead, which is the width of the
+        pane, and the panel takes `max-w-[calc(100%-1.5rem)]` against it. Caught by an independent
+        review and then by `session-mode-badge-narrow`.
+      */
+      className="shrink-0"
       onKeyDown={(e) => {
         if (e.key !== "Escape" || !open) return;
         // Stopped here rather than left to bubble: this row is portaled into the title bar in buddy
@@ -175,15 +192,23 @@ export function SessionModeBadge({ session }: { session: SessionSummary }) {
       {open ? (
         /*
           `role="group"` with a name, not a bare `<div>`: this holds several paragraphs and a list,
-          so it is a region a reader arrives *in* and has to be told the subject of. Absolutely
-          positioned and right-aligned to the badge, which sits at the right-hand end of the title,
-          so a 20rem panel opens back across the header rather than off the edge of the pane.
+          so it is a region a reader arrives *in* and has to be told the subject of.
+
+          Positioned against the **header row** (see the wrapper's note): `right-3` matches that
+          row's own `px-3`, so it hangs under the right-hand end of the title with the same gutter
+          the row keeps, and `max-w-[calc(100%-1.5rem)]` is what makes 20rem an *aspiration* rather
+          than a promise the pane cannot keep. `top-full` on a containing block that is the whole row
+          means "below the header", which is where it was anyway.
+
+          A border as well as `shadow-md`, unlike `ui/popover.tsx`: `theme/resolve.ts` gives
+          `--popover` and `--background` the same surface value in all three built-in themes, so a
+          borderless panel is a paragraph floating on the transcript with no edge at all.
         */
         <div
           id={panelId}
           role="group"
           aria-label={t("session.sessionPanel.modeBadgePanelAria", { mode: modeName })}
-          className="absolute right-0 top-full z-50 mt-1 w-80 space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-[11px] leading-snug text-popover-foreground shadow-md"
+          className="absolute right-3 top-full z-50 mt-1 w-80 max-w-[calc(100%-1.5rem)] space-y-1.5 rounded-md border border-border bg-popover p-2.5 text-left text-[11px] leading-snug text-popover-foreground shadow-md"
         >
           <p className="text-xs font-medium text-foreground">{modeName}</p>
           <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
