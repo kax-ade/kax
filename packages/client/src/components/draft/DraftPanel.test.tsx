@@ -385,19 +385,24 @@ describe("the draft itself", () => {
   });
 
   /**
-   * Discard means gone, not blank.
+   * **There is no discard button**, and closing the tab is what replaced it.
    *
-   * The pane mints a draft when it finds none, because a reload reopens the tab from the persisted
-   * layout before anything has put one back. That effect has to know the difference between "not
-   * created yet" and "retired", or discarding would put an empty draft straight back in the tab the
-   * reader just emptied - and a fresh placeholder row under the machine with it.
+   * It sat under the composer and was the only way to be rid of a draft that had picked a folder,
+   * because such a draft used to outlive its tab. Both halves went together: closing now discards
+   * whatever the draft holds (`closeDraft`), which is what the reader already expects of an unsent
+   * chat, and leaves nothing for a button to do. Asserted by absence *and* by the replacement
+   * working, so deleting the label alone could not make this pass.
    */
-  it("discards the draft and does not mint another one", async () => {
+  it("offers no discard button, because closing the tab is the discard", async () => {
     const user = userEvent.setup();
     const { store } = setup();
     await user.type(message(), "never mind");
+    await choose(user, /folder/i, "C:/work/cadre");
 
-    await user.click(screen.getByLabelText("discard this draft"));
+    expect(screen.queryByLabelText("discard this draft")).toBeNull();
+
+    // What `AppShell` does on the editor input's `onWillDispose`.
+    act(() => store.getState().closeDraft("m-1"));
 
     expect(store.getState().drafts["m-1"]).toBeUndefined();
   });
@@ -429,14 +434,14 @@ describe("the draft itself", () => {
 });
 
 /**
- * A folder on **another** machine, which is one control doing two jobs.
+ * A folder on another machine, which the menu no longer offers.
  *
- * Folding the machine choice into the folder choice is what let the row drop a control, and it means
- * a folder elsewhere cannot be pointed at from here - a draft's `path` is always a path on the
- * machine whose draft it is. So choosing one *moves the whole draft*: the writing, the provider and
- * the model travel; `run in` does not, because a worktree id from one machine names nothing on the
- * next. The trap the tests here exist for is the mint effect - discarding a draft while its pane is
- * still mounted is exactly the condition that mints a fresh one.
+ * Folding the machine choice into the folder choice once meant the menu listed every machine, and
+ * picking a folder elsewhere *moved the whole draft* -- writing, provider and model travelling, `run
+ * in` dropped, a confirm dialog in front of the case where the target already held writing. That was
+ * a machine control wearing a folder control's clothes, and it was reachable in one click from both
+ * the menu and the quick-start chips. A chat now starts on the machine it was started under, so the
+ * menu is this machine's folders and nothing else.
  */
 describe("a folder on another machine", () => {
   const LAPTOP: MachineInfo = {
@@ -444,117 +449,29 @@ describe("a folder on another machine", () => {
     capabilities: ["claude", "codex"], lastSeenAt: "2026-06-15T09:00:00.000Z",
   };
 
-  /** Same shape as {@link NOTES}, on the other machine. Its path is unique, so `choose` stays exact. */
+  /** Same shape as {@link NOTES}, on the other machine. Its path is unique, so the query stays exact. */
   const LAPTOP_NOTES: ProjectInfo = { ...NOTES, projectId: "p-3", machineId: "m-2", path: "D:/laptop/notes" };
 
-  function twoMachines(over: { target?: Partial<Record<string, unknown>>; text?: string } = {}) {
+  it("lists neither the machine nor its folders", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().setMachines([STUDIO, LAPTOP]);
     store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT, LAPTOP_NOTES] });
-    store.getState().setDraft("m-1", {
-      path: PROJECT.path, vendor: "codex", model: "gpt-5", runIn: "worktree.existing:w-9",
-      ...(over.text === undefined ? { text: "carry me over" } : over.text === "" ? {} : { text: over.text }),
-    });
-    if (over.target !== undefined) store.getState().setDraft("m-2", over.target);
-    const controller = stubController();
+    store.getState().setDraft("m-1", { path: PROJECT.path, text: "carry me over" });
     render(
-      <AppProvider value={{ store, controller }}>
+      <AppProvider value={{ store, controller: stubController() }}>
         <DraftPanel machineId="m-1" />
       </AppProvider>,
     );
-    return { store, controller };
-  }
 
-  it("moves the writing and the selections, drops the worktree, and mints nothing behind it", async () => {
-    const user = userEvent.setup();
-    const { store } = twoMachines();
+    await user.click(screen.getByLabelText(/folder/i));
 
-    await choose(user, /folder/i, "D:/laptop/notes");
-
-    expect(store.getState().drafts["m-2"]).toMatchObject({
-      machineId: "m-2", path: "D:/laptop/notes", vendor: "codex", model: "gpt-5", text: "carry me over",
-    });
-    // The id belonged to a repository on the machine we left. Carried over, the daemon would refuse
-    // the spawn naming a worktree nobody typed.
-    expect(store.getState().drafts["m-2"]?.runIn).toBeUndefined();
-    // And the one the mint effect would put back if `finished` were not set first.
-    expect(store.getState().drafts["m-1"]).toBeUndefined();
-  });
-
-  /**
-   * The destructive case, and the only one that gets a dialog. Drafts are durable and per machine, so
-   * a move onto a machine that already holds writing throws that writing away - the one outcome here
-   * that cannot be undone. Everything else moves silently, because a confirm that always appears is
-   * one people learn to click through.
-   */
-  it("asks before replacing an unsent chat on the target, and Cancel changes nothing", async () => {
-    const user = userEvent.setup();
-    const { store } = twoMachines({ target: { machineId: "m-2", text: "somebody else's half-written thought" } });
-
-    await choose(user, /folder/i, "D:/laptop/notes");
-
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(store.getState().drafts["m-1"]?.text).toBe("carry me over");
-    expect(store.getState().drafts["m-2"]?.text).toBe("somebody else's half-written thought");
-  });
-
-  it("replaces it once that is confirmed", async () => {
-    const user = userEvent.setup();
-    const { store } = twoMachines({ target: { machineId: "m-2", text: "somebody else's half-written thought" } });
-
-    await choose(user, /folder/i, "D:/laptop/notes");
-    await user.click(screen.getByRole("button", { name: "Move and replace" }));
-
-    expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
-    expect(store.getState().drafts["m-1"]).toBeUndefined();
-  });
-
-  /*
-    **The dialog is for a collision, and a collision needs writing on both sides.**
-
-    It used to fire whenever the target held *content*, and `hasContent` counted a folder or a model
-    as content -- so switching from a draft you had not typed into, onto a machine whose draft merely
-    had a folder chosen, asked permission to destroy nothing. A confirm that appears when there is
-    nothing to lose is one people learn to click through, which is what makes the one that matters
-    ineffective.
-  */
-  it("does not ask when this draft has no writing, and leaves the target's writing alone", async () => {
-    const user = userEvent.setup();
-    const { store } = twoMachines({
-      text: "",
-      target: { machineId: "m-2", text: "somebody else's half-written thought" },
-    });
-
-    await choose(user, /folder/i, "D:/laptop/notes");
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    // The folder was applied, and the writing that was already there survived it: nothing was lost on
-    // either side, which is what makes the missing dialog honest rather than merely quieter.
-    expect(store.getState().drafts["m-2"]).toMatchObject({
-      path: "D:/laptop/notes", text: "somebody else's half-written thought",
-    });
-  });
-
-  it("does not ask when the target holds only a folder, which is not writing", async () => {
-    const user = userEvent.setup();
-    const { store } = twoMachines({ target: { machineId: "m-2", path: "D:/laptop/notes", model: "gpt-5" } });
-
-    await choose(user, /folder/i, "D:/laptop/notes");
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
-  });
-
-  /** An empty draft on the target is not writing, so there is nothing to warn about. */
-  it("does not ask when the target's draft is empty", async () => {
-    const user = userEvent.setup();
-    const { store } = twoMachines({ target: { machineId: "m-2" } });
-
-    await choose(user, /folder/i, "D:/laptop/notes");
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(store.getState().drafts["m-2"]?.text).toBe("carry me over");
+    expect(await screen.findByRole("option", { name: "C:/work/cadre" })).toBeDefined();
+    expect(screen.queryByRole("option", { name: "D:/laptop/notes" })).toBeNull();
+    // The heading too: a machine named in this menu is a machine the reader can send work to.
+    expect(screen.queryByText("Laptop")).toBeNull();
+    // And nothing was moved anywhere by the roster merely holding a second machine.
+    expect(store.getState().drafts["m-2"]).toBeUndefined();
   });
 });
 
@@ -598,7 +515,7 @@ describe("recent folders", () => {
     // to it would resolve to nothing and leave the folder control showing its placeholder.
     expect(screen.queryByLabelText(/somewhere\/nobody\/registered/)).toBeNull();
 
-    await user.click(screen.getByLabelText("use C:/work/notes on Studio"));
+    await user.click(screen.getByLabelText("use C:/work/notes"));
 
     expect(store.getState().drafts["m-1"]?.path).toBe("C:/work/notes");
   });
@@ -608,10 +525,10 @@ describe("recent folders", () => {
     const user = userEvent.setup();
     const { store } = withSessions();
 
-    await user.click(screen.getByLabelText("use C:/work/notes on Studio"));
+    await user.click(screen.getByLabelText("use C:/work/notes"));
 
     expect(store.getState().drafts["m-1"]?.path).toBe("C:/work/notes");
-    expect(screen.queryByLabelText("use C:/work/notes on Studio")).toBeNull();
+    expect(screen.queryByLabelText("use C:/work/notes")).toBeNull();
   });
 });
 
@@ -750,21 +667,18 @@ describe("attachments", () => {
   });
 
   /**
-   * A move is a teardown this pane knows about in advance, which is what makes it the one teardown
-   * attachments survive. The text and the selections travel through the store and a `File` cannot,
-   * so without the handoff the chips would vanish with the pane that held them - silently, since
-   * nothing on the other side would show that anything had been attached.
+   * Attachments do not outlive their pane, and there is no longer any teardown that spares them.
+   *
+   * One used to: a draft moving to another machine handed its held files to the pane opening there,
+   * because the text and the selections travelled through the store and a `File` cannot. Moving is
+   * gone, so the hand-off is gone with it -- and this is the assertion that the files really are
+   * dropped rather than parked somewhere a later pane could surprise somebody with.
    */
-  it("carries held files to the pane it moves to", async () => {
+  it("drops held files when the pane goes, rather than parking them", async () => {
     const user = userEvent.setup();
-    const laptop: MachineInfo = {
-      machineId: "m-2", name: "Laptop", online: true,
-      capabilities: ["claude", "codex"], lastSeenAt: "2026-06-15T09:00:00.000Z",
-    };
-    const laptopNotes: ProjectInfo = { ...NOTES, projectId: "p-9", machineId: "m-2", path: "D:/laptop/notes" };
     const store = createSessionStore();
-    store.getState().setMachines([{ ...STUDIO, pathStyle: "windows" }, laptop]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [NOTES, laptopNotes] });
+    store.getState().setMachines([{ ...STUDIO, pathStyle: "windows" }]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [NOTES] });
     store.getState().setDraft("m-1", {
       path: NOTES.path, vendor: "claude", model: "default", text: "look at this",
     });
@@ -779,15 +693,15 @@ describe("attachments", () => {
       document.querySelector("input[type=file]") as HTMLInputElement,
       new File(["hello"], "notes.txt", { type: "text/plain" }),
     );
-    await choose(user, /folder/i, "D:/laptop/notes");
+    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
     source.unmount();
 
     render(
       <AppProvider value={{ store, controller }}>
-        <DraftPanel machineId="m-2" />
+        <DraftPanel machineId="m-1" />
       </AppProvider>,
     );
-    expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
+    expect(screen.queryByLabelText("attachments")).toBeNull();
   });
 
   /** A removed chip is a file that never goes up. */

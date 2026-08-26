@@ -79,7 +79,14 @@ export function DraftControls({
   onLongContext,
 }: {
   draft: DraftChat;
-  /** Every folder on every machine, grouped by the one that holds it. See `machineFolderGroups`. */
+  /**
+   * The folders the menu offers: the draft's own machine, and nothing else.
+   *
+   * Still a list of groups, and still drawn with its machine's name, offline marker and access icon
+   * over it, because on a shared machine none of those three are things the reader already knows. It
+   * is a list of one because a chat now starts on the machine it was started under; see
+   * `MachineFolderGroup`.
+   */
   groups: readonly MachineFolderGroup[];
   /**
    * The **resolved** folder, model and run-in, and the reason all three are props rather than derived
@@ -105,10 +112,12 @@ export function DraftControls({
   attach?: React.ReactNode;
   onPatch: (patch: Partial<DraftChat>) => void;
   /**
-   * A folder was chosen, on `machineId` - which is **not** necessarily the draft's own machine.
+   * A folder was chosen, on `machineId` - which `groups` now makes the draft's own machine.
    *
-   * The panel decides what that means: a folder here is a patch, a folder elsewhere moves the whole
-   * draft to that machine. Neither decision belongs in a control that draws a menu.
+   * The machine still travels with the path rather than being assumed, because the value Radix hands
+   * back is a `machineId␟path` pair and dropping half of it here would only move the decoding
+   * somewhere with less to check it against. What a folder *means* stays the panel's business; a
+   * control that draws a menu should not be the thing that knows.
    */
   onPickFolder: (machineId: string, path: string) => void;
   /** Opens the route that registers a folder. See `DraftPanel` for where that goes and why. */

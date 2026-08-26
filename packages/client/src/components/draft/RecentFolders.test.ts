@@ -34,6 +34,14 @@ const GROUPS: MachineFolderGroup[] = [
     online: false,
     folders: [{ path: "/srv/cadre" }],
   },
+  {
+    machineId: "m-4",
+    name: "Desktop",
+    // A second box of this person's own, laid out the same way - which is the ordinary case, and the
+    // one where a path says nothing about which machine a session ran on.
+    online: true,
+    folders: [{ path: "D:/scratch/api" }],
+  },
 ];
 
 const chips = (recent: { machineId: string; cwd: string }[], selected?: string) =>
@@ -73,12 +81,32 @@ it("drops the folder already chosen, in whatever case it was spelled", () => {
 });
 
 /**
- * The same path on another machine is a different folder, and choosing it *moves the draft* - very
- * much a change, so it stays.
+ * Another machine's folder is not offered at all, whatever its path.
+ *
+ * It used to be, and clicking it moved the whole draft to that machine - the shortest route to a
+ * machine change there was, from a control whose promise is "the folder you were just in". A chat
+ * now starts on the machine it was started under, so a session elsewhere contributes nothing here.
  */
-it("keeps a same-named folder on another machine", () => {
-  expect(chips([{ machineId: "m-2", cwd: "/home/me/cadre" }], "C:/work/cadre"))
-    .toEqual(["/home/me/cadre"]);
+it("offers nothing for a folder on another machine, even one spelled exactly the same", () => {
+  expect(chips([
+    { machineId: "m-2", cwd: "/home/me/cadre" },
+    /*
+      `D:/scratch/api` is registered on this machine as well, so nothing about the *path* disqualifies
+      this entry - only the machine does. It is the case worth pinning: the chip would be minted from
+      our own folder list, look entirely ordinary, and claim to be the folder last worked in here while
+      pushing the folder that really was down the row.
+    */
+    { machineId: "m-4", cwd: "D:/scratch/api" },
+    { machineId: "m-1", cwd: "C:/work/notes" },
+  ], "C:/work/cadre")).toEqual(["C:/work/notes"]);
+});
+
+/** And the machine's own group is what is read, not whichever group happens to hold the path. */
+it("offers nothing when the draft's machine has no group at all", () => {
+  expect(recentChips({
+    groups: GROUPS, recent: [{ machineId: "m-9", cwd: "/home/me/cadre" }],
+    machineId: "m-9", selected: undefined,
+  })).toEqual([]);
 });
 
 /**
@@ -99,10 +127,12 @@ it("stops at the row of chips one line can hold", () => {
 });
 
 describe("what a chip says", () => {
-  it("shows the last segment and the machine that holds it", () => {
+  it("shows the last segment, and carries the picker's own spelling of the path", () => {
+    // The label is the basename because that is what fits; `path` is the folder exactly as the
+    // picker spells it rather than the session's `cwd`, so `draft.path` resolves against the menu.
     expect(recentChips({
-      groups: GROUPS, recent: [{ machineId: "m-2", cwd: "/home/me/cadre" }],
+      groups: GROUPS, recent: [{ machineId: "m-1", cwd: "c:/work/NOTES" }],
       machineId: "m-1", selected: undefined,
-    })).toEqual([{ machineId: "m-2", machineName: "Laptop", path: "/home/me/cadre", label: "cadre" }]);
+    })).toEqual([{ machineId: "m-1", path: "C:/work/notes", label: "notes" }]);
   });
 });

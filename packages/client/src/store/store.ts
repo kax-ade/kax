@@ -1935,24 +1935,34 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     /**
-     * The tab closed. Whether that is a discard depends on whether anything was decided.
+     * The tab closed, so the draft is gone. Closing **is** the discard.
      *
-     * A draft with a folder is a pending chat that happens to have no tab open, and it keeps its row
-     * so it can be reopened. A draft without one is the pane and nothing else -- see
-     * `draftIsDurable` -- so closing the tab is how you throw it away, and no confirmation is owed
-     * for discarding something that holds no choice.
+     * It used to depend on whether a folder had been chosen: a draft with one was a pending chat that
+     * happened to have no tab open and kept its sidebar row, a draft without one was the pane and
+     * nothing else. That distinction went with the composer's discard button. The button was the only
+     * way to be rid of a draft that had a folder, so keeping the rule without it would have left a row
+     * nothing could remove -- reachable only by sending the message it was standing in for.
+     *
+     * So there is one rule now, and it is the one a reader already assumes from the tab: an unsent
+     * chat lasts as long as the pane showing it. Nothing is owed a confirmation, because nothing here
+     * has been sent anywhere; the folder and the model are a question half-answered, not work.
      */
     closeDraft: (machineId) => {
       if (get().activeDraftMachineId === machineId) set({ activeDraftMachineId: undefined });
-      if (draftIsDurable(get().drafts[machineId])) return;
+      const doomed = get().drafts[machineId];
       const next = clearDraft(get().drafts, machineId);
       if (next === get().drafts) return;
       set({ drafts: next });
       /*
-        No `saveSettings`. Nothing durable changed by construction: the draft being dropped is one
-        `durableDrafts` was already filtering out of every write, so a save here would rewrite the
-        whole settings document to say exactly what it already says.
+        Saved only when the draft being dropped was one the settings document actually holds.
+
+        `durableDrafts` filters the folderless out of every write, so discarding one of those changes
+        nothing on disk and a save would rewrite the whole document to say what it already says. A
+        draft *with* a folder is the opposite case and the reason this call exists at all: it was
+        written down, so without the save it would come back on the next launch and the close would
+        read as having silently failed.
       */
+      if (draftIsDurable(doomed)) saveSettings(currentSettings(get));
     },
     setActiveDraft: (machineId) => {
       if (get().activeDraftMachineId === machineId) return;

@@ -67,7 +67,6 @@ export const spawn = {
     messageAria: "message",
     placeholder: "Ask anything",
     sendAria: "start chat",
-    discardAria: "discard this draft",
     attachAria: "attach files",
     /**
      * One sentence per reason the paperclip is dead, carried on its `title`.
@@ -93,22 +92,11 @@ export const spawn = {
     /** The row of quick-start chips below the composer. */
     recentAria: "recent folders",
     /**
-     * One chip. Both placeholders are proper nouns - a path and a machine name - so the whole label
-     * is punctuation around two things that are never translated.
+     * One chip. Its one placeholder is a proper noun, so the whole label is punctuation around a path
+     * that is never translated. It names no machine because a chip cannot offer another one: it is
+     * always a folder on the machine the chat is being started under.
      */
-    recentChipAria: "use {{path}} on {{machine}}",
-    /**
-     * The confirm before a folder on another machine overwrites an unsent chat there.
-     *
-     * Only shown when the target machine's draft has something in it. Drafts are per machine and
-     * durable, so moving this one onto a machine that already holds text would discard writing nobody
-     * asked to discard - the one outcome here that cannot be undone.
-     */
-    migrateConfirmTitle: "Move this chat to {{machine}}?",
-    migrateConfirmBody:
-      "{{machine}} already has an unsent chat. Moving this one there replaces it, and what was typed in it is lost.",
-    migrateConfirmCta: "Move and replace",
-    migrateCancel: "Cancel",
+    recentChipAria: "use {{path}}",
     /**
      * The one line that explains a disabled Send, in the shape `composerReason` established (D7).
      * Phrased as an instruction rather than a complaint: nothing has gone wrong, there is just a
