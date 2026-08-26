@@ -199,6 +199,14 @@ const PROVIDERS: MachineProvider[] = [
         { key: "account.organization", value: "Acme" },
       ],
     },
+    // **A different file from the reference above**, which is the whole reason both are reported:
+    // the reference is the OAuth login in `~/.claude.json` and this mode reads an `env` block out of
+    // `~/.claude/settings.json`.
+    settingsFile: {
+      paths: ["/home/u/.claude/settings.json"],
+      baseUrl: "https://gateway.example/v1",
+      hasToken: true,
+    },
   },
   {
     vendor: "codex",
@@ -208,6 +216,12 @@ const PROVIDERS: MachineProvider[] = [
     reference: {
       path: "/home/u/.codex/config.toml",
       entries: [{ key: "provider.name", value: "cliproxyapi" }],
+    },
+    // Two files, because codex keeps its endpoint and its key apart.
+    settingsFile: {
+      paths: ["/home/u/.codex/config.toml", "/home/u/.codex/auth.json"],
+      baseUrl: "http://192.0.2.100:18789/v1",
+      hasToken: true,
     },
   },
   // No `reference` at all: CADRE reads none of gemini's own configuration, which is not the same
@@ -1022,6 +1036,176 @@ describe("MachineSettingsModal - providers", () => {
     expect(await screen.findByText("Studio is offline, so its providers cannot be read or changed.")).toBeTruthy();
     // Nothing to ask and nothing to write to. A read would only spend the full timeout to say so.
     expect(controller.readMachineProviders).not.toHaveBeenCalled();
+  });
+
+  /*
+    The settings-file choice, and the panel above it.
+
+    Two reported defects, one root: the page described credentials without saying which document
+    holds them, and then described the *wrong* document. `~/.claude.json` (the reference) and
+    `~/.claude/settings.json` (this mode) are different files with different meanings, and the page
+    named the first while reading the second.
+  */
+  it("names the file the settings-file choice reads, by its real path", async () => {
+    renderProviders(seed(), withProviders());
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    const row = (modes.querySelector("input[value='settings-file']") as HTMLInputElement).closest("label");
+    // The path, on the row that asks for trust in it. Without this a person is asked to accept
+    // "credentials out of Claude's own settings file" about a file they cannot identify.
+    expect(row?.textContent).toContain("/home/u/.claude/settings.json");
+    // …and *not* the reference file, which this mode does not read.
+    expect(row?.textContent).not.toContain("/home/u/.claude.json ");
+  });
+
+  it("names both of Codex's files, because its endpoint and its key live apart", async () => {
+    renderProviders(seed(), withProviders());
+    await selectProvider("Codex");
+    const modes = await screen.findByLabelText("how Codex sessions authenticate");
+    const row = (modes.querySelector("input[value='settings-file']") as HTMLInputElement).closest("label");
+    // Naming one and silently reading the other is the same defect, and worse here: the unnamed
+    // file is the one holding the key.
+    expect(row?.textContent).toContain("/home/u/.codex/config.toml");
+    expect(row?.textContent).toContain("/home/u/.codex/auth.json");
+  });
+
+  it("says what the selected mode will supply, not what the CLI happens to hold", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude" ? { ...entry, mode: "settings-file" as const } : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // The endpoint out of the settings file is what a session gets…
+    expect(panel.textContent).toContain("https://gateway.example/v1");
+    expect(panel.textContent).toContain("/home/u/.claude/settings.json");
+    // …and the OAuth account is not, so the panel must not describe it. This is the reported
+    // defect verbatim: "still shows the oauth, not the cliproxy it is really using".
+    expect(panel.textContent).not.toContain("a@example.com");
+    expect(panel.textContent).not.toContain("Acme");
+  });
+
+  it("shows the OAuth account under CLI login, which is the one mode it is true of", async () => {
+    renderProviders(seed(), withProviders());
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    expect(panel.textContent).toContain("a@example.com");
+    expect(panel.textContent).toContain("Read from /home/u/.claude.json — CADRE never writes it.");
+  });
+
+  it("shows the selected profile, not the vendor's own endpoint, under CADRE config", async () => {
+    renderProviders(seed(), withProviders());
+    await selectProvider("Codex");
+    const panel = await screen.findByRole("group", { name: "what Codex sessions will use" });
+    expect(panel.textContent).toContain("Proxy");
+    expect(panel.textContent).toContain("https://api.alayalab.ai/v1");
+    // `cliproxyapi` is what `~/.codex/config.toml` selects, and a profile displaces it.
+    expect(panel.textContent).not.toContain("cliproxyapi");
+  });
+
+  it("says sessions fall back to the CLI login when the chosen mode supplies nothing", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? { ...entry, mode: "settings-file" as const, settingsFile: { paths: ["/home/u/.claude/settings.json"], hasToken: false } }
+        : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // An empty settings file injects nothing, so the vendor resolves its own login — which means
+    // the OAuth account really *is* the answer here, and saying so is the honest render.
+    expect(panel.textContent).toContain("supplies nothing");
+    expect(panel.textContent).toContain("a@example.com");
+  });
+
+  it("shows a credential's presence and never a credential", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude" ? { ...entry, mode: "settings-file" as const } : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    expect(panel.textContent).toContain("stored on this machine");
+    // The wire shape carries no key at all, so the page cannot render one — asserted over the whole
+    // document rather than the panel, because the point is that nothing anywhere shows it.
+    // `document.body`, not the render's `container`: the modal is a portal, so a `container`
+    // assertion would pass without looking at the dialog at all.
+    expect(document.body.textContent).not.toContain("sk-");
+    expect(document.body.textContent).not.toContain("ANTHROPIC_AUTH_TOKEN");
+  });
+
+  it("refuses to guess what a mode a newer CADRE invented will supply", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude" ? { ...entry, mode: "vault" as MachineProvider["mode"] } : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // Showing the OAuth account here would be the original defect in its purest form: a credential
+    // named beside a mode that may well not use it.
+    expect(panel.textContent).not.toContain("a@example.com");
+    expect(panel.textContent).toContain("cannot say");
+  });
+
+  it("drops the In-use note when the chosen mode is in fact supplying nothing", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? { ...entry, mode: "settings-file" as const, settingsFile: { paths: ["/home/u/.claude/settings.json"], hasToken: false } }
+        : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // The note sat below the mode list on `settings-file` unconditionally, so a machine with an
+    // empty settings file was told its sessions "take their endpoint and key" from a file that
+    // holds neither — the same promise the panel above it exists to stop making.
+    expect(screen.queryByText(/take the credentials shown above/)).toBeNull();
+  });
+
+  it("does not promise a key when only an endpoint crosses over", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? {
+            ...entry,
+            mode: "settings-file" as const,
+            // Reachable, and fenced on the daemon side: a codex provider naming an `env_key` CADRE
+            // does not hold gets the endpoint and *not* the key
+            // (`a_codex_key_is_not_renamed_into_a_variable_another_provider_named`), and a claude
+            // settings file may carry `ANTHROPIC_BASE_URL` on its own.
+            settingsFile: { paths: ["/home/u/.claude/settings.json"], baseUrl: "https://gw.example/v1", hasToken: false },
+          }
+        : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
+    // The panel is already exact — endpoint named, key absent…
+    expect(panel.textContent).toContain("https://gw.example/v1");
+    expect(panel.textContent).toContain("none, so nothing is supplied");
+    // …so the note below must not enumerate a key beside it. Asserted over `document.body` rather
+    // than the render's `container`, because the modal is a portal and a `container` assertion
+    // here is vacuous — it matches nothing whatever the page says. (Raised by an independent review.)
+    expect(document.body.textContent).not.toContain("endpoint and key");
+  });
+
+  it("keeps the In-use note where something really does cross over", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude" ? { ...entry, mode: "settings-file" as const } : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    expect(await screen.findByText(/take the credentials shown above/)).toBeTruthy();
+  });
+
+  /*
+    A **regression fence rather than evidence for this change**, and worth saying so: it passed
+    before the change too, because the old code always rendered this sentence. What it stops is the
+    tempting repair -- synthesising "~/.claude/settings.json" on the client -- which would be a guess
+    about somebody else's $HOME printed on a page whose whole claim is that it names real files.
+    (An independent review flagged it as a test that passes unchanged; kept, for this reason.)
+  */
+  it("keeps the old wording for a daemon too old to report the path", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude" ? { ...entry, settingsFile: undefined } : entry,
+    );
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    const row = (modes.querySelector("input[value='settings-file']") as HTMLInputElement).closest("label");
+    // A path invented client-side would be a guess about somebody else's `$HOME`, so the honest
+    // fallback is the sentence that names no file.
+    expect(row?.textContent).toContain("Credentials CADRE reads out of Claude's own settings file.");
+    expect(row?.textContent).not.toContain("settings.json");
   });
 });
 

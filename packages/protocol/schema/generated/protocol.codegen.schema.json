@@ -3194,6 +3194,9 @@
         },
         "reference": {
           "$ref": "#/$defs/ProviderReference"
+        },
+        "settingsFile": {
+          "$ref": "#/$defs/ProviderSettingsFile"
         }
       },
       "required": [
@@ -4311,6 +4314,29 @@
       },
       "required": [
         "entries"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderSettingsFile": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "hasToken": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hasToken"
       ],
       "additionalProperties": false
     },

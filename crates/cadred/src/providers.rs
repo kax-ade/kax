@@ -64,7 +64,7 @@ use cadre_protocol::binding::vendor_wire_name;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, EventKind, MachineProvider, MachineProvidersResult, ProviderAuthMode,
     ProviderProfile, ProviderProfileInput, ProviderReference, ProviderReferenceEntriesItem,
-    SessionEvent, SessionEventEvent, Vendor,
+    ProviderSettingsFile, SessionEvent, SessionEventEvent, Vendor,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -191,6 +191,7 @@ impl ProvidersStore {
                         })
                         .unwrap_or_default(),
                     reference: self.reference(vendor),
+                    settings_file: self.settings_file_report(vendor),
                 }
             })
             .collect();
@@ -208,6 +209,78 @@ impl ProvidersStore {
             Vendor::Codex => Some(self.codex_reference()),
             _ => None,
         }
+    }
+
+    /// Every file `settings-file` mode reads for this vendor, in the order it reads them.
+    ///
+    /// The one source of these paths, so the sentence a person is shown and the file that is opened
+    /// cannot drift apart — the readers below join the same components, and
+    /// [`tests::a_settings_file_that_is_not_there_yet_still_names_where_it_would_be`] pins the pair.
+    ///
+    /// **Two for codex**, and that asymmetry is the reason this is a list rather than the single
+    /// `path` [`ProviderReference`] carries: its endpoint lives in `config.toml` and its key in
+    /// `auth.json`, so naming one would name the wrong half — and for a while the *unnamed* half was
+    /// the one holding a secret.
+    fn settings_file_paths(&self, vendor: Vendor) -> Vec<PathBuf> {
+        match vendor {
+            Vendor::Claude => vec![self.claude_settings_path()],
+            Vendor::Codex => vec![self.codex_config_path(), self.codex_auth_path()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// `~/.claude/settings.json` — the file `settings-file` mode lifts an `env` block out of, and
+    /// **not** the `~/.claude.json` the reference card names.
+    fn claude_settings_path(&self) -> PathBuf {
+        self.home.join(".claude").join("settings.json")
+    }
+
+    /// `~/.codex/config.toml` — the provider selection and its endpoint.
+    fn codex_config_path(&self) -> PathBuf {
+        self.home.join(".codex").join("config.toml")
+    }
+
+    /// `~/.codex/auth.json` — the key `codex login` stores. Read for a value that never leaves.
+    fn codex_auth_path(&self) -> PathBuf {
+        self.home.join(".codex").join("auth.json")
+    }
+
+    /// What `settings-file` mode would hand a session, as a client may be told it.
+    ///
+    /// **Derived from [`Self::settings_file_env`] rather than from a second read of the files**, and
+    /// that is the property rather than an economy: a panel computed independently could say a key
+    /// will cross when the injection drops it — which is exactly what happens to a codex provider
+    /// whose `env_key` names a credential CADRE does not hold, and exactly the class of lie this
+    /// field exists to end. The endpoint is recognised by name, so whatever is left over is a
+    /// credential variable and its *presence* is all that leaves the daemon.
+    ///
+    /// `None` for a vendor CADRE reads no file for, matching [`Self::reference`]: an empty report
+    /// would claim a look that never happened, and would put a path under gemini's disabled row
+    /// naming a file nothing opens.
+    fn settings_file_report(&self, vendor: Vendor) -> Option<ProviderSettingsFile> {
+        if !Self::reads_a_settings_file(vendor) {
+            return None;
+        }
+        let env = self.settings_file_env(vendor);
+        // The variable(s) this vendor reads an endpoint from. Asked of the same function the
+        // injection uses, so a vendor added there needs no second edit here.
+        let endpoint_names = cadre_protocol::binding::endpoint_env(vendor, "");
+        let base_url = endpoint_names
+            .keys()
+            .find_map(|name| env.get(name))
+            .map(|url| bounded(&cadre_protocol::binding::redact_endpoint(url)));
+        // Everything that is not the endpoint is the credential. A boolean, because a read-only
+        // rendering of a secret is still a secret on a frame that crosses a relay.
+        let has_token = env.keys().any(|name| !endpoint_names.contains_key(name));
+        Some(ProviderSettingsFile {
+            paths: self
+                .settings_file_paths(vendor)
+                .iter()
+                .map(|path| bounded(&path.display().to_string()))
+                .collect(),
+            base_url,
+            has_token,
+        })
     }
 
     /// `~/.claude.json`'s `oauthAccount` — who the CLI is logged in as.
@@ -264,7 +337,7 @@ impl ProvidersStore {
     /// The **name** of the key variable (`env_key`) is reported and its value is never read — the
     /// file names an environment variable, and resolving it would turn a display into a credential.
     fn codex_reference(&self) -> ProviderReference {
-        let path = self.home.join(".codex").join("config.toml");
+        let path = self.codex_config_path();
         let display = path.display().to_string();
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return ProviderReference { path: None, entries: Vec::new(), detail: None };
@@ -316,7 +389,7 @@ impl ProvidersStore {
     /// that names one endpoint while a session authenticates against another is worse than either
     /// half being wrong alone.
     fn codex_config(&self) -> Option<CodexConfig> {
-        let raw = std::fs::read_to_string(self.home.join(".codex").join("config.toml")).ok()?;
+        let raw = std::fs::read_to_string(self.codex_config_path()).ok()?;
         toml::from_str::<CodexConfig>(&raw).ok()
     }
 
@@ -451,7 +524,7 @@ impl ProvidersStore {
     /// `~/.claude/settings.json`'s `env` block, filtered to [`CLAUDE_AUTH_ENV`].
     fn claude_settings_env(&self) -> std::collections::BTreeMap<String, String> {
         let mut env = std::collections::BTreeMap::new();
-        let path = self.home.join(".claude").join("settings.json");
+        let path = self.claude_settings_path();
         let Ok(raw) = std::fs::read_to_string(&path) else { return env };
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else { return env };
         let Some(block) = value.get("env").and_then(serde_json::Value::as_object) else { return env };
@@ -508,7 +581,7 @@ impl ProvidersStore {
         if !matches!(named.as_deref(), None | Some("") | Some(CODEX_AUTH_JSON_KEY)) {
             return env;
         }
-        if let Ok(raw) = std::fs::read_to_string(self.home.join(".codex").join("auth.json")) {
+        if let Ok(raw) = std::fs::read_to_string(self.codex_auth_path()) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(key) = value.get(CODEX_AUTH_JSON_KEY).and_then(serde_json::Value::as_str) {
                     let key = key.trim();
@@ -2101,6 +2174,134 @@ mod tests {
         assert!(ProvidersStore::reads_a_settings_file(Vendor::Claude));
         assert!(ProvidersStore::reads_a_settings_file(Vendor::Codex));
 
+    }
+
+    /// **A person choosing `settings-file` is told which file, by its real path.**
+    ///
+    /// The mode's description named none — "credentials CADRE reads out of the vendor's own settings
+    /// file" — so it asked for trust in a document the reader could not identify. Worse for claude
+    /// than for codex: the reference card above it says `~/.claude.json`, and this mode does not read
+    /// that file at all. It reads `~/.claude/settings.json`, which is a different document with a
+    /// different meaning, and naming the first while reading the second is a lie of adjacency.
+    #[test]
+    fn the_claude_settings_file_is_named_by_its_real_path_with_what_would_cross() {
+        let dir = temp_dir("settings-file-claude-report");
+        let home = dir.join("home");
+        claude_settings(
+            &home,
+            r#"{"env": {"ANTHROPIC_BASE_URL": "http://10.0.0.9:18789", "ANTHROPIC_AUTH_TOKEN": "sk-from-file"}}"#,
+        );
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+
+        let reported = provider_for(&store.providers(), Vendor::Claude).settings_file.clone().expect("claude");
+        assert_eq!(
+            reported.paths,
+            vec![home.join(".claude").join("settings.json").display().to_string()],
+            "the mode must name the file it actually reads"
+        );
+        assert_eq!(reported.base_url.as_deref(), Some("http://10.0.0.9:18789"));
+        assert!(reported.has_token, "a credential would cross, so the page must say so");
+
+        // …and the *reference* still names the other file, which is the whole reason both are
+        // reported: they are two different documents about two different modes.
+        let reference = provider_for(&store.providers(), Vendor::Claude).reference.clone().expect("claude");
+        assert_ne!(reference.path.as_deref(), Some(reported.paths[0].as_str()));
+    }
+
+    /// **Codex's credentials span two files, so both are named.**
+    ///
+    /// `config.toml` carries the provider and its endpoint; `auth.json` carries the key. Naming one
+    /// and silently reading the other is exactly the defect the claude case above describes, and it
+    /// would be worse here because the unnamed file is the one holding a secret.
+    #[test]
+    fn both_codex_files_are_named_and_neither_key_reaches_the_wire() {
+        let dir = temp_dir("settings-file-codex-report");
+        let home = dir.join("home");
+        let key = codex_settings(&home, Some("OPENAI_API_KEY"));
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+
+        let providers = store.providers();
+        let reported = provider_for(&providers, Vendor::Codex).settings_file.clone().expect("codex");
+        assert_eq!(
+            reported.paths,
+            vec![
+                home.join(".codex").join("config.toml").display().to_string(),
+                home.join(".codex").join("auth.json").display().to_string(),
+            ],
+            "both files this mode reads have to be named"
+        );
+        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.100:18789/v1"));
+        assert!(reported.has_token);
+
+        // **The fence.** `auth.json` holds a real key on the machine this was developed on, and the
+        // whole frame is broadcast to every viewer of a shared machine. Presence may cross; the
+        // value may not, and that is asserted over the serialized frame rather than field by field
+        // so a future field cannot smuggle it in.
+        let wire = serde_json::to_string(&providers).expect("serialize");
+        assert!(!wire.contains(&key), "a credential reached the providers frame");
+        assert!(!wire.contains("sk-"), "something key-shaped reached the providers frame: {wire}");
+    }
+
+    /// Gemini reports **no** settings file rather than an empty one, which is the same distinction
+    /// [`ProvidersStore::reference`] makes: an empty report claims a look that never happened, and
+    /// the client's disabled row would then have a path under it naming a file nothing reads.
+    #[test]
+    fn gemini_reports_no_settings_file_at_all() {
+        let dir = temp_dir("settings-file-gemini-report");
+        let store = ProvidersStore::with_home(dir.join("state"), dir.join("home"));
+        assert!(provider_for(&store.providers(), Vendor::Gemini).settings_file.is_none());
+    }
+
+    /// The paths are reported for a machine where **nothing is there yet**, and the emptiness is
+    /// carried by the two value fields instead.
+    ///
+    /// Dropping the paths when the file is absent would answer "where do I put this?" with silence,
+    /// which is the question somebody who has just picked the mode is asking. It is also the state
+    /// that makes the mode a **fallback to the vendor's own login** — nothing is injected, so the
+    /// CLI resolves its own auth — and a client cannot say that without being told the file is bare.
+    #[test]
+    fn a_settings_file_that_is_not_there_yet_still_names_where_it_would_be() {
+        let dir = temp_dir("settings-file-absent-report");
+        let home = dir.join("nowhere");
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+
+        for (vendor, expected) in [
+            (Vendor::Claude, vec![home.join(".claude").join("settings.json")]),
+            (Vendor::Codex, vec![home.join(".codex").join("config.toml"), home.join(".codex").join("auth.json")]),
+        ] {
+            let reported = provider_for(&store.providers(), vendor).settings_file.clone().expect("a report");
+            assert_eq!(
+                reported.paths,
+                expected.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "{vendor:?} must still say where the file would be"
+            );
+            assert_eq!(reported.base_url, None, "{vendor:?}");
+            assert!(!reported.has_token, "{vendor:?}");
+        }
+    }
+
+    /// **What is reported is computed from what would be injected**, so the panel cannot describe
+    /// one credential while a session receives another.
+    ///
+    /// The codex `env_key` case is the sharp one: a provider naming `MY_PROXY_KEY` gets the endpoint
+    /// and *not* the key (see [`Self::codex_settings_env`]), so a page claiming a key would cross
+    /// would be promising auth that never arrives — the failure mode this whole pair of defects is
+    /// about.
+    #[test]
+    fn the_report_follows_the_injection_rather_than_the_files_contents() {
+        let dir = temp_dir("settings-file-follows-injection");
+        let home = dir.join("home");
+        codex_settings(&home, Some("MY_PROXY_KEY"));
+        let store = ProvidersStore::with_home(dir.join("state"), &home);
+
+        let reported = provider_for(&store.providers(), Vendor::Codex).settings_file.clone().expect("codex");
+        let env = store.settings_file_env(Vendor::Codex);
+        assert_eq!(reported.base_url.as_deref(), Some("http://192.0.2.100:18789/v1"));
+        assert!(
+            !reported.has_token,
+            "auth.json holds a key, but this provider does not read it — the page must not promise one"
+        );
+        assert!(!env.contains_key("OPENAI_API_KEY"), "the injection this report claims to follow");
     }
 
     /// **The containment property, asserted across the seam it protects.**

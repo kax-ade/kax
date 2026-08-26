@@ -2618,6 +2618,19 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
         { key: "account.organization", value: "Northwind Research" },
       ],
     },
+    /*
+      **A different file from the `reference` above, and that is the whole point of the fixture.**
+
+      The reference is the OAuth login in `~/.claude.json`; `settings-file` mode reads an `env` block
+      out of `~/.claude/settings.json`. The page used to name the first while the mode read the
+      second, and to describe the first's account under the second's mode — the two reported defects.
+      A fixture where both files said the same thing would photograph that looking fine.
+    */
+    settingsFile: {
+      paths: ["/home/ada/.claude/settings.json"],
+      baseUrl: "https://gateway.northwind.example/v1",
+      hasToken: true,
+    },
   },
   {
     vendor: "codex",
@@ -2634,6 +2647,14 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
         { key: "provider.envKey", value: "OPENAI_API_KEY" },
       ],
     },
+    // **Two files**, because codex's endpoint and its key live apart: `config.toml` names the
+    // provider, `auth.json` holds the key `codex login` stored. Naming one and reading the other was
+    // the same defect in a worse place — the unnamed file is the one with the secret in it.
+    settingsFile: {
+      paths: ["/home/ada/.codex/config.toml", "/home/ada/.codex/auth.json"],
+      baseUrl: "https://gateway.example/v1",
+      hasToken: true,
+    },
   },
   { vendor: "gemini", mode: "cli", profiles: [] },
 ];
@@ -2648,6 +2669,54 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
  */
 const MACHINE_PROVIDERS_FILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
   entry.vendor === "claude" ? { ...entry, mode: "settings-file" } : entry,
+);
+
+/**
+ * Claude on **`profile`**, so the three modes can be compared on one agent's page.
+ *
+ * The block at the top of the page follows the mode now, and the only way to review that is to
+ * photograph the same agent under each of them: `machine-settings-providers` is claude on `cli`
+ * (the OAuth account), `machine-settings-providers-file` is claude on `settings-file` (the gateway
+ * out of its settings file), and this is claude on `profile` (an endpoint CADRE owns). Three shots
+ * of one page, because the defect was that all three looked identical.
+ */
+const MACHINE_PROVIDERS_CLAUDE_PROFILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "claude"
+    ? {
+        ...entry,
+        mode: "profile",
+        activeProfileId: "profile-alaya",
+        profiles: [
+          {
+            id: "profile-alaya",
+            name: "Alaya proxy",
+            baseUrl: "https://api.alayalab.ai/v1",
+            hasToken: true,
+            models: ["claude-fable-5"],
+          },
+        ],
+      }
+    : entry,
+);
+
+/** Codex on **`settings-file`**: the two-file case, which is the one a single path cannot describe. */
+const MACHINE_PROVIDERS_CODEX_FILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "codex" ? { ...entry, mode: "settings-file" } : entry,
+);
+
+/**
+ * `settings-file` chosen on a machine whose settings file is **bare** — the state where the mode
+ * injects nothing and the vendor signs in as itself.
+ *
+ * Worth its own shot because it is the one render that shows two things at once: the sentence saying
+ * the mode supplies nothing, and under it the login sessions really do fall back to. Getting that
+ * pair wrong in either direction is the reported defect — silence hides the credential in play, and
+ * the account alone claims a mode is using it.
+ */
+const MACHINE_PROVIDERS_FILE_BARE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "claude"
+    ? { ...entry, mode: "settings-file", settingsFile: { paths: ["/home/ada/.claude/settings.json"], hasToken: false } }
+    : entry,
 );
 
 /**
@@ -5671,6 +5740,111 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachineProviders: async () => ({
             providers: MACHINE_PROVIDERS_FILE,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+          }),
+        },
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="claude"
+          onClose={() => {}}
+        />,
+      );
+    },
+  },
+  /*
+    Claude under `profile` and `settings-file`-with-nothing-in-it, plus codex under `settings-file`.
+
+    The block at the top of each page now answers "what will my sessions use" rather than "what does
+    the vendor hold on disk", and the only way to review that is to photograph **one agent under each
+    mode**: `machine-settings-providers` is claude on `cli`, `-file` is claude on `settings-file`, and
+    these are the rest of the matrix. Before this change all three showed the same OAuth account,
+    which is the reported defect and is exactly what a single shot cannot reveal.
+  */
+  {
+    id: "machine-settings-providers-claude-profile",
+    title: "Machine Settings — Claude through a CADRE profile",
+    description:
+      "The third of Claude's three modes: the block names the profile and its endpoint, not the OAuth "
+      + "account in ~/.claude.json, because that account is not what a session would authenticate with.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+          }),
+        },
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="claude"
+          onClose={() => {}}
+        />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-codex-file",
+    title: "Machine Settings — Codex's two files",
+    description:
+      "Codex on its own settings file, whose endpoint and key live apart: config.toml and auth.json are "
+      + "both named, because naming one while reading the other hides the file holding the secret.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CODEX_FILE,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+          }),
+        },
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="codex"
+          onClose={() => {}}
+        />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-providers-file-bare",
+    title: "Machine Settings — a settings file with nothing in it",
+    description:
+      "The mode is selected and the file is bare, so nothing crosses over: the panel says the mode "
+      + "supplies nothing and then shows the CLI login sessions really fall back to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_FILE_BARE,
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
