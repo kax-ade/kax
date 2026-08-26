@@ -279,17 +279,13 @@ describe("eventsToMessages - event kinds", () => {
     );
     // Not the inert `unknown` part the exhaustive default would produce: a T1 rebind restarts the
     // process, so it has to be legible at the point in the scrollback where it happened.
+    //
+    // And not a `status` either, which is what it used to be: `StatusPart` would have drawn the
+    // whole from/to pair as JSON under a `[status]` marker. The destination and what the move cost
+    // are the two things kept; the tier and the origin are dropped rather than folded away.
     expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: {
-        phase: "restarted on opus",
-        detail: {
-          tier: "T1",
-          from: { vendor: "claude", mode: "sdk", model: "sonnet" },
-          to: { vendor: "claude", mode: "sdk", model: "opus" },
-          lost: ["replay buffer"],
-        },
-      },
+      type: DATA_PART.bindingChanged,
+      data: { target: "opus", isModel: true, restarted: true, lost: ["replay buffer"] },
     });
   });
 
@@ -298,14 +294,15 @@ describe("eventsToMessages - event kinds", () => {
       [evt(0, "binding_changed", { tier: "T0", to: { model: "haiku" }, restarted: false, lost: [] })],
       SESSION,
     );
-    expect(firstPart(message)).toMatchObject({ data: { phase: "switched to haiku" } });
+    expect(firstPart(message)).toMatchObject({ data: { target: "haiku", isModel: true, restarted: false } });
     // `lost: []` is the ordinary case; rendering it would invite the reader to ask what was lost.
-    expect((firstPart(message) as { data: { detail: Record<string, unknown> } }).data.detail).not.toHaveProperty("lost");
+    expect((firstPart(message) as { data: Record<string, unknown> }).data).not.toHaveProperty("lost");
   });
 
-  it("falls back to the mode when a rebind carries no model", () => {
+  it("falls back to the mode when a rebind carries no model, and says so", () => {
     const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: true })], SESSION);
-    expect(firstPart(message)).toMatchObject({ data: { phase: "restarted on pty" } });
+    // `isModel` false is the load-bearing half: "switched model to pty" would name a mode as a model.
+    expect(firstPart(message)).toMatchObject({ data: { target: "pty", isModel: false, restarted: true } });
   });
 
   it("renders reasoning as thinking, never as the assistant's answer", () => {

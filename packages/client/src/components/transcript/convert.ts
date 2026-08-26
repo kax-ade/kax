@@ -61,6 +61,7 @@ export const DATA_PART = {
   permissionRequest: "data-cadre-permission-request",
   approvalResolved: "data-cadre-approval-resolved",
   permissionWithdrawn: "data-cadre-permission-withdrawn",
+  bindingChanged: "data-cadre-binding-changed",
   plan: "data-cadre-plan",
   unknown: "data-cadre-unknown",
 } as const;
@@ -108,6 +109,30 @@ export type CadreApprovalResolvedData = {
  * has to stay able to say "nobody decided this", and the moment it carries an identity it cannot.
  */
 export type CadrePermissionWithdrawnData = { requestId: string; cause: string; reason: string };
+
+/**
+ * A rebind, as one line of prose: what the session runs now, and anything the move gave up.
+ *
+ * Deliberately no longer a `status`. `StatusPart` prints a `[status]` marker and folds a `detail`
+ * into a JSON disclosure, so the commonest rebind of all - a person picking another model from the
+ * composer a second earlier - came back at them as a marker over a block of wire shape. Nobody
+ * needs to be shown the payload of a change they just made.
+ *
+ * The from/to pair is **dropped rather than moved**: the destination is the question a reader
+ * scrolling past has ("what is answering now?"), and the origin is whatever the line above this one
+ * said. `lost` stays, as words rather than as an array, because "the transition dropped something"
+ * is not a detail a reader can be expected to go looking for.
+ */
+export type CadreBindingChangedData = {
+  /** What it runs now: the model when the event named one, else the mode it moved to. */
+  target: string;
+  /** Whether `target` is a model. "Switched model to pty" would be a lie about a mode change. */
+  isModel: boolean;
+  /** True when the agent process was torn down and started again (every tier above T0). */
+  restarted: boolean;
+  /** What the tier gave up, present only when it gave up something. */
+  lost?: string[];
+};
 
 /**
  * One task in the agent's plan (protocol `PlanEntry`).
@@ -791,26 +816,30 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
       }
 
       case "binding_changed": {
-        // Deliberately a status line rather than the inert `unknown` part the default would give
-        // it. A T1 rebind **restarts the agent process**, which the design says "cannot be a
+        // Deliberately a line of its own rather than the inert `unknown` part the default would
+        // give it. A T1 rebind **restarts the agent process**, which the design says "cannot be a
         // silent toggle" (§7.1), and a T0 model switch changes who answered every turn after it -
         // both are things a reader scrolling back needs to see at the point they happened.
         //
-        // The summary names the destination because that is the question ("what is it running
-        // now?"); the full from/to pair, the tier, and anything the transition dropped ride along
-        // in the disclosure, which `StatusPart` opens only when it is short.
+        // It names the destination because that is the question ("what is it running now?"), and
+        // nothing else. This used to be a `status` carrying `{ tier, from, to }` as its detail,
+        // which `StatusPart` drew as `[status] switched to opus` over an open block of JSON - wire
+        // shape shown back to the person who had picked that model from the composer a second
+        // earlier. See `CadreBindingChangedData` for what is kept and what is not.
         const to = typeof d.to === "object" && d.to !== null ? (d.to as Record<string, unknown>) : {};
-        const target = str(to.model) || str(to.mode) || "a new binding";
-        const detail: Record<string, unknown> = { tier: d.tier, from: d.from, to: d.to };
+        const model = str(to.model);
+        const changed: CadreBindingChangedData = {
+          target: model || str(to.mode),
+          isModel: model !== "",
+          restarted: d.restarted === true,
+        };
         // Only when non-empty: `lost: []` is the ordinary case, and rendering it invites the
         // reader to wonder what was lost.
-        if (Array.isArray(d.lost) && d.lost.length > 0) detail.lost = d.lost;
-        out.push(
-          dataMessage(id(), DATA_PART.status, {
-            phase: d.restarted === true ? `restarted on ${target}` : `switched to ${target}`,
-            detail,
-          } satisfies CadreStatusData),
-        );
+        if (Array.isArray(d.lost) && d.lost.length > 0) {
+          const lost = d.lost.map((entry) => str(entry)).filter((entry) => entry !== "");
+          if (lost.length > 0) changed.lost = lost;
+        }
+        out.push(dataMessage(id(), DATA_PART.bindingChanged, changed));
         // A rebind closes the plan and usage folds, and it is a *sharper* boundary than the user turn
         // that closes them below. A T1 rebind restarts the agent process, so the context window the
         // old one was filling is gone and the next reading describes a fresh window; a T0 switch

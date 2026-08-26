@@ -14,6 +14,7 @@ import {
   UNKNOWN_TOOL_NAME,
   type CadreApprovalResolvedData,
   type CadreAuthor,
+  type CadreBindingChangedData,
   type CadreErrorData,
   type CadrePermissionRequestData,
   type CadrePermissionWithdrawnData,
@@ -763,6 +764,35 @@ const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
 const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <Meta mono>{data.kind}</Meta>;
 
 /**
+ * A rebind, as one grey line centred between the turns.
+ *
+ * Everything about it is deliberate and none of it is decoration. It goes through `Meta` like every
+ * other aside, so it is centred, muted and small - visibly not something a participant said. It
+ * carries **no `[status]` marker and no payload**: a model switch is a thing the reader did, one
+ * click earlier, and showing them `{ tier, from, to }` for it was answering a question nobody had.
+ * And it is prose rather than a wire phase, which is what lets it be translated at all; the model
+ * name inside it is not, because that string is the machine's own and a person picked it by name.
+ *
+ * `lost` is the one thing that survived the cull, in words: a transition that gave something up has
+ * to say so on the line, since the alternative is a reader who never finds out.
+ */
+const BindingChangedPart: DataMessagePartComponent<CadreBindingChangedData> = ({ data }) => {
+  const t = useT();
+  const target = data.target === "" ? t("session.transcript.bindingUnnamed") : data.target;
+  // Literal keys rather than one computed from the branch: the key space is typed, and a template
+  // literal would opt this call out of the check that catches a renamed key at build time.
+  const line = data.restarted
+    ? t("session.transcript.bindingRestarted", { target })
+    : data.isModel
+      ? t("session.transcript.bindingSwitchedModel", { target })
+      : t("session.transcript.bindingSwitched", { target });
+  const lost = data.lost === undefined || data.lost.length === 0
+    ? undefined
+    : t("session.transcript.bindingLost", { lost: data.lost.join(", ") });
+  return <Meta>{lost === undefined ? line : `${line} ${lost}`}</Meta>;
+};
+
+/**
  * Every `DATA_PART` entry, keyed by the name assistant-ui will look up. Spelling the map out of
  * `DATA_PART` (rather than string literals) means adding a converter part type without a renderer
  * is a type error here, not an invisible transcript line at runtime.
@@ -775,6 +805,7 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.permissionRequest)]: PermissionRequestPart as DataMessagePartComponent,
   [partName(DATA_PART.approvalResolved)]: ApprovalResolvedPart as DataMessagePartComponent,
   [partName(DATA_PART.permissionWithdrawn)]: PermissionWithdrawnPart as DataMessagePartComponent,
+  [partName(DATA_PART.bindingChanged)]: BindingChangedPart as DataMessagePartComponent,
   [partName(DATA_PART.plan)]: PlanPart as DataMessagePartComponent,
   [partName(DATA_PART.unknown)]: UnknownPart as DataMessagePartComponent,
 };
