@@ -138,9 +138,10 @@ export const project = {
 
   pathPicker: {
     title: "浏览 {{machine}}",
-    dotfilesAria: "显示点文件",
-    dotfilesLabel: "点文件",
     entriesAria: "目录条目",
+    pathAria: "路径",
+    pathPlaceholder: "输入或粘贴路径",
+    go: "前往",
     listing: "正在列出此文件夹……",
     errorPath: "无法打开 {{path}}：{{message}}。",
     truncated: "{{path}} 里有一些条目没有列出。",

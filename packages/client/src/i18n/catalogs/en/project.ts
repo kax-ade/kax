@@ -190,9 +190,12 @@ export const project = {
 
   pathPicker: {
     title: "Browse {{machine}}",
-    dotfilesAria: "show dotfiles",
-    dotfilesLabel: "dotfiles",
     entriesAria: "directory entries",
+    // The field above the tree. "Go" rather than "Open": it moves the tree to a path, and the thing
+    // that opens anything here is `Select`.
+    pathAria: "path",
+    pathPlaceholder: "Type or paste a path",
+    go: "Go",
     listing: "Listing this folder...",
     errorPath: "Could not open {{path}}: {{message}}.",
     // A directory the daemon did not list in full. The tree cannot show what it was not sent, so

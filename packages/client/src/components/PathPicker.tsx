@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
+import { Input } from "./ui/input.js";
 import { useController } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { createPathTree, type PathNode, type PathTreeHandle } from "./pathTree.js";
@@ -21,12 +22,21 @@ export interface PathPickerProps {
  * granted no filesystem permission at all.
  *
  * The widget is **VS Code's own `AsyncDataTree`** (see `pathTree.ts` for why that is free here), which
- * replaced a flat one-directory-at-a-time list. Two behaviours changed with it, deliberately:
+ * replaced a flat one-directory-at-a-time list. Four behaviours differ from that list, deliberately:
  *
  * - **A click selects; the twisty expands.** The flat list navigated *into* a folder on click and
  *   `Select` then took whichever directory you had ended up standing in -- so the folder you clicked
  *   was never the folder you got, and nothing on screen said which one `Select` meant. The footer now
  *   names the selection outright.
+ * - **Choosing a directory lists only directories.** Every path this mode can return is a folder, so
+ *   a file was a row that existed only to be refused -- and in a folder of a hundred files it buried
+ *   the two subdirectories that were the real choices. File mode still shows folders, inert, because
+ *   there a folder is the route to the answer rather than a dead end.
+ * - **A path can be typed as well as clicked.** A tree is the wrong shape for a path you already
+ *   know -- a repo eight levels down is eight expansions and eight round trips, and a path in the
+ *   clipboard had nowhere to go at all. The field takes one and reveals it, which is the same walk
+ *   `initialPath` does, so a typed path that does not resolve is reported the same way rather than
+ *   leaving the tree parked somewhere else in silence.
  * - **A folder that will not list no longer replaces what is on screen.** It is one failed branch
  *   beside its siblings, so the message names that folder rather than having to explain that the
  *   entries under it belong to some other path.
@@ -47,7 +57,6 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const tree = useRef<PathTreeHandle | undefined>(undefined);
 
-  const [showDotfiles, setShowDotfiles] = useState(false);
   const [chosen, setChosen] = useState<PathNode | undefined>();
   const [loading, setLoading] = useState(true);
   /**
@@ -65,6 +74,17 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
    * cut of this rewrite dropped the flag on the floor.
    */
   const [truncated, setTruncated] = useState<string | undefined>();
+  /**
+   * The path in the field, which is *both* an input and a readout.
+   *
+   * It follows the selection while the user is not typing in it, so it always names what `Select`
+   * would take and can be edited from there rather than retyped. `editing` is what keeps those two
+   * jobs apart: a sync that fired mid-keystroke would rewrite the path under the cursor.
+   */
+  const [typed, setTyped] = useState(initialPath ?? "");
+  const editing = useRef(false);
+  /** A reveal started from the field. Only this one needs a spinner-ish state; the boot has its own. */
+  const [going, setGoing] = useState(false);
 
   /*
     `onSelect`/`onCancel` change identity on every render of most callers, and rebuilding the tree
@@ -73,16 +93,6 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
   */
   const latest = useRef({ onSelect, onCancel });
   latest.current = { onSelect, onCancel };
-
-  /*
-    `showDotfiles` as a ref as well as state, for the same reason.
-
-    The tree reads it per listing, so a toggle is a `refresh()` of the branches already open rather
-    than a rebuild. It was an effect dependency, which meant every toggle disposed the widget and
-    collapsed everything the user had expanded.
-  */
-  const dotfiles = useRef(showDotfiles);
-  dotfiles.current = showDotfiles;
 
   useEffect(() => {
     const container = host;
@@ -124,7 +134,6 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
         handle = await createPathTree(container, {
           select,
           separator: answer.separator,
-          showDotfiles: () => dotfiles.current,
           ariaLabel: t("project.pathPicker.entriesAria"),
           source: {
             roots: async () => roots,
@@ -159,6 +168,9 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
         */
         const open = initialPath ?? answer.home;
         const found = await handle.reveal(open);
+        // Seeded here rather than only from `chosen`: a file picker opens on a *directory*, which it
+        // cannot select, so nothing would ever have put the opening path in the field.
+        if (!disposed && found) setTyped(open);
         // `disposed` is re-read *after* the await. Reading it once before was a race: cleanup during
         // a pending reveal left this branch still writing state for a picker that had gone.
         if (!disposed && !found && !reported) {
@@ -167,10 +179,11 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
         /*
           Focus lands in the tree, not on `Cancel`.
 
-          Radix focuses the first tabbable child of a dialog, which here is the dotfiles checkbox --
-          so arrow keys did nothing until the user clicked a row. A picker whose entire job is
-          choosing one of these rows should arrive ready to move between them, and it is also what
-          makes the selection read as *active* rather than as the dimmer inactive wash.
+          Radix focuses the first tabbable child of a dialog, which here is the path field -- so arrow
+          keys did nothing until the user clicked a row. A picker whose entire job is choosing one of
+          these rows should arrive ready to move between them, and it is also what makes the
+          selection read as *active* rather than as the dimmer inactive wash. The field is one Tab
+          away and is prefilled, so nothing is lost by not landing in it.
         */
         if (!disposed) handle.focus();
       } catch (err) {
@@ -193,16 +206,6 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller, machineId, select, host, t]);
 
-  /*
-    A dotfile toggle re-reads the directories already open, keeping the tree where the user left it.
-    Skipped on the first run: the tree has just listed everything with the current setting.
-  */
-  const firstDotfileRun = useRef(true);
-  useEffect(() => {
-    if (firstDotfileRun.current) { firstDotfileRun.current = false; return; }
-    void tree.current?.refresh();
-  }, [showDotfiles]);
-
   // The widget is virtualized, so it needs a real height and has to be told when it changes.
   useEffect(() => {
     if (!host || typeof ResizeObserver === "undefined") return;
@@ -211,6 +214,47 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
     return () => observer.disconnect();
   }, [host]);
 
+  /*
+    The field follows the selection, except while it is being typed in.
+
+    Clicking through the tree is the common way to move, and a path bar that went stale the moment
+    you did would be a worse lie than no path bar: it would name a folder that is not the one
+    `Select` takes.
+  */
+  useEffect(() => {
+    if (!chosen || editing.current) return;
+    setTyped(chosen.path);
+  }, [chosen]);
+
+  /**
+   * Reveal what is in the field.
+   *
+   * The same walk `initialPath` takes, and it reports failure the same way, because they are the
+   * same mistake: a path that is not on this machine. Focus moves into the tree on success -- you
+   * asked to go somewhere, and arrow keys should carry on from there without a click.
+   */
+  const go = useCallback(async () => {
+    const target = typed.trim();
+    const handle = tree.current;
+    if (!target || !handle) return;
+    setGoing(true);
+    try {
+      const found = await handle.reveal(target);
+      if (found) {
+        setFailed(undefined);
+        editing.current = false;
+        handle.focus();
+      } else {
+        setFailed({
+          path: target,
+          message: t(select === "file" ? "project.pathPicker.noSuchFile" : "project.pathPicker.noSuchPath"),
+        });
+      }
+    } finally {
+      setGoing(false);
+    }
+  }, [typed, select, t]);
+
   const confirm = useCallback(() => {
     if (chosen) onSelect(chosen.path);
   }, [chosen, onSelect]);
@@ -218,20 +262,39 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-xl">
-        <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
+        <DialogHeader className="space-y-0 text-left">
           <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: machineId })}</DialogTitle>
-          <label className="inline-flex items-center gap-1 text-xs font-normal">
-            <input
-              type="checkbox"
-              aria-label={t("project.pathPicker.dotfilesAria")}
-              checked={showDotfiles}
-              onChange={(event) => setShowDotfiles(event.target.checked)}
-            />
-            <span>{t("project.pathPicker.dotfilesLabel")}</span>
-          </label>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
+          {/*
+            Above the tree, not beside `Select`: it is a way of *getting* somewhere, so it belongs
+            with the thing it moves. Enter is the gesture here -- the button is for discoverability
+            and for a pointer, and neither submits a form, because the dialog has none.
+          */}
+          <div className="flex items-center gap-2">
+            <Input
+              data-testid="path-input"
+              className="h-8 text-xs"
+              spellCheck={false}
+              autoComplete="off"
+              aria-label={t("project.pathPicker.pathAria")}
+              placeholder={t("project.pathPicker.pathPlaceholder")}
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+              onFocus={() => { editing.current = true; }}
+              onBlur={() => { editing.current = false; }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                void go();
+              }}
+            />
+            <Button variant="outline" size="sm" disabled={!typed.trim() || going} onClick={() => void go()}>
+              {t("project.pathPicker.go")}
+            </Button>
+          </div>
+
           <div
             ref={setHost}
             data-testid="path-tree"

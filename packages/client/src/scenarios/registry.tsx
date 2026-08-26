@@ -1580,12 +1580,19 @@ function WorkbenchBoot({
             .find((candidate) => candidate.textContent?.startsWith("Choose a file"));
           if (!choose) throw new Error("chooseFile: the previewer offered no Choose a file... button");
           choose.click();
-          // The picker lists a directory over the transport before it has rows to show, so
-          // "the dialog is mounted" is not "the dialog is worth photographing".
+          /*
+            The picker lists a directory over the transport before it has rows to show, so "the
+            dialog is mounted" is not "the dialog is worth photographing".
+
+            A row of the *tree*, which is what the picker is now: it loads two VS Code modules
+            dynamically and then reveals its opening path by expanding every ancestor, so there is a
+            visible dialog with an empty tree in it for several frames. This used to look for a
+            button whose label started with `[`, which was the flat picker's way of drawing a
+            directory -- a probe that cannot fail loudly, because a condition that is never met just
+            spends its attempts and then reports the picker as empty.
+          */
           const listed = (): boolean =>
-            [...document.querySelectorAll('[role="dialog"] button')].some((row) =>
-              row.textContent?.startsWith("["),
-            );
+            document.querySelector('[role="dialog"] .cadre-path-label') !== null;
           for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
           if (!listed()) throw new Error("chooseFile: the picker listed nothing to choose from");
           await nextFrame();
@@ -3446,6 +3453,10 @@ function pathPickerScenario(initialPath: string, select: "directory" | "file" = 
       const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
         "/home/u": {
           parent: "/", entries: [
+            // A hidden *folder* beside a hidden *file*: the filter hides both, and only the folder
+            // can be reached by naming it in the path field, which is the pair the reveal escape
+            // hatch is tested against.
+            { name: ".dotdir", path: "/home/u/.dotdir", isDir: true },
             { name: ".dotcfg", path: "/home/u/.dotcfg", isDir: false },
             { name: "code", path: "/home/u/code", isDir: true },
             { name: "notes.txt", path: "/home/u/notes.txt", isDir: false },
@@ -3473,6 +3484,7 @@ function pathPickerScenario(initialPath: string, select: "directory" | "file" = 
         // Two folders that exercise the "there is nothing to show, and here is why" cases: one
         // genuinely empty, one holding only dotfiles while the filter hides them.
         "/home/u/empty": { parent: "/home/u", entries: [] },
+        "/home/u/.dotdir": { parent: "/home/u", entries: [] },
         "/home/u/hidden": { parent: "/home/u", entries: [{ name: ".ssh", path: "/home/u/hidden/.ssh", isDir: true }] },
       };
       const originalSend = mock.send.bind(mock);
