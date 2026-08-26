@@ -170,6 +170,50 @@ describe("binding_changed", () => {
     expect(data.restarted).toBe(true);
     expect(data.lost).toEqual([]);
   });
+
+  it("carries who asked for it, so the line in the transcript can name them", () => {
+    const data = BindingChangedData.parse({
+      conversationId: "c-1",
+      tier: "T0",
+      from: { vendor: "claude", mode: "sdk", model: "sonnet" },
+      to: { vendor: "claude", mode: "sdk", model: "opus" },
+      restarted: false,
+      by: { userId: "u-1", name: "Ada" },
+    });
+    expect(data.by).toEqual({ userId: "u-1", name: "Ada" });
+  });
+
+  /**
+   * The archive is the reason this is optional rather than required. `binding_changed` survives
+   * archival and replay-on-attach, so every rebind written before this field existed is still on
+   * disk without it — and a required `by` would make those archives unparseable, which is a far
+   * worse outcome than a line that does not name anybody. Absent means **unattributed**, which is
+   * also the honest answer for a rebind nobody's connection asked for (a `direct` context, a socket
+   * that never sent `client.hello`).
+   */
+  it("parses a rebind that names nobody, which is every archive written before `by` existed", () => {
+    const data = BindingChangedData.parse({
+      conversationId: "c-1",
+      tier: "T1",
+      from: { vendor: "claude", mode: "sdk" },
+      to: { vendor: "claude", mode: "pty" },
+      restarted: true,
+    });
+    expect(data.by).toBeUndefined();
+  });
+
+  /** Half an actor is not an actor: a name with no id, or an id with no name, must not parse. */
+  it("refuses a half-built actor", () => {
+    const base = {
+      conversationId: "c-1",
+      tier: "T0",
+      from: { vendor: "claude", mode: "sdk" },
+      to: { vendor: "claude", mode: "sdk" },
+      restarted: false,
+    };
+    expect(BindingChangedData.safeParse({ ...base, by: { userId: "u-1" } }).success).toBe(false);
+    expect(BindingChangedData.safeParse({ ...base, by: { name: "Ada" } }).success).toBe(false);
+  });
 });
 
 describe("SessionSummary", () => {
