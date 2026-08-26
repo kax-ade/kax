@@ -273,8 +273,9 @@ function body(
    * one view, and the switch that would offer the others is `SessionPanel`'s.
    *
    * A draft has no `SessionHeader` to hoist -- there is no session yet to name, rename or file - so
-   * the strip above it stays as empty as it is today. Passing the slot anyway would be worse than
-   * useless: `DraftPanel` would have to grow a prop it can only ignore.
+   * the strip above it keeps the tabs it always had, and {@link DRAFT_PANE_ATTR} is how the strip is
+   * told which of the two it is holding. Passing the slot anyway would be worse than useless:
+   * `DraftPanel` would have to grow a prop it can only ignore.
    */
   const draftMachineId = draftPaneMachineId(sessionId);
   if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
@@ -283,6 +284,22 @@ function body(
 
 /** The class on the node `panes.tsx` lends the editor group's title bar. */
 export const SESSION_TITLEBAR_CLASS = "cadre-session-titlebar";
+
+/**
+ * On the pane host while it is showing an unsent chat rather than a conversation.
+ *
+ * **The tab strip is the draft's only discard.** Buddy mode hides the session group's tabs
+ * (`styles.css`), because a one-tab strip above a header naming the same session said nothing twice.
+ * A draft hoists no header - there is nothing yet to name - so that argument does not reach it, and
+ * hiding the tabs there took away the close button that is now *the* way to be rid of an unsent chat
+ * ("an unsent chat lasts as long as the pane showing it"). Two changes that were right on their own
+ * met and left a draft with no discard at all, which is what this attribute exists to prevent: it is
+ * the hook both `styles.css` and {@link titleBarSlot} read to leave a draft's tabs where they are.
+ *
+ * An attribute on the host rather than a class, so `:has()` can ask the question from the group
+ * without competing with the styling `cadre-session-pane` already carries.
+ */
+export const DRAFT_PANE_ATTR = "data-cadre-draft";
 
 /**
  * Claim the strip the session's tabs used to fill, and hand it to the pane's header.
@@ -342,7 +359,17 @@ function titleBarSlot(pane: HTMLElement, existing: HTMLElement | undefined): HTM
   */
   const buddy = pane.closest("[data-layout-mode]")?.getAttribute("data-layout-mode") === "buddy";
   const group = pane.closest(".editor-group-container");
-  const row = buddy ? group?.querySelector(":scope > .title .tabs-and-actions-container") : undefined;
+  /*
+    **And not while the pane is holding a draft.** The strip is only free because the tabs in it were
+    redundant, and a draft's are not - they are its close button (see {@link DRAFT_PANE_ATTR}). There
+    is nothing to hoist into the space either, so claiming it would put an empty `flex: 1` node beside
+    the tabs and squeeze them into half a strip, which is the same misshapen bar this rule's own
+    comment above describes in workbench mode.
+  */
+  const draft = pane.hasAttribute(DRAFT_PANE_ATTR);
+  const row = buddy && !draft
+    ? group?.querySelector(":scope > .title .tabs-and-actions-container")
+    : undefined;
   if (!row) {
     // Detached, not dropped. The node is this pane's, and leaving mode returns the header to the pane
     // rather than orphaning it - `headerSlot` reads connectivity, so a detached slot is no slot.
@@ -748,6 +775,12 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         const host = this.host;
         if (!host) return;
         host.setAttribute("data-session-kind", kind);
+        /*
+          Before `attachTitleSlot()` below, which reads it: a pane retargeted from a draft to a
+          session (or back) has to decide about the strip on the new input, not the old one.
+        */
+        if (draftPaneMachineId(sessionId) === undefined) host.removeAttribute(DRAFT_PANE_ATTR);
+        else host.setAttribute(DRAFT_PANE_ATTR, "");
         input.view = kind;
         const onOpenView = (next: SessionViewKind): void => {
           // Guarded, not because a redundant render is expensive but because it
@@ -797,6 +830,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         this.unmount();
         this.host?.removeAttribute("data-session-id");
         this.host?.removeAttribute("data-session-kind");
+        this.host?.removeAttribute(DRAFT_PANE_ATTR);
         super.clearInput();
       }
 
