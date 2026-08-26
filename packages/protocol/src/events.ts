@@ -293,7 +293,39 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   machineId: MachineId,
   vendor: Vendor,
   cwd: z.string(),
+  /**
+   * What to call this conversation: the resolved display name, with every tier already applied.
+   *
+   * The daemon resolves it, so a client renders `name` and nothing else. In order: a name a person
+   * typed ({@link SessionRename}, remembered across restarts), then {@link SessionSummary.title},
+   * then the folder — or, for a spawn, whatever the spawn asked to call it.
+   *
+   * A rename writes *this* field and only this one, which is why the tier beneath it is carried
+   * separately: clearing a name has to be able to fall back down the chain, and it cannot if the
+   * derived title was folded in and forgotten.
+   */
   name: z.string().default(""),
+  /**
+   * What the conversation is *about*, derived from its own content — never a name a person chose and
+   * never the folder.
+   *
+   * Two sources, in the daemon's order of preference: the vendor's own title where the vendor records
+   * one (Claude Code writes an `ai-title` record and rewrites it as the conversation evolves; Codex
+   * writes nothing of the kind, so its tier is empty by construction), else the first thing the human
+   * said in it. Whitespace-collapsed and capped in code points, so it is one line and bounded.
+   *
+   * `undefined` means "nothing derived": a daemon older than this field, a conversation CADRE spawned
+   * that nobody has spoken in yet, or a transcript with neither a vendor title nor a human turn inside
+   * the read budget. It is deliberately *not* the empty string — a blank title would beat the folder
+   * fallback beneath it.
+   *
+   * It arrives **behind the roster**, not with it. Deriving one costs a read of the transcript, and
+   * the daemon's boot deliberately awaits only the most recent handful of conversations
+   * (`initialAdopt`), so a row is listed first and titled a moment later. A client must therefore
+   * treat a `session.lifecycle` that changes nothing but this as a real update rather than a
+   * duplicate.
+   */
+  title: z.string().min(1).optional(),
   projectId: ProjectId.optional(),
   worktreeId: WorktreeId.optional(),
   status: SessionStatus,

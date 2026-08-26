@@ -1589,7 +1589,17 @@ impl SessionManager {
             // unconditionally, because a re-send that the set calls a no-op must still leave the
             // roster saying what the caller asked for.
             if let Some(summary) = state.summaries.get_mut(&session_id) {
-                summary.name = cmd.name.clone();
+                // **A blank name falls back down the chain rather than blanking the row** (issue
+                // #436). `set_name` has already cleared the stored name, so the honest answer here is
+                // the tier beneath it: what the conversation is about, else its folder. The spawn's
+                // own name is deliberately not a candidate — nothing persists it, so it does not
+                // survive a restart either and pretending otherwise would make clearing a name
+                // behave differently before and after one.
+                summary.name = if cmd.name.trim().is_empty() {
+                    summary.title.clone().unwrap_or_else(|| basename(&summary.cwd))
+                } else {
+                    cmd.name.clone()
+                };
             }
             state.emit_lifecycle(
                 &session_id,

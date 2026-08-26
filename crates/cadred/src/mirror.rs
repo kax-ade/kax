@@ -78,6 +78,10 @@ impl MirrorManager<Tail> for ManagerMirrors {
         );
     }
 
+    fn mark_title(&self, session_id: &str, title: &str) {
+        self.0.mark_title(session_id, title);
+    }
+
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>) {
         let factory = mirror.factory;
         self.0.register_deferred_mirror(
@@ -133,6 +137,18 @@ impl MirrorLocator for VendorLocator {
             resume_id: found.resume_id,
             cwd: found.cwd,
         })
+    }
+
+    /// Unlike [`Self::locate`] this is *not* a bounded first-line read — see the trait's own note —
+    /// which is why discovery calls it on a separate pass that never runs before the daemon is
+    /// listening.
+    async fn title(&self, path: &Path) -> Option<String> {
+        match self.0 {
+            Vendor::Claude => cadre_adapter::claude_tail::claude_title(path).await,
+            Vendor::Codex => cadre_adapter::codex_tail::codex_title(path).await,
+            // As above: a vendor that writes no transcript has nothing to derive a title from.
+            Vendor::Gemini => None,
+        }
     }
 }
 

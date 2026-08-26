@@ -1102,6 +1102,40 @@ impl SessionManager {
         });
     }
 
+    /// Record what a conversation is *about*, derived from its transcript. Issue #436.
+    ///
+    /// **Not silent, unlike [`Self::mark_modified`]**, and the asymmetry is the point: a `modifiedAt`
+    /// is one field of a row a client is already being sent for other reasons, while a title is the
+    /// only thing that tells one row of three hundred from the next. A title nobody is told about is
+    /// a title nobody sees, so this broadcasts — once per conversation, when the title is first
+    /// derived, and again only if it actually changes.
+    ///
+    /// **A name a person chose is never overwritten.** The stored name is consulted *before* the
+    /// summary is touched, and the derived title reaches `name` only when there is none. That is the
+    /// same ordering [`crate::state::State::apply_session_meta`] applies at registration, and it has
+    /// to be repeated here because this runs long after it: the title arrives behind the roster, and
+    /// by then the rename may already have happened.
+    ///
+    /// `title` is still recorded even when the name is a person's, because it is the tier a *cleared*
+    /// name falls back to (see [`crate::ops::SessionOps::rename`]). Dropping it would make clearing a
+    /// name jump straight to the folder.
+    pub fn mark_title(&self, session_id: &str, title: &str) {
+        self.inner.with_state(|state| {
+            let chosen = state.session_meta.name(session_id).is_some();
+            let Some(summary) = state.summaries.get_mut(session_id) else { return };
+            if summary.title.as_deref() == Some(title) {
+                return;
+            }
+            summary.title = Some(title.to_string());
+            if !chosen {
+                summary.name = title.to_string();
+            }
+            // `Created`, like every other roster refresh: the contract is that a `created` carries the
+            // current summary, and a new `change` value would break every client switching on three.
+            state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+        });
+    }
+
     /// Record when a session's underlying transcript was last written.
     ///
     /// Deliberately silent: no lifecycle event, no roster push. The value rides the messages the

@@ -72,6 +72,45 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
     })
 }
 
+/// What to call this conversation, derived from the rollout itself. Issue #436.
+///
+/// **One tier, because Codex records no title of its own.** An exhaustive scan of every key in all
+/// 1,137 rollouts on this machine for anything containing "title" or "summar" found none: the record
+/// types are `response_item`, `event_msg`, `turn_context`, `session_meta` and `compacted`, and not
+/// one of them names the conversation. So this is always the first thing the human said, where
+/// Claude reaches that only for the 31% of transcripts with no `ai-title`.
+///
+/// **No thread reconstruction, deliberately.** A rollout is an append-only list with no
+/// `parentUuid` graph — see [`CodexTailAdapter`] — so there is no abandoned branch to prune and the
+/// first human turn is the first human turn. The read therefore *stops* at it, which Claude's cannot.
+///
+/// The normalizer decides what counts as a human turn, exactly as it does for the mirror: the
+/// `response_item` twin of a user message is dropped (it carries the AGENTS.md injection) and
+/// `<agents-instructions>` is stripped off the `event_msg` one, so a rollout is not titled after the
+/// project's own instructions file.
+///
+/// **Never called on the daemon's boot path**; see `MirrorDiscovery::derive_titles`.
+pub async fn codex_title(path: &std::path::Path) -> Option<String> {
+    let mut found: Option<String> = None;
+    // Silent, like the Claude side: a title derivation is not a rendering.
+    let opts = TranscriptNormalizeOptions::default().with_reporter(|_| {});
+    crate::mirror::head_lines_until(path, crate::mirror::title::PROMPT_BUDGET, |line| {
+        for event in normalize_codex_rollout(line, &opts) {
+            if event.kind != cadre_protocol::generated::EventKind::UserMessage {
+                continue;
+            }
+            let text = event.data.get("text").and_then(serde_json::Value::as_str);
+            if let Some(title) = text.and_then(crate::mirror::title::normalize_title) {
+                found = Some(title);
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    found
+}
+
 /// Read-only adapter: mirrors a Codex rollout file.
 ///
 /// Same `args` as [`crate::claude_tail::ClaudeTailAdapter`]. Deliberately **without** a thread
@@ -222,6 +261,56 @@ mod tests {
             drained.is_ok(),
             "stop left the stream open, so a daemon waiting for this session's pump waits forever"
         );
+    }
+
+    /// A rollout holding `records` after its `session_meta` line.
+    fn rollout(dir: &std::path::Path, records: &[&str]) -> std::path::PathBuf {
+        let path = dir
+            .join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        let mut text =
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n".to_string();
+        for record in records {
+            text.push_str(record);
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Codex ships no title of its own, so the first human turn is the only tier there is.
+    #[tokio::test]
+    async fn a_rollout_is_titled_by_the_first_thing_the_human_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(
+            dir.path(),
+            &[
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"port the CLI smoke test\\nto the new runner\"}}",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"and now the other one\"}}",
+            ],
+        );
+        assert_eq!(codex_title(&path).await.as_deref(), Some("port the CLI smoke test to the new runner"));
+    }
+
+    /// The AGENTS.md dump Codex prefixes to a real turn is not what the conversation is about.
+    #[tokio::test]
+    async fn the_project_instructions_are_not_the_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(
+            dir.path(),
+            &[
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"never mind me\"}]}}",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"<agents-instructions>be terse</agents-instructions>\\nfix the flake\"}}",
+            ],
+        );
+        assert_eq!(codex_title(&path).await.as_deref(), Some("fix the flake"));
+    }
+
+    #[tokio::test]
+    async fn a_rollout_nobody_has_typed_into_has_no_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(dir.path(), &["{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"]);
+        assert_eq!(codex_title(&path).await, None);
     }
 
     #[tokio::test]

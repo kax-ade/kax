@@ -83,6 +83,123 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     })
 }
 
+/// What to call this conversation, derived from the transcript itself. Issue #436.
+///
+/// Two tiers, in order, and the order is the whole design:
+///
+/// 1. **Claude's own title.** Claude Code writes `{"type":"ai-title","aiTitle":…}` and *rewrites* it
+///    as the conversation evolves, so the **last** occurrence is the current one. 386 of the 554
+///    transcripts on this machine carry one, and they are good: "Replace SSH key on remote host",
+///    "Migrate Perforce server to new host". Found by a [`crate::mirror::title::TAIL_BUDGET`] read of
+///    the file's end — measured, the last one is never more than 32,657 bytes back.
+/// 2. **The first thing the human said**, for the other 31%.
+///
+/// `None` when neither exists — a transcript with no `ai-title` and no human turn inside
+/// [`crate::mirror::title::PROMPT_BUDGET`]. The caller falls back to the folder, which is what every
+/// discovered conversation was called before this.
+///
+/// **Never called on the daemon's boot path**; see `MirrorDiscovery::derive_titles`.
+pub async fn claude_title(path: &std::path::Path) -> Option<String> {
+    if let Some(title) = claude_vendor_title(path).await {
+        return Some(title);
+    }
+    claude_first_prompt(path).await
+}
+
+/// The last `ai-title` in the file's tail window.
+///
+/// *Last*, not first: the record is rewritten as the conversation grows, and a transcript holds every
+/// version it ever had. Taking the first would title a two-hour conversation after its opening
+/// question.
+///
+/// **The window is empirical, not a format guarantee, so this tier can miss.** 64 KiB is twice the
+/// largest distance from EOF measured across all 386 titled transcripts here (32,657 bytes), but
+/// nothing in the format stops a single enormous trailing record — a megabyte-long tool result —
+/// from pushing the last `ai-title` out of reach. What that costs is precisely one tier: the caller
+/// falls through to the first human turn, which is a real title rather than a folder name. Widening
+/// the window would pay for that case on every candidate, which is the trade #435 spent a whole
+/// commit undoing. (Raised by an independent review.)
+async fn claude_vendor_title(path: &std::path::Path) -> Option<String> {
+    let mut latest: Option<String> = None;
+    for line in crate::mirror::title::tail_lines(path, crate::mirror::title::TAIL_BUDGET).await {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if record.get("type") != Some(&serde_json::json!("ai-title")) {
+            continue;
+        }
+        if let Some(title) = record.get("aiTitle").and_then(serde_json::Value::as_str) {
+            latest = Some(title.to_owned());
+        }
+    }
+    crate::mirror::title::normalize_title(&latest?)
+}
+
+/// The first human turn on the thread the conversation actually took.
+///
+/// **Through [`ClaudeThread`] and the transcript normalizer, not by scanning for `type: "user"`**,
+/// and both halves of that are load-bearing:
+///
+/// * A transcript is a DAG. Rewinding leaves the abandoned prompt in the file *before* the one that
+///   was really sent, so the naive first `user` record is sometimes a draft nobody submitted — issue
+///   #197. Measured over the 554 transcripts here it is one of them, which is exactly the frequency
+///   at which nobody would ever find it by hand.
+/// * A `user` record is not speech. It carries tool results, `<system-reminder>` blocks, slash-command
+///   markup, local command output and `[Request interrupted by user]` — all of which
+///   [`crate::mirror::human_turn`] already knows how to remove, and a title of "[Request interrupted]"
+///   helps nobody.
+///
+/// The whole [`crate::mirror::title::PROMPT_BUDGET`] is read rather than stopping at the first
+/// candidate, because a fork is only knowable once the winning sibling arrives: stopping at the first
+/// surviving-so-far turn is stopping at the loser in precisely the case this exists for.
+///
+/// **The residual, stated rather than absorbed: a rewind whose winning sibling lies beyond the budget
+/// still yields the loser.** The DAG is only reconstructed over what was read, and the honest bound is
+/// bytes rather than "until the fork settles", because the latter is "read the whole file" — which for
+/// a 300 MB rollout is what the budget exists to refuse. Two things make it a residual rather than a
+/// defect: the surviving prompt is written *immediately* after the abandoned one in every rewind
+/// observed here (the one transcript of 554 with this shape has both inside 6 KiB), and the failure is
+/// strictly better than the alternative it replaced — a scan for the first `type: "user"` returns the
+/// loser in *every* such transcript, not just the ones whose fork straddles 256 KiB. Measured on the
+/// one transcript of 554 here whose first prompt was rewound: the abandoned prompt sits at byte 13,903
+/// and the last of its three replacements at 48,264, so the whole fork resolves inside a fifth of the
+/// budget. (Raised by an independent review.)
+async fn claude_first_prompt(path: &std::path::Path) -> Option<String> {
+    let mut thread = ClaudeThread::default();
+    crate::mirror::head_lines_until(path, crate::mirror::title::PROMPT_BUDGET, |line| {
+        thread.push(line.to_owned());
+        false
+    })
+    .await;
+    // Silent: a title derivation is not a rendering, and warning about a record type discovery
+    // happened to walk past would report the same thing once per vendor record type at startup.
+    let opts = TranscriptNormalizeOptions::default().with_reporter(|_| {});
+    // A subagent's turns are not the human's. `ClaudeThread` brackets each run with markers rather
+    // than dropping it, so the lane is tracked here instead of being asked of every record.
+    let mut in_subagent = false;
+    for item in thread.flush() {
+        match item {
+            ThreadItem::Marker { phase: MarkerPhase::SubagentStart, .. } => in_subagent = true,
+            ThreadItem::Marker { phase: MarkerPhase::SubagentEnd, .. } => in_subagent = false,
+            ThreadItem::Marker { .. } => {}
+            ThreadItem::Record { line, record } => {
+                if in_subagent {
+                    continue;
+                }
+                let Some(record) = record else { continue };
+                for event in normalize_claude_transcript_record(&record, &line, &opts) {
+                    if event.kind != EventKind::UserMessage {
+                        continue;
+                    }
+                    let text = event.data.get("text").and_then(serde_json::Value::as_str);
+                    if let Some(title) = text.and_then(crate::mirror::title::normalize_title) {
+                        return Some(title);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// How much of a transcript `locate_claude` reads looking for a `cwd`.
 ///
 /// A **byte** budget, not a record count. The preamble hiding the `cwd` is one record, but that record
@@ -496,6 +613,106 @@ mod tests {
     async fn a_mirror_without_a_transcript_path_is_refused_at_spawn() {
         let err = ClaudeTailAdapter.start(SpawnOptions::new("/tmp")).await.unwrap_err();
         assert!(err.to_string().contains("transcriptPath"), "{err}");
+    }
+
+    /// One `user` record, as Claude Code writes them.
+    fn user_line(uuid: &str, parent: Option<&str>, text: &str) -> String {
+        let parent = match parent {
+            Some(p) => format!("\"{p}\""),
+            None => "null".to_string(),
+        };
+        serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "parentUuid": serde_json::from_str::<serde_json::Value>(&parent).unwrap(),
+            "message": { "role": "user", "content": text },
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn the_vendor_title_is_the_last_one_the_conversation_rewrote() {
+        // `ai-title` is rewritten as the conversation evolves, so the file holds every version it
+        // ever had. Taking the first would title a long conversation after its opening question.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{{\"cwd\":\"/repo\",\"type\":\"attachment\",\"uuid\":\"a\",\"parentUuid\":null}}\n\
+                 {}\n\
+                 {{\"type\":\"ai-title\",\"aiTitle\":\"Look at the log\",\"sessionId\":\"abc\"}}\n\
+                 {{\"type\":\"ai-title\",\"aiTitle\":\"Replace SSH key on remote host\",\"sessionId\":\"abc\"}}\n",
+                user_line("b", Some("a"), "have a look at this log please"),
+            ),
+        )
+        .unwrap();
+        assert_eq!(claude_title(&path).await.as_deref(), Some("Replace SSH key on remote host"));
+    }
+
+    /// The 6 of 386 titles on this machine that are not ASCII must survive intact.
+    #[tokio::test]
+    async fn a_non_ascii_vendor_title_is_carried_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"ai-title\",\"aiTitle\":\"修复部署服务器的登录错误\",\"sessionId\":\"abc\"}\n",
+        )
+        .unwrap();
+        assert_eq!(claude_title(&path).await.as_deref(), Some("修复部署服务器的登录错误"));
+    }
+
+    /// The DAG, which is the whole reason this goes through `ClaudeThread`.
+    ///
+    /// A rewind leaves the abandoned prompt in the file *ahead* of the one that was really sent, so a
+    /// scan for the first `type: "user"` titles the conversation after a draft nobody submitted. One
+    /// of the 554 transcripts on this machine is exactly this shape (#197).
+    #[tokio::test]
+    async fn a_prompt_the_human_rewound_away_from_is_not_the_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{{\"cwd\":\"/repo\",\"type\":\"attachment\",\"uuid\":\"root\",\"parentUuid\":null}}\n\
+                 {}\n{}\n",
+                user_line("draft", Some("root"), "there are many errors on the deploy server"),
+                user_line("sent", Some("root"), "there are many oauth errors on the deploy server"),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            claude_title(&path).await.as_deref(),
+            Some("there are many oauth errors on the deploy server"),
+        );
+    }
+
+    /// Everything a `user` record carries that the human did not type.
+    #[tokio::test]
+    async fn injected_material_is_not_a_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.jsonl");
+        let interrupted = user_line("b", Some("root"), "[Request interrupted by user]\n");
+        let reminded = user_line("c", Some("b"), "<system-reminder>be nice</system-reminder>\nfix the flake");
+        std::fs::write(
+            &path,
+            format!(
+                "{{\"cwd\":\"/repo\",\"type\":\"attachment\",\"uuid\":\"root\",\"parentUuid\":null}}\n\
+                 {interrupted}\n{reminded}\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(claude_title(&path).await.as_deref(), Some("fix the flake"));
+    }
+
+    #[tokio::test]
+    async fn a_transcript_with_neither_a_title_nor_a_human_turn_has_no_title_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc.jsonl");
+        std::fs::write(&path, "{\"cwd\":\"/repo\",\"type\":\"attachment\",\"uuid\":\"a\",\"parentUuid\":null}\n")
+            .unwrap();
+        assert_eq!(claude_title(&path).await, None);
     }
 
     #[tokio::test]

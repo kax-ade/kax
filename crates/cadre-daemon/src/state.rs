@@ -864,8 +864,19 @@ impl State {
     pub fn apply_session_meta(&mut self, summary: &mut SessionSummary) {
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
-        if let Some(name) = record.and_then(|record| record.name.clone()) {
-            summary.name = name;
+        match record.and_then(|record| record.name.clone()) {
+            Some(name) => summary.name = name,
+            // Tier 2 of issue #436's chain, beneath a person's name and above the caller's guess —
+            // which is already sitting in `summary.name`, so leaving it alone *is* the last resort.
+            // A discovered summary carries no title when it is first built (deriving one costs a
+            // transcript read, and the daemon's boot deliberately does not pay it), so this branch
+            // matters on the *re*-registrations: an awakening, a take-over, a fork of a conversation
+            // whose title has since arrived.
+            None => {
+                if let Some(title) = summary.title.clone() {
+                    summary.name = title;
+                }
+            }
         }
         // **And the other direction: this session still exists.** Issue #369 — nothing deletes a row
         // whose session is gone, so the cap is the table's only pressure, and ordering it by age of
@@ -1922,10 +1933,18 @@ pub(crate) fn discovered_summary(
         // must escape; `tracked: false` claims nothing.
         state: SessionState::Occupied,
         tracked: Some(false),
-        // A guess, and beaten by a stored one: [`State::apply_session_meta`] overwrites this with
-        // whatever a person last renamed the session to, which is the whole of what makes a rename
-        // survive a restart.
+        // The **last resort** of issue #436's chain, and beaten by both tiers above it:
+        // [`State::apply_session_meta`] overwrites it with whatever a person last renamed the session
+        // to, and `SessionManager::mark_title` with what the conversation turns out to be about.
+        //
+        // It stands alone at first, deliberately. Discovery lists a row and derives its title
+        // *behind* the roster, because a title costs a transcript read and #435's boot split exists
+        // precisely so the roster does not wait on those. So a freshly discovered conversation is the
+        // folder for a moment and then itself.
         name: basename(cwd),
+        // **Not knowable here**, for the reason above: nothing at registration time has read the
+        // transcript. `SessionManager::mark_title` fills it in.
+        title: None,
         // **No `mode`.** A conversation nothing of CADRE's is executing has no binding, so there is
         // no mode to report — which is what `mirror` was pretending to be.
         mode: None,
@@ -1972,6 +1991,10 @@ pub(crate) fn spawned_summary(
         // a rename is the more recent statement of intent than a name chosen when the spawn was
         // written. [`State::apply_session_meta`] runs on this row before it is inserted.
         name: name.unwrap_or_else(|| basename(cwd)),
+        // A conversation CADRE just started has said nothing yet, so there is nothing to derive from.
+        // Discovery never reaches a spawned session either — its transcript is claimed — so unlike a
+        // mirror this stays `None` until the session is rediscovered after a restart.
+        title: None,
         mode: Some(mode),
         model,
         endpoint: None,

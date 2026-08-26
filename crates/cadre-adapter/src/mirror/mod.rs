@@ -3,6 +3,7 @@
 
 pub mod human_input;
 pub mod tail;
+pub mod title;
 pub mod transcript;
 
 pub use human_input::{
