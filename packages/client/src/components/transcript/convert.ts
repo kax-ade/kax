@@ -149,10 +149,60 @@ export const RESULT_PHASE = "result";
  *
  * They are not noise, though, they are *early*: they land before the `thinking` block does, which
  * makes them the only thing that can say "thinking" during the pause before the model has produced
- * a sentence to quote. So the chat draws nothing for them and {@link isThinkingHeartbeat} hands them
- * to the activity line, which already distinguishes `Thinking…` from `Thinking… <words>`.
+ * a sentence to quote. So {@link isThinkingHeartbeat} hands them to the activity line, which already
+ * distinguishes `Thinking…` from `Thinking… <words>`, while the chat draws nothing for them - by the
+ * general rule in {@link saysOnlyItsName} rather than by a clause about this phase.
  */
 export const THINKING_HEARTBEAT_PHASE = "thinking_tokens";
+
+/**
+ * The phases whose bare form is still worth a row of its own.
+ *
+ * Everything else that says nothing but its own name is vendor machinery - see
+ * {@link saysOnlyItsName}. These two are the exceptions because the *name is the event*: a
+ * compaction happened, or the process ended, and a reader scrolling back needs to see the point
+ * where it did even when the emitter attached no words. `exited` in particular carries its
+ * `exitCode` in a field `CadreStatusData` has never modelled, so suppressing it would hide the end
+ * of a session and not merely the summary of one.
+ */
+export const KEPT_BARE_PHASES: ReadonlySet<string> = new Set(["exited", "compact_summary"]);
+
+/**
+ * Whether a status would draw `[status] <phase>` and nothing else.
+ *
+ * `status` is also the wire's *unknown event* bucket, deliberately: every normalizer turns a
+ * lifecycle frame it has no first-class event for into a status stamped with the vendor's own name
+ * for it, so the information survives a version skew instead of being dropped. That is right for
+ * the wire and wrong for the chat - `claude` alone sends `init`, `hook_started` and `hook_response`
+ * on an ordinary turn, and this repo runs hooks, so the pairs arrive again and again. What the
+ * reader got was a column of raw wire names between their question and its answer.
+ *
+ * So the rule is about content rather than a list of names to hide: a status carrying `detail`,
+ * `structured` or a `reason` has something a human can read and is drawn; one carrying only a phase
+ * is machinery and is not. A list would have to grow by one entry per vendor release, and the entry
+ * would always be added *after* somebody saw the noise.
+ */
+export function saysOnlyItsName(d: Record<string, unknown>): boolean {
+  if (KEPT_BARE_PHASES.has(str(d.phase))) return false;
+  return (
+    !carriesDetail(d.detail) &&
+    d.structured === undefined &&
+    !(typeof d.reason === "string" && d.reason.trim().length > 0)
+  );
+}
+
+/**
+ * Whether a status's `detail` is content rather than the appearance of it.
+ *
+ * A string that does not `trim()` is the case worth naming: `StatusPart` renders it literally, so
+ * `detail: "   "` draws `[status] thinking` followed by three spaces - the same empty row the rule
+ * above exists to remove, wearing a field that makes it look occupied. Non-strings are taken at
+ * face value, because `prettyJson` turns even `{}` into something a reader can see.
+ */
+function carriesDetail(detail: unknown): boolean {
+  if (detail === undefined || detail === null) return false;
+  return typeof detail === "string" ? detail.trim().length > 0 : true;
+}
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
@@ -671,11 +721,11 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // defect #93's degradation notice, and a version-skewed emitter that hangs one on this
         // phase must still reach `StructureNotice` rather than vanish.
         if (d.phase === RESULT_PHASE && d.structured === undefined) break;
-        // The thinking heartbeat, for the reason `THINKING_HEARTBEAT_PHASE` gives: it is a token
-        // counter, it arrives many times a turn, and the activity line is where it belongs. Same
-        // `structured` exception as above, and for the same reason.
-        if (d.phase === THINKING_HEARTBEAT_PHASE && d.structured === undefined && d.detail === undefined)
-          break;
+        // And every status that says nothing but its own name - the thinking heartbeat among them,
+        // which is why this is one rule and not a growing list of subtypes to hide. See
+        // {@link saysOnlyItsName} for why the test is on what the frame carries rather than on what
+        // it is called.
+        if (saysOnlyItsName(d)) break;
         const data: CadreStatusData = { phase: str(d.phase, "status") };
         if (d.detail !== undefined) data.detail = d.detail;
         // Carried, not folded into `detail`: a renderer has to be able to *style* the difference
