@@ -43,6 +43,7 @@ import {
   type PartSlot,
   type WorkbenchHost,
 } from "./host.js";
+import { installNewFileGuard } from "./newFileGuard.js";
 import { initSessionPanes } from "./panes.js";
 import { FILE_ICON_THEME_ID, registerCadreThemes, registerFileIconTheme } from "./theme.js";
 import { registerSidebarViews } from "./views.js";
@@ -620,6 +621,18 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // constant read when a tabs control lays out, so patching it afterwards would leave whichever
     // groups already exist at the old height. See `chrome.ts`.
     await workbenchStartStep("tab-height", () => applyTabHeight());
+
+    /**
+     * Any time before the first double-click, so here beside the other chrome fix.
+     *
+     * A capture-phase listener on the host does not care whether the editor part exists yet - the
+     * host is its ancestor either way - so unlike the tab height above, this has no ordering
+     * requirement against `initialize()`. It is a step so that a retried start does not stack a
+     * second listener on the same element.
+     */
+    await workbenchStartStep("no-blank-file-guard", async () => {
+      installNewFileGuard(host.container);
+    });
 
     // Before initialize(): registerCustomProvider calls
     // checkServicesNotInitialized() and throws afterwards - which is also why this is a step: a
