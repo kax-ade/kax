@@ -975,6 +975,9 @@
           "$ref": "#/$defs/MachineProvidersWriteCmd"
         },
         {
+          "$ref": "#/$defs/MachineProviderModelsDiscoverCmd"
+        },
+        {
           "$ref": "#/$defs/SessionSpawn"
         },
         {
@@ -1196,6 +1199,9 @@
         },
         {
           "$ref": "#/$defs/MachineProvidersResult"
+        },
+        {
+          "$ref": "#/$defs/MachineProviderModelsDiscovered"
         },
         {
           "$ref": "#/$defs/SessionEvent"
@@ -3241,6 +3247,78 @@
       "required": [
         "vendor",
         "mode"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderModelsDiscoverCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providers.discover"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "profileId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "vendor",
+        "profileId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineProviderModelsDiscovered": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.providers.discovered"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "profileId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modelIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reported": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "vendor",
+        "profileId",
+        "endpoint",
+        "modelIds",
+        "reported"
       ],
       "additionalProperties": false
     },

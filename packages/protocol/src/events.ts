@@ -1090,6 +1090,62 @@ export const MachineProvidersResult = z.object({
 });
 export type MachineProvidersResultMsg = z.infer<typeof MachineProvidersResult>;
 
+/**
+ * **What one profile's endpoint says it serves** — the answer to
+ * `MachineProviderModelsDiscoverCmd`, and nothing more than that.
+ *
+ * # This is a report, not a validation, and not a write
+ *
+ * `modelIds` is *what the endpoint listed*. It is not a promise that any of them works and not a
+ * claim that an id missing from it does not: `set_model` answers success for `no-such-model-xyz`
+ * and only the turn fails, and an aggregating proxy may route an id it never advertised. The
+ * Providers page already carries that sentence for the harvest ("Nothing here has been checked
+ * against the endpoint above") and carries it for this too.
+ *
+ * **Nothing has been stored when this arrives.** Discovery is read-only by construction: a client
+ * that wants to keep these ids sends an ordinary {@link MachineProvidersWriteCmd} with them, under
+ * `expectedVersion`. So the compare-and-swap of #419 stays the *only* writer of a profile, and a
+ * failed or refused fetch cannot leave a partial list behind — there is no partial state to leave.
+ *
+ * # No credential is on this frame, and none could be
+ *
+ * The token authenticated the request inside the daemon and has no field here. `endpoint` goes
+ * through the same `redactEndpoint` every other endpoint leaving a daemon does, so a base URL
+ * carrying `user:pass@` or a signed query cannot arrive intact — this frame crosses a relay and
+ * lands in a DOM.
+ *
+ * A **failure** is not this message. It is the ordinary out-of-band `session.event{kind: "error"}`
+ * with the daemon's own sentence, exactly as a refused provider write is, so a client has one place
+ * to render "that did not work" and no way to mistake an empty `modelIds` for one.
+ */
+export const MachineProviderModelsDiscovered = z.object({
+  type: z.literal("machine.providers.discovered"),
+  /** Echoed from the command, so a client can settle the promise it made. */
+  requestId: RequestId.optional(),
+  vendor: Vendor,
+  /** Which profile was asked. Echoed so a page with several can attribute the answer. */
+  profileId: z.string().min(1),
+  /**
+   * The URL that was asked, **redacted**, so a person can see where their credential went.
+   *
+   * The model-list URL rather than the profile's base URL — they differ by the `/v1/models` the
+   * daemon appends, and showing the base would hide the one part of this a reader might want to
+   * check against their gateway's own logs.
+   */
+  endpoint: z.string().min(1),
+  /** The ids the endpoint named, in the order it named them, deduplicated. */
+  modelIds: z.array(z.string().min(1)),
+  /**
+   * How many ids the endpoint named **before** CADRE's cap and safety filter.
+   *
+   * Present so a truncated answer says so instead of quietly looking complete: a profile may hold
+   * `MAX_MODELS_PER_PROFILE` ids, and an aggregator with hundreds is not hypothetical. Equal to
+   * `modelIds.length` in the ordinary case.
+   */
+  reported: z.number().int().nonnegative(),
+});
+export type MachineProviderModelsDiscoveredMsg = z.infer<typeof MachineProviderModelsDiscovered>;
+
 export const DaemonShutdownAck = z.object({
   type: z.literal("daemon.shutdown.ack"),
   /** False when the daemon declined, with `reason` saying why (e.g. sessions still running). */
@@ -1137,6 +1193,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonShutdownAck,
   MachineModelsResult,
   MachineProvidersResult,
+  // Additive: an older client drops what it cannot parse, which is exactly right here — it never
+  // sent the command that produces this.
+  MachineProviderModelsDiscovered,
   SessionEvent,
   SessionListResult,
   SessionLifecycle,

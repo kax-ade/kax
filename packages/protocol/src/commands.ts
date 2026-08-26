@@ -497,6 +497,51 @@ export const MachineProvidersWriteCmd = z.object({
 });
 export type MachineProvidersWriteCmdMsg = z.infer<typeof MachineProvidersWriteCmd>;
 
+/**
+ * **Ask one profile's endpoint which model ids it serves** — the `GET {baseUrl}/v1/models` behind
+ * the Providers page's "Ask the endpoint" button.
+ *
+ * # Why this exists at all
+ *
+ * CADRE otherwise learns a machine's ids two ways and, on a proxied endpoint, both are wrong. The
+ * built-in floor is the *vendor's* published catalogue and the harvest is what the *vendor CLI*
+ * advertises; neither has ever spoken to the endpoint a profile names. Measured on 2026-08-27
+ * against the endpoint in this machine's `ANTHROPIC_BASE_URL`: it serves 22 models, of which the
+ * only Claude ids are `claude-fable-5` and `claude-opus-5` — so four of the floor's five Claude ids
+ * are not served there, and one that is served is in no catalogue CADRE ships. A profile already
+ * holds the base URL and the token, so it can *ask*.
+ *
+ * # Three properties, each of which is a rule rather than a nicety
+ *
+ * - **Nothing is ever on a critical path.** This is its own command precisely so that no spawn, no
+ *   boot and no page render can be behind a request to a third-party host. It is sent when a person
+ *   presses a button and at no other time — the same rule `MachineModelHarvest` keeps for the
+ *   vendor probe.
+ * - **It writes nothing.** The answer is {@link MachineProviderModelsDiscovered}, and storing the
+ *   ids is a separate, ordinary {@link MachineProvidersWriteCmd} carrying `expectedVersion`. So the
+ *   #419 compare-and-swap is the only thing that ever writes a profile, there is no second write
+ *   path to keep in step with it, and a fetch that fails cannot leave a half-populated list.
+ * - **Owner only.** Not because the list is sensitive — it is not — but because sending it spends
+ *   the machine owner's credential against a third-party host. Same rule, same resolver, as a
+ *   provider *write*.
+ */
+export const MachineProviderModelsDiscoverCmd = z.object({
+  type: z.literal("machine.providers.discover"),
+  /** Which machine to ask from. The request leaves *that* machine, never this client. */
+  machineId: MachineId,
+  vendor: Vendor,
+  /**
+   * Which profile's endpoint to ask, by {@link ProviderProfile.id}.
+   *
+   * The id and not the URL, and that is the point: the client never names a host. The daemon
+   * resolves the profile and asks the endpoint **that profile stores**, so nothing here can direct
+   * a machine's credential at a URL the user has not configured on it.
+   */
+  profileId: z.string().min(1),
+  requestId: RequestId.optional(),
+});
+export type MachineProviderModelsDiscoverCmdMsg = z.infer<typeof MachineProviderModelsDiscoverCmd>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
@@ -508,6 +553,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Providers page answers nothing, and the client's timeout is what says so.
   MachineProvidersReadCmd,
   MachineProvidersWriteCmd,
+  // Additive again, and here the older daemon's silence is *safe* rather than merely legible: a
+  // daemon that cannot discover simply never asks an endpoint anything, and the client's timeout
+  // says so.
+  MachineProviderModelsDiscoverCmd,
   SessionSpawn,
   SessionSetModel,
   SessionRebind,
