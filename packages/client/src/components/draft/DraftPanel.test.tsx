@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, ProjectInfo } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
+import { MAX_DRAFT_TEXT } from "../../store/drafts.js";
 import { createSessionStore } from "../../store/store.js";
 import { DraftPanel } from "./DraftPanel.js";
 
@@ -430,6 +431,91 @@ describe("the draft itself", () => {
     });
 
     expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+});
+
+/**
+ * **A long paste, kept whole and accounted for** (#438).
+ *
+ * The field is a controlled textarea over store state, so the store's cap *was* the composer's cap:
+ * pasting a 20 KB spec re-rendered the field holding 8 192 characters and `send` delivered that
+ * short string, with nothing on screen mentioning a limit. The live-session composer had no such
+ * cap, so the same paste worked one pane over -- which made the loss read as a glitch.
+ *
+ * The store no longer cuts. What remains is a bound on the *settings document*, which is rewritten
+ * whole on every write, and the note below is the whole of what makes it not silent.
+ */
+describe("a paste longer than the persist cap", () => {
+  const OVERSIZE = `paste\n${"x".repeat(MAX_DRAFT_TEXT)}`;
+
+  /**
+   * A chat whose controls are already answered, with the paste as the last act.
+   *
+   * Seeded rather than clicked, for the reason `seedDraft` gives in the scenario registry: the
+   * subject here is the text, and the folder a returning draft already holds is the ordinary case.
+   * (Clicking would not have worked anyway -- with one folder on offer the control's value is
+   * already that folder, and Radix fires no change for a selection that is not one.)
+   */
+  async function pasteOversize(text = OVERSIZE) {
+    const user = userEvent.setup();
+    const seeded = setup();
+    act(() => {
+      seeded.store.getState().setDraft("m-1", { path: PROJECT.path, vendor: "claude", model: "default" });
+    });
+    await user.click(message());
+    await user.paste(text);
+    return { ...seeded, user };
+  }
+
+  it("leaves every character in the field", async () => {
+    const { store } = await pasteOversize();
+
+    expect(message().value).toBe(OVERSIZE);
+    expect(store.getState().drafts["m-1"]?.text).toBe(OVERSIZE);
+  });
+
+  /** The whole point: the session's first message is what was pasted, not a prefix of it. */
+  it("sends the whole thing", async () => {
+    const { controller, user } = await pasteOversize();
+    await user.click(send());
+
+    const sent = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as string;
+    expect(sent).toBe(OVERSIZE);
+  });
+
+  /**
+   * And it says so. Wired into `aria-describedby` as well as drawn, because a reader who cannot see
+   * the line is exactly the one the silence hurt most.
+   */
+  it("says what will not survive a restart, without blocking the send", async () => {
+    await pasteOversize();
+
+    const note = screen.getByText(new RegExp(String(MAX_DRAFT_TEXT)));
+    expect(note.textContent).toContain(String(MAX_DRAFT_TEXT));
+    expect(message().getAttribute("aria-describedby")).toContain(note.id);
+    expect(send().disabled).toBe(false);
+  });
+
+  /** Nothing to say for a message that fits, which is every message anybody actually types. */
+  it("says nothing about a message that fits", async () => {
+    await pasteOversize("x".repeat(MAX_DRAFT_TEXT));
+
+    expect(screen.queryByText(new RegExp(String(MAX_DRAFT_TEXT)))).toBeNull();
+    expect(message().getAttribute("aria-describedby")).toBeNull();
+  });
+
+  /**
+   * A draft with no folder is not written down at all, so promising that a prefix of it comes back
+   * would be a worse lie than saying nothing. The reason line already names the folder as the thing
+   * to fix.
+   */
+  it("says nothing while the draft has no folder to be written down under", async () => {
+    const user = userEvent.setup();
+    setup({ projects: [] });
+    await user.click(message());
+    await user.paste(OVERSIZE);
+
+    expect(screen.queryByText(new RegExp(String(MAX_DRAFT_TEXT)))).toBeNull();
   });
 });
 

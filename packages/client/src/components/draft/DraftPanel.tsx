@@ -11,6 +11,7 @@ import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { modelIdToSend, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
+import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
 import { DraftControls } from "./DraftControls.js";
 import { RecentFolders } from "./RecentFolders.js";
@@ -139,6 +140,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const errorId = useId();
   const reasonId = useId();
+  const overflowId = useId();
   /**
    * Whether this pane has sent, and so is finished with its draft.
    *
@@ -321,6 +323,24 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       : stranded !== undefined
         ? t(ATTACH_REASONS[stranded])
         : undefined;
+  /**
+   * Whether this message is longer than what a restart would bring back (#438).
+   *
+   * The store used to cut the text at 8 KiB, and because the field below is *controlled by that
+   * string*, the cut was to what the person was looking at: a pasted spec snapped back mid-paste and
+   * `send` delivered the prefix, with nothing on screen admitting a limit existed. The live-session
+   * composer has no such cap -- it persists nothing -- so the same paste worked one pane over, which
+   * made the loss read as a glitch rather than a rule.
+   *
+   * Nothing is cut here now. What is bounded is the settings document, which is rewritten whole on
+   * every write, and this is the line that says so. Deliberately **not** a blocker: the message is
+   * delivered in full, so refusing the send would invent a second loss to explain the first.
+   *
+   * Gated on the draft being durable, because a folderless draft is not written down at all
+   * (`draftIsDurable`) -- promising that a prefix of it comes back would be worse than saying
+   * nothing, and the reason line already names the folder as the thing to fix.
+   */
+  const overflow = draftIsDurable(draft) && draftTextOverflows(text);
   const sendable =
     !inFlight
     && blocker === undefined
@@ -438,7 +458,13 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             */
             {...{ [COMPOSER_FOCUS_ATTR]: "" }}
             aria-label={t("spawn.draft.messageAria")}
-            aria-describedby={[reason !== undefined ? reasonId : "", error !== undefined ? errorId : ""]
+            aria-describedby={[
+              reason !== undefined ? reasonId : "",
+              // Described as well as drawn: a reader who cannot see the line is exactly the one the
+              // silence cost the most.
+              overflow ? overflowId : "",
+              error !== undefined ? errorId : "",
+            ]
               .filter((id) => id !== "")
               .join(" ") || undefined}
             placeholder={t("spawn.draft.placeholder")}
@@ -516,6 +542,17 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           {reason !== undefined ? (
             <p id={reasonId} className="text-[11px] text-muted-foreground">
               {reason}
+            </p>
+          ) : null}
+          {/*
+            Neutral, like the reason above it, and for a stronger version of the same argument:
+            nothing has gone wrong and nothing is being refused. `role="status"` because it appears
+            *while somebody is typing into the field it describes*, and a `aria-describedby` change
+            alone is not announced to a reader who is already focused there.
+          */}
+          {overflow ? (
+            <p id={overflowId} role="status" className="text-[11px] text-muted-foreground">
+              {t("spawn.draft.overflowNote", { limit: MAX_DRAFT_TEXT })}
             </p>
           ) : null}
           {blocker === "unavailable" && draft?.vendor !== undefined ? (
