@@ -324,8 +324,8 @@ export function transcriptSample(): SeedTranscriptEvent[] {
       data: {
         text:
           "The sidebar is three stacked regions - the workspace rail, the project switcher and the "
-          + "chat list - and only the last of them scrolls. Each chat row is a single line: vendor "
-          + "icon, title, relative time, status dot. That works until the title is long, at which "
+          + "chat list - and only the last of them scrolls. Each chat row is a single line: title, "
+          + "relative time, status dot. That works until the title is long, at which "
           + "point the title is the cell that gives way and the time and dot stay pinned to the "
           + "right edge.\n\nNext I will tighten the focused scenarios around real store state, so "
           + "the layout is exercised with the shapes it actually has to survive rather than with "

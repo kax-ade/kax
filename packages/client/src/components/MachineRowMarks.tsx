@@ -61,7 +61,7 @@ export function MachineStatusDot({
   return (
     /* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role is
        `generic`, which assistive tech may ignore entirely - and this dot is the only thing that says
-       whether the machine is reachable. `VendorIcon` and `MachinePermissionIcon` do it this way. */
+       whether the machine is reachable. `MachinePermissionIcon` does it this way. */
     <span
       role="img"
       /* A sentence per state, not one with a colour bolted on. "Offline" says a box that belongs

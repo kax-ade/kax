@@ -101,13 +101,26 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
 
-  // One line, in order: vendor icon, title, time, status dot - and no badge of any kind.
+  // Rows are *children* of the heading above them, and the indent is the only thing that says so:
+  // nothing boxes a machine's block, so a title flush with the heading read as a sibling of it. The
+  // assertion is geometric rather than a class name, because what matters is where the glyphs land -
+  // measured against the machine's own name, since the heading's chevron and liveness dot sit left
+  // of it and are affordances rather than indentation.
+  const machineName = chats.locator("h3").first().getByText("Studio Workstation");
+  const nameBox = (await machineName.boundingBox())!;
+  const firstTitleBox = (await rows.first().locator("> span").first().boundingBox())!;
+  expect(firstTitleBox.x).toBeGreaterThan(nameBox.x - 8);
+  expect(firstTitleBox.x).toBeLessThanOrEqual(nameBox.x);
+
+  // One line, in order: title, time, status dot - and no badge or icon of any kind. The vendor
+  // badge that used to open the line is gone: it repeated one glyph down every row of a
+  // single-vendor machine, and the row's own accessible name never carried it.
   const first = rows.first();
-  await expect(first.locator("> *")).toHaveCount(4);
+  await expect(first.locator("> *")).toHaveCount(3);
   const box = await first.boundingBox();
   expect(box!.height).toBeLessThan(36);
-  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
-  const dot = first.locator("> *").nth(3);
+  const timeBox = (await first.locator("> *").nth(1).boundingBox())!;
+  const dot = first.locator("> *").nth(2);
   const dotBox = (await dot.boundingBox())!;
   expect(timeBox.x).toBeLessThan(dotBox.x);
   // The dot is decorative now, with the status stated in words in the row's own accessible name:

@@ -6,7 +6,6 @@ import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
-import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
 import { MachineSpawnButton } from "./ProjectActions.js";
@@ -20,6 +19,20 @@ const STATUS: Record<string, string> = {
   ended: "bg-muted-foreground",
   error: "bg-destructive",
 };
+
+/**
+ * The left step that makes a row read as *belonging to* the machine heading above it.
+ *
+ * `pl-9` (36px) - the same token `MachineSection` already gives the permission sub-line, so every
+ * child of a heading takes one indent rather than each picking its own. The heading's own `px-2`
+ * leaves the machine's name 40px in, past the fold chevron and the liveness dot; neither of those is
+ * indentation, so a row stepped to 36px lands under the name with 4px to spare.
+ *
+ * One constant for the draft row and the session rows together, because a draft is *replaced in
+ * place* by the session it spawns: two paddings maintained separately would show that swap as a
+ * sideways jump.
+ */
+const ROW_INDENT = "pl-9";
 
 /**
  * How often the rows re-date themselves. Half a minute, so "just now" is never more than ~30s stale
@@ -204,7 +217,8 @@ export function ChatList({
               yet, so it does not compete for a position in an activity-ordered list. When the spawn
               lands the controller retires the draft and the roster already holds the real session, so
               this row is *replaced in place* by that session's own - which is why the two are
-              deliberately drawn at the same indent and the same height.
+              deliberately drawn at the same height and off the same `ROW_INDENT`. Only the draft's
+              own marker sets its text in any further; a session row has no icon to set.
             */}
             {drafts[host.machineId] !== undefined ? (
               <DraftRow
@@ -281,11 +295,14 @@ function DraftRow({
       <button
         type="button"
         aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}
-        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left"
+        className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 ${ROW_INDENT} pr-2 text-left`}
         onClick={() => void openDraftPane(machineId)}
       >
-        {/* Not a `VendorIcon`: a draft with no provider chosen has no vendor to draw, and one that
-            has would claim more certainty than a row for an unsent message should. */}
+        {/* The one icon left in the list, and with the italics the only mark that says this row is
+            not a conversation yet. Session rows carry no icon of their own any more - a vendor badge
+            repeated down every row of a single-vendor machine said the same thing on all of them -
+            so this glyph now reads as *draft* rather than as *some other vendor*. It sits in the
+            indent's own column, where a session row starts its title. */}
         <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 truncate text-sm italic text-muted-foreground">{title}</span>
       </button>
@@ -376,10 +393,9 @@ function SessionRow({
         aria-label={session.done === true
           ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
           : t("session.chatList.openSessionAria", { title, status: session.status, when })}
-        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
+        className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 ${ROW_INDENT} pr-7 text-left`}
         onClick={() => onOpenSession(session.sessionId)}
       >
-        <VendorIcon vendor={session.vendor} />
         {/* The only elastic cell on the row: everything to its right is `shrink-0`, so a long title
             is truncated rather than pushing the time and the dot off the end of a narrow sidebar.
 
