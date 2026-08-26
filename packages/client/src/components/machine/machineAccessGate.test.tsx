@@ -155,6 +155,20 @@ describe("machine settings, when the relay has not answered", () => {
     expect(screen.queryByText(CHECKING)).toBeNull();
   });
 
+  /*
+    And stays alone even with a failure written against it. Nothing in the product can put a local
+    context into `failed` -- `refreshMachineAccess` always addresses a relay -- but this is the
+    guarantee stated as a guarantee rather than as a side effect of that: a machine you are sitting
+    at does not need a relay's permission, so no relay outcome may lock it. Without the local branch
+    the page would go read-only here, which is #404's first objection to failing closed.
+  */
+  it("leaves the local machine alone even when a relay answer failed", () => {
+    mount("local", (store) => { store.getState().setMachineAccessFailed(); });
+    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+  });
+
   /* A relay that answered `write` is the ordinary case and keeps working. */
   it("leaves a machine the relay says is writable alone", () => {
     mount("relay", (store) => { store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID); });

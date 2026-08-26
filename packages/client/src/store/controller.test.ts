@@ -2851,4 +2851,109 @@ describe("what this caller may do on each machine", () => {
 
     controller.dispose?.();
   });
+
+  /*
+    The status beside the map, which is what makes "the relay refused you" tellable from "nobody
+    asked the relay". Before it both were an empty map, machine settings read that as permission to
+    edit, and a viewer with `read` on somebody else's box was handed controls the daemon refused.
+  */
+  it("records a failure that never had an answer, rather than staying silent", async () => {
+    const store = createSessionStore();
+    const server = activateRelayServer(store);
+    const lines: string[] = [];
+    const fetchImpl = fakeRelayFetch({
+      ...orgRoutes,
+      "/machines/access": () => ({ status: 503, body: { error: "down" } }),
+    });
+    const controller = createController(store, fakeEngine(), {
+      fetchImpl,
+      reconnect: { enabled: false },
+      onKeyAccessLog: (line) => lines.push(line),
+    });
+
+    await controller.createWorkspace("Core");
+
+    await vi.waitFor(() =>
+      expect(store.getState().contexts.get(server.serverId)?.machineAccessStatus).toBe("failed"),
+    );
+    // And it is not silent either. `main.tsx` attaches this seam now; before, nothing did, so a
+    // relay whose access route was down left no trace anywhere at all (#439).
+    expect(lines.some((line) => line.startsWith("machine access refresh failed:"))).toBe(true);
+
+    controller.dispose?.();
+  });
+
+  /*
+    A failed `GET /org` used to skip the access fetch entirely -- it was called at the end of the
+    org success path -- so the status stayed `unasked`, which is the *optimistic* state. A relay
+    that was down in the ordinary way therefore left machine settings editable and indistinguishable
+    from a relay that had answered `write`.
+  */
+  it("still asks what the caller may do when the org tree fetch fails", async () => {
+    const store = createSessionStore();
+    const server = activateRelayServer(store);
+    let asked = 0;
+    const fetchImpl = fakeRelayFetch({
+      "/workspaces": () => ({ body: workspace }),
+      "/org": () => ({ status: 500, body: { error: "down" } }),
+      "/machines/access": () => {
+        asked += 1;
+        return { body: [{ machineId: "m-1", permission: "read" }] };
+      },
+    });
+    const controller = createController(store, fakeEngine(), {
+      fetchImpl,
+      reconnect: { enabled: false },
+      // Silenced: this case counts access fetches, and the org retry is a background timer that
+      // would keep re-triggering them.
+      orgRetry: { enabled: false },
+    });
+
+    await controller.createWorkspace("Core");
+
+    await vi.waitFor(() => expect(asked).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(store.getState().machineAccess.get("m-1")).toBe("read"));
+    expect(store.getState().contexts.get(server.serverId)?.machineAccessStatus).toBe("loaded");
+
+    controller.dispose?.();
+  });
+
+  /*
+    The way out of a locked settings page. The fetch has no automatic retry on purpose, so the
+    surface that is inconvenienced by the missing answer has to be able to ask again -- otherwise
+    "read-only until we know" is read-only forever.
+  */
+  it("asks again on demand, and a local context has nothing to ask", async () => {
+    const store = createSessionStore();
+    const server = activateRelayServer(store);
+    let asked = 0;
+    const fetchImpl = fakeRelayFetch({
+      ...orgRoutes,
+      "/machines/access": () => {
+        asked += 1;
+        return asked === 1
+          ? { status: 503, body: { error: "down" } }
+          : { body: [{ machineId: "m-1", permission: "write" }] };
+      },
+    });
+    const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+    await controller.createWorkspace("Core");
+    await vi.waitFor(() =>
+      expect(store.getState().contexts.get(server.serverId)?.machineAccessStatus).toBe("failed"),
+    );
+
+    await controller.refreshMachineAccess();
+    expect(store.getState().machineAccess.get("m-1")).toBe("write");
+    expect(store.getState().contexts.get(server.serverId)?.machineAccessStatus).toBe("loaded");
+
+    // And on the local context it is a no-op rather than a dial at `daemonUrl`: there is no relay
+    // to ask, which is exactly why a local machine is never locked for want of an answer.
+    const before = asked;
+    store.getState().setActiveScope({ contextId: "local" });
+    await controller.refreshMachineAccess();
+    expect(asked).toBe(before);
+
+    controller.dispose?.();
+  });
 });

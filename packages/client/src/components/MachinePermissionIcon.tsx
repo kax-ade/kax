@@ -135,8 +135,17 @@ export function useMachineAccessState(machineId: string): MachineWriteAccess {
   const relayScoped = useSessionState((s) => s.relayScoped);
   const status = useSessionState((s) => s.machineAccessStatus);
   const permission = useMachinePermission(machineId);
-  if (!relayScoped) return "local";
+  /*
+    The relay's answer first, wherever it was filed. Only *then* the context kind.
+
+    The other order is tempting and wrong: it would make a local context override an answer that
+    exists, which is this hook deciding it knows better than `GET /machines/access` -- exactly the
+    second opinion `relay/permissions.ts` forbids. Nothing writes a permission against the local
+    context in production (`refreshMachineAccess` always files under a `serverId`), so this order
+    costs nothing and cannot be the one that goes wrong.
+  */
   if (permission !== undefined) return permission;
+  if (!relayScoped) return "local";
   // No row for this machine. Which of the two silences it is depends entirely on the status, and
   // `loaded` is the interesting one: the relay answers with every machine it lists for the caller
   // (`ListMachinesForUser`, byte for byte `GET /machines`), so a machine missing from an answer
