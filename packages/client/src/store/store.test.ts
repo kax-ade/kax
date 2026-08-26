@@ -1547,11 +1547,16 @@ describe("patch economy", () => {
 /**
  * Closing a new chat's tab, and what the sidebar highlights while it is open.
  *
- * One rule, two enforcement points: **the folder is what makes a draft a thing rather than a pane**
- * (`draftIsDurable`). Without one it is not written down and it does not survive its tab; with one it
- * is both. `activeDraftMachineId` is the other half -- the marker that lets the sidebar light up the
- * row for whatever the editor area is actually showing, without a draft id ever reaching
- * `activeSessionId` and from there the wire.
+ * **Closing is the discard**, whatever the draft holds. `draftIsDurable` -- "it has a folder" -- is
+ * still the rule at the *persistence* boundary, deciding which drafts the settings document is worth
+ * writing; it is no longer the rule for surviving a tab. It was, until the composer's discard button
+ * went: that button was the only way to be rid of a draft that had a folder, so keeping the old rule
+ * without it would have left a sidebar row nothing could remove, reachable only by sending the
+ * message it stood in for.
+ *
+ * `activeDraftMachineId` is the other half -- the marker that lets the sidebar light up the row for
+ * whatever the editor area is actually showing, without a draft id ever reaching `activeSessionId`
+ * and from there the wire.
  */
 describe("drafts: durability and the active marker", () => {
   beforeEach(() => localStorage.clear());
@@ -1566,14 +1571,34 @@ describe("drafts: durability and the active marker", () => {
     expect(store.getState().drafts["m-1"]).toBeUndefined();
   });
 
-  /** A folder is a decision, and a decision is worth reopening. The tab goes; the row stays. */
-  it("keeps a draft with a folder when its tab closes", () => {
+  /** A folder does not buy a draft a second life. The pane is what it lasts for. */
+  it("throws away a draft with a folder too", () => {
     const store = createSessionStore();
     store.getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
 
     store.getState().closeDraft("m-1");
 
-    expect(store.getState().drafts["m-1"]).toMatchObject({ path: "C:/work/cadre", text: "keep me" });
+    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  });
+
+  /**
+   * And it is gone from the settings document as well, which is the half that is easy to miss.
+   *
+   * A durable draft is *written down*, so dropping it from memory alone would be a chat that is gone
+   * until the next launch and then back -- the one shape of bug that survives every amount of closing
+   * it. `closeDraft` used to skip `saveSettings` on the grounds that nothing durable could change; it
+   * is what changes now.
+   */
+  it("takes a closed draft out of the persisted settings too", () => {
+    createSessionStore().getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
+    const store = createSessionStore();
+    expect(store.getState().drafts["m-1"]).toBeDefined();
+
+    store.getState().closeDraft("m-1");
+
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(persisted.drafts).toEqual({});
+    expect(createSessionStore().getState().drafts["m-1"]).toBeUndefined();
   });
 
   it("puts the highlight out when the draft it was on closes", () => {
@@ -1583,8 +1608,6 @@ describe("drafts: durability and the active marker", () => {
 
     store.getState().closeDraft("m-1");
 
-    // The draft survived, but nothing is showing it any more.
-    expect(store.getState().drafts["m-1"]).toBeDefined();
     expect(store.getState().activeDraftMachineId).toBeUndefined();
   });
 
@@ -1646,9 +1669,9 @@ describe("drafts: durability and the active marker", () => {
 
   /**
    * The way in, not only the way out. A build shipped before the durability rule wrote folderless
-   * drafts into this document, and `closeDraft` deliberately does not rewrite settings -- nothing
-   * durable changed by construction -- so an unfiltered load would bring a legacy entry back on
-   * every launch and no amount of closing it would make it stay gone.
+   * drafts into this document, and nothing rewrites the whole map on load, so an unfiltered load
+   * would bring a legacy entry back on every launch -- a sidebar row for a machine whose new chat was
+   * closed months ago.
    */
   it("drops a folderless draft a previous build had already written", () => {
     localStorage.setItem(

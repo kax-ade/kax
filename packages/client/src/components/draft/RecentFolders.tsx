@@ -7,10 +7,10 @@ import type { MachineFolderGroup } from "./draftSpawn.js";
 /**
  * Quick-start chips: the folders this person actually works in, one click from being chosen.
  *
- * The folder control lists everything on every machine, which is the right answer for browsing and
- * the wrong one for the common case -- the reader is starting another chat in the folder they were in
- * ten minutes ago, and finding it means opening a menu and reading paths. These are that folder,
- * already on screen.
+ * The folder control lists every folder this machine has registered, which is the right answer for
+ * browsing and the wrong one for the common case -- the reader is starting another chat in the folder
+ * they were in ten minutes ago, and finding it means opening a menu and reading paths. These are that
+ * folder, already on screen.
  *
  * **Ordered by recent sessions, drawn from registered folders.** The recency comes from the sessions
  * the chat list already holds, newest first; the *chips themselves* are folders taken from the same
@@ -34,7 +34,7 @@ export function RecentFolders({
   groups: readonly MachineFolderGroup[];
   /** Working directories, most recently active first. Duplicates and strangers are fine. */
   recent: readonly { machineId: string; cwd: string }[];
-  /** The draft's own machine: chips elsewhere wear their machine's name. */
+  /** The draft's own machine, which is the only one a chip is ever offered for. */
   machineId: string;
   /** The folder already chosen, which is not offered again. */
   selected: string | undefined;
@@ -54,9 +54,9 @@ export function RecentFolders({
             /*
               The whole path in the label, not the basename the chip shows. Two checkouts of the same
               repository are two chips reading `cadre`, and a screen reader would be offered the same
-              choice twice; the machine name is in there for the same reason.
+              choice twice.
             */
-            aria-label={t("spawn.draft.recentChipAria", { path: chip.path, machine: chip.machineName })}
+            aria-label={t("spawn.draft.recentChipAria", { path: chip.path })}
             title={chip.path}
             disabled={disabled}
             onClick={() => onPick(chip.machineId, chip.path)}
@@ -68,10 +68,6 @@ export function RecentFolders({
             )}
           >
             <span className="truncate text-foreground">{chip.label}</span>
-            {/* The machine, only when it is not the one the draft is already on. */}
-            {chip.machineId === machineId ? null : (
-              <span className="truncate opacity-70">{chip.machineName}</span>
-            )}
           </button>
         </li>
       ))}
@@ -84,7 +80,6 @@ export const MAX_RECENT_CHIPS = 4;
 
 export interface RecentChip {
   machineId: string;
-  machineName: string;
   /** The registered folder's path, exactly as the picker spells it - never the session's `cwd`. */
   path: string;
   /** The last segment, which is what the chip shows. Falls back to the whole path for a root. */
@@ -96,34 +91,37 @@ export interface RecentChip {
  *
  * Exported for its own test: everything interesting about this component is which folders come out
  * and in what order, and driving that through a rendered menu would test Radix instead.
+ *
+ * **This machine's folders only.** Choosing a folder on another machine used to move the whole draft
+ * there, and a chip was the shortest way to do it by accident -- one click, from a control whose whole
+ * promise is "the folder you were just in". Changing machines is now what it reads as: open a new chat
+ * under the machine you want. A `recent` entry naming anywhere else is simply skipped, so the caller
+ * may pass the whole roster.
  */
 export function recentChips(input: {
   groups: readonly MachineFolderGroup[];
   recent: readonly { machineId: string; cwd: string }[];
-  /** The draft's own machine, which is the only one `selected` can be a path on. */
+  /** The draft's own machine, and the only one whose folders become chips. */
   machineId: string;
   selected: string | undefined;
 }): RecentChip[] {
-  const byMachine = new Map<string, Map<string, RecentChip>>();
-  for (const group of input.groups) {
-    /*
-      An offline machine's folders are listed by the picker and `disabled` there, because a folder
-      that vanishes when its machine drops is worse than one that is visibly out of reach. A chip is
-      the other way round: it exists only to be clicked, and there is no disabled state that would
-      make a quick-start shortcut worth the row it sits in. So the picker keeps them and this drops
-      them, and the two disagree on purpose.
-    */
-    if (!group.online) continue;
-    const folders = new Map<string, RecentChip>();
-    for (const option of group.folders) {
-      folders.set(normalizePath(option.path), {
-        machineId: group.machineId,
-        machineName: group.name,
-        path: option.path,
-        label: basename(option.path),
-      });
-    }
-    byMachine.set(group.machineId, folders);
+  const group = input.groups.find((candidate) => candidate.machineId === input.machineId);
+  /*
+    An offline machine's folders are listed by the picker and `disabled` there, because a folder that
+    vanishes when its machine drops is worse than one that is visibly out of reach. A chip is the other
+    way round: it exists only to be clicked, and there is no disabled state that would make a
+    quick-start shortcut worth the row it sits in. So the picker keeps them and this drops them, and
+    the two disagree on purpose.
+  */
+  if (group === undefined || !group.online) return [];
+
+  const folders = new Map<string, RecentChip>();
+  for (const option of group.folders) {
+    folders.set(normalizePath(option.path), {
+      machineId: group.machineId,
+      path: option.path,
+      label: basename(option.path),
+    });
   }
 
   const chips: RecentChip[] = [];
@@ -131,21 +129,26 @@ export function recentChips(input: {
   const skip = input.selected === undefined ? undefined : normalizePath(input.selected);
   for (const entry of input.recent) {
     if (chips.length >= MAX_RECENT_CHIPS) break;
+    /*
+      A session on another machine contributes nothing, even when the path spells the same thing: two
+      checkouts at `C:/work/notes` on two boxes are two different folders, and a chip minted from the
+      foreign one would claim a recency this machine never had -- and jump the queue ahead of a folder
+      that really was the last one used here. The lookup below drops most strangers on its own, since
+      it holds only our own group's paths, which is exactly why this needs a line of its own.
+    */
+    if (entry.machineId !== input.machineId) continue;
     const key = normalizePath(entry.cwd);
     /*
       A session's directory is only a chip when the picker has it too. A worktree the spawn cut, or a
       folder somebody ran `claude` in by hand, is a real directory and a dead chip: nothing resolves
       `draft.path` to it, so choosing it would silently leave the folder unset.
     */
-    const chip = byMachine.get(entry.machineId)?.get(key);
+    const chip = folders.get(key);
     if (chip === undefined) continue;
-    // The folder already chosen is not offered: a chip that changes nothing reads as broken. Only on
-    // the draft's own machine - the same path on another box is a different folder, and picking it
-    // moves the chat there, which is very much a change.
-    if (entry.machineId === input.machineId && key === skip) continue;
-    const unique = `${entry.machineId}␟${key}`;
-    if (taken.has(unique)) continue;
-    taken.add(unique);
+    // The folder already chosen is not offered: a chip that changes nothing reads as broken.
+    if (key === skip) continue;
+    if (taken.has(key)) continue;
+    taken.add(key);
     chips.push(chip);
   }
   return chips;
