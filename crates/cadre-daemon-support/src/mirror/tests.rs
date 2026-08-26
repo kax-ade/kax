@@ -390,8 +390,19 @@ async fn discovers_a_codex_rollout_via_a_codex_source() {
     assert_eq!(registered[0].cwd, "/home/me/proj");
 }
 
+/// **A conversation the user had is a conversation they can open, however long ago they had it.**
+///
+/// Reported as "I have opened far more sessions, but only a few of them are shown". Discovery only
+/// adopted transcripts modified in the last 24 hours, which on the reporter's machine listed 6 of
+/// the 323 conversations in one project and said nothing at all about the other 317. The window was
+/// a *cost* bound -- the design that introduced it calls the discovery set "live + recently-modified
+/// transcripts", and the footprint it was protecting was the eager `adapter.start()` that design D1
+/// deleted -- so with the cost gone there is nothing left for it to buy.
+///
+/// Two days old here because that is comfortably outside the window that used to apply; the point is
+/// that no age is refused, not that this particular one is allowed.
 #[tokio::test]
-async fn ignores_transcripts_older_than_the_freshness_window() {
+async fn a_transcript_older_than_a_day_is_still_adopted() {
     let root = TempDir::new("cadre-disc");
     let path = write_transcript(&root, "old-1", "/x");
     let now = now_ms();
@@ -403,7 +414,77 @@ async fn ignores_transcripts_older_than_the_freshness_window() {
         Some(fixed_clock(now)),
     );
     f.discovery.scan_once().await;
+    let registered = f.manager.registered.lock().unwrap();
+    assert_eq!(
+        registered.iter().map(|m| m.session_id.clone()).collect::<Vec<_>>(),
+        vec!["old-1".to_string()],
+        "a two-day-old transcript was not adopted: the freshness window is back"
+    );
+}
+
+/// A very old one, to say plainly that there is no window rather than a longer one.
+#[tokio::test]
+async fn a_transcript_from_last_year_is_still_adopted() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "ancient-1", "/x");
+    let now = now_ms();
+    set_mtime(&path, now - 400 * 24 * 60 * 60 * 1000);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(now)),
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered.lock().unwrap().len(), 1);
+}
+
+/// The knob still works, because `~/.cadre/config.json`'s `mirror.freshnessHours` is a file people
+/// already have and somebody who wrote a number into it meant it.
+#[tokio::test]
+async fn a_configured_freshness_window_still_refuses_an_older_transcript() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "old-1", "/x");
+    let now = now_ms();
+    set_mtime(&path, now - 48 * 60 * 60 * 1000);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            freshness: Some(Duration::from_secs(60 * 60 * 24)),
+            ..MirrorTuning::default()
+        },
+        Some(fixed_clock(now)),
+    );
+    f.discovery.scan_once().await;
     assert!(f.manager.calls().is_empty(), "{:?}", f.manager.calls());
+}
+
+/// **The listed set is not capped either.** 200 was the old ceiling, and with the freshness window
+/// gone it would have become the binding constraint immediately -- a silent truncation on any
+/// machine with more history than that.
+#[tokio::test]
+async fn more_transcripts_than_the_old_listed_cap_are_all_listed() {
+    let root = TempDir::new("cadre-disc");
+    let now = now_ms();
+    // One more than the cap that used to ship, so a reinstated `DEFAULT_MAX_LISTED_MIRRORS` fails
+    // here rather than only on a machine large enough to notice.
+    for index in 0..201 {
+        write_transcript(&root, &format!("s-{index:04}"), "/x");
+    }
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(now)),
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered.lock().unwrap().len(), 201);
+    assert!(
+        !f.manager.calls().iter().any(|call| call.starts_with("drop")),
+        "something was evicted to make room: {:?}",
+        f.manager.calls()
+    );
 }
 
 /// The roster's answer to "when was this last worked on". `startedAt` is only when this daemon
@@ -604,6 +685,45 @@ async fn does_not_mirror_a_transcript_whose_stem_is_a_claimed_app_managed_id() {
     assert_eq!(f.discovery.tracked_len(), 0);
 }
 
+/// The same exemption, on a transcript **the freshness window used to hide** (#401).
+///
+/// Removing the window widened the set discovery walks from a day of transcripts to all of them, so
+/// the claim now has to hold for files it was never previously offered. It arises for real whenever
+/// a conversation CADRE spawned goes quiet for a day and the daemon keeps running -- under the old
+/// rule the sweep stopped looking at it, and the exemption was never what protected it.
+///
+/// **The unclaimed sibling is the whole test.** Without it, "nothing was registered" is satisfied by
+/// a sweep that never looked at a month-old file at all, which is exactly what the old code did --
+/// so the assertion would hold for a reason that has nothing to do with the claim. The sibling is
+/// the same age in the same root, so it can only be adopted if the walk got there; the two together
+/// say the claim, and not the age, is what refused the first one. (Raised by an independent review,
+/// which was right that the single-file form proved nothing.)
+#[tokio::test]
+async fn a_claimed_id_is_exempt_even_on_a_transcript_the_old_window_would_have_hidden() {
+    let root = TempDir::new("cadre-disc");
+    let now = now_ms();
+    let month_ago = now - 30 * 24 * 60 * 60 * 1000;
+    set_mtime(&write_transcript(&root, "owned-old-1", "/x"), month_ago);
+    set_mtime(&write_transcript(&root, "unowned-old-1", "/x"), month_ago);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(now)),
+    );
+    f.manager.claimed.lock().unwrap().insert("owned-old-1".into());
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager.registered_ids(),
+        vec!["unowned-old-1".to_string()],
+        "the claimed month-old transcript was adopted as a second row, or the sweep never reached \
+         either of them"
+    );
+    // Tracking, not just registration: a claimed path must short-circuit before it is tracked, and
+    // the sibling proves the count of one is a real filter rather than an empty walk.
+    assert_eq!(f.discovery.tracked_len(), 1);
+}
+
 #[tokio::test]
 async fn flips_an_ended_mirror_back_to_running_when_its_file_grows_again() {
     let root = TempDir::new("cadre-disc");
@@ -707,7 +827,7 @@ async fn drops_the_least_recently_active_summary_at_max_listed_mirrors() {
         |adapter| vec![claude_source(&[root.path()], adapter)],
         None,
         MirrorTuning {
-            max_listed_mirrors: 1,
+            max_listed_mirrors: Some(1),
             ..MirrorTuning::default()
         },
         Some(Arc::new(move || *read.lock().unwrap())),
@@ -756,7 +876,7 @@ async fn keeps_the_listed_cap_global_across_sources() {
         },
         None,
         MirrorTuning {
-            max_listed_mirrors: 2,
+            max_listed_mirrors: Some(2),
             ..MirrorTuning::default()
         },
         Some(fixed_clock(1000)),
@@ -1066,7 +1186,7 @@ async fn re_lists_a_mirror_that_was_dropped_for_the_cap_and_became_active_again(
         |adapter| vec![claude_source(&[root.path()], adapter)],
         None,
         MirrorTuning {
-            max_listed_mirrors: 1,
+            max_listed_mirrors: Some(1),
             ..MirrorTuning::default()
         },
         Some(Arc::new(move || *read.lock().unwrap())),
@@ -1162,7 +1282,7 @@ async fn a_tie_in_the_listed_cap_evicts_the_first_adopted_mirror() {
             |adapter| vec![claude_source(&[root.path()], adapter)],
             None,
             MirrorTuning {
-                max_listed_mirrors: TIED,
+                max_listed_mirrors: Some(TIED),
                 ..MirrorTuning::default()
             },
             Some(Arc::new(move || *read.lock().unwrap())),

@@ -900,8 +900,11 @@ impl MirrorConfig {
     #[must_use]
     pub fn tuning(&self) -> cadre_daemon_support::mirror::MirrorTuning {
         let mut tuning = cadre_daemon_support::mirror::MirrorTuning::default();
+        // Both of these now *introduce* a bound that is absent by default rather than narrowing one
+        // that is always there. Somebody who wrote `freshnessHours` into this file asked for the old
+        // behaviour and still gets it; everybody else gets every conversation they ever had.
         if let Some(hours) = self.freshness_hours.filter(|h| *h > 0.0) {
-            tuning.freshness = Duration::from_secs_f64(hours * 3600.0);
+            tuning.freshness = Some(Duration::from_secs_f64(hours * 3600.0));
         }
         if let Some(ms) = self.rescan_ms.filter(|ms| *ms > 0) {
             tuning.rescan = Duration::from_millis(ms);
@@ -910,7 +913,7 @@ impl MirrorConfig {
             tuning.backfill_bytes = Some(bytes);
         }
         if let Some(max) = self.max_listed_mirrors.filter(|m| *m > 0) {
-            tuning.max_listed_mirrors = max;
+            tuning.max_listed_mirrors = Some(max);
         }
         tuning
     }
@@ -1689,11 +1692,14 @@ mod tests {
         let config = read_mirror_config(&dir);
         assert_eq!(config.enabled, Some(false));
         let tuning = config.tuning();
-        assert_eq!(tuning.freshness, Duration::from_secs(7200));
+        // Both of these *introduce* a bound the defaults do not have, rather than narrowing one.
+        assert_eq!(tuning.freshness, Some(Duration::from_secs(7200)));
         assert_eq!(tuning.rescan, Duration::from_millis(5000));
-        assert_eq!(tuning.max_listed_mirrors, 7);
+        assert_eq!(tuning.max_listed_mirrors, Some(7));
         // Untouched keys keep the crate's defaults rather than becoming zero.
         let defaults = cadre_daemon_support::mirror::MirrorTuning::default();
+        assert_eq!(defaults.freshness, None, "a window ships by default again");
+        assert_eq!(defaults.max_listed_mirrors, None, "a listed cap ships by default again");
         assert_eq!(tuning.idle, defaults.idle);
         assert_eq!(tuning.poll, defaults.poll);
         assert_eq!(tuning.backfill_bytes, defaults.backfill_bytes);
