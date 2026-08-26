@@ -830,7 +830,8 @@ describe("MachineSettingsModal - providers", () => {
     await userEvent.click(screen.getByLabelText("add the Claude model id"));
     // ...and the machine has still never advertised that string, so adding it is a real change.
     await waitFor(() =>
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-sonnet-5"], "v-claude-1"),
+      // The trailing `undefined` is the machine default being *kept*: an id edit must not disturb it.
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-sonnet-5"], "v-claude-1", undefined),
     );
     // The string the vendor really sent is still refused, because the daemon would drop it.
     await userEvent.type(screen.getByLabelText("add a Claude model id"), "sonnet");
@@ -861,12 +862,100 @@ describe("MachineSettingsModal - providers", () => {
     // The existing custom id travels with the new one: the command replaces, so sending only the new
     // one would delete the old.
     await waitFor(() =>
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-next-2"], "v-claude-1"),
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-next-2"], "v-claude-1", undefined),
     );
     // Rendered from the daemon's answer rather than from what was sent — and the auth half survives
     // a models write rather than being blanked by it.
     expect(await screen.findByLabelText("remove claude-next-2 from Claude")).toBeTruthy();
     expect(screen.getByText("a@example.com")).toBeTruthy();
+  });
+
+  /**
+   * **The machine default, from the page's side.**
+   *
+   * Three things at once, because they are one behaviour: the control lands on what the machine
+   * stored, the value it sends is the **advertised** string rather than the complete id the row is
+   * *called*, and the custom list rides along because `machine.models.write` replaces it on every
+   * call — sending the default with an empty `ids` would delete every custom id on the machine.
+   */
+  it("sets the default model, sending the advertised id and the custom list with it", async () => {
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () => snapshot({ modelDefaults: [{ vendor: "claude", modelId: "sonnet" }] })),
+      writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: VERSIONS, modelDefaults: DEFAULTS })),
+    });
+    renderProviders(seed(), controller);
+    const picker = (await screen.findByLabelText(
+      "the model Claude starts with on this machine",
+    )) as HTMLSelectElement;
+    // What the machine stored, matched against the *advertised* string rather than the complete id
+    // this page displays the row under.
+    expect(picker.value).toBe("sonnet");
+
+    await userEvent.selectOptions(picker, "claude-opus-5[1m]");
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith(
+        "m-1",
+        "claude",
+        ["claude-next-preview"],
+        "v-claude-1",
+        "claude-opus-5[1m]",
+      ),
+    );
+  });
+
+  /** Choosing the first row is the *clear*, which is `""` and never `undefined` (that would keep). */
+  it("clears the default with an empty string rather than by omitting it", async () => {
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () => snapshot({ modelDefaults: [{ vendor: "claude", modelId: "sonnet" }] })),
+      writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: VERSIONS, modelDefaults: DEFAULTS })),
+    });
+    renderProviders(seed(), controller);
+    const picker = await screen.findByLabelText("the model Claude starts with on this machine");
+    await userEvent.selectOptions(picker, "");
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith(
+        "m-1",
+        "claude",
+        ["claude-next-preview"],
+        "v-claude-1",
+        "",
+      ),
+    );
+  });
+
+  /**
+   * A stored id nothing offers any more is **kept in the list and named as such**. Dropping it would
+   * make the `select` fall to its first option, which reports the machine as set to something it is
+   * not — and the next edit would then make that misreport true.
+   */
+  it("keeps a stored default the list no longer offers, rather than silently showing another row", async () => {
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () =>
+        snapshot({ modelDefaults: [{ vendor: "claude", modelId: "claude-retired-3" }] }),
+      ),
+    });
+    renderProviders(seed(), controller);
+    const picker = (await screen.findByLabelText(
+      "the model Claude starts with on this machine",
+    )) as HTMLSelectElement;
+    expect(picker.value).toBe("claude-retired-3");
+    expect(screen.getByText("claude-retired-3 (not offered here any more)")).toBeTruthy();
+  });
+
+  /**
+   * `default` is CADRE's sentinel rather than a model, and the empty row already means it. Offering
+   * it twice would let somebody "choose" a default that stores nothing and reads back as the other
+   * row — a control with two spellings of one state.
+   */
+  it("does not offer the sentinel as a machine default", async () => {
+    renderProviders(seed(), withProviders());
+    const picker = (await screen.findByLabelText(
+      "the model Claude starts with on this machine",
+    )) as HTMLSelectElement;
+    expect([...picker.options].map((option) => option.value)).not.toContain("default");
+    // And with nothing stored it sits on the row that says the vendor decides.
+    expect(picker.value).toBe("");
+    expect(screen.getByText("Let Claude decide")).toBeTruthy();
   });
 
   it("removes a model id by sending the list without it", async () => {
@@ -876,7 +965,8 @@ describe("MachineSettingsModal - providers", () => {
     renderProviders(seed(), controller);
     await userEvent.click(await screen.findByLabelText("remove claude-next-preview from Claude"));
     await waitFor(() =>
-      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", [], "v-claude-1"),
+      // Again `undefined`: removing an id is not a statement about the default.
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", [], "v-claude-1", undefined),
     );
   });
 
@@ -964,6 +1054,7 @@ describe("MachineSettingsModal - providers", () => {
         "claude",
         ["claude-next-preview", "somebody-elses", "mine"],
         "v-claude-2",
+        undefined,
       ),
     );
   });
