@@ -86,8 +86,8 @@ function stubController(over: Partial<Controller> = {}): Controller {
     removeProject: vi.fn(),
     readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
-    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [] })),
-    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [] })),
+    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [] })),
+    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [] })),
     addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: "p-new", path })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
@@ -225,8 +225,22 @@ const VERSIONS = [
   { vendor: "gemini" as const, version: "v-gemini-1" },
 ];
 
+/** The auth half's tokens (#419), distinct from the models ones because they describe another file. */
+const AUTH_VERSIONS = [
+  { vendor: "claude" as const, version: "v-claude-auth-1" },
+  { vendor: "codex" as const, version: "v-codex-auth-1" },
+  { vendor: "gemini" as const, version: "v-gemini-auth-1" },
+];
+
 function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvidersSnapshot {
-  return { providers: PROVIDERS, models: MODELS, harvest: HARVEST, modelVersions: VERSIONS, ...over };
+  return {
+    providers: PROVIDERS,
+    models: MODELS,
+    harvest: HARVEST,
+    modelVersions: VERSIONS,
+    providerVersions: AUTH_VERSIONS,
+    ...over,
+  };
 }
 
 describe("MachineSettingsButton", () => {
@@ -930,6 +944,61 @@ describe("MachineSettingsModal - providers", () => {
         ["claude-next-preview", "somebody-elses", "mine"],
         "v-claude-2",
       ),
+    );
+  });
+
+  /**
+   * **#419, from the page's side.** An auth write carries the token of what it is replacing.
+   *
+   * Without it the daemon writes unconditionally, and the second of two people configuring one
+   * machine drops the first one's profile *and the credential in it* — which does not read as a lost
+   * edit but as auth that stopped working. The token is the auth half's own, never the models one:
+   * they describe two different files, and sending the wrong one would refuse a write nobody raced.
+   */
+  it("sends the auth token that came with the configuration it is replacing", async () => {
+    const controller = withProviders({ writeMachineProviders: vi.fn(async () => snapshot()) });
+    renderProviders(seed(), controller);
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(modes.querySelector("input[value='settings-file']") as HTMLInputElement);
+    await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
+    const [, , , expected] = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(expected).toBe("v-claude-auth-1");
+  });
+
+  /**
+   * And a refused auth change leaves the page able to try again — the models half's argument
+   * (#370), applied to the write whose refusal costs a credential.
+   */
+  it("re-reads after a refused auth change, so the retry carries the token the machine answered with", async () => {
+    const readMachineProviders = vi
+      .fn<[string], Promise<MachineProvidersSnapshot>>()
+      .mockResolvedValueOnce(snapshot())
+      // What the machine really holds: somebody else's edit, under a token this page never had.
+      .mockResolvedValue(
+        snapshot({ providerVersions: [{ vendor: "claude", version: "v-claude-auth-2" }] }),
+      );
+    const controller = withProviders({
+      readMachineProviders,
+      writeMachineProviders: vi.fn(async () => {
+        throw new Error("this machine's provider configuration changed while you were editing it");
+      }),
+    });
+    renderProviders(seed(), controller);
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(modes.querySelector("input[value='settings-file']") as HTMLInputElement);
+    expect(
+      await screen.findByText(/That change was not saved: this machine's provider configuration changed/),
+    ).toBeTruthy();
+    await waitFor(() => expect(readMachineProviders).toHaveBeenCalledTimes(2));
+
+    // The retry carries the *new* token, not the one that was refused — which is the whole point of
+    // the re-read: a page holding the refused token would be refused for ever.
+    const retry = await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(retry.querySelector("input[value='settings-file']") as HTMLInputElement);
+    await waitFor(() =>
+      expect(
+        (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[3],
+      ).toBe("v-claude-auth-2"),
     );
   });
 
