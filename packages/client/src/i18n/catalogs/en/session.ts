@@ -18,7 +18,38 @@
  */
 export const session = {
   sessionPanel: {
-    composerEnded: "This session is no longer running, so it accepts no more input.",
+    /**
+     * The sentence that replaced "This session is no longer running, so it accepts no more input."
+     *
+     * That one was a dead end for a conversation that was never dead: the daemon resumes a stopped
+     * conversation on the next message, in place, at the same id. So this states the consequence a
+     * reader could not otherwise discover -- a process starts -- and the reassurance they need to
+     * act on it, which is that nothing branches and nothing is lost.
+     */
+    composerResumes:
+      "Nothing is running this session. Sending starts {{vendor}} again and carries on this same "
+      + "conversation - the transcript continues where it left off, nothing is forked and nothing is lost.",
+    resumesAria: "session resumes on send",
+    /**
+     * The one conversation that really cannot be continued (D12), phrased as what to do instead.
+     *
+     * "Cannot be taken over" alone sends a reader hunting for the button they have missed. The
+     * alternative is a *new* session in the same folder, which is a different thing from a resume
+     * and has to be named as one - a sentence that implied continuity would be the lie this whole
+     * change exists to avoid.
+     */
+    composerNoAdoption:
+      "CADRE cannot pick up a {{vendor}} conversation it did not start: it finds conversations by "
+      + "tailing the transcript files a vendor writes, and {{vendor}} need not write one. Start a "
+      + "new {{vendor}} session in this folder instead - it will be CADRE's from the first turn.",
+    /**
+     * No summary for this id yet - a socket still connecting, or a session that has dropped out of
+     * the listing. Deliberately not "ended": nothing has been said about this conversation, and
+     * declaring it over because nothing arrived is the same mistake `composerResumes` corrects.
+     */
+    composerNotLoaded:
+      "The daemon has not told this client anything about this session yet, so there is nowhere to "
+      + "send. It becomes writable as soon as the session is reported.",
     composerObserver:
       "You are an observer in this session. An owner can make you a collaborator if you need to send.",
     observerNoTakeover:
