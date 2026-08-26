@@ -249,10 +249,23 @@ test("the default spawn is still a chat session, and the daemon says so", async 
   await bootAgainstRealDaemon(page);
   await openDraft(page);
 
-  // Nothing is chosen, so Send is dead and one line says which control is next (D7). Neutral, not an
-  // error: this is what a brand-new chat looks like.
+  // Send is dead and one line says which control is next (D7). Neutral, not an error: this is what a
+  // brand-new chat looks like.
+  //
+  // **The folder is already chosen, so the line names the provider rather than the folder.** #392
+  // made a new chat preselect this machine's last-used folder, falling back to one from the list —
+  // and this fixture registers exactly one project, so there is nothing to disambiguate. Asserting
+  // `reasonFolder` here outlived that change and left `client e2e` red on `main`, which is why the
+  // preselection itself is now pinned below rather than only its consequence: a regression that
+  // stopped preselecting would otherwise turn this back into the old assertion and look correct.
+  // The pair is what pins the preselection, and it takes both halves: `reasonProvider` alone would
+  // still be reached by a build that had stopped preselecting *and* gained a second missing control,
+  // and `reasonFolder`'s absence alone would be satisfied by the line disappearing altogether. A
+  // `not.toHaveText("")` on the combobox reads stronger than it is — an unchosen one carries a
+  // placeholder — so it is deliberately not here.
   await expect(page.getByRole("button", { name: "start chat" })).toBeDisabled();
-  await expect(page.getByText("Choose a folder to work in.")).toBeVisible();
+  await expect(page.getByText("Choose a provider.")).toBeVisible();
+  await expect(page.getByText("Choose a folder to work in.")).toHaveCount(0);
 
   /**
    * And the strip carries **no interface control** (D10), asserted from the shipping entry because
