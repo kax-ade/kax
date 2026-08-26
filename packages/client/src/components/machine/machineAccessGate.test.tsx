@@ -50,6 +50,7 @@ const SNAPSHOT: MachineProvidersSnapshot = {
   harvest: [{ vendor: "claude", outcome: "ok" }],
   modelVersions: [{ vendor: "claude", version: "v-1" }],
   providerVersions: [{ vendor: "claude", version: "v-a-1" }],
+  modelDefaults: [],
 };
 
 function project(): ProjectInfo {

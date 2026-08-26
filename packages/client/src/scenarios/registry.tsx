@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -2742,6 +2742,15 @@ const MACHINE_MODEL_VERSIONS: MachineModelVersion[] = [
   { vendor: "codex", version: "scenario-codex-1" },
   { vendor: "gemini", version: "scenario-gemini-1" },
 ];
+
+/**
+ * A machine that has chosen the model claude starts with when a spawn names none.
+ *
+ * Codex and gemini are deliberately absent rather than present-and-empty: a vendor missing from
+ * this array has no default here, which is what most machines look like, so one scenario shows both
+ * states of the control at once.
+ */
+const MACHINE_MODEL_DEFAULTS: MachineModelDefault[] = [{ vendor: "claude", modelId: "claude-sonnet-5" }];
 
 /** The same stand-ins for the auth half's compare-and-swap (#419). */
 const MACHINE_PROVIDER_VERSIONS: MachineProviderVersion[] = [
@@ -5754,6 +5763,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
@@ -5779,6 +5789,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal
@@ -5820,6 +5831,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal
@@ -5852,6 +5864,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal
@@ -5884,6 +5897,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal
@@ -5914,6 +5928,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         // Opens on Codex's page, which is the only one with a profile on it.
@@ -5951,6 +5966,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <div className="h-full w-[640px] overflow-y-auto p-4">
@@ -5991,6 +6007,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
@@ -6064,6 +6081,7 @@ export const SCENARIOS: Scenario[] = [
             harvest: [{ vendor: "gemini", outcome: "unsupported" }],
             modelVersions: MACHINE_MODEL_VERSIONS,
             providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
         <MachineSettingsModal

@@ -1,5 +1,6 @@
 import type {
   MachineModel,
+  MachineModelDefault,
   MachineModelHarvest,
   MachineProvider,
   OrgTree,
@@ -86,8 +87,8 @@ function stubController(over: Partial<Controller> = {}): Controller {
     removeProject: vi.fn(),
     readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
-    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [] })),
-    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [] })),
+    readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
+    writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: "p-new", path })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
@@ -240,6 +241,9 @@ const VERSIONS = [
 ];
 
 /** The auth half's tokens (#419), distinct from the models ones because they describe another file. */
+/** No vendor has a machine default here, which is what most machines look like. */
+const DEFAULTS: MachineModelDefault[] = [];
+
 const AUTH_VERSIONS = [
   { vendor: "claude" as const, version: "v-claude-auth-1" },
   { vendor: "codex" as const, version: "v-codex-auth-1" },
@@ -253,6 +257,7 @@ function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvider
     harvest: HARVEST,
     modelVersions: VERSIONS,
     providerVersions: AUTH_VERSIONS,
+    modelDefaults: DEFAULTS,
     ...over,
   };
 }
@@ -815,6 +820,7 @@ describe("MachineSettingsModal - providers", () => {
       writeMachineModels: vi.fn(async () => ({
         models: [...ADVERTISED, model({ vendor: "claude", id: "claude-sonnet-5", source: "custom" })],
         modelVersions: VERSIONS,
+        modelDefaults: DEFAULTS,
       })),
     });
     renderProviders(seed(), controller);
@@ -845,6 +851,7 @@ describe("MachineSettingsModal - providers", () => {
       writeMachineModels: vi.fn(async () => ({
         models: [...MODELS, model({ vendor: "claude", id: "claude-next-2", source: "custom" })],
         modelVersions: VERSIONS,
+        modelDefaults: DEFAULTS,
       })),
     });
     renderProviders(seed(), controller);
@@ -864,7 +871,7 @@ describe("MachineSettingsModal - providers", () => {
 
   it("removes a model id by sending the list without it", async () => {
     const controller = withProviders({
-      writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: VERSIONS })),
+      writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: VERSIONS, modelDefaults: DEFAULTS })),
     });
     renderProviders(seed(), controller);
     await userEvent.click(await screen.findByLabelText("remove claude-next-preview from Claude"));
