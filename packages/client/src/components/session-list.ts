@@ -385,13 +385,29 @@ function untitledSession(): string {
 const titleCache = new WeakMap<SessionEventMsg[], { name: string; title: string | undefined }>();
 
 /**
- * What to call a session: its name, else the first thing the human asked it - the same rule the
- * Claude and Codex desktop apps use for a conversation list - else a neutral placeholder. The path
- * is deliberately not a candidate; it belongs to the project title and nowhere else.
+ * What to call a session: its name, then the title the daemon derived from the transcript, then the
+ * first thing the human asked it here - the same rule the Claude and Codex desktop apps use for a
+ * conversation list - else a neutral placeholder. The path is deliberately not a candidate; it
+ * belongs to the project title and nowhere else.
+ *
+ * **`name` and `title` are not two guesses at one question** (issue #436). `name` is the daemon's
+ * *resolved* answer, with the whole chain already applied - a person's rename, else the derived
+ * title, else the folder - so in practice the first line below is what renders and everything under
+ * it is a fallback. `title` is read anyway for the one case `name` cannot cover: a row whose name is
+ * blank. That is not hypothetical, because a daemon older than the chain stored a cleared name as the
+ * empty string, and a client that showed such a row as "Untitled session" would be reproducing the
+ * exact defect this file's caller was changed to fix.
+ *
+ * The local transcript walk stays beneath both, and stays *useful*, for the opposite case: a session
+ * this client spawned has no derived title (nothing has read its transcript, and discovery never
+ * claims it) but does have its events in hand.
  */
 export function sessionTitle(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
   const named = session.name.trim();
   if (named) return named;
+
+  const derived = session.title?.trim();
+  if (derived) return derived;
 
   const events = transcripts.get(session.sessionId);
   if (events === undefined) return untitledSession();
