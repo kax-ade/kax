@@ -85,8 +85,8 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
 function stubController(over: Partial<Controller> = {}): Controller {
   return {
     removeProject: vi.fn(),
-    readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
-    writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [] })),
+    readMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
+    writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: "p-new", path })),

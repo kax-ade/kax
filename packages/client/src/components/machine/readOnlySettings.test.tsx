@@ -85,8 +85,8 @@ function stubController(): Controller {
   return {
     removeProject: vi.fn(),
     addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
-    readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [] })),
-    writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [] })),
+    readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
+    writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => SNAPSHOT),
     writeMachineProviders: vi.fn(async () => SNAPSHOT),
     browseRoots: vi.fn(async () => ({ home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/" })),
