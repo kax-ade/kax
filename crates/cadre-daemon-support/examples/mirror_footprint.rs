@@ -40,6 +40,7 @@ impl MirrorManager<()> for CountingManager {
     }
     fn mark_modified(&self, _session_id: &str, _modified_at: &str) {}
     fn mark_status(&self, _session_id: &str, _status: MirrorStatus) {}
+    fn mark_title(&self, _session_id: &str, _title: &str) {}
     fn register_deferred_mirror(&self, _mirror: DeferredMirror<()>) {
         self.registered.fetch_add(1, Ordering::Relaxed);
     }
