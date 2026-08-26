@@ -183,6 +183,25 @@ export interface EngineBuildSkew {
  *
  * Instants, not strings: `git log --format=%cI` emits the committer's local offset, so two stamps
  * minutes apart can sort the wrong way lexicographically.
+ *
+ * # The two ways this can be wrong, stated because neither is worth fixing here
+ *
+ * Both were raised in review, and both are accepted rather than overlooked.
+ *
+ * - **A commit date is not a proof of causal order.** `%cI` is the *committer* date, which is the
+ *   right half to read and is why the usual suspects do not reproduce — `git rebase`, `git
+ *   cherry-pick` and `git am` all reset it to now, so a replayed commit sorts after what it was
+ *   replayed onto. What is left is a machine with a wrong clock, or
+ *   `rebase --committer-date-is-author-date`. Rare, and the cost is one dismissible suggestion to
+ *   restart something that is already current.
+ * - **Uncommitted work is invisible.** Both stamps are `git log -1`, so an engine built from a
+ *   dirty tree is described by the commit underneath it. That is *usually* still the right answer —
+ *   an engine whose base commit is behind the app really is missing everything in between — and the
+ *   alternative, suppressing the warning whenever either side is dirty, would silence the honest
+ *   majority of that population to spare the minority who hand-applied the very change in question.
+ *
+ * Neither is load-bearing, because nothing is gated on this. The worst outcome of either is a
+ * suggestion to restart a daemon, which is safe, cheap and dismissible.
  */
 export function engineBuildSkew(
   status: DaemonStatus | null,

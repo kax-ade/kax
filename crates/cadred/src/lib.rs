@@ -215,13 +215,18 @@ pub const CADRE_BUILD_COMMIT: &str = env!("CADRE_BUILD_COMMIT");
 /// That commit's own date, RFC 3339, or `""`. See {@link build_stamp}.
 pub const CADRE_BUILD_COMMITTED_AT: &str = env!("CADRE_BUILD_COMMITTED_AT");
 
-/// How many git files `build.rs` asked cargo to re-run it for. `"0"` outside a checkout.
+/// Which git paths `build.rs` asked cargo to re-run it for, comma-separated. Empty outside a
+/// checkout. See `crates/cadred/build.rs` for what each name covers.
 ///
 /// The stamp above is only worth anything if it is **fresh**, and freshness is entirely a property
 /// of those `rerun-if-changed` watches: drop them and the build script keeps emitting a stamp, just
 /// an ever-older one — whose only symptom is a false "your engine is stale" against a daemon that
-/// is perfectly current. That is a regression nothing would notice for weeks, so the count is
+/// is perfectly current. That is a regression nothing would notice for weeks, so the set is
 /// exported to make it assertable.
+///
+/// **Names, not a count**, and that is the review's doing: a count of two was satisfied by a watch
+/// set with a real hole in it (a branch living only in `packed-refs` has no loose ref to watch, and
+/// the commit that creates one touches nothing else being watched).
 pub const CADRE_BUILD_WATCHED: &str = env!("CADRE_BUILD_WATCHED");
 
 /// The source revision this binary was built from, for `daemon.info.result.build` (#451).
@@ -302,17 +307,26 @@ mod build_stamp_tests {
     /// appears after somebody commits without touching this crate — so the watches are asserted
     /// here instead of waited for.
     ///
-    /// Verified end to end as well, once, by hand: an empty `git commit` (which changes no file in
-    /// this package at all) moved the stamp from `479e660a` to `a5f323c8` on the next
-    /// `cargo build -p cadred`, and resetting it moved the stamp back.
+    /// **By name, not by count**, because a count is satisfiable by the wrong set. The review that
+    /// found the packed-refs hole found it against a passing count of two: a branch living only in
+    /// `packed-refs` has no loose ref file to watch, and the commit that creates one modifies
+    /// neither `HEAD` nor `packed-refs`. `refs-dir` is what closes that, so `refs-dir` is what this
+    /// asserts.
+    ///
+    /// What it still cannot prove is that a commit *actually* re-stamps the binary — that needs a
+    /// commit and a rebuild, which is not a unit test. Verified by hand instead, once: an empty
+    /// `git commit`, touching no file in this package at all, moved the stamp from `479e660a` to
+    /// `a5f323c8` on the next `cargo build -p cadred`, and resetting it moved the stamp back.
     #[test]
     fn the_stamp_is_watched_so_it_cannot_go_quietly_stale() {
-        let watched: usize = super::CADRE_BUILD_WATCHED.parse().expect("a count");
-        assert!(
-            watched >= 2,
-            "build.rs established {watched} git watches. Below two it cannot see a commit that \
-             touches no file in this crate, and the stamp then reports an older revision than the \
-             binary really has — which makes a current engine look stale."
-        );
+        let watched: Vec<&str> = super::CADRE_BUILD_WATCHED.split(',').collect();
+        for required in ["head", "refs-dir"] {
+            assert!(
+                watched.contains(&required),
+                "build.rs did not watch `{required}`; it watched {watched:?}. Without it, a commit \
+                 can leave the stamp reporting an older revision than this binary really has — \
+                 which makes a *current* engine look stale, the one false positive that matters."
+            );
+        }
     }
 }

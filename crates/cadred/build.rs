@@ -37,6 +37,13 @@
 //! - `HEAD` itself — changes on `git checkout` and on any detached-HEAD move.
 //! - the loose ref `HEAD` points at — changes on `git commit`, `git reset`, `git pull`.
 //! - `packed-refs` — the same, for a repository whose refs have been packed.
+//! - **the `refs/heads` directory**, and this one is not redundant with the loose ref above. If the
+//!   current branch lives only in `packed-refs` (which is what `git gc` and a fresh clone leave
+//!   behind), there *is* no loose ref file to name, so that watch is dropped — and the next commit
+//!   creates the loose ref while touching neither `HEAD` nor `packed-refs`. Nothing would have been
+//!   watching, and the stamp would silently keep reporting the pre-commit revision, which is
+//!   precisely the false "your engine is stale" this whole mechanism exists to avoid. Cargo walks a
+//!   watched directory, so the file appearing inside it is the signal. Raised by review.
 //!
 //! `git rev-parse --git-path` is what resolves these, rather than joining `.git/` by hand: in a
 //! **worktree** (which is how this repository is usually developed) `HEAD` lives in
@@ -52,17 +59,22 @@ fn main() {
     println!("cargo:rustc-env=CADRE_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=CADRE_BUILD_COMMITTED_AT={committed_at}");
     let watched = watched_paths();
-    for path in &watched {
+    for (_, path) in &watched {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    // How many of those watches were actually established, so the *staleness* of the stamp is a
-    // testable property rather than one you find out about weeks later.
+    // *Which* watches were established, so the freshness of the stamp is a testable property rather
+    // than one you find out about weeks later.
     //
-    // Nothing else can observe this: a build script that silently stops watching git keeps emitting
-    // a stamp, just an increasingly old one, and the only symptom is a false "your engine is stale"
-    // against a daemon that is perfectly current. `build_stamp_tests` asserts this is non-zero in a
-    // checkout, which is exactly the condition that fails if the watches are dropped.
-    println!("cargo:rustc-env=CADRE_BUILD_WATCHED={}", watched.len());
+    // Nothing else can observe it: a build script that quietly stops watching git keeps emitting a
+    // stamp, just an increasingly old one, and the only symptom is a false "your engine is stale"
+    // against a daemon that is perfectly current. `build_stamp_tests` asserts the *names* rather
+    // than a count, because a count is satisfiable by the wrong set — the packed-refs hole in
+    // `watched_paths` was exactly that, present while a count of two passed.
+    //
+    // Kinds, not paths: this string is compiled into the shipped binary and an absolute build path
+    // is not something to add to it.
+    let kinds: Vec<&str> = watched.iter().map(|(kind, _)| *kind).collect();
+    println!("cargo:rustc-env=CADRE_BUILD_WATCHED={}", kinds.join(","));
 }
 
 /// `(abbreviated sha, RFC 3339 commit date)`, or `None` when git cannot answer.
@@ -79,25 +91,32 @@ fn stamp() -> Option<(String, String)> {
     Some((commit, committed_at))
 }
 
-/// The files whose contents decide what {@link stamp} answers. Missing ones are dropped: naming a
-/// path that does not exist makes cargo re-run this script on every build for no gain.
-fn watched_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    let mut watch = |candidate: Option<String>| {
+/// What decides the answer {@link stamp} gives, each paired with a stable name for the test.
+///
+/// Paths that do not exist are dropped, because cargo treats a missing `rerun-if-changed` target as
+/// "changed" and would re-run this script on every build for no gain. That dropping is also the
+/// hazard the `refs-dir` entry closes: see the module header.
+fn watched_paths() -> Vec<(&'static str, PathBuf)> {
+    let mut paths: Vec<(&'static str, PathBuf)> = Vec::new();
+    let mut watch = |kind: &'static str, candidate: Option<String>| {
         if let Some(raw) = candidate {
             let path = PathBuf::from(raw.trim());
-            if path.is_file() {
-                paths.push(path);
+            // A directory as readily as a file: `refs-dir` is watched precisely so that a loose ref
+            // *appearing* inside it is a signal, and cargo walks a watched directory to find that.
+            if path.exists() {
+                paths.push((kind, path));
             }
         }
     };
-    watch(git(&["rev-parse", "--git-path", "HEAD"]));
-    // The branch HEAD points at, when it points at one. Detached HEAD has no symbolic ref, and
-    // needs none: the `HEAD` file above already holds the sha in that case.
+    watch("head", git(&["rev-parse", "--git-path", "HEAD"]));
+    // The branch HEAD points at, when it points at one *and* it is loose. Detached HEAD has no
+    // symbolic ref and needs none (the `HEAD` file holds the sha itself); a packed branch has no
+    // file here at all, which is what `refs-dir` below is for.
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch(git(&["rev-parse", "--git-path", reference.trim()]));
+        watch("branch-ref", git(&["rev-parse", "--git-path", reference.trim()]));
     }
-    watch(git(&["rev-parse", "--git-path", "packed-refs"]));
+    watch("refs-dir", git(&["rev-parse", "--git-path", "refs/heads"]));
+    watch("packed-refs", git(&["rev-parse", "--git-path", "packed-refs"]));
     paths
 }
 
