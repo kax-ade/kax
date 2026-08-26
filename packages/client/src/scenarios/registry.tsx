@@ -1883,6 +1883,16 @@ function workbenchScenario(
     openDirtyFile?: boolean;
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
     activeProjectKey?: string;
+    /**
+     * Give the seeded session a name far wider than the sidebar, so the chat row is photographed
+     * under the one condition that broke it.
+     *
+     * It has to be a *workbench* scenario rather than a `sidebarFrame()` one, which is the whole
+     * point: `sidebarFrame` puts the list in a fixed-width column, so the width was decided for it
+     * and every title truncated. The real pane is a **row** flex container, where the list had to
+     * refuse to overflow on its own -- see the note on `ChatList`'s section.
+     */
+    longChatTitle?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -1897,6 +1907,9 @@ function workbenchScenario(
     store,
     claudeSession("session-editor", EDITOR_CWD, {
       machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+      ...(options.longChatTitle
+        ? { name: "Investigate why the relay reconnect handshake drops the first frame after a TURN credential refresh" }
+        : {}),
     }),
     { active: true },
   );
@@ -6387,6 +6400,24 @@ export const SCENARIOS: Scenario[] = [
     description: "The same shell under the dark theme, so unstyled parts and missing tokens are visible.",
     render() {
       return workbenchScenario({ themeMode: "dark" });
+    },
+  },
+  {
+    /**
+     * A chat title wider than the pane. The row gives way at the title and nowhere else: the
+     * relative time, the status dot and the rename pencil are `shrink-0` and stay pinned to the right
+     * edge, because a control you cannot see is a control you cannot use.
+     *
+     * Shot in the workbench rather than in `sidebarFrame()` deliberately - the bug only existed in
+     * VS Code's row-direction `.view-pane-content`, and a fixed-width column cannot reproduce it.
+     */
+    id: "workbench-long-chat-title",
+    title: "Workbench - a chat title wider than the pane",
+    description:
+      "A session whose name far exceeds the sidebar: the title ellipsizes and the time, status dot "
+      + "and rename control keep their places instead of being pushed off the pane.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", longChatTitle: true });
     },
   },
   {
