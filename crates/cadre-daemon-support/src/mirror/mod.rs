@@ -472,7 +472,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     }
 
     /// A sweep that adopts at most `budget` **new** transcripts, most recently modified first, and
-    /// reports how many it left behind.
+    /// reports how many it left behind — or `None` when another sweep held the guard and this one
+    /// did not run at all.
+    ///
+    /// The `None` is load-bearing rather than tidy. Folding it into `Some(0)` would tell
+    /// [`MirrorDiscovery::start`] "there is nothing left to hydrate" on the one path where the
+    /// opposite is true — nothing was adopted — and the history would then wait for the next rescan
+    /// tick instead of starting immediately. (Raised by an independent review.)
     ///
     /// The budget exists for one caller — [`MirrorDiscovery::start`] — and for one reason: with the
     /// freshness window gone, the candidate set is the whole corpus rather than a day of it, and a
@@ -489,9 +495,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// first in the filesystem, and the answer to "which conversations matter now" is the recent
     /// ones. It also makes the partial state a client sees during hydration the useful end of the
     /// list rather than an arbitrary sample of it.
-    async fn sweep(&self, budget: usize) -> usize {
+    async fn sweep(&self, budget: usize) -> Option<usize> {
         let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
-            return 0;
+            return None;
         };
         let now = (self.now_ms)();
         let mut seen = HashSet::new();
@@ -603,7 +609,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         for session_id in vanished {
             self.opts.manager.drop_mirror(&session_id).await;
         }
-        left_behind
+        Some(left_behind)
     }
 
     /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
@@ -1057,13 +1063,16 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // of history costs a boot proportional to the slice rather than to the archive. Before this
         // split -- with the freshness window removed and nothing in its place -- a cold sweep over
         // 2,507 transcripts held boot for 28 seconds.
-        let left_behind = self.sweep(self.opts.tuning.initial_adopt).await;
+        let swept = self.sweep(self.opts.tuning.initial_adopt).await;
         // **Before the first scan publishes anything.** A probe that has never been read reports no
         // occupants, and no occupants is `dead` — so without this every conversation discovered in
         // the first sweep would be published as awakenable while its process is running, which is
         // exactly the second-writer hazard the model is meant to make visible.
         self.opts.manager.refresh_liveness().await;
-        if left_behind > 0 {
+        // `Some(0)` is the only answer that means "everything is already adopted". `None` -- a
+        // watcher flush held the guard, so the initial pass never ran -- must hydrate too, and
+        // hydrate *more* urgently than the ordinary case.
+        if swept != Some(0) {
             // The remainder, off the boot path. It is one `scan_once` rather than a paging loop
             // because a sweep already visits every candidate and now does so newest-first: the
             // recent slice is a re-`stat` and no read, and the rest adopts in the order a reader

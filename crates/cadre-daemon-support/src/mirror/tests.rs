@@ -688,16 +688,23 @@ async fn does_not_mirror_a_transcript_whose_stem_is_a_claimed_app_managed_id() {
 /// The same exemption, on a transcript **the freshness window used to hide** (#401).
 ///
 /// Removing the window widened the set discovery walks from a day of transcripts to all of them, so
-/// the claim now has to hold for files it was never previously offered. This is the case that did
-/// not exist before: an old transcript whose stem is an id CADRE owns. It arises for real whenever a
-/// conversation CADRE spawned goes quiet for a day and the daemon keeps running -- under the old
+/// the claim now has to hold for files it was never previously offered. It arises for real whenever
+/// a conversation CADRE spawned goes quiet for a day and the daemon keeps running -- under the old
 /// rule the sweep stopped looking at it, and the exemption was never what protected it.
+///
+/// **The unclaimed sibling is the whole test.** Without it, "nothing was registered" is satisfied by
+/// a sweep that never looked at a month-old file at all, which is exactly what the old code did --
+/// so the assertion would hold for a reason that has nothing to do with the claim. The sibling is
+/// the same age in the same root, so it can only be adopted if the walk got there; the two together
+/// say the claim, and not the age, is what refused the first one. (Raised by an independent review,
+/// which was right that the single-file form proved nothing.)
 #[tokio::test]
 async fn a_claimed_id_is_exempt_even_on_a_transcript_the_old_window_would_have_hidden() {
     let root = TempDir::new("cadre-disc");
-    let path = write_transcript(&root, "owned-old-1", "/x");
     let now = now_ms();
-    set_mtime(&path, now - 30 * 24 * 60 * 60 * 1000);
+    let month_ago = now - 30 * 24 * 60 * 60 * 1000;
+    set_mtime(&write_transcript(&root, "owned-old-1", "/x"), month_ago);
+    set_mtime(&write_transcript(&root, "unowned-old-1", "/x"), month_ago);
     let f = build(
         |adapter| vec![claude_source(&[root.path()], adapter)],
         None,
@@ -706,12 +713,15 @@ async fn a_claimed_id_is_exempt_even_on_a_transcript_the_old_window_would_have_h
     );
     f.manager.claimed.lock().unwrap().insert("owned-old-1".into());
     f.discovery.scan_once().await;
-    assert!(
-        f.manager.registered_ids().is_empty(),
-        "a month-old transcript CADRE owns was adopted as a second row: {:?}",
-        f.manager.registered_ids()
+    assert_eq!(
+        f.manager.registered_ids(),
+        vec!["unowned-old-1".to_string()],
+        "the claimed month-old transcript was adopted as a second row, or the sweep never reached \
+         either of them"
     );
-    assert_eq!(f.discovery.tracked_len(), 0);
+    // Tracking, not just registration: a claimed path must short-circuit before it is tracked, and
+    // the sibling proves the count of one is a real filter rather than an empty walk.
+    assert_eq!(f.discovery.tracked_len(), 1);
 }
 
 #[tokio::test]
