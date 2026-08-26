@@ -20,7 +20,7 @@ use cadre_daemon_support::conversation::store::{
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, ClientCommand, EventKind, McpServerConfig,
     McpServerConfigStdio, PermissionDecision, PermissionDecisionDecision, PermissionDecisionScope,
-    RebindTarget, RebindTier, RoleGrant, SessionAttach, SessionMode, SessionOccupant,
+    RebindActor, RebindTarget, RebindTier, RoleGrant, SessionAttach, SessionMode, SessionOccupant,
     SessionOccupantKind, SessionRebind, SessionSetModel, SessionSpawn, SessionState, SessionSummary,
     SpawnArgs, TurnAcquire, Vendor,
 };
@@ -410,11 +410,55 @@ async fn changes_the_model_without_restarting_and_records_it_in_the_normalized_l
             to: BindingSpec { model: Some("opus".to_string()), ..sdk_binding() },
             restarted: false,
             lost: Vec::new(),
+            // The harness context is `Some(("u", "U"))`, which is what a connection that sent
+            // `client.hello` looks like — and over the relay, what the relay stamped.
+            by: Some(RebindActor { user_id: "u".to_string(), name: "U".to_string() }),
         }]
     );
     // Continuous seq: the event lands on the same stream, one after the last.
     assert_eq!(h.summary().last_seq, seq_before + 1);
     assert_eq!(h.summary().model.as_deref(), Some("opus"));
+    h.manager.stop_all().await;
+}
+
+/// **A rebind nobody identified themselves for names nobody — it does not name `anonymous`.**
+///
+/// [`identity_of`] exists to give every command *some* caller, and its fallback is
+/// `anon-<connId>` / `"anonymous"`. That is the right answer for a role check and the wrong one
+/// here: `by` is read straight into a sentence a person sees, and "anonymous switched the model to
+/// opus" claims an actor where there is none. So this path reads `ctx.identity` directly and leaves
+/// the field absent instead, which is the same shape every archive written before `by` existed has.
+///
+/// Reachable in production two ways: a local socket that never sent `client.hello`, and
+/// [`ReplyContext::direct`], which is what the daemon's own internal callers use.
+#[tokio::test]
+async fn a_rebind_by_an_unidentified_connection_names_nobody() {
+    let h = spawn_default().await;
+    let anonymous = ctx("conn-anon", None, &h.out);
+
+    h.manager.handle(set_model("opus"), &anonymous).await;
+
+    let events = h.binding_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].by, None, "an unidentified caller is unattributed, not `anonymous`");
+    h.manager.stop_all().await;
+}
+
+/// The relay's own path, in the one respect this feature depends on: whatever identity reached
+/// [`ReplyContext`] is what lands on the event, and it is not read off the command. `cadre-forwarder`
+/// builds that identity from the relay-stamped `senderUserId` (`RelayFrame`), which the relay
+/// overwrites on every client → machine frame, so a client cannot answer this question about itself.
+#[tokio::test]
+async fn the_actor_is_the_connection_identity_not_anything_the_command_carried() {
+    let h = spawn_default().await;
+    let ada = ctx("conn-ada", Some(("u-ada", "Ada")), &h.out);
+
+    h.manager.handle(set_model("opus"), &ada).await;
+
+    assert_eq!(
+        h.binding_events()[0].by,
+        Some(RebindActor { user_id: "u-ada".to_string(), name: "Ada".to_string() })
+    );
     h.manager.stop_all().await;
 }
 
@@ -504,6 +548,7 @@ async fn restarts_the_agent_resumes_in_place_and_keeps_the_conversation_continuo
             to: BindingSpec { endpoint: Some("https://proxy.test".to_string()), ..sdk_binding() },
             restarted: true,
             lost: Vec::new(),
+            by: Some(RebindActor { user_id: "u".to_string(), name: "U".to_string() }),
         }]
     );
     // No two events may share a seq. The announcement is the *new* session's first event, so
