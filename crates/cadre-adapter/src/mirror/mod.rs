@@ -53,35 +53,89 @@ pub struct MirrorLocation {
 /// truncate a `cwd` into something shorter that still parses, and a wrong directory is worse than a
 /// retry. (Both raised by an independent review.)
 pub async fn head_lines(path: &std::path::Path, budget: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    head_lines_until(path, budget, |line| {
+        out.push(line.to_owned());
+        false
+    })
+    .await;
+    out
+}
+
+/// Chunk read while growing the head buffer. See [`head_lines_until`] for why this is not the
+/// budget.
+const HEAD_CHUNK: usize = 16 * 1024;
+
+/// [`head_lines`], but stopping as soon as the caller has seen enough.
+///
+/// `stop` is called with each complete line in order and returns `true` to end the read. **The
+/// answer is identical to `head_lines(..).into_iter().find(..)`** — same lines, same order, same
+/// trailing-fragment rule — and the difference is only how much of the file was touched to produce
+/// it.
+///
+/// That difference is the whole reason this exists. `locate_claude` wants the first record carrying a
+/// `cwd`, which in a real transcript is within the first few hundred bytes; the budget is a
+/// [`crate::claude_tail`] *ceiling* for the pathological case where a long first prompt pushes it
+/// back. Filling the whole 256 KiB regardless meant every candidate cost a quarter-megabyte of I/O,
+/// which was affordable only while a freshness window kept the candidate set to a day's work. With
+/// no window the candidate set is the whole corpus — 2,507 files on the machine this was measured on
+/// — and 256 KiB apiece is 640 MB of reads per cold sweep to answer a question the first chunk
+/// almost always settles.
+///
+/// The chunk size is not the budget and must not be confused with it: `HEAD_CHUNK` is how much is
+/// read per syscall, `budget` is the point at which the search gives up. A file whose `cwd` is late
+/// still gets the full budget, one chunk at a time.
+pub async fn head_lines_until(
+    path: &std::path::Path,
+    budget: usize,
+    mut stop: impl FnMut(&str) -> bool,
+) {
     use tokio::io::AsyncReadExt as _;
-    let Ok(mut file) = tokio::fs::File::open(path).await else { return Vec::new() };
-    let mut buf = vec![0u8; budget];
-    let mut filled = 0usize;
-    // `read` in a loop rather than once: a single call may return a short count for a file being
-    // appended to, and stopping at the first short read is how the record after a large prompt goes
-    // missing.
-    while filled < buf.len() {
-        match file.read(&mut buf[filled..]).await {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(_) => return Vec::new(),
+    let Ok(mut file) = tokio::fs::File::open(path).await else { return };
+    let mut buf = Vec::new();
+    // How much of `buf` has already been handed to `stop`, so a chunk that completes a line does not
+    // re-deliver the lines before it.
+    let mut consumed = 0usize;
+    while buf.len() < budget {
+        let want = HEAD_CHUNK.min(budget - buf.len());
+        let base = buf.len();
+        buf.resize(base + want, 0);
+        // `read` in a loop rather than once: a single call may return a short count for a file being
+        // appended to, and stopping at the first short read is how the record after a large prompt
+        // goes missing.
+        let mut filled = 0usize;
+        let mut eof = false;
+        while filled < want {
+            match file.read(&mut buf[base + filled..]).await {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(n) => filled += n,
+                Err(_) => return,
+            }
+        }
+        buf.truncate(base + filled);
+        // Only complete lines are delivered: a truncated JSON object does not parse, so keeping the
+        // fragment would usually be a slower route to the same refusal -- but it could also truncate
+        // a `cwd` into something shorter that still parses, and a wrong directory is worse than a
+        // retry.
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(end) = text.rfind('\n') {
+            if end >= consumed {
+                for line in text[consumed..end].split('\n') {
+                    let line = line.trim();
+                    if !line.is_empty() && stop(line) {
+                        return;
+                    }
+                }
+                consumed = end + 1;
+            }
+        }
+        if eof {
+            return;
         }
     }
-    if filled == 0 {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&buf[..filled]);
-    let complete = match text.rfind('\n') {
-        Some(end) => &text[..end],
-        // Nothing complete yet: one line still being written, and no way to know how much of it.
-        None => return Vec::new(),
-    };
-    complete
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 pub async fn first_line(path: &std::path::Path) -> Option<String> {
@@ -115,6 +169,41 @@ mod tests {
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, "{\"cwd\":\"/x\"}\n{\"type\":\"user\"}\n").unwrap();
         assert_eq!(first_line(&path).await.as_deref(), Some("{\"cwd\":\"/x\"}"));
+    }
+
+    /// The stop is what makes the wider walk affordable, so it has to actually stop.
+    ///
+    /// Asserted on the lines *delivered* rather than on bytes read, because that is the property the
+    /// caller depends on: `locate_claude` returns at the first record with a `cwd` and must not be
+    /// handed the rest of a 300 MB rollout's head to no purpose.
+    #[tokio::test]
+    async fn head_lines_until_stops_when_the_caller_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, "one\ntwo\nthree\nfour\n").unwrap();
+        let mut seen = Vec::new();
+        head_lines_until(&path, 64 * 1024, |line| {
+            seen.push(line.to_owned());
+            line == "two"
+        })
+        .await;
+        assert_eq!(seen, vec!["one".to_string(), "two".to_string()]);
+    }
+
+    /// Chunking must not lose or duplicate a line, including one that straddles a chunk boundary.
+    ///
+    /// `HEAD_CHUNK` is 16 KiB, so records this size cross it repeatedly. The failure this pins is not
+    /// hypothetical: a per-chunk "keep only what ended on a newline" rule that forgot how much it had
+    /// already delivered would re-emit every earlier line on each chunk.
+    #[tokio::test]
+    async fn head_lines_neither_loses_nor_repeats_a_line_across_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jsonl");
+        let filler = "x".repeat(6000);
+        let written: Vec<String> = (0..12).map(|i| format!("{i}-{filler}")).collect();
+        // No trailing newline on the last record: it is a fragment and must be dropped.
+        std::fs::write(&path, format!("{}\nfragment", written.join("\n"))).unwrap();
+        assert_eq!(head_lines(&path, 256 * 1024).await, written);
     }
 
     #[tokio::test]
