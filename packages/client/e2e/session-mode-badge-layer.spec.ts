@@ -210,3 +210,42 @@ test("the opened panel is what the reader's cursor lands on, over a full transcr
   // And the paragraph is genuinely in there rather than the box merely being large.
   await expect(panel(page)).toContainText(/Token-by-token chat with Allow \/ Deny prompts here/);
 });
+
+/**
+ * **A `fixed` panel anchored to a rect that has moved is worse than one that is buried**, because
+ * the reader can see it and it is describing somewhere the badge no longer is.
+ *
+ * The escape from the clipping ancestor costs the panel the automatic geometry an `absolute` box
+ * gets for free, so the rect has to be re-read - and the honest test of that is to move the anchor
+ * and ask the same hit-test question again. A window resize moves it in both axes at once (the
+ * editor group is narrower *and* the header row is shorter), which is the case a stale `right` would
+ * put off the screen edge entirely.
+ */
+test("the panel follows its anchor when the window changes size", async ({ page }) => {
+  await openTheSession(page);
+
+  await badge(page).click();
+  await expect(panel(page)).toHaveCount(1);
+  const panelId = await panel(page).evaluate((el) => el.id);
+  const before = await panel(page).boundingBox();
+
+  await page.setViewportSize({ width: 900, height: 640 });
+  // The relayout is the workbench's, so wait for the box to have actually moved rather than for a
+  // fixed delay - and assert that it moved, since a panel that never re-measured would sit still and
+  // a poll alone would time out with a less useful message.
+  await expect
+    .poll(async () => (await panel(page).boundingBox())?.x ?? -1)
+    .not.toBe(before!.x);
+
+  const box = await panel(page).boundingBox();
+  const hit = await hitAt(page, box!.x + box!.width / 2, box!.y + box!.height / 2, panelId);
+  expect(hit.inPanel, `after the resize the browser hits ${hit.describe}`).toBe(true);
+
+  // Still inside the pane it belongs to, which is the narrow-pane rule restated at a size the
+  // original placement never saw: the cap is arithmetic on the row's rect now, so a resize is
+  // exactly when it could go wrong.
+  const row = page.getByLabel("session name").locator("xpath=..");
+  const pane = await row.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(pane!.x);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(pane!.x + pane!.width);
+});
