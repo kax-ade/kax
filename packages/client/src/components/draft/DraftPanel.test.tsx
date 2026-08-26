@@ -167,10 +167,14 @@ describe("the strip gates Send", () => {
   });
 
   /**
-   * The four-step walk. Each assertion is the *previous* control having been accepted, which is what
-   * makes this one test rather than four that could each pass on a permanently dead button.
+   * The three-step walk. Each assertion is the *previous* control having been accepted, which is what
+   * makes this one test rather than three that could each pass on a permanently dead button.
+   *
+   * **Model is not one of the steps any more**, and that is the reported defect fixed: choosing a
+   * provider lands the picker on `default` rather than on nothing, so "Choose a model." is skipped
+   * straight to the message. See {@link resolveModel}.
    */
-  it("stays disabled until folder, provider, model and text all exist", async () => {
+  it("stays disabled until folder, provider and text all exist", async () => {
     const user = userEvent.setup();
     setup();
 
@@ -180,10 +184,9 @@ describe("the strip gates Send", () => {
 
     await choose(user, /provider/i, "claude");
     expect(send().disabled).toBe(true);
-    expect(screen.getByText("Choose a model.")).toBeDefined();
-
-    await choose(user, /model/i, "Default");
-    expect(send().disabled).toBe(true);
+    // The model control resolved itself, so the reason line has moved past it.
+    expect(screen.queryByText("Choose a model.")).toBeNull();
+    expect(screen.getByLabelText(/model/i).textContent).toContain("Default");
     expect(screen.getByText("Write a message to start the chat.")).toBeDefined();
 
     await user.type(message(), "port the shell subsystem");

@@ -201,6 +201,15 @@ export const machine: Catalog["machine"] = {
       harvestUnknown: "这台机器的 daemon 不会说明它是否读取过 {{vendor}} 的列表。",
       harvestDetail: "它给出的说明：{{detail}}",
 
+      /** 机器默认模型：模型选择器没选时最终落到的那一个。措辞只说“配置成什么”，不承诺“一定可用”。 */
+      defaultHeading: "默认模型",
+      defaultNone: "由 {{vendor}} 自己决定",
+      defaultAria: "这台机器启动 {{vendor}} 时使用的模型",
+      defaultOption: "{{label}} — {{id}}",
+      defaultUnknown: "{{id}}（这里已不再提供）",
+      defaultHintNone: "{{machine}} 会按 {{vendor}} 自己的配置来启动它。要替它选一个，就在上面挑一个模型。",
+      defaultHint: "在 {{machine}} 上启动、且自己没有指定模型的每一个 {{vendor}} 会话都会用它——包括从终端启动的，以及共用这台机器的其他人启动的。没有任何环节验证过这台机器能提供该模型。",
+
       customHeading: "你添加的",
       customEmpty: "还没有为 {{vendor}} 添加自己的 id。",
       customLead: "你添加的 id 保存在这台机器的配置里、由它的 daemon 写入，重启后依然保留。",

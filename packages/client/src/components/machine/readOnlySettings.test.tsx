@@ -1,5 +1,5 @@
 import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@cadre/protocol";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -45,6 +45,7 @@ const SNAPSHOT: MachineProvidersSnapshot = {
   harvest: [{ vendor: "claude", outcome: "ok" }],
   modelVersions: [{ vendor: "claude", version: "v-claude-1" }],
   providerVersions: [{ vendor: "claude", version: "v-claude-auth-1" }],
+  modelDefaults: [],
 };
 
 function project(): ProjectInfo {
@@ -84,8 +85,8 @@ function stubController(): Controller {
   return {
     removeProject: vi.fn(),
     addDaemonProject: vi.fn(async (_m: string, path: string) => ({ projectId: "p-new", path })),
-    readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [] })),
-    writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [] })),
+    readMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
+    writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => SNAPSHOT),
     writeMachineProviders: vi.fn(async () => SNAPSHOT),
     browseRoots: vi.fn(async () => ({ home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/" })),
@@ -206,6 +207,24 @@ describe("machine settings, read-only", () => {
     expect(disabled("remove claude-next-preview from Claude")).toBe(false);
     expect((screen.getByLabelText("add a Claude model id") as HTMLInputElement).disabled).toBe(false);
     expect(disabled("remove the Proxy profile from Claude")).toBe(false);
+  });
+
+  /**
+   * **The machine default is a machine setting, so it obeys the same verdict as every other one.**
+   *
+   * Its own case rather than a line in the two above, because the two answers are what this file is
+   * about: `read` locks it, `write` does not, and neither is recomputed here — `useMachineWritable`
+   * is the seam and this asserts what it produced.
+   */
+  it("follows the relay's verdict on the default model", async () => {
+    mount("providers", "read");
+    const locked = await screen.findByLabelText("the model Claude starts with on this machine");
+    expect((locked as HTMLSelectElement).disabled).toBe(true);
+    cleanup();
+
+    mount("providers", "write");
+    const open = await screen.findByLabelText("the model Claude starts with on this machine");
+    expect((open as HTMLSelectElement).disabled).toBe(false);
   });
 
   it("does not send a model write from a read-only page", async () => {

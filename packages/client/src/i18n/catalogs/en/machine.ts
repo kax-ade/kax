@@ -392,6 +392,28 @@ export const machine = {
       /** The daemon's own explanation, where it sent one. Decoration on top of an outcome. */
       harvestDetail: "It said: {{detail}}",
 
+      /**
+       * **The machine default**, which is what an unpicked model picker resolves to.
+       *
+       * Worded throughout as a statement about *configuration* rather than about validity: nothing
+       * on this page has been checked against an endpoint, and `set_model` answers success for an id
+       * no vendor serves. So the machine "is set to start" a model; it is never promised to work.
+       */
+      defaultHeading: "Default model",
+      /** The first row, and what every machine nobody has configured sits on. */
+      defaultNone: "Let {{vendor}} decide",
+      defaultAria: "the model {{vendor}} starts with on this machine",
+      /** A row: the vendor's own name for the model, and the string that will actually be sent. */
+      defaultOption: "{{label}} — {{id}}",
+      /**
+       * A stored id nothing offers any more — a retired vendor id, a custom id since removed, a
+       * floor row superseded once the harvest started succeeding. Kept in the list rather than
+       * dropped, because a `select` that silently showed some other row would misreport the machine.
+       */
+      defaultUnknown: "{{id}} (not offered here any more)",
+      defaultHintNone: "{{machine}} starts {{vendor}} with whatever {{vendor}} itself is configured for. Pick a model above to choose for it instead.",
+      defaultHint: "Every {{vendor}} session started on {{machine}} without a model of its own uses this — including ones started from a terminal, or by someone else sharing the machine. Nothing has checked that this machine can serve it.",
+
       customHeading: "Added by you",
       customEmpty: "No ids of your own for {{vendor}}.",
       /** Says where an added id lives, because the file is hand-editable and the daemon is the writer. */

@@ -112,10 +112,18 @@ const SelectLabel = React.forwardRef<
 ))
 SelectLabel.displayName = SelectPrimitive.Label.displayName
 
+/**
+ * `description` is a **second line in the menu that the trigger does not repeat**, and that is the
+ * whole reason it is a prop rather than more `children`.
+ *
+ * Radix renders the selected item's `ItemText` inside `SelectValue`, so anything passed as children
+ * is also what the closed control shows — a one-line pill would grow to carry a whole sentence. This
+ * sits outside `ItemText`, so it is visible while the menu is open and nowhere else.
+ */
 const SelectItem = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item> & { description?: React.ReactNode }
+>(({ className, children, description, ...props }, ref) => (
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
@@ -129,7 +137,12 @@ const SelectItem = React.forwardRef<
         <Check className="h-4 w-4" />
       </SelectPrimitive.ItemIndicator>
     </span>
-    <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+    {/* The stacking wrapper is unconditional so an undescribed row lays out byte-for-byte as it did:
+        one child in a column is one line, and the tick beside it stays centred on it. */}
+    <span className="flex min-w-0 flex-col">
+      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      {description === undefined ? null : description}
+    </span>
   </SelectPrimitive.Item>
 ))
 SelectItem.displayName = SelectPrimitive.Item.displayName

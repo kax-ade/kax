@@ -1,5 +1,6 @@
 import type { OrgProjectNode, ProjectInfo, SpawnTargetMsg, Vendor, WorktreeInfo } from "@cadre/protocol";
 import type { DraftChat } from "../../store/drafts.js";
+import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
 import { normalizePath } from "../machine-overview.js";
 import type { SpawnPathOption } from "../session-list.js";
 
@@ -175,13 +176,30 @@ export function resolveRunIn(runIn: string | undefined, worktrees: readonly Work
  * for. The strip showed its placeholder while Send stayed live and passed the id through to the wrong
  * vendor, to be refused by a process rather than by the control that chose it.
  *
- * `undefined` means "no model is chosen", which is what makes Send report `model` as the blocker
- * instead of sending a lie -- so an unrecognised id degrades to *unset* rather than to a default the
- * reader did not pick.
+ * # An unmade choice is `default`, not nothing
+ *
+ * It used to answer `undefined` for a draft nobody had touched, so the picker drew a placeholder and
+ * Send reported `model` as the blocker — a new chat could not be sent until somebody opened a menu
+ * and picked the entry that means *"do what you would have done anyway"*. That is the reported
+ * defect, and `default` is the answer to it rather than a guess: it is a real advertised id on every
+ * vendor (claude's `initialize` lists it; the built-in floor leads with it), it is the id a spawn
+ * omitting `model` was always equivalent to, and {@link modelArgs} still drops it from the wire.
+ *
+ * **The fallback is `default` and never some other concrete model**, which is the line this must not
+ * cross. Substituting an id the reader did not pick would send a spawn nobody asked for; substituting
+ * the sentinel changes nothing about what is sent. A machine that has configured a default of its own
+ * applies it on the machine (`MachineModelDefault`), where it belongs and where every spawn sees it.
+ *
+ * # And `undefined` still exists, for the one case it is true of
+ *
+ * A list with no `default` in it is a provider nobody has chosen — `models` is empty until one is —
+ * and selecting an id no list carries would put Radix back to drawing a placeholder over a value Send
+ * would pass on, which is the disagreement this function exists to end. So the fallback is offered
+ * only when the list actually offers it.
  */
 export function resolveModel(model: string | undefined, models: readonly { id: string }[]): string | undefined {
-  if (model === undefined) return undefined;
-  return models.some((option) => option.id === model) ? model : undefined;
+  if (model !== undefined && models.some((option) => option.id === model)) return model;
+  return models.some((option) => option.id === DEFAULT_MODEL_ID) ? DEFAULT_MODEL_ID : undefined;
 }
 
 /**
@@ -194,7 +212,7 @@ export function resolveModel(model: string | undefined, models: readonly { id: s
  * mean "pass the literal string `default` to the vendor".
  */
 export function modelArgs(model: string | undefined): Record<string, string> {
-  return model === undefined || model === "default" ? {} : { model };
+  return model === undefined || model === DEFAULT_MODEL_ID ? {} : { model };
 }
 
 /** The three writes a send may need, so a test supplies three functions instead of a store. */

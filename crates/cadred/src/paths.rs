@@ -120,6 +120,17 @@ pub struct ModelsConfig {
     /// Vendor wire name -> the ids a human added. Absent and empty are the same thing.
     #[serde(default)]
     pub custom: std::collections::BTreeMap<String, Vec<String>>,
+    /// Vendor wire name -> the id this machine starts that vendor with when a spawn names none.
+    ///
+    /// **The per-vendor default this section's `custom` nesting was shaped to leave room for**, and
+    /// it is here rather than in `providers.json` for the reason that file exists at all: that one
+    /// holds tokens and is written `0o600`, and a model id is not a secret. See
+    /// `MachineModelDefault` for what it means and where it is applied.
+    ///
+    /// Absent and empty are the same thing, and `default` is never stored — see
+    /// [`set_custom_models`].
+    #[serde(default)]
+    pub default: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -620,6 +631,79 @@ pub fn read_custom_models(state_dir: &Path, vendor: &str) -> Vec<String> {
     custom_ids_in(custom, vendor)
 }
 
+/// **CADRE's sentinel for "let the agent decide", which is never a stored default.**
+///
+/// It is not a model id and never reaches a vendor, so storing it would be a substitution that
+/// substitutes nothing. [`set_custom_models`] normalises it to *no default*, which is the same
+/// statement and leaves the file free of a value nothing can act on. See `MachineModelDefault`.
+pub const DEFAULT_MODEL_SENTINEL: &str = "default";
+
+/// What a write says about one vendor's machine default.
+///
+/// Three states rather than an `Option<String>`, because the command has three: this is
+/// `MachineModelsWriteCmd.defaultModel`'s absent / `""` / value, and collapsing the first two would
+/// make every models write by a client older than the field silently clear the default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultModelWrite {
+    /// Leave whatever is stored. What an older client always asks for.
+    Keep,
+    /// Remove it, so the vendor resolves its own default again.
+    Clear,
+    /// Store this id verbatim — unless it is [`DEFAULT_MODEL_SENTINEL`], which clears.
+    Set(String),
+}
+
+impl DefaultModelWrite {
+    /// The command field as this enum. Absent keeps, `""` clears, anything else sets.
+    #[must_use]
+    pub fn from_command(field: Option<&str>) -> Self {
+        match field {
+            None => Self::Keep,
+            Some("") => Self::Clear,
+            Some(id) => Self::Set(id.to_string()),
+        }
+    }
+
+    /// What this write leaves stored, given what is there now. The one implementation of the rule,
+    /// so the version check and the write itself cannot read the same command differently.
+    fn resolve(&self, current: Option<&str>) -> Option<String> {
+        match self {
+            Self::Keep => current.map(str::to_string),
+            Self::Clear => None,
+            Self::Set(id) => {
+                let id = id.trim();
+                (!id.is_empty() && id != DEFAULT_MODEL_SENTINEL).then(|| id.to_string())
+            }
+        }
+    }
+}
+
+/// The default stored for one vendor, **read the way the writer sees it**.
+///
+/// Walks the document rather than deserializing it, for the reason [`read_custom_models`] does: the
+/// two sides of the version check must read one file identically or the setting becomes permanently
+/// unsaveable. Trimmed and non-empty, and `default` is read back as *no default* so a hand-edited
+/// file that names the sentinel agrees with a CADRE write that refuses to store it.
+#[must_use]
+pub fn read_default_model(state_dir: &Path, vendor: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(config_path(state_dir)).ok()?;
+    let document = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let section = document.get("models")?.get("default")?.as_object()?;
+    default_model_in(section, vendor)
+}
+
+/// The normalised default under one vendor key of a `models.default` object.
+///
+/// The one implementation both sides of the version check use — [`read_default_model`] on the read
+/// and [`set_custom_models`] inside the write.
+fn default_model_in(
+    defaults: &serde_json::Map<String, serde_json::Value>,
+    vendor: &str,
+) -> Option<String> {
+    let id = defaults.get(vendor)?.as_str()?.trim();
+    (!id.is_empty() && id != DEFAULT_MODEL_SENTINEL).then(|| id.to_string())
+}
+
 /// The normalised ids under one vendor key of a `models.custom` object.
 ///
 /// The one implementation both sides of the version check use — [`read_custom_models`] on the read
@@ -645,7 +729,15 @@ fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
     unique
 }
 
-/// The opaque token that describes one vendor's stored list. See `MachineModelVersion`.
+/// The opaque token that describes one vendor's stored `models` section. See `MachineModelVersion`.
+///
+/// **Both halves of the section, and that is the concurrency story for the machine default**: the
+/// ids a human added *and* the id this machine starts the vendor with. One token over both rather
+/// than a second mechanism beside it, because two mechanisms guarding one file disagree eventually
+/// — the same argument `MachineProviderVersion` makes for reusing this one rather than inventing a
+/// third. The cost is that adding a model id and changing the default refuse each other; they are
+/// one write of one section of one file, so that is the honest answer rather than a false
+/// independence.
 ///
 /// **A digest of the list rather than a counter**, because there is no place to keep a counter that
 /// survives what this file has to tolerate: `config.json` is hand-editable, CADRE is not its only
@@ -659,12 +751,24 @@ fn normalise_custom_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
 /// [`cadre_daemon_support`]-adjacent [`account_id_for`] truncates its own: this is a
 /// compared-for-equality token, not a security boundary.
 #[must_use]
-pub fn custom_models_version(ids: &[String]) -> String {
+pub fn custom_models_version(ids: &[String], default: Option<&str>) -> String {
     use sha2::{Digest as _, Sha256};
     let mut hasher = Sha256::new();
     for id in ids {
         hasher.update((id.len() as u64).to_le_bytes());
         hasher.update(id.as_bytes());
+    }
+    // **Length-prefixed and discriminated, after the count of ids**, so no default can be confused
+    // with one more id: `(["a"], None)` and `([], Some("a"))` are different states of the section
+    // and a token that gave them the same value would let one write silently pass for the other.
+    hasher.update((ids.len() as u64).to_le_bytes());
+    match default {
+        Some(id) => {
+            hasher.update([b'd']);
+            hasher.update((id.len() as u64).to_le_bytes());
+            hasher.update(id.as_bytes());
+        }
+        None => hasher.update([b'n']),
     }
     hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
         use std::fmt::Write as _;
@@ -768,31 +872,42 @@ pub fn set_custom_models(
     state_dir: &Path,
     vendor: &str,
     ids: &[String],
+    default: &DefaultModelWrite,
     expected: Option<&str>,
 ) -> std::io::Result<PathBuf> {
     let unique = normalise_custom_ids(ids.iter().map(String::as_str));
     let path = config_path(state_dir);
     let vendor = vendor.to_string();
     let expected = expected.map(str::to_string);
+    let default = default.clone();
     patch_config(state_dir, "models", move |section| {
+        let invalid = |key: &str| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} has a `models.{key}` key that is not an object; fix it by hand and try again", path.display()),
+            )
+        };
+        // **Both sub-objects are read before either is written**, because the version check below
+        // covers the whole section: reading `default` after replacing `custom` would compare the
+        // stored default against a document this write had already begun to change.
+        let current_default = section
+            .get("default")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|defaults| default_model_in(defaults, &vendor));
+        let next_default = default.resolve(current_default.as_deref());
         let custom = section
             .entry("custom")
             .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-        let custom = custom.as_object_mut().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "{} has a `models.custom` key that is not an object; fix it by hand and try again",
-                    path.display()
-                ),
-            )
-        })?;
+        let custom = custom.as_object_mut().ok_or_else(|| invalid("custom"))?;
         if let Some(expected) = expected {
             let current = custom_ids_in(custom, &vendor);
             // The second half of the condition is what keeps a retried frame idempotent: a write
             // that would change nothing is not a conflict with anybody, least of all with its own
-            // first delivery.
-            if custom_models_version(&current) != expected && current != unique {
+            // first delivery. It is measured over **both** halves of the section, so a retried
+            // frame that only moves the default is idempotent exactly as one that only moves the
+            // list is.
+            let unchanged = current == unique && current_default == next_default;
+            if custom_models_version(&current, current_default.as_deref()) != expected && !unchanged {
                 return Err(std::io::Error::other(StaleModelList));
             }
         }
@@ -805,6 +920,25 @@ pub fn set_custom_models(
         }
         if custom.is_empty() {
             section.remove("custom");
+        }
+        // Absence is the spelling of "no default", exactly as it is for an empty id list, and the
+        // husk is removed for the reason `patch_config` removes an empty section: a file littered
+        // with `{"claude": ""}` from every vendor somebody ever tried says nothing a reader could
+        // act on.
+        let defaults = section
+            .entry("default")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        let defaults = defaults.as_object_mut().ok_or_else(|| invalid("default"))?;
+        match &next_default {
+            Some(id) => {
+                defaults.insert(vendor.clone(), serde_json::Value::String(id.clone()));
+            }
+            None => {
+                defaults.remove(&vendor);
+            }
+        }
+        if defaults.is_empty() {
+            section.remove("default");
         }
         Ok(())
     })

@@ -5,6 +5,7 @@ import type {
   MachineInfo,
   MachineModel,
   MachineModelHarvest,
+  MachineModelDefault,
   MachineModelVersion,
   MachineProvider,
   MachineProviderVersion,
@@ -84,6 +85,8 @@ export interface MachineProvidersSnapshot {
    * is.
    */
   providerVersions: readonly MachineProviderVersion[] | undefined;
+  /** See {@link MachineModelsSnapshot.modelDefaults}. */
+  modelDefaults: readonly MachineModelDefault[] | undefined;
 }
 
 /**
@@ -97,6 +100,14 @@ export interface MachineProvidersSnapshot {
 export interface MachineModelsSnapshot {
   models: readonly MachineModel[];
   modelVersions: readonly MachineModelVersion[] | undefined;
+  /**
+   * Which model each vendor starts with on this machine when a spawn names none.
+   *
+   * `undefined` **only** for a daemon older than the setting; a *present* array that omits a vendor
+   * is that vendor saying it has no default here, which is the ordinary state of a machine nobody
+   * has configured. See `MachineModelDefaultsField`.
+   */
+  modelDefaults: readonly MachineModelDefault[] | undefined;
 }
 
 /**
@@ -367,6 +378,19 @@ export interface Controller {
     vendor: Vendor,
     ids: readonly string[],
     expectedVersion?: string,
+    /**
+     * The model this machine should start `vendor` with when a spawn names none.
+     *
+     * **Three states, and `undefined` is the one that changes nothing**: absent keeps whatever is
+     * stored, `""` clears it, anything else sets it. That is the command's own shape — and it has
+     * to be, because `ids` is a whole-list replace and every caller that does not care about the
+     * default sends exactly `undefined`. If absence cleared, adding one id would discard it.
+     *
+     * It is covered by the *same* `expectedVersion`: the token is a digest of the whole `models`
+     * section, so two people setting different defaults refuse each other exactly as two people
+     * adding different ids do.
+     */
+    defaultModel?: string,
   ): Promise<MachineModelsSnapshot>;
   /**
    * Everything the machine-settings **Providers** page renders, in one round trip.
@@ -1668,7 +1692,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       settleAdd(event.requestId, event.project);
     }
     if (event.type === "machine.models.result") {
-      settleModels(event.requestId, { models: event.models, modelVersions: event.modelVersions });
+      settleModels(event.requestId, {
+        models: event.models,
+        modelVersions: event.modelVersions,
+        modelDefaults: event.modelDefaults,
+      });
     }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
@@ -1677,6 +1705,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         harvest: event.harvest,
         modelVersions: event.modelVersions,
         providerVersions: event.providerVersions,
+        modelDefaults: event.modelDefaults,
       });
     }
     if (event.type === "project.list.result") {
@@ -2693,7 +2722,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
     },
-    writeMachineModels(machineId, vendor, ids, expectedVersion) {
+    writeMachineModels(machineId, vendor, ids, expectedVersion, defaultModel) {
       // `[...ids]`, because the command is validated as a mutable array and the caller's list is
       // `readonly` by signature -- and because a caller must not be able to change what was sent
       // after the frame is queued.
@@ -2709,6 +2738,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // sending `expectedVersion: undefined` through a transport that serialises `undefined` as
           // `null` would fail the daemon's parse rather than mean "no token".
           ...(expectedVersion === undefined ? {} : { expectedVersion }),
+          // Spread for the same reason and with a second one on top: absent is a *meaning* here
+          // ("keep the stored default"), so `defaultModel: null` on the wire would not merely fail
+          // the parse, it would be the wrong request even if it parsed. `""` is deliberately not
+          // caught by this guard — clearing is what an empty string is for.
+          ...(defaultModel === undefined ? {} : { defaultModel }),
           requestId,
         }),
       );

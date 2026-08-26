@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, MachineModel, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -1037,6 +1037,12 @@ export const MachineModelsResult = z.object({
    * advertisement messages.
    */
   harvest: MachineModelHarvestField,
+  /**
+   * Which model each vendor starts with here when a spawn names none. See
+   * {@link MachineModelDefaultsField} for what the two levels of absence mean, and
+   * {@link MachineModelDefault} for why the machine rather than the client applies it.
+   */
+  modelDefaults: MachineModelDefaultsField,
 });
 export type MachineModelsResultMsg = z.infer<typeof MachineModelsResult>;
 
@@ -1075,6 +1081,12 @@ export const MachineProvidersResult = z.object({
    * See {@link MachineProviderVersionsField}.
    */
   providerVersions: MachineProviderVersionsField,
+  /**
+   * Which model each vendor starts with here when a spawn names none. See
+   * {@link MachineModelDefaultsField} for what the two levels of absence mean, and
+   * {@link MachineModelDefault} for why the machine rather than the client applies it.
+   */
+  modelDefaults: MachineModelDefaultsField,
 });
 export type MachineProvidersResultMsg = z.infer<typeof MachineProvidersResult>;
 
