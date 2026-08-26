@@ -302,6 +302,43 @@ export const machine = {
       remove: "Remove",
       removeAria: "remove the {{name}} profile from {{vendor}}",
 
+      /**
+       * **The button that asks the endpoint** (#450), on the row whose endpoint it would ask.
+       *
+       * Worded as a question rather than as "Refresh models", because the answer is a *report* and
+       * not a validation: `set_model` answers success for an id no vendor serves, and an
+       * aggregating proxy may route one it never advertised. "Ask" is the honest verb for a thing
+       * whose result is somebody else's claim.
+       */
+      discover: "Ask the endpoint",
+      discoverAria: "ask the {{name}} endpoint which models it serves",
+      /** While the request is out. Named because it is the one control here that leaves the machine. */
+      discovering: "Asking…",
+      /**
+       * Why the button is not offered on a profile with no base URL. A profile exists to name
+       * somebody else's endpoint; without one there is nothing to ask, and asking the vendor's own
+       * API instead would be a request to a host nobody configured here.
+       */
+      discoverNeedsUrl: "Add a base URL to this profile first — there is no endpoint to ask.",
+      /**
+       * Said once beside the profile list, because it is the sentence that keeps the feature
+       * honest. Three separate facts, none of them obvious: the request leaves *the machine* and
+       * not this app, it carries the profile's stored credential, and what comes back is a report
+       * rather than a guarantee.
+       */
+      discoverLead:
+        "“Ask the endpoint” makes {{machine}} request this profile's model list from the URL above, using the token stored with it. What comes back is what that endpoint reports — it is not a promise that an id works, and an id it omits may still work.",
+      /** Landed. The count is the reason to say anything at all: it is how you see the floor was wrong. */
+      discovered_one: "{{endpoint}} reports 1 model id, now stored on this profile.",
+      discovered_other: "{{endpoint}} reports {{count}} model ids, now stored on this profile.",
+      /**
+       * The endpoint named more than a profile may hold. Said rather than silently truncated: a
+       * list that looks complete and is not is worse than a short one that says so.
+       */
+      discoveredTruncated: "{{endpoint}} reports {{reported}} model ids; the first {{count}} are stored on this profile.",
+      /** The daemon's own sentence, which names the failure and never the credential. */
+      discoverFailed: "Nothing was stored: {{message}}",
+
       addHeading: "Add a profile",
       /**
        * On the disclosure button. The form is closed by default because four fields, a button and

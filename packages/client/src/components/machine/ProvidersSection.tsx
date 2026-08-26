@@ -504,6 +504,8 @@ export function ProvidersSection({
         <div className="flex flex-col gap-5">
           <AuthGroup
             vendor={vendor}
+            machineId={machineId}
+            machineName={machineName}
             provider={snapshot.providers.find((entry) => entry.vendor === vendor)}
             busy={busy}
             readOnly={!writable}
@@ -545,6 +547,8 @@ export function ProvidersSection({
 /** One vendor's auth: what its CLI already has, how sessions authenticate, and CADRE's profiles. */
 function AuthGroup({
   vendor,
+  machineId,
+  machineName,
   provider,
   busy,
   readOnly,
@@ -552,6 +556,9 @@ function AuthGroup({
   onWrite,
 }: {
   vendor: Vendor;
+  /** Which machine sends the discovery request. It leaves *that* machine, never this app. */
+  machineId: string;
+  machineName: string;
   /** Absent when a daemon answered with no row for this vendor. Read as "nothing configured". */
   provider: MachineProvider | undefined;
   busy: boolean;
@@ -563,6 +570,7 @@ function AuthGroup({
   ) => Promise<void>;
 }) {
   const t = useT();
+  const controller = useController();
   const label = VENDOR_LABELS[vendor];
   const mode = provider?.mode ?? "cli";
   const profiles = useMemo(() => provider?.profiles ?? [], [provider]);
@@ -576,6 +584,25 @@ function AuthGroup({
    * reader has to be told -- sits below the fold on every tab. Measured, in the screenshots.
    */
   const [adding, setAdding] = useState(false);
+  /**
+   * Which profile's endpoint is being asked right now, or `undefined` for none (#450).
+   *
+   * Per profile rather than a page-wide flag like `busy`, because the wait is **seconds against
+   * somebody else's gateway** rather than a local round trip: greying out the whole page for it
+   * would be indistinguishable from the page having broken. The other rows stay usable, which is
+   * exactly the "background with the page usable" this feature is allowed to be.
+   */
+  const [asking, setAsking] = useState<string | undefined>();
+  /**
+   * What the last endpoint said, on the row that was asked.
+   *
+   * **Its own state rather than the page-wide `onNotice`**, and that is a correction rather than a
+   * preference: the success path immediately issues a write, and `writeProviders` clears the page
+   * notice on the way in — so a report filed through `onNotice` was erased by the very write it had
+   * just described. Keeping it here also puts the sentence beside the profile it is about, which a
+   * page with three profiles needs.
+   */
+  const [report, setReport] = useState<{ profileId: string; text: string; failed: boolean } | undefined>();
 
   /**
    * Every write resends the whole profile list -- **without tokens**, which is exactly what the
@@ -607,6 +634,78 @@ function AuthGroup({
       ...(chosen === undefined || chosen === "" ? {} : { activeProfileId: chosen }),
       profiles: list,
     });
+  };
+
+  /**
+   * **Ask one profile's endpoint what it serves, then store what it said** (#450).
+   *
+   * # Two round trips, and the split is the design rather than an accident
+   *
+   * The discovery command is **read-only**: the daemon fetches and reports, and this then stores
+   * the ids with an ordinary `machine.providers.write` through {@link send} — which carries
+   * `expectedVersion` like every other write on this page. So #419's compare-and-swap remains the
+   * only thing that ever writes a profile, there is no second concurrency mechanism, and a fetch
+   * that fails writes nothing because the second trip never happens.
+   *
+   * # It **replaces** the profile's list rather than merging into it
+   *
+   * The field answers *"what does this endpoint serve"*, and the endpoint has just answered it. A
+   * merge would keep ids the endpoint has stopped serving for as long as anyone looked, which is
+   * the exact defect `BUILTIN_MODELS` documents about suppressing only id collisions — a second
+   * unaccountable catalogue rather than a report. The button says "Ask the endpoint" and the
+   * paragraph above it says what comes back, so replacing is what a person asked for.
+   *
+   * Note what this does **not** touch: the machine's `models` advertisement, its custom ids and its
+   * default are all a different setting on a different file, and none of them moves. A discovered
+   * list is a fact about an endpoint; those are facts about a machine.
+   */
+  const askEndpoint = (profile: ProviderProfile) => {
+    if (readOnly) return;
+    onNotice(undefined);
+    setReport(undefined);
+    setAsking(profile.id);
+    void controller
+      .discoverProviderModels(machineId, vendor, profile.id)
+      .then((found) => {
+        setReport({
+          profileId: profile.id,
+          failed: false,
+          text:
+            found.reported > found.modelIds.length
+              ? t("machine.providers.auth.discoveredTruncated", {
+                  endpoint: found.endpoint,
+                  reported: found.reported,
+                  count: found.modelIds.length,
+                })
+              : t("machine.providers.auth.discovered", {
+                  endpoint: found.endpoint,
+                  count: found.modelIds.length,
+                }),
+        });
+        send({
+          profiles: profiles.map((other) =>
+            other.id === profile.id ? { ...other, models: [...found.modelIds] } : other,
+          ),
+        });
+      })
+      .catch((err: unknown) => {
+        // The daemon's own sentence, which names the failure mode and never the credential. Led
+        // with "Nothing was stored", because the one thing a person needs to know about a failed
+        // discovery is that their profile is exactly as they left it.
+        setReport({
+          profileId: profile.id,
+          failed: true,
+          text: t("machine.providers.auth.discoverFailed", {
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        });
+      })
+      .finally(() => {
+        // Unconditional, for the reason `writeModels` resets `busy` unconditionally: this is a
+        // local latch on one control, and leaving it set would make that row permanently unusable
+        // with nothing left to clear it.
+        setAsking(undefined);
+      });
   };
 
   const addProfile = () => {
@@ -768,7 +867,7 @@ function AuthGroup({
         ) : (
           <ul className="flex flex-col gap-1">
             {profiles.map((profile) => (
-              <li key={profile.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+              <li key={profile.id} className="flex flex-wrap items-center gap-2 rounded bg-accent px-2 py-1">
                 <input
                   type="radio"
                   name={`provider-profile-${vendor}`}
@@ -799,6 +898,29 @@ function AuthGroup({
                     </span>
                   </span>
                 </span>
+                {/*
+                  **The one control on this page that leaves the machine** (#450). Offered per
+                  profile because the endpoint is per profile, and disabled — with its reason on
+                  the title — on a profile that names none: asking the vendor's own API instead
+                  would be a request to a host nobody configured here.
+
+                  Not disabled by `busy`, unlike its neighbours. `busy` latches while *this page*
+                  writes, and a person who has just stored a profile should not have to wait a
+                  round trip to ask it anything; the request is addressed to one profile and the
+                  write it triggers goes through the same version-guarded path as any other.
+                */}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={readOnly || asking !== undefined || profile.baseUrl === undefined}
+                  title={profile.baseUrl === undefined ? t("machine.providers.auth.discoverNeedsUrl") : undefined}
+                  aria-label={t("machine.providers.auth.discoverAria", { name: profile.name })}
+                  onClick={() => askEndpoint(profile)}
+                >
+                  {asking === profile.id
+                    ? t("machine.providers.auth.discovering")
+                    : t("machine.providers.auth.discover")}
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -814,9 +936,39 @@ function AuthGroup({
                 >
                   {t("machine.providers.auth.remove")}
                 </Button>
+                {/*
+                  **What the endpoint said, on the row that was asked.** `basis-full` so it wraps
+                  onto its own line rather than squeezing the name and the URL beside it; `role`
+                  differs by outcome because a failure is not a status update, and a page with three
+                  profiles must be able to say which one declined.
+                */}
+                {report?.profileId === profile.id ? (
+                  <span
+                    role={report.failed ? "alert" : "status"}
+                    className={cn("basis-full text-[10px]", report.failed ? "text-destructive" : "text-muted-foreground")}
+                  >
+                    {report.text}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
+        )}
+        {/*
+          **What "Ask the endpoint" does, said where the buttons are** (#450), and only where one
+          exists to press.
+
+          Three facts none of which is visible from the button: the request leaves *the machine*
+          rather than this app, it carries the token stored with that profile, and the answer is a
+          report rather than a validation. The third is the same honesty the models half already
+          carries about the harvest ("Nothing here has been checked against the endpoint above") --
+          `set_model` answers success for an id no vendor serves, and an aggregating proxy may route
+          one it never advertised, so the claim runs in both directions.
+        */}
+        {profiles.length === 0 ? null : (
+          <p className="text-[10px] text-muted-foreground">
+            {t("machine.providers.auth.discoverLead", { machine: machineName })}
+          </p>
         )}
       </div>
 

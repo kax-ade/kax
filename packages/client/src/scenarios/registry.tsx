@@ -2700,6 +2700,41 @@ const MACHINE_PROVIDERS_CLAUDE_PROFILE: MachineProvider[] = MACHINE_PROVIDERS.ma
     : entry,
 );
 
+/**
+ * A claude profile whose model list is **empty**, so discovery has something visible to do (#450).
+ *
+ * Empty on purpose rather than pre-filled: the shot exists to review the "Ask the endpoint" control
+ * and the sentence beside it, and a profile that already listed ids would photograph the *outcome*
+ * of the feature while hiding the state a person is actually in when they reach for it.
+ */
+const MACHINE_PROVIDERS_DISCOVER: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
+  entry.vendor === "claude"
+    ? {
+        ...entry,
+        mode: "profile",
+        activeProfileId: "profile-alaya",
+        profiles: [
+          { id: "profile-alaya", name: "Alaya proxy", baseUrl: "http://192.168.193.100:18789", hasToken: true, models: [] },
+        ],
+      }
+    : entry,
+);
+
+/**
+ * **What the endpoint this feature was measured against really answers**, on 2026-08-27.
+ *
+ * Twenty-two ids, of which exactly two are claude's — and a floor of five claude ids, four of which
+ * are not among them. A fixture of invented ids would photograph the feature looking useful without
+ * showing the thing that motivates it: that a proxied endpoint's list and the vendor's catalogue are
+ * different documents.
+ */
+const DISCOVERED_MODEL_IDS: string[] = [
+  "claude-fable-5", "claude-opus-5", "codex-auto-review", "gpt-4o-audio-preview", "gpt-4o-realtime-preview",
+  "gpt-5.2", "gpt-5.2-2025-12-11", "gpt-5.2-chat-latest", "gpt-5.2-pro", "gpt-5.2-pro-2025-12-11",
+  "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-2026-03-05", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6",
+  "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-image-1", "gpt-image-1.5", "gpt-image-2",
+];
+
 /** Codex on **`settings-file`**: the two-file case, which is the one a single path cannot describe. */
 const MACHINE_PROVIDERS_CODEX_FILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
   entry.vendor === "codex" ? { ...entry, mode: "settings-file" } : entry,
@@ -6041,6 +6076,68 @@ export const SCENARIOS: Scenario[] = [
           ...controller,
           readMachineProviders: async () => ({
             providers: MACHINE_PROVIDERS_FILE_BARE,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <MachineSettingsModal
+          open
+          machineId="machine-studio"
+          machineName="Studio Workstation"
+          initialSection="providers"
+          initialVendor="claude"
+          onClose={() => {}}
+        />,
+      );
+    },
+  },
+  /*
+    **Discovery** (#450): the one control on this page that leaves the machine.
+
+    Two scenarios rather than one, because the interesting halves are before and after. This is the
+    resting state — a profile with no model ids, the "Ask the endpoint" button beside it and the
+    paragraph that says what pressing it does and what the answer is worth. `-discovered` is the same
+    page after the endpoint has answered, which `e2e/provider-discovery.spec.ts` drives by clicking.
+  */
+  {
+    id: "machine-settings-providers-discover",
+    title: "Machine Settings — asking the endpoint what it serves",
+    description:
+      "A CADRE profile with no model ids yet. The button beside it makes the machine request the "
+      + "endpoint's own list, and the paragraph under it says what that answer is and is not.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_DISCOVER,
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+          // The real 22 ids the dev endpoint serves. The write that follows answers with the profile
+          // carrying them, so the row a screenshot catches is the one a real machine would hold.
+          discoverProviderModels: async () => ({
+            vendor: "claude" as const,
+            profileId: "profile-alaya",
+            endpoint: "http://192.168.193.100:18789/v1/models",
+            modelIds: DISCOVERED_MODEL_IDS,
+            reported: DISCOVERED_MODEL_IDS.length,
+          }),
+          writeMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_DISCOVER.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
             models: MACHINE_MODELS_HARVESTED,
             harvest: MACHINE_HARVEST_FAILED,
             modelVersions: MACHINE_MODEL_VERSIONS,
