@@ -55,6 +55,13 @@ function noopController(): Controller {
     writeMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
+    discoverProviderModels: vi.fn(async () => ({
+      vendor: "claude" as const,
+      profileId: "p1",
+      endpoint: "https://gw.example/v1/models",
+      modelIds: [],
+      reported: 0,
+    })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
     renameWorkspace: vi.fn(async () => {}),

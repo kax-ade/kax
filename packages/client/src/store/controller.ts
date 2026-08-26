@@ -90,6 +90,31 @@ export interface MachineProvidersSnapshot {
 }
 
 /**
+ * **What one provider endpoint says it serves**, as the answer to a button press (#450).
+ *
+ * Deliberately *not* folded into {@link MachineProvidersSnapshot}: this is not a fact about the
+ * machine, it is a fact about a third party's gateway at one instant, and nothing has been stored
+ * when it arrives. A caller that wants to keep these ids writes them with
+ * {@link Controller.writeMachineProviders}, under `expectedVersion`, exactly as if a person had
+ * typed them.
+ *
+ * And **not a validity claim in either direction**. `set_model` answers success for an id no vendor
+ * serves, and an aggregating proxy may route one it never advertised, so a listed id can still fail
+ * at turn time and an unlisted one can still work.
+ */
+export interface DiscoveredProviderModels {
+  vendor: Vendor;
+  /** Which profile was asked, so a page with several can attribute the answer. */
+  profileId: string;
+  /** The URL that was asked, already redacted by the daemon. Never carries a credential. */
+  endpoint: string;
+  /** The ids the endpoint named, in its order. */
+  modelIds: readonly string[];
+  /** How many it named before the daemon's cap, so a truncated answer says so. */
+  reported: number;
+}
+
+/**
  * One machine's model advertisement, and the token that says which edit of it this is.
  *
  * `modelVersions` is `undefined` **only** for a daemon that does not offer the check — one built
@@ -427,6 +452,29 @@ export interface Controller {
     config: { mode: ProviderAuthMode; activeProfileId?: string; profiles: readonly ProviderProfileInput[] },
     expectedVersion?: string,
   ): Promise<MachineProvidersSnapshot>;
+  /**
+   * **Ask one profile's endpoint which models it serves** (#450).
+   *
+   * The reason this exists: CADRE otherwise learns a machine's ids from a built-in floor (the
+   * vendor's catalogue) and a harvest (what the vendor CLI advertises), neither of which has ever
+   * spoken to the endpoint a profile names. Measured against a real proxy, four of the floor's five
+   * Claude ids were not served there and one that was is in no catalogue CADRE ships.
+   *
+   * **Never called on a render, a mount or a spawn.** It reaches a third-party host with the
+   * machine's stored credential, so it is a button and nothing else. The daemon refuses it from
+   * anyone but the machine's owner for the same reason.
+   *
+   * **It stores nothing.** Keeping the ids is a separate {@link writeMachineProviders} carrying
+   * `expectedVersion`, so the #419 compare-and-swap stays the only writer of a profile and a fetch
+   * that fails cannot leave a half-populated list. Every way an endpoint can decline — 404, a
+   * timeout, an HTML error page, a shape nobody recognises, a rejected credential — rejects this
+   * promise with the daemon's own sentence.
+   */
+  discoverProviderModels(
+    machineId: string,
+    vendor: Vendor,
+    profileId: string,
+  ): Promise<DiscoveredProviderModels>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -469,6 +517,15 @@ export interface Controller {
 
 export interface ControllerOptions {
   fsTimeoutMs?: number;
+  /**
+   * The deadline on {@link Controller.discoverProviderModels}. Defaults to 20s.
+   *
+   * Its own knob, and longer than {@link fsTimeoutMs}, because it is the one command whose work is
+   * a request to a **third party's host**: `cadred::discovery` gives that host ten seconds and then
+   * answers with a sentence naming the wait, and a client deadline shorter than the daemon's would
+   * report a client timeout for a case the machine was about to explain properly.
+   */
+  discoveryTimeoutMs?: number;
   fetchImpl?: typeof fetch;
   /**
    * Where a failure with **no session to render it on** is said out loud.
@@ -636,6 +693,7 @@ export function keyAccessHandlers(
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
   // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
   // engine cannot mint the same correlation id. A supplied client belongs to its supplier and is
   // not disposed here.
@@ -1650,6 +1708,36 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     entry.resolve(snapshot);
   }
 
+  /**
+   * The `machine.providers.discover` calls in flight, by `requestId`.
+   *
+   * Its own map for the reason {@link pendingProviders} is not a second use of {@link pendingModels}
+   * — it settles on a different type. It shares **none** of the roster bookkeeping those two do, and
+   * that is the point rather than an omission: a discovered list is what an *endpoint* says it
+   * serves, not what this machine advertises, so putting it on the roster would make a composer
+   * offer ids the machine has never been configured with.
+   */
+  const pendingDiscovery = new Map<string, Pending<DiscoveredProviderModels>>();
+
+  function settleDiscovery(requestId: string | undefined, found: DiscoveredProviderModels) {
+    if (requestId === undefined) return;
+    const entry = pendingDiscovery.get(requestId);
+    if (!entry) return;
+    pendingDiscovery.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(found);
+  }
+
+  /** A refused or failed `machine.providers.discover`. See {@link failModels}. */
+  function failDiscovery(requestId: string, reason: string): boolean {
+    const entry = pendingDiscovery.get(requestId);
+    if (!entry) return false;
+    pendingDiscovery.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
   /** A refused or failed `machine.providers` command. See {@link failModels}. */
   function failProviders(requestId: string, reason: string): boolean {
     const entry = pendingProviders.get(requestId);
@@ -1706,6 +1794,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         modelVersions: event.modelVersions,
         providerVersions: event.providerVersions,
         modelDefaults: event.modelDefaults,
+      });
+    }
+    if (event.type === "machine.providers.discovered") {
+      settleDiscovery(event.requestId, {
+        vendor: event.vendor,
+        profileId: event.profileId,
+        endpoint: event.endpoint,
+        modelIds: event.modelIds,
+        reported: event.reported,
       });
     }
     if (event.type === "project.list.result") {
@@ -1766,7 +1863,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // folder registration down with it.
       const modelsRefused =
         event.requestId !== undefined
-        && (failModels(event.requestId, reason) || failProviders(event.requestId, reason));
+        && (failModels(event.requestId, reason)
+          || failProviders(event.requestId, reason)
+          // And the discovery command, which rides the same sentinel and needs the same claim:
+          // every way an endpoint can decline arrives here, and unclaimed it would be filed as a
+          // version-control failure and take every pending folder registration down with it.
+          || failDiscovery(event.requestId, reason));
       const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
       // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
       // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
@@ -2772,6 +2874,37 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         profiles: config.profiles.map((profile) => ({ ...profile, models: [...profile.models] })),
         requestId,
       }));
+    },
+    discoverProviderModels(machineId, vendor, profileId) {
+      return new Promise<DiscoveredProviderModels>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const what = `machine.providers.discover ${machineId}`;
+        /*
+          **The daemon's own budget plus a margin, not `fsTimeoutMs`.**
+
+          `cadred::discovery::DISCOVERY_TIMEOUT` gives the endpoint ten seconds and then answers
+          with a sentence naming the wait. A client deadline shorter than that would report a
+          *client* timeout for a case the machine was about to explain properly, so this one is
+          longer on purpose and only fires when the daemon itself has gone quiet.
+        */
+        const timer = setTimeout(() => {
+          pendingDiscovery.delete(requestId);
+          reject(new Error(`${what} timeout`));
+        }, discoveryTimeoutMs);
+        pendingDiscovery.set(requestId, { resolve, reject, timer });
+        const sent = engine.send({
+          type: "machine.providers.discover",
+          machineId,
+          vendor,
+          profileId,
+          requestId,
+        });
+        if (!sent) {
+          pendingDiscovery.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`${what} was not sent: no connection to this machine`));
+        }
+      });
     },
     async createWorkspace(name) {
       const server = requireActiveServer();

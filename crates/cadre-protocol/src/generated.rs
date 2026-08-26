@@ -664,6 +664,8 @@ pub enum ClientCommand {
     MachineProvidersReadCmd(MachineProvidersReadCmd),
     /// `type`: `machine.providers.write`
     MachineProvidersWriteCmd(MachineProvidersWriteCmd),
+    /// `type`: `machine.providers.discover`
+    MachineProviderModelsDiscoverCmd(MachineProviderModelsDiscoverCmd),
     /// `type`: `session.spawn`
     SessionSpawn(SessionSpawn),
     /// `type`: `session.setModel`
@@ -793,6 +795,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.providers.write") => serde_json::from_value(value)
                 .map(Self::MachineProvidersWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providers.discover") => serde_json::from_value(value)
+                .map(Self::MachineProviderModelsDiscoverCmd)
                 .map_err(D::Error::custom),
             Some("session.spawn") => serde_json::from_value(value)
                 .map(Self::SessionSpawn)
@@ -1014,6 +1019,8 @@ pub enum DaemonEvent {
     MachineModelsResult(MachineModelsResult),
     /// `type`: `machine.providers.result`
     MachineProvidersResult(MachineProvidersResult),
+    /// `type`: `machine.providers.discovered`
+    MachineProviderModelsDiscovered(MachineProviderModelsDiscovered),
     /// `type`: `session.event`
     SessionEvent(SessionEvent),
     /// `type`: `session.list.result`
@@ -1105,6 +1112,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.providers.result") => serde_json::from_value(value)
                 .map(Self::MachineProvidersResult)
+                .map_err(D::Error::custom),
+            Some("machine.providers.discovered") => serde_json::from_value(value)
+                .map(Self::MachineProviderModelsDiscovered)
                 .map_err(D::Error::custom),
             Some("session.event") => serde_json::from_value(value)
                 .map(Self::SessionEvent)
@@ -2707,6 +2717,48 @@ pub struct MachineProvider {
     #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings_file: Option<ProviderSettingsFile>,
     pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineProviderModelsDiscoverCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderModelsDiscoverCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "profileId")]
+    pub profile_id: String,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderModelsDiscoverCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providers.discover";
+}
+
+/// `#/$defs/MachineProviderModelsDiscovered`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderModelsDiscovered {
+    pub endpoint: String,
+    #[serde(rename = "modelIds")]
+    pub model_ids: Vec<String>,
+    #[serde(rename = "profileId")]
+    pub profile_id: String,
+    pub reported: i64,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderModelsDiscovered {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providers.discovered";
 }
 
 /// `#/$defs/MachineProviderVersion`

@@ -188,7 +188,8 @@ const REGISTRY = {
       "proves is what authenticated a real turn. The whole suite is `#[ignore]`d because it spends " +
       "real API calls against a real endpoint, so cargo reports it as not run rather than as passing; " +
       "absent the variable, the case returns early as well. No workflow assigns it and none should - " +
-      "CI holds no vendor credential.",
+      "CI holds no vendor credential. `live_model_discovery` reads the same pair for the same reason " +
+      "(#450): it asks the endpoint for its model list, which needs the endpoint's own credential.",
   },
   ANTHROPIC_BASE_URL: {
     kind: "ignored-by-default",

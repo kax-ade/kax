@@ -80,6 +80,13 @@ function stubController(): Controller {
     writeMachineModels: vi.fn(async () => ({ models: MODELS, modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => SNAPSHOT),
     writeMachineProviders: vi.fn(async () => SNAPSHOT),
+    discoverProviderModels: vi.fn(async () => ({
+      vendor: "claude" as const,
+      profileId: "p1",
+      endpoint: "https://gw.example/v1/models",
+      modelIds: [],
+      reported: 0,
+    })),
     refreshMachineAccess: vi.fn(async () => {}),
     browseRoots: vi.fn(async () => ({ home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/" })),
     browseDir: vi.fn(async (_m: string, path: string) => ({ machineId: "m-1", path, parent: null, entries: [] })),
