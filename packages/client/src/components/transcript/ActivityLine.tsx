@@ -6,12 +6,21 @@ import { useController } from "../../react/context.js";
 import { sessionActivity, type ActivityVerb, type SessionActivity } from "./activity.js";
 
 /**
- * The one line pinned above the composer that says what the agent is doing.
+ * The one line at the foot of the transcript that says what the agent is doing.
  *
  * Between "you pressed send" and "the answer appeared" a CADRE pane looked *identical* to an idle
  * one — the transcript is append-only, so nothing moved until a whole block landed, and there was
- * no way at all to stop a turn that had gone wrong. This is the strip Claude Code and Codex both
- * put there: verb, target, elapsed, and a way out.
+ * no way at all to stop a turn that had gone wrong. This is the line Claude Code and Codex both
+ * show: verb, target, elapsed, and a way out.
+ *
+ * **It is the transcript's last row, not a strip above the composer** - `TranscriptThread`'s
+ * `activity` slot renders it inside the scroll box, after the last message. It was pinned to the
+ * bottom of the pane for one release, and pinned is the wrong place: a reply belongs under the
+ * message that asked for it. In the thread it appears directly beneath the user's own bubble, which
+ * is where the eye already is after pressing send, and it scrolls with the conversation instead of
+ * sitting in a band the reader has to look away to check. The cost is that `Stop` can be scrolled
+ * out of view; Esc is unaffected, and the viewport auto-scrolls to the end when a turn begins, so
+ * the control is on screen exactly when a reader is watching the turn they might want to stop.
  *
  * Three decisions worth stating, because each had a tempting alternative:
  *
@@ -68,7 +77,13 @@ export function ActivityLine({
   return (
     <div
       data-testid="agent-activity"
-      className="mx-2 mb-1 flex min-w-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+      /*
+        No `mx`/`px` of its own any more: it is inside the viewport now, which already pads the
+        column, and a margin here would inset the line from the messages it belongs to. `mt-4` is
+        the gap `AssistantMessage` uses, so the line sits off the last turn by the same distance one
+        turn sits off another.
+      */
+      className="mt-4 flex w-full min-w-0 items-center gap-2 text-xs text-muted-foreground"
     >
       {activity.kind === "running" ? (
         <span aria-hidden className="shrink-0 animate-pulse leading-none motion-reduce:animate-none">
@@ -81,6 +96,13 @@ export function ActivityLine({
         sentence a reader is in the middle of. It carries the verb even when a thought is on screen -
         see the header - and goes `sr-only` rather than away, because a region removed from the tree
         is a region that announces nothing when the verb next changes.
+
+        The *explicit* attribute is load-bearing now that this row is inside the transcript, and was
+        not before: the viewport is `role="log"` with `aria-live="off"`, deliberately (streaming
+        output through a live region is a per-token flood), and `aria-live` applies to a subtree. An
+        explicit value on a descendant wins for its own subtree, which is what keeps this span
+        speaking - so relying on `role="status"`'s implicit politeness here would be relying on the
+        thing the ancestor has just turned off.
       */}
       <span
         role="status"

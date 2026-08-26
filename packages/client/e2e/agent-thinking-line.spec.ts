@@ -2,9 +2,9 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **The line above the composer while you wait.**
+ * **The line at the foot of the transcript while you wait.**
  *
- * Three claims, and each of them needs layout rather than jsdom:
+ * Every claim here needs layout rather than jsdom. First, how it looks:
  *
  * - **No fill.** This was a `bg-accent` pill, and the request was the quiet grey line Claude Code
  *   puts there. Asserting the class is gone would pass against a stylesheet that paints the same
@@ -73,5 +73,89 @@ test.describe("the agent activity line", () => {
     await expect(stop).toBeVisible();
     const stopBox = (await stop.boundingBox())!;
     expect(stopBox.x + stopBox.width).toBeLessThanOrEqual(box.x + box.width + 1);
+  });
+
+  /**
+   * **Where it is, which was the whole of the complaint.**
+   *
+   * For one release this was a strip pinned above the composer, outside the scrolling transcript: a
+   * band at the bottom of the pane, far from the message that had just been sent. So the reader
+   * pressed send at one end of the window and had to look at the other end to learn whether anything
+   * was happening. Now it is the transcript's last row.
+   *
+   * Layout rather than jsdom, and three separate claims, because each can break on its own:
+   *
+   * - **Inside the scroll box.** Asserted by a descendant selector on the viewport's own attribute -
+   *   the same one `Transcript` scrolls - so a line rendered anywhere else in the pane fails here
+   *   however correct it looks in a screenshot.
+   * - **Under the turn that asked.** Compared against the human bubble, since "below the user's sent
+   *   message" is the request in the words it was made in.
+   * - **Still on screen.** The consequence of the move, and the one thing the old placement bought
+   *   for free: a row inside a scroll box can be scrolled out of sight, and `Stop` lives on this
+   *   row. The pane is deliberately shortened until the transcript really overflows, and the
+   *   overflow asserted, or the claim would hold for the trivial reason that nothing scrolls. This
+   *   case only covers a line that was there before the first scroll; the one after it covers a line
+   *   that arrives later, which is the harder half.
+   */
+  test("sits inside the transcript, under the turn that started it", async ({ page }) => {
+    // Short on purpose: at the default height this transcript does not fill the box, so the
+    // visible-band assertion below would hold because nothing could be out of view.
+    await page.setViewportSize({ width: 900, height: 420 });
+    await gotoScenario(page, "session-agent-thinking");
+
+    const strip = page.locator('[data-transcript-viewport] [data-testid="agent-activity"]');
+    await expect(strip).toBeVisible();
+
+    const asked = page.getByText("Why is the ack landing before the flush?");
+    await expect(asked).toBeVisible();
+    const stripBox = (await strip.boundingBox())!;
+    const askedBox = (await asked.boundingBox())!;
+    expect(stripBox.y).toBeGreaterThan(askedBox.y + askedBox.height);
+
+    const viewport = page.locator("[data-transcript-viewport]");
+    // The precondition, asserted rather than assumed - see the header.
+    expect(
+      await viewport.evaluate((el) => el.scrollHeight - el.clientHeight),
+    ).toBeGreaterThan(0);
+
+    const viewportBox = (await viewport.boundingBox())!;
+    expect(stripBox.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
+    expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+  });
+
+  /**
+   * **And the same thing when the row is appended rather than already there.**
+   *
+   * The case above loads a scenario whose turn is already running, so the line is in the tree before
+   * the viewport first scrolls: it would pass on the initial scroll alone, and say nothing about a
+   * line that arrives later. That is the interesting moment - the reader is at the end of a
+   * conversation, presses send, and a row appears below the last message. If the viewport does not
+   * follow it, the row is off-screen and `Stop` with it, which is precisely what the old strip above
+   * the composer could not get wrong.
+   *
+   * `session-agent-turn-begins` seeds the session idle and announces the turn one frame later with a
+   * lone `state_update`. That event adds no message, so the activity row is the only thing that grew
+   * and the viewport can only be following the row itself.
+   */
+  test("follows the line when a turn begins under a transcript already at its end", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 420 });
+    await gotoScenario(page, "session-agent-turn-begins");
+
+    const viewport = page.locator("[data-transcript-viewport]");
+    // Overflowing, or the viewport has nowhere to scroll and the assertion below is free.
+    expect(await viewport.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+
+    const strip = page.locator('[data-transcript-viewport] [data-testid="agent-activity"]');
+    await expect(strip).toBeVisible();
+
+    const stripBox = (await strip.boundingBox())!;
+    const viewportBox = (await viewport.boundingBox())!;
+    expect(stripBox.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
+    expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+
+    // Scrolled to the end rather than merely near it, which is what "followed" means.
+    expect(
+      await viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+    ).toBeLessThan(2);
   });
 });

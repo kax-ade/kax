@@ -666,8 +666,22 @@ function WindowedMessages() {
  * The viewport itself carries no type styling any more: a bubble is prose in the UI font, a tool
  * block is monospace, and an aside is smaller than both, so each part picks its own. What is left
  * here is the scroll box and the gutter the alignment needs.
+ *
+ * `activity` renders *inside* the scroll box, after the last message, and the placement is the
+ * point. What the agent is doing right now belongs directly under the message that asked for it, in
+ * the same column and moving with it - not on a separate strip below the conversation, where the eye
+ * has to leave the thread to find out whether anything is happening. It sits outside
+ * {@link WindowedMessages} so windowing never unmounts it, and outside `Root`'s message list so it
+ * needs no message id of its own.
+ *
+ * One consequence to know about: the viewport's auto-scroll is driven by a `MutationObserver` with
+ * `subtree: true`, so anything that changes in here wakes it - including the activity line's elapsed
+ * counter, once a second. That is what makes a row appended after the last message follow the
+ * bottom, and it is cheap while the reader is *at* the bottom (a scroll to where it already is) and
+ * skipped entirely when they are not, because the same handler checks `isAtBottom` first. It is not
+ * a per-second re-layout of the transcript.
  */
-export function TranscriptThread() {
+export function TranscriptThread({ activity }: { activity?: ReactNode } = {}) {
   const tr = useT();
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
@@ -706,6 +720,7 @@ export function TranscriptThread() {
         className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm [overflow-anchor:none]"
       >
         <WindowedMessages />
+        {activity}
       </ThreadPrimitive.Viewport>
       <TranscriptAnnouncer />
     </ThreadPrimitive.Root>
