@@ -48,6 +48,18 @@ pub const MAX_TITLE_CHARS: usize = 512;
 /// measurement that chose it.
 pub const TAIL_BUDGET: u64 = 64 * 1024;
 
+/// How much of a transcript's *start* is read looking for the first thing the human said.
+///
+/// The same 256 KiB [`crate::claude_tail::locate_claude`] gives its `cwd` search, and for the same
+/// reason: a **byte** budget rather than a record count, because a record count reintroduces the bug
+/// the moment a vendor adds one more preamble record. Measured on this machine, the first human turn
+/// sits at a median of 14 KiB into a Claude transcript and 49 KiB into a Codex rollout, and 256 KiB
+/// reaches it in 531 of 532 Claude transcripts and 1,066 of 1,083 rollouts.
+///
+/// Only paid when the tier above yields nothing: Claude reaches it for the 31% of transcripts with
+/// no `ai-title`, and Codex always.
+pub const PROMPT_BUDGET: usize = 256 * 1024;
+
 /// One line of human text, fit to put on a summary — or `None` when nothing was left of it.
 ///
 /// Three rules, in order:
