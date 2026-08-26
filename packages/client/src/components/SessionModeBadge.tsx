@@ -52,15 +52,6 @@ export function terminalUnavailableSentence(
 }
 
 /**
- * What each interface *is*, in the words the spawn dialog already uses to describe it.
- *
- * Reused rather than rewritten so a reader who chose the interface at spawn time and a reader who
- * asks about it a week later inside the conversation are told the same thing - and so there is one
- * place to edit when one of these claims stops being true. `costApprovalSettings` is deliberately
- * left out: it is a fact about where the CLI reads its own configuration, which is the answer to a
- * question nobody is asking from a badge on a title bar.
- */
-/**
  * **The element the disclosure is measured against**, stamped on {@link SessionHeader}'s row.
  *
  * The panel used to be `absolute` and inherit that row as its containing block, which is what made
@@ -154,6 +145,15 @@ function placePanel(trigger: HTMLElement): PanelPlacement {
   };
 }
 
+/**
+ * What each interface *is*, in the words the spawn dialog already uses to describe it.
+ *
+ * Reused rather than rewritten so a reader who chose the interface at spawn time and a reader who
+ * asks about it a week later inside the conversation are told the same thing - and so there is one
+ * place to edit when one of these claims stops being true. `costApprovalSettings` is deliberately
+ * left out: it is a fact about where the CLI reads its own configuration, which is the answer to a
+ * question nobody is asking from a badge on a title bar.
+ */
 const MODE_NOTES = {
   pty: [
     "spawn.spawnModeChoice.costBothViews",
