@@ -399,7 +399,6 @@ pub fn is_stale_provider_config(err: &std::io::Error) -> bool {
 ///
 /// **It excludes writers and nothing else**, for the reason `lock_config_writes` states: this mutex
 /// is this process's, and a hand edit takes no lock. The version check is what covers that writer.
-#[must_use]
 fn lock_provider_writes() -> std::sync::MutexGuard<'static, ()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
@@ -484,7 +483,7 @@ pub fn write_stored_provider(
         // -- the removal below is what makes one become the other.
         let unchanged = current.clone().unwrap_or_default() == provider;
         if provider_config_version(current.as_ref()) != expected && !unchanged {
-            return Err(std::io::Error::new(std::io::ErrorKind::Other, StaleProviderConfig));
+            return Err(std::io::Error::other(StaleProviderConfig));
         }
     }
     // An empty configuration is the same statement as no entry at all, and leaving the husk behind
@@ -678,7 +677,6 @@ impl std::error::Error for StaleModelList {}
 /// `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
 /// across a panic, since it re-reads the file every time, so refusing every later write because one
 /// panicked would be the worse outcome.
-#[must_use]
 fn lock_config_writes() -> std::sync::MutexGuard<'static, ()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -758,7 +756,7 @@ pub fn set_custom_models(
             // that would change nothing is not a conflict with anybody, least of all with its own
             // first delivery.
             if custom_models_version(&current) != expected && current != unique {
-                return Err(std::io::Error::new(std::io::ErrorKind::Other, StaleModelList));
+                return Err(std::io::Error::other(StaleModelList));
             }
         }
         if unique.is_empty() {

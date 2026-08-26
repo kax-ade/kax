@@ -1445,7 +1445,7 @@ mod tests {
         };
         clear(&emptied).expect("the first delivery");
         clear(&emptied).expect("a retried removal must not be refused");
-        assert!(crate::paths::read_providers_config(&state).get("claude").is_none());
+        assert!(!crate::paths::read_providers_config(&state).contains_key("claude"));
     }
 
     /// **A hand edit moves the token exactly as a CADRE write does.**
