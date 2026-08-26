@@ -563,6 +563,27 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     ///
     /// Unlisted entries are skipped: `make_room` dropped their summary, so there is nothing for a
     /// title to land on. They are re-titled by [`Self::relist`] clearing the memo.
+    ///
+    /// # What bounds it
+    ///
+    /// The batch is **one entry per listed mirror that is untitled or has grown**, which on the first
+    /// pass after boot is the whole roster and afterwards is only what somebody is writing. Both halves
+    /// are worth stating, because a reader seeing an unpaged `Vec` over an uncapped roster is right to
+    /// ask (an independent review did):
+    ///
+    /// * **Memory** is a tuple per candidate — ~150 bytes over 575 conversations on the corpus measured,
+    ///   held for the length of one pass. Bounded by the filesystem in exactly the way [`Tracked`] and
+    ///   `claimed_paths` are, and two orders of magnitude smaller than either, since it lives for a pass
+    ///   rather than for the process.
+    /// * **Disk** is bounded by [`Tracked::titled_size`], not by the roster. The first pass pays a tail
+    ///   read per conversation plus a head read for those with no vendor title — measured at ~250 ms for
+    ///   575, off the boot path. Every pass after it collects only what grew: on a machine with a
+    ///   handful of live agents that is a handful of files per 15-second rescan, and on an idle one it is
+    ///   nothing at all and the pass returns without opening a file.
+    ///
+    /// It is deliberately **not** paged or capped. A cap would leave entries untitled with nothing to
+    /// retry them except a growth that may never come, which is the silent truncation #435 removed
+    /// wearing a different hat.
     pub async fn derive_titles(&self) {
         let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
             return;

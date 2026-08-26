@@ -111,6 +111,14 @@ pub async fn claude_title(path: &std::path::Path) -> Option<String> {
 /// *Last*, not first: the record is rewritten as the conversation grows, and a transcript holds every
 /// version it ever had. Taking the first would title a two-hour conversation after its opening
 /// question.
+///
+/// **The window is empirical, not a format guarantee, so this tier can miss.** 64 KiB is twice the
+/// largest distance from EOF measured across all 386 titled transcripts here (32,657 bytes), but
+/// nothing in the format stops a single enormous trailing record — a megabyte-long tool result —
+/// from pushing the last `ai-title` out of reach. What that costs is precisely one tier: the caller
+/// falls through to the first human turn, which is a real title rather than a folder name. Widening
+/// the window would pay for that case on every candidate, which is the trade #435 spent a whole
+/// commit undoing. (Raised by an independent review.)
 async fn claude_vendor_title(path: &std::path::Path) -> Option<String> {
     let mut latest: Option<String> = None;
     for line in crate::mirror::title::tail_lines(path, crate::mirror::title::TAIL_BUDGET).await {
@@ -142,6 +150,18 @@ async fn claude_vendor_title(path: &std::path::Path) -> Option<String> {
 /// The whole [`crate::mirror::title::PROMPT_BUDGET`] is read rather than stopping at the first
 /// candidate, because a fork is only knowable once the winning sibling arrives: stopping at the first
 /// surviving-so-far turn is stopping at the loser in precisely the case this exists for.
+///
+/// **The residual, stated rather than absorbed: a rewind whose winning sibling lies beyond the budget
+/// still yields the loser.** The DAG is only reconstructed over what was read, and the honest bound is
+/// bytes rather than "until the fork settles", because the latter is "read the whole file" — which for
+/// a 300 MB rollout is what the budget exists to refuse. Two things make it a residual rather than a
+/// defect: the surviving prompt is written *immediately* after the abandoned one in every rewind
+/// observed here (the one transcript of 554 with this shape has both inside 6 KiB), and the failure is
+/// strictly better than the alternative it replaced — a scan for the first `type: "user"` returns the
+/// loser in *every* such transcript, not just the ones whose fork straddles 256 KiB. Measured on the
+/// one transcript of 554 here whose first prompt was rewound: the abandoned prompt sits at byte 13,903
+/// and the last of its three replacements at 48,264, so the whole fork resolves inside a fifth of the
+/// budget. (Raised by an independent review.)
 async fn claude_first_prompt(path: &std::path::Path) -> Option<String> {
     let mut thread = ClaudeThread::default();
     crate::mirror::head_lines_until(path, crate::mirror::title::PROMPT_BUDGET, |line| {

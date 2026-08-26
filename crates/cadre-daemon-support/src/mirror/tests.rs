@@ -109,7 +109,7 @@ impl MirrorLocator for TestLocator {
     async fn title(&self, path: &Path) -> Option<String> {
         self.title_calls.fetch_add(1, Ordering::SeqCst);
         let raw = tokio::fs::read_to_string(path).await.ok()?;
-        let last = raw.lines().filter(|l| !l.trim().is_empty()).next_back()?;
+        let last = raw.lines().rfind(|l| !l.trim().is_empty())?;
         let value: serde_json::Value = serde_json::from_str(last).ok()?;
         Some(value.get("title")?.as_str()?.to_string())
     }
