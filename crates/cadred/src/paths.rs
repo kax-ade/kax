@@ -209,30 +209,203 @@ pub struct StoredProfile {
     pub models: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-struct ProvidersFile {
-    /// Vendor wire name -> that vendor's configuration.
-    #[serde(default)]
-    providers: std::collections::BTreeMap<String, StoredProvider>,
-}
-
-/// Read every stored provider. A missing, unreadable or invalid file yields none.
+/// Read every stored provider. A missing or unreadable file yields none.
 ///
 /// This module's one rule, applied to a file that now holds credentials: a `providers.json` that
 /// does not parse costs the user their profiles for this boot and nothing else. It is **not**
 /// rewritten in that case — see [`write_stored_provider`], which refuses rather than overwrites.
+///
+/// # Why the document is walked rather than deserialized
+///
+/// A typed round trip through a `{providers: BTreeMap<String, StoredProvider>}` would report
+/// **every** vendor as absent the moment
+/// one key anywhere in the file had the wrong type — `{"codex": {"profiles": 7}}` costs claude its
+/// profiles too. That was survivable while this was only a display. It is not survivable now that
+/// [`provider_config_version`] compares a token computed here against one computed inside
+/// [`write_stored_provider`]: if the two read the file differently the comparison never matches and
+/// the setting becomes permanently unsaveable, which is the hazard `read_custom_models` documents
+/// for `config.json` and the reason it walks the document too.
+///
+/// So both sides walk the same `serde_json::Value` and skip what they cannot read, and a vendor
+/// whose entry is nonsense costs that vendor alone.
 #[must_use]
 pub fn read_providers_config(state_dir: &Path) -> std::collections::BTreeMap<String, StoredProvider> {
     let Ok(raw) = std::fs::read_to_string(providers_path(state_dir)) else {
         return std::collections::BTreeMap::new();
     };
-    match serde_json::from_str::<ProvidersFile>(&raw) {
-        Ok(file) => file.providers,
+    let document = match serde_json::from_str::<serde_json::Value>(&raw) {
+        Ok(document) => document,
         Err(err) => {
             eprintln!("[cadre] providers.json is invalid ({err}) -- ignoring it and offering no profiles");
-            std::collections::BTreeMap::new()
+            return std::collections::BTreeMap::new();
+        }
+    };
+    let Some(providers) = document.get("providers").and_then(serde_json::Value::as_object) else {
+        return std::collections::BTreeMap::new();
+    };
+    providers.iter().map(|(vendor, entry)| (vendor.clone(), stored_provider_in(entry))).collect()
+}
+
+/// One vendor's entry, read out of the document as tolerantly as [`read_providers_config`] promises.
+///
+/// The one implementation both sides of the version check use — the read above, and the in-place
+/// comparison inside [`write_stored_provider`]. A value of the wrong type is skipped rather than
+/// coerced, for the reason `read_custom_models` skips a non-string id: this file is hand-edited, and
+/// a guess is worse than an omission a person can see on the page.
+///
+/// A profile with **no `id`** is skipped, because an id is what selects one; a profile with no
+/// `name` takes its id as its name, because a nameless row is renderable and a missing one is not.
+fn stored_provider_in(entry: &serde_json::Value) -> StoredProvider {
+    let text = |value: Option<&serde_json::Value>| {
+        value.and_then(serde_json::Value::as_str).map(str::to_string)
+    };
+    let strings = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect()
+            })
+            .unwrap_or_default()
+    };
+    StoredProvider {
+        mode: text(entry.get("mode")),
+        active_profile_id: text(entry.get("activeProfileId")),
+        profiles: entry
+            .get("profiles")
+            .and_then(serde_json::Value::as_array)
+            .map(|profiles| {
+                profiles
+                    .iter()
+                    .filter_map(|profile| {
+                        let id = text(profile.get("id")).filter(|id| !id.is_empty())?;
+                        Some(StoredProfile {
+                            name: text(profile.get("name"))
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| id.clone()),
+                            id,
+                            base_url: text(profile.get("baseUrl")),
+                            token: text(profile.get("token")),
+                            models: strings(profile.get("models")),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// The opaque token that describes one vendor's stored provider configuration. See
+/// `MachineProviderVersion`.
+///
+/// A digest of the configuration rather than a counter, for the three reasons
+/// [`custom_models_version`] gives: `providers.json` is hand-editable, CADRE is not its only writer,
+/// and the daemon that answers a write may not be the process that answered the read.
+///
+/// # What it covers, and the one thing it deliberately does not
+///
+/// **Exactly the fields `ProviderProfile` puts on the wire** — the mode, the selection, and per
+/// profile the id, the name, the base URL, the model ids and *whether a token is stored*. The token
+/// **value** is not an input, and that is a rule rather than an omission:
+///
+/// - **Nothing derived from a secret may leave the daemon.** This token is handed to every client
+///   that may read the page, including a non-owner viewer of a shared machine. A digest over the
+///   stored bytes would be an offline oracle against which a guessed token could be checked, which
+///   is precisely what `ProviderProfile`'s missing `token` field exists to prevent.
+/// - **There is nothing to compare.** A compare-and-swap protects a write *computed from* a
+///   snapshot, and the snapshot a client holds contains no token — only `hasToken`. A `token` in a
+///   write is therefore new intent rather than a re-statement of something read, and last-writer-wins
+///   on new intent is the correct answer rather than a lost update.
+///
+/// The **presence** bit is what makes the credential-losing edits refusable: a profile appearing or
+/// vanishing, a token being stored where there was none, and a token being cleared all move the
+/// token. What is left uncovered is two people typing *different new values* into the same profile
+/// in the same window, where the later value wins — stated rather than hidden, because it is the
+/// one case this mechanism cannot see and the one case in which neither party has lost anything they
+/// could observe.
+///
+/// Length-prefixed per field, and per profile, so no reshuffling of one string into its neighbour
+/// produces the same digest. Truncated to 16 hex characters, exactly as [`custom_models_version`] is
+/// and for the same reason: this is a compared-for-equality token, not a security boundary.
+#[must_use]
+pub fn provider_config_version(provider: Option<&StoredProvider>) -> String {
+    use sha2::{Digest as _, Sha256};
+    // A missing entry and an entry holding nothing are the same statement about the file --
+    // `write_stored_provider` removes one that has become the other -- so they must hash the same.
+    let default = StoredProvider::default();
+    let provider = provider.unwrap_or(&default);
+    let mut hasher = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    let optional = |value: &Option<String>| match value {
+        // A leading discriminant, so an absent value and an empty one are different facts.
+        Some(text) => format!("s{text}"),
+        None => "n".to_string(),
+    };
+    field(optional(&provider.mode).as_bytes());
+    field(optional(&provider.active_profile_id).as_bytes());
+    field(&(provider.profiles.len() as u64).to_le_bytes());
+    for profile in &provider.profiles {
+        field(profile.id.as_bytes());
+        field(profile.name.as_bytes());
+        field(optional(&profile.base_url).as_bytes());
+        // **Presence, never the value.** See this function's own docs for why.
+        field(if profile.token.as_ref().is_some_and(|token| !token.is_empty()) { b"t" } else { b"f" });
+        field(&(profile.models.len() as u64).to_le_bytes());
+        for model in &profile.models {
+            field(model.as_bytes());
         }
     }
+    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// The error payload [`write_stored_provider`] refuses a stale conditional write with.
+///
+/// A payload on the `io::Error` rather than an `ErrorKind`, for the reason [`StaleModelList`] gives:
+/// every kind that reads as "somebody got there first" is one the filesystem itself can produce on
+/// this path, and a conflict a full disk could impersonate is one a caller cannot act on.
+#[derive(Debug)]
+pub struct StaleProviderConfig;
+
+impl std::fmt::Display for StaleProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the stored provider configuration is not the one this write was computed from")
+    }
+}
+
+impl std::error::Error for StaleProviderConfig {}
+
+/// Is this the refusal [`write_stored_provider`] makes when its `expected` token no longer holds?
+#[must_use]
+pub fn is_stale_provider_config(err: &std::io::Error) -> bool {
+    err.get_ref().is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<StaleProviderConfig>)
+}
+
+/// Hold off every writer of `providers.json` for as long as the guard lives.
+///
+/// The mechanism [`lock_config_writes`] applies to `config.json`, and it was here first — this file
+/// is read, merged (a profile with no token keeps the stored one) and replaced, so two of those
+/// interleaved lose the earlier one *entirely*, and what is lost is a credential rather than a
+/// preference.
+///
+/// Taken inside [`write_stored_provider`] rather than in its caller, which is the change #419 made:
+/// the read that feeds the merge and the read that feeds the version check have to be the *same*
+/// read, and they can only be that if the lock is held at the one point every writer passes through.
+///
+/// **It excludes writers and nothing else**, for the reason `lock_config_writes` states: this mutex
+/// is this process's, and a hand edit takes no lock. The version check is what covers that writer.
+#[must_use]
+fn lock_provider_writes() -> std::sync::MutexGuard<'static, ()> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // `unwrap_or_else` on the poison rather than a propagate: the guarded section holds no invariant
+    // across a panic -- it re-reads the file every time -- so refusing every later write because one
+    // panicked would be a worse outcome than continuing.
+    WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Replace one vendor's stored provider configuration, leaving the other vendors alone.
@@ -241,15 +414,40 @@ pub fn read_providers_config(state_dir: &Path) -> std::collections::BTreeMap<Str
 /// and with more at stake here: the thing that would be destroyed is a credential the user cannot
 /// recover by retyping a preference.
 ///
+/// # Why the replacement arrives as a closure
+///
+/// `build` is handed the entry as it stands on disk and returns the one to store. That is what lets
+/// the merge that keeps a stored token (`ProvidersStore::set`) and the version check below read the
+/// **same** document: computing the replacement in the caller would mean a second read of the file,
+/// and a hand edit landing between the two would be merged against a state neither the check nor
+/// the writer saw.
+///
+/// # `expected`, and the two properties it does not cost
+///
+/// `Some(token)` makes the replace **conditional**: the stored entry must still be the one
+/// [`provider_config_version`] gave that token for, or nothing is written and [`StaleProviderConfig`]
+/// comes back. `None` writes unconditionally, which is what every caller did before #419 and what an
+/// older client still asks for.
+///
+/// - **Idempotence across a relay retry survives.** A stale token whose write would change nothing —
+///   the stored entry already *is* what `build` returned — is accepted rather than refused, so the
+///   second delivery of a retried frame answers success instead of inventing a conflict with itself.
+/// - **A hand-edited file is still tolerated.** The comparison is against the entry read out of the
+///   document, not against anything CADRE remembers writing, so an edit made in an editor moves the
+///   token exactly as a CADRE write does.
+///
 /// # Errors
 ///
-/// `InvalidData` when the file exists and is not a JSON object of the expected shape; otherwise the
-/// underlying write failure.
+/// `InvalidData` when the file exists and is not a JSON object of the expected shape,
+/// [`StaleProviderConfig`] when `expected` no longer describes the entry; otherwise the underlying
+/// write failure.
 pub fn write_stored_provider(
     state_dir: &Path,
     vendor: &str,
-    provider: &StoredProvider,
+    expected: Option<&str>,
+    build: impl FnOnce(Option<&StoredProvider>) -> StoredProvider,
 ) -> std::io::Result<PathBuf> {
+    let _guard = lock_provider_writes();
     let path = providers_path(state_dir);
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     /*
@@ -275,14 +473,28 @@ pub fn write_stored_provider(
         .ok_or_else(|| {
             invalid(format!("{} has a `providers` key that is not an object; fix it by hand and try again", path.display()))
         })?;
+    // The entry as it stands, read out of the very document this write is about to patch: one read
+    // feeding the merge below and the comparison after it.
+    let current = providers.get(vendor).map(stored_provider_in);
+    let provider = build(current.as_ref());
+    if let Some(expected) = expected {
+        // The second half of the condition is what keeps a retried frame idempotent: a write that
+        // would change nothing is not a conflict with anybody, least of all with its own first
+        // delivery. `unwrap_or_default` because an absent entry and an empty one are the same state
+        // -- the removal below is what makes one become the other.
+        let unchanged = current.clone().unwrap_or_default() == provider;
+        if provider_config_version(current.as_ref()) != expected && !unchanged {
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, StaleProviderConfig));
+        }
+    }
     // An empty configuration is the same statement as no entry at all, and leaving the husk behind
     // makes a hand-edited file accumulate them — the rule `patch_config` applies to its sections.
-    if provider.mode.is_none() && provider.active_profile_id.is_none() && provider.profiles.is_empty() {
+    if provider == StoredProvider::default() {
         providers.remove(vendor);
     } else {
         providers.insert(
             vendor.to_string(),
-            serde_json::to_value(provider).map_err(|err| invalid(err.to_string()))?,
+            serde_json::to_value(&provider).map_err(|err| invalid(err.to_string()))?,
         );
     }
     if providers.is_empty() {

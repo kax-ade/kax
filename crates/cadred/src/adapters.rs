@@ -743,6 +743,8 @@ mod tests {
                     token: Some(token.to_string()),
                     models: Vec::new(),
                 }],
+                // Unconditional: there is nothing on this machine to race with.
+                None,
             )
             .expect("write");
         store
