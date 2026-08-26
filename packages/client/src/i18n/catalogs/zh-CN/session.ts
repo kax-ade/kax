@@ -244,5 +244,10 @@ export const session = {
     longContextDefaultWhy: "「默认」由代理自行选择模型，上下文窗口也由它决定。",
     longContextUnsupportedWhy: "{{model}} 没有 100 万上下文选项。",
     longContextLockedWhy: "{{model}} 本身就是 100 万上下文模型，无法关闭。",
+    bindingSwitchedModel: "已将模型切换为 {{target}}",
+    bindingSwitched: "已切换为 {{target}}",
+    bindingRestarted: "已在 {{target}} 上重启",
+    bindingUnnamed: "新的绑定",
+    bindingLost: "— 丢失了 {{lost}}",
   },
 };

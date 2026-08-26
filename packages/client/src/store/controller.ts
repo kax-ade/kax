@@ -263,9 +263,11 @@ export interface Controller {
    * own state safe.
    *
    * Nothing here is optimistic. The trigger keeps showing the model the daemon last reported, and it
-   * moves when the daemon says so — `binding_changed` updates the summary and shows `switched to X`
-   * in the transcript. A picker that jumped on the click would show a model the agent is not using
-   * for exactly the cases the daemon refuses: a turn still in flight, or an observer.
+   * moves when the daemon says so — `binding_changed` updates the summary and leaves one line in the
+   * transcript naming what answers now: `Switched model to X` for this command's own T0 rebind, and a
+   * mode change or a restart says which of those it was instead. A picker that jumped on the click
+   * would show a model the agent is not using for exactly the cases the daemon refuses: a turn still
+   * in flight, or an observer.
    */
   setModel(sessionId: string, model: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;

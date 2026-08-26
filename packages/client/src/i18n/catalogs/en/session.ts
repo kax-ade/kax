@@ -390,5 +390,24 @@ export const session = {
     longContextDefaultWhy: "Default lets the agent pick its own model, which sets its own context window.",
     longContextUnsupportedWhy: "{{model}} has no 1M-context option.",
     longContextLockedWhy: "{{model}} is a 1M-context model, so this cannot be turned off.",
+    /**
+     * A rebind, as the one grey line `BindingChangedPart` centres between the turns.
+     *
+     * Three sentences rather than one with a branch inside it, because the three say genuinely
+     * different things: a model changed in place, the session moved to another mode (`pty`), or the
+     * agent process was tossed and started again. `{{target}}` is the machine's own name for what
+     * it runs now - a model id, or a mode - and is never translated.
+     */
+    bindingSwitchedModel: "Switched model to {{target}}",
+    bindingSwitched: "Switched to {{target}}",
+    bindingRestarted: "Restarted on {{target}}",
+    /** The stand-in for a `binding_changed` that named neither a model nor a mode. */
+    bindingUnnamed: "a new binding",
+    /**
+     * What the move gave up, appended to whichever line above it applies. Only ever present when
+     * the transition actually dropped something: a reader who is told nothing was lost every time
+     * stops reading the clause that matters.
+     */
+    bindingLost: "- lost {{lost}}",
   },
 };

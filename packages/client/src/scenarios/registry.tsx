@@ -4212,6 +4212,41 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * What the pick above leaves behind in the scrollback, one turn later.
+     *
+     * Worth a shot of its own because it used to be the loudest thing on the screen: `[status]
+     * switched to claude-opus-4` over an open block of `{ tier, from, to }` JSON, three lines of
+     * wire shape between two sentences of conversation, describing a change the reader had made
+     * from the picker a second earlier. It is one centred grey line now, and the shot exists to
+     * keep it that way - if a payload ever comes back, it comes back here first.
+     */
+    id: "session-model-switched",
+    title: "Session - the line a model switch leaves behind",
+    description:
+      "A T0 rebind in the scrollback: one grey line, centred with the other asides, naming only "
+      + "what is answering now. No marker, no from/to pair, nothing to unfold.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        ...transcriptSample(),
+        {
+          kind: "binding_changed",
+          data: {
+            conversationId: "conv-1",
+            tier: "T0",
+            from: { vendor: "claude", mode: "sdk", model: "claude-sonnet-4" },
+            to: { vendor: "claude", mode: "sdk", model: "claude-opus-4" },
+            restarted: false,
+            lost: [],
+          },
+        },
+        { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Now redo the sidebar review with that one." } },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "session-1m-context",
     title: "Session - the 1M switch, reporting the model the daemon runs",
     description:

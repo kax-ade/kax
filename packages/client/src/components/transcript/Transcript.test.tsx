@@ -202,6 +202,45 @@ describe("transcript rendering", () => {
   });
 
   /**
+   * A model switch is a change the reader made a click earlier, from the picker on the composer
+   * below - so what the transcript owes them is a sentence, not the event that carried it. This
+   * used to render as `[status] switched to opus` over an open block of `{ tier, from, to }` JSON,
+   * which is wire shape shown back to someone who had just chosen a model by name.
+   */
+  it("draws a model switch as one centred grey line with no payload", () => {
+    const { container } = mount([
+      evt(0, "binding_changed", {
+        tier: "T0",
+        from: { vendor: "claude", mode: "sdk", model: "sonnet" },
+        to: { vendor: "claude", mode: "sdk", model: "opus" },
+        restarted: false,
+        lost: [],
+      }),
+    ]);
+    const line = screen.getByText("Switched model to opus");
+    expect(line.className).toContain("text-center");
+    expect(line.className).toContain("text-muted-foreground");
+    // Nothing to unfold and no marker: the pair it moved between is not on screen in any form.
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.textContent).not.toContain("[status]");
+    expect(container.textContent).not.toContain("sonnet");
+  });
+
+  /** The one thing the cull kept, and as words: a move that cost something has to say so inline. */
+  it("names the mode when a rebind carries no model, and what the restart gave up", () => {
+    mount([
+      evt(0, "binding_changed", {
+        tier: "T1",
+        from: { vendor: "claude", mode: "sdk" },
+        to: { vendor: "claude", mode: "pty" },
+        restarted: true,
+        lost: ["replay buffer"],
+      }),
+    ]);
+    expect(screen.getByText("Restarted on pty - lost replay buffer")).toBeDefined();
+  });
+
+  /**
    * ACP reasoning (#231) renders as the reasoning the mirror already renders: `agent_thought_chunk`
    * folds into the same thinking block a run of `status { phase: "thinking" }` does, so the SDK
    * path and the transcript path are indistinguishable on screen instead of drawing the same
