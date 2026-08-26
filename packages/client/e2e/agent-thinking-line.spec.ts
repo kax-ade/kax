@@ -17,8 +17,8 @@ import { gotoScenario } from "./_ready";
  * - **Shown, not announced.** The thought changes on every streamed chunk, so the live region keeps
  *   the steady verb and the changing line sits outside it. Asserted both ways round: a screen reader
  *   hears `Thinking…` once and never a half-sentence several times a second.
- * - **`Stop` survives it.** That is the whole reason a long thought must clip: an unclipped one
- *   pushes the interrupt off the right edge. `truncate` alone does not achieve it -- a flex item
+ * - **The interrupt survives it.** That is the whole reason a long thought must clip: an unclipped
+ *   one pushes it off the right edge. `truncate` alone does not achieve it -- a flex item
  *   refuses to shrink below its content without `min-w-0`, so the overflow lands on the row instead
  *   of inside the span. The viewport is narrowed deliberately to make that failure reachable, and
  *   narrowed by measurement rather than by feel: at the default 1280 and at 820 the capped thought
@@ -68,11 +68,117 @@ test.describe("the agent activity line", () => {
     // the half that `truncate` on its own does not buy.
     expect(phraseBox.x + phraseBox.width).toBeLessThanOrEqual(box.x + box.width + 1);
 
-    // …which is the point: the interrupt is still on screen and still inside the strip.
+    // …which is the point: the interrupt is still on screen and still inside the strip. Found by
+    // its accessible name rather than its text, because the text is the key and the name is the
+    // action -- see the case below, which is about exactly that split.
     const stop = strip.getByRole("button", { name: /stop/i });
     await expect(stop).toBeVisible();
     const stopBox = (await stop.boundingBox())!;
     expect(stopBox.x + stopBox.width).toBeLessThanOrEqual(box.x + box.width + 1);
+
+    /*
+     * …and the row itself does not overflow, which is a separate claim now that the hint is visible
+     * at every width. It used to be `hidden sm:inline`, so below 640 there was nothing there to
+     * overflow; the tail is `shrink-0` on purpose - a clipped `esc to inter…` would be worse than a
+     * long phrase clipping - and the price of that is a tail wider than the row if a locale's string
+     * is long enough. Pinned at the narrowest width the suite exercises, which leaves a *much*
+     * longer translation than either catalog carries as the residual risk rather than as coverage.
+     */
+    expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+    // The focus indicator, since the fill went away: nothing here sets `outline-none`, so the UA
+    // ring is still what a keyboard user sees, and asserting it catches a future `outline-none`
+    // added without a `ring-` to replace it.
+    await stop.focus();
+    const outline = await stop.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(outline).not.toBe("none");
+  });
+
+  /**
+   * **The interrupt is the Esc hint, and it is not in the corner.**
+   *
+   * For one release this row ended with a filled `Stop` pill *and* a grey `esc to interrupt` beside
+   * it, both pinned to the right edge by an `ml-auto` on the seconds. Two things were wrong with
+   * that and this case pins both:
+   *
+   * - **One control, not two.** The pill and the hint were one action written twice, and the fill
+   *   made a quiet status line look like the pane's primary button. So the hint became the control:
+   *   plain text, no background. Asserted off the computed `background-color`, because a class name
+   *   proves nothing about what a stylesheet paints.
+   * - **Beside the text, not against the far edge.** `ml-auto` put the interrupt an inch of empty
+   *   grey away from the verb it interrupts on any wide window. Measured as gaps rather than
+   *   positions, in three parts, because `ml-auto` on any member of the tail breaks a different one:
+   *   the visible phrase must end about one `gap-2` before the button starts; the tail must be
+   *   *contiguous*, so no free space opens up between the button, the separator and the seconds; and
+   *   real slack must be left over to the row's right edge. Each was falsified -- `ml-auto` on the
+   *   button fails the first and the third, and `ml-auto` on the seconds, where it used to live,
+   *   fails the second and the third. Neither breaks all three, which is why all three are here.
+   *
+   * Wide on purpose, and `session-agent-working` rather than the thinking scenario, because a short
+   * phrase on a wide pane is the arrangement that has room to get this wrong.
+   *
+   * The accessible name is asserted apart from the text for the same reason they differ: "esc to
+   * interrupt" read aloud names a key, which is not what the control does.
+   */
+  test("offers the interrupt as the esc hint itself, next to the text rather than in the corner", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await gotoScenario(page, "session-agent-working");
+
+    const strip = page.getByTestId("agent-activity");
+    await expect(strip).toBeVisible();
+
+    const stop = strip.getByRole("button", { name: /stop/i });
+    await expect(stop).toHaveText("esc to interrupt");
+    // No second control saying the same thing.
+    await expect(strip.getByRole("button")).toHaveCount(1);
+    // The separator, which the tail measurement below cannot see: it spans from the button to the
+    // seconds and a missing `·` between them would not change either edge.
+    await expect(strip).toContainText("·");
+
+    /*
+     * The accessible name *starts with the visible text*, which is WCAG 2.5.3 and not a stylistic
+     * preference: a speech-input user says the words on screen, so a name of "Stop the agent" alone
+     * would leave this control unsayable. The action follows, because "esc to interrupt" on its own
+     * tells a screen-reader user which key to press and never what the control does.
+     *
+     * Read off the computed accessible name rather than off `aria-label`, so composing it some other
+     * way in the future still satisfies this.
+     */
+    const name = await stop.evaluate((el) => el.ariaLabel ?? el.textContent ?? "");
+    expect(name.toLowerCase().startsWith("esc to interrupt")).toBe(true);
+    expect(name.toLowerCase()).toContain("stop the agent");
+
+    // Plain text: whatever paints the row paints this, and nothing else.
+    const buttonFill = await stop.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(buttonFill).toBe("rgba(0, 0, 0, 0)");
+
+    const geometry = await strip.evaluate((el) => {
+      const button = el.querySelector("button")!;
+      // The element before the button is the visible phrase in either shape the row takes: the
+      // truncated live region when there is no thought, the thought's own span when there is. The
+      // last child is the seconds, which stay at the end of the tail.
+      const phrase = button.previousElementSibling!;
+      const row = el.getBoundingClientRect();
+      const buttonBox = button.getBoundingClientRect();
+      const secondsBox = el.lastElementChild!.getBoundingClientRect();
+      return {
+        afterPhrase: buttonBox.left - phrase.getBoundingClientRect().right,
+        tail: secondsBox.right - buttonBox.left,
+        slack: row.right - secondsBox.right,
+        rowWidth: row.width,
+      };
+    });
+    // One `gap-2` is 8px, so the window is one gap wide either way: the upper bound rules out a
+    // second gap's worth of free space, and the lower bound rules out the button *overlapping* the
+    // phrase, which a bare `toBeLessThan` would have accepted at any negative value.
+    expect(geometry.afterPhrase).toBeGreaterThanOrEqual(0);
+    expect(geometry.afterPhrase).toBeLessThan(16);
+    // `esc to interrupt · 12s` is a short phrase, so a tail spanning a third of the row means free
+    // space opened up inside it.
+    expect(geometry.tail).toBeLessThan(geometry.rowWidth / 3);
+    expect(geometry.slack).toBeGreaterThan(geometry.rowWidth / 3);
   });
 
   /**
@@ -118,9 +224,20 @@ test.describe("the agent activity line", () => {
       await viewport.evaluate((el) => el.scrollHeight - el.clientHeight),
     ).toBeGreaterThan(0);
 
-    const viewportBox = (await viewport.boundingBox())!;
-    expect(stripBox.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
-    expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+    /*
+     * Polled, because the claim is that the row *ends up* on screen and the scroll that puts it
+     * there is not synchronous with the row appearing: assistant-ui scrolls from a
+     * `MutationObserver` callback, and a windowed transcript is still mounting rows behind it. A
+     * one-shot read of these boxes measured whichever frame the assertion happened to land on, and
+     * failed by a few pixels roughly one run in ten - which is a flaky test, not a moving target.
+     * Nothing is weakened: the same inequalities have to hold, just not on the first frame.
+     */
+    await expect(async () => {
+      const band = (await strip.boundingBox())!;
+      const viewportBox = (await viewport.boundingBox())!;
+      expect(band.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
+      expect(band.y + band.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+    }).toPass();
   });
 
   /**
@@ -148,16 +265,21 @@ test.describe("the agent activity line", () => {
     const strip = page.locator('[data-transcript-viewport] [data-testid="agent-activity"]');
     await expect(strip).toBeVisible();
 
-    const stripBox = (await strip.boundingBox())!;
-    const viewportBox = (await viewport.boundingBox())!;
-    expect(stripBox.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
-    expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+    // Polled for the same reason as the case above: the scroll follows the mutation, so the first
+    // frame after the row appears is not the frame it has been followed on.
+    await expect(async () => {
+      const band = (await strip.boundingBox())!;
+      const viewportBox = (await viewport.boundingBox())!;
+      expect(band.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
+      expect(band.y + band.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
 
-    // Scrolled to the end rather than merely near it, which is what "followed" means.
-    expect(
-      await viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
-    ).toBeLessThan(2);
+      // Scrolled to the end rather than merely near it, which is what "followed" means.
+      expect(
+        await viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+      ).toBeLessThan(2);
+    }).toPass();
   });
+
   /**
    * **And when the box gets shorter under it.**
    *
