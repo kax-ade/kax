@@ -910,6 +910,40 @@ function TranscriptAnnouncer() {
 export const COMPOSER_FOCUS_ATTR = "data-cadre-composer";
 
 /**
+ * Append text to whichever composer is on screen, the way a keystroke would.
+ *
+ * ## Why this is not `textarea.value += text`
+ *
+ * The composer is **controlled by assistant-ui**. Writing `.value` directly changes what is painted
+ * and nothing else: the library's state still holds the old string, so the next render puts it back
+ * and the send path never sees the addition. React also caches the last value it wrote on the DOM
+ * node, so a plain assignment can leave the two permanently disagreeing.
+ *
+ * The route that works is the one the browser itself uses — set the value through the **prototype's**
+ * setter (bypassing React's instrumented one, which is what makes the node's cached value stale) and
+ * then dispatch a bubbling `input` event, which React's synthetic system delivers to the library's
+ * own `onChange`. From there it is indistinguishable from typing.
+ *
+ * Returns whether it found a composer, so a caller can tell "there was nowhere to put this" from
+ * "done" rather than silently dropping the text.
+ */
+export function appendToComposer(text: string): boolean {
+  const node = document.querySelector<HTMLTextAreaElement>(`textarea[${COMPOSER_FOCUS_ATTR}]`);
+  if (node === null) return false;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (setter === undefined) return false;
+  const current = node.value;
+  // The gap rule lives in `mentionDraft.appendMention`; this only joins the two strings, so the
+  // caller decides what a token looks like and there is one answer to that question.
+  setter.call(node, current + text);
+  node.dispatchEvent(new Event("input", { bubbles: true }));
+  node.focus();
+  // Caret to the end, so the writer keeps typing after the name rather than before it.
+  node.setSelectionRange(node.value.length, node.value.length);
+  return true;
+}
+
+/**
  * `ComposerPrimitive.Input` is a `<textarea>`, not an `<input>`. The placeholder text is load
  * bearing - `e2e/interactions.spec.ts` and `e2e/workbench.spec.ts` both find the composer by it.
  *
