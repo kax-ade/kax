@@ -248,6 +248,14 @@ func (s *FixtureStore) MachineRoleGrid(_ context.Context, machineID string) (map
 	return s.registry.machineRoleGrid(machineID), nil
 }
 
+func (s *FixtureStore) MentionsForUser(_ context.Context, userID string) ([]MentionRow, error) {
+	return s.registry.mentionsForUser(userID), nil
+}
+
+func (s *FixtureStore) MentionsForMachine(_ context.Context, machineID string) (map[string]map[string]int, error) {
+	return s.registry.mentionsForMachine(machineID), nil
+}
+
 func (s *FixtureStore) ListWorkspaceMembers(_ context.Context, workspaceID string) ([]WorkspaceMember, error) {
 	members := []WorkspaceMember{}
 	for _, member := range s.fixture.WorkspaceMembers {

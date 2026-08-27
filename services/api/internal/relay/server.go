@@ -498,6 +498,11 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	if announceArrival != nil {
 		announceArrival()
 	}
+	// The badge seed, after `ready` for the same reason `registry.user.online` is: nothing before
+	// `ready` may be new on an existing client's socket. A user hears what they are owed across
+	// **every** machine, including ones that are offline right now -- which is the case Phase 1 could
+	// not serve at all, since the only daemon that knew was the one not running.
+	s.seedUserMentions(ctx, conn, admitted.principal.IsUser(), admitted.principal.ID)
 
 	for {
 		messageType, raw, err := conn.ws.Read(ctx)

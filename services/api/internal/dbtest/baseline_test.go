@@ -99,6 +99,10 @@ var addedAfterBaseline = map[string]string{
 	// workspace-role -> machine-permission mapping was hardcoded in `toDaemonShareRole`; this
 	// table is that mapping made per-machine and owner-controlled.
 	"MachineRolePolicy": "migration 00007; per-machine permission for each workspace role",
+	// Migration 00009. The durable @-mention index. Prisma had no equivalent because @-mentions did
+	// not exist there; it holds counts and no message text, the content staying in the end-to-end
+	// encrypted event log.
+	"Mention": "migration 00009; who is owed an answer to an @-mention, and in which conversation",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
