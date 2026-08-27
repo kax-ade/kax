@@ -1,10 +1,11 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
-import type { Controller } from "../../store/controller.js";
+import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
+import { resetEndpointModelsCache } from "../useEndpointModels.js";
 import { SessionPanel } from "../SessionPanel.js";
 import { SWITCH_PENDING_MS } from "./ComposerModelPicker.js";
 
@@ -40,10 +41,10 @@ const MACHINE: MachineInfo = {
  * would be a list that grows every time the pane learns to call something new - and its failure mode
  * is `controller.x is not a function` in a test about model switching.
  */
-function stub(): Controller {
+function stub(over: Record<string, unknown> = {}): Controller {
   // `unknown` rather than a `Mock<...>` shape: the methods differ in arity and return type, so any
   // one signature would be a lie about the rest. The cast at the end is where the shape is claimed.
-  const made = new Map<string, unknown>();
+  const made = new Map<string, unknown>(Object.entries(over));
   return new Proxy({} as Record<string, unknown>, {
     get(_target, key: string) {
       if (!made.has(key)) made.set(key, vi.fn(async () => undefined));
@@ -52,12 +53,40 @@ function stub(): Controller {
   }) as unknown as Controller;
 }
 
+/**
+ * A machine whose claude sessions authenticate through a CADRE profile, with the ids that profile's
+ * endpoint actually named.
+ *
+ * The list is the one measured on 2026-08-25 against this machine's proxy `ANTHROPIC_BASE_URL`:
+ * `GET /v1/models` returned twenty-two models of which **two** were claude's, and neither of them is
+ * anything `MODEL_ALIASES` points at.
+ */
+function servingProfile(models: string[]): MachineProvidersSnapshot {
+  return {
+    providers: [
+      {
+        vendor: "claude",
+        mode: "profile",
+        activeProfileId: "p-1",
+        profiles: [{ id: "p-1", name: "Proxy", baseUrl: "https://api.example.ai/v1", hasToken: true, models }],
+      },
+    ],
+    models: [],
+    harvest: [],
+    modelVersions: undefined,
+    providerVersions: undefined,
+    modelDefaults: undefined,
+  };
+}
+
 function setup(options: {
   summary?: Partial<SessionSummary>;
   machine?: MachineInfo | undefined;
   /** A turn in flight, as the daemon publishes it. */
   working?: boolean;
   observer?: boolean;
+  /** What `machine.providers.read` answers. Absent is the ordinary machine: nothing configured. */
+  providers?: MachineProvidersSnapshot;
 } = {}) {
   const store = createSessionStore();
   if (options.machine !== undefined) store.getState().setMachines([options.machine]);
@@ -88,7 +117,9 @@ function setup(options: {
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
     });
   }
-  const controller = stub();
+  const controller = stub(
+    options.providers === undefined ? {} : { readMachineProviders: vi.fn(async () => options.providers) },
+  );
   render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
   return { controller, store };
 }
@@ -304,5 +335,144 @@ describe("composer model picker", () => {
     setup({ machine: MACHINE, summary: { vendor: "codex", model: "gpt-5" } });
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
     expect(screen.getByText("Codex cannot change model without restarting the agent.")).toBeDefined();
+  });
+});
+
+/**
+ * **What a row is allowed to call the model it will run** (#454).
+ *
+ * The reported defect is one word long: the menu said `Opus`, and did not say which. The mechanism
+ * that would have said is `MODEL_ALIASES`, and on this machine's endpoint it is wrong — it points
+ * `opus` at `claude-opus-4-8`, which `GET {ANTHROPIC_BASE_URL}/v1/models` does not serve and a live
+ * spawn refused as "may not exist or you may not have access". So these cases are about **evidence**,
+ * not about spelling: which source a row is allowed to be named from, and what it says when the two
+ * lists it can see disagree.
+ *
+ * Driven through `SessionPanel` for the reason the file's other cases are: the endpoint answer
+ * arrives through the controller, and a test that handed `ModelIdLine` a prop would assert the prop.
+ */
+describe("what the picker calls a model", () => {
+  /** Nothing in the module cache may cross between cases, or the first answer names every later row. */
+  beforeEach(() => {
+    resetEndpointModelsCache();
+  });
+
+  /**
+   * A machine whose claude harvest succeeded, so the menu holds the CLI's own **aliases**. This is
+   * the shape the report came from: three friendly words and no id anywhere.
+   */
+  const ALIASES: MachineInfo = {
+    ...MACHINE,
+    models: [
+      { vendor: "claude", id: "default", label: "Default", source: "vendor" },
+      { vendor: "claude", id: "opus", label: "Opus", source: "vendor" },
+      { vendor: "claude", id: "claude-opus-4-8", label: "Opus 4.8", source: "vendor" },
+    ],
+  };
+
+  async function open(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByLabelText(PICKER));
+    return (await screen.findAllByRole("option")).map((option) => option.textContent ?? "");
+  }
+
+  /** Rung 1, and the fix for the report: the string a spawn sends is always on the row. */
+  it("puts the id a spawn will send under the vendor's name for it", async () => {
+    const user = userEvent.setup();
+    setup({ machine: ALIASES, summary: { model: "opus" } });
+    expect(await open(user)).toContain("Opusopus");
+  });
+
+  /**
+   * Rung 4 refused. With no endpoint list, `claude-opus-4-8` is the alias table's guess and this row
+   * must not wear it — that id is precisely the one the endpoint refuses.
+   */
+  it("never spells an alias out on the table's word alone", async () => {
+    const user = userEvent.setup();
+    setup({ machine: ALIASES, summary: { model: "opus" } });
+    expect((await open(user)).join("|")).not.toContain("Opusclaude-opus-4-8");
+  });
+
+  /**
+   * Rung 2: the endpoint's own list is the only source that knows what will run, so it — and only it
+   * — may put a complete id on a row. `sent as opus` is #409's rule kept visible: the name is the
+   * snapshot, the wire is the pointer.
+   */
+  it("shows the complete id when the endpoint listed what the alias points at", async () => {
+    const user = userEvent.setup();
+    setup({
+      machine: ALIASES,
+      summary: { model: "opus" },
+      providers: servingProfile(["claude-opus-4-8", "claude-fable-5"]),
+    });
+    await vi.waitFor(async () =>
+      expect(await open(user)).toContain("Opusclaude-opus-4-8 · listed by https://api.example.ai/v1, sent as opus"),
+    );
+  });
+
+  /**
+   * The disagreement, surfaced rather than hidden: an advertised id the endpoint's list does not
+   * name. Worded about the *list* — `/v1/models` names complete ids, and `set_model` answers success
+   * for ids no vendor serves, so nothing here may promise a refusal.
+   */
+  it("says when the endpoint did not list an advertised id", async () => {
+    const user = userEvent.setup();
+    setup({ machine: ALIASES, summary: { model: "opus" }, providers: servingProfile(["claude-opus-5"]) });
+    await vi.waitFor(async () =>
+      expect(await open(user)).toContain("Opus 4.8claude-opus-4-8 · https://api.example.ai/v1 did not list this id"),
+    );
+  });
+
+  /** `default` is exempt from all of it: it never reaches a vendor, so no endpoint can list it. */
+  it("leaves the default row unnamed and unaccused", async () => {
+    const user = userEvent.setup();
+    setup({ machine: ALIASES, summary: { model: "opus" }, providers: servingProfile(["claude-opus-5"]) });
+    await vi.waitFor(async () => expect(await open(user)).toContain("Default"));
+  });
+
+  /**
+   * **The wire is untouched.** Everything above is a display, and the one thing #409 settled is that
+   * a spawn sends the advertised string. Picking the row that now *reads* `claude-opus-4-8` must
+   * still send `opus`.
+   */
+  it("sends the advertised string however the row is named", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({
+      machine: ALIASES,
+      summary: { model: "default" },
+      providers: servingProfile(["claude-opus-4-8"]),
+    });
+    await vi.waitFor(async () =>
+      expect(await open(user)).toContain("Opusclaude-opus-4-8 · listed by https://api.example.ai/v1, sent as opus"),
+    );
+    await user.click(await screen.findByRole("option", { name: "Opus" }));
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "opus");
+  });
+
+  /**
+   * A profile that has never been asked stores `[]`, which is not an endpoint saying "nothing". Read
+   * as an answer it would accuse every row on the machine, so it is read as silence.
+   */
+  it("treats a profile nobody has asked as unknown rather than as an empty list", async () => {
+    const user = userEvent.setup();
+    setup({ machine: ALIASES, summary: { model: "opus" }, providers: servingProfile([]) });
+    const rows = (await open(user)).join("|");
+    expect(rows).toContain("Opusopus");
+    expect(rows).not.toContain("did not list");
+  });
+
+  /**
+   * One read per machine however many rows ask, and however many panes are open. The menu is six
+   * rows and a split editor is two of them; a request per row would be a page of traffic for a
+   * second line.
+   */
+  it("asks each machine's endpoint once", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({
+      machine: ALIASES,
+      summary: { model: "opus" },
+      providers: servingProfile(["claude-opus-4-8"]),
+    });
+    await open(user);
+    expect(controller.readMachineProviders).toHaveBeenCalledTimes(1);
   });
 });
