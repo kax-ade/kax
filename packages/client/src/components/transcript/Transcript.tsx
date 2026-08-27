@@ -24,7 +24,7 @@ import {
 } from "@assistant-ui/react";
 import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
 import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg, Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
@@ -781,6 +781,105 @@ function WindowedMessages() {
 }
 
 /**
+ * That the conversation on screen begins mid-conversation, as the transcript's own caller knows it.
+ *
+ * **Presence is the flag.** `undefined` means "no seam": either no `session.history` page has come
+ * back yet, or the last one reported the real start of the transcript. See `SessionHistorySlice.seam`
+ * in `store/context.ts` for who sets it and `crates/cadre-adapter/src/history.rs` for what it is read
+ * from — today the daemon computes `seam` and `hasMore` from the same predicate (`start > floor`), so
+ * there is no "history is missing but there is nothing left to fetch" state and no UI here for one.
+ */
+export interface TranscriptSeamState {
+  /**
+   * The session's vendor, where the client knows it.
+   *
+   * Only Claude carries the rewind caveat, and `undefined` withholds it rather than guessing: a
+   * caveat about a DAG on a vendor whose lines are independent would be a false warning.
+   *
+   * A seam with an **unknown** vendor is close to unreachable rather than ordinary, which is why the
+   * caveat appearing late is not compensated for: `Controller.loadOlderHistory` rejects without a
+   * `machineId`, and that comes off the same `SessionSummary` as the vendor, so no page - and
+   * therefore no seam - can land before the vendor is known. The one path that reverses it is a
+   * machine leaving the pool, and `SessionPanel` answers that with its "no longer available" panel
+   * rather than a transcript whenever the client is connected.
+   */
+  vendor?: Vendor | undefined;
+}
+
+/**
+ * The live transcript's seam: **earlier history exists and is not on screen**, said out loud.
+ *
+ * The argument for saying it rather than refusing to render a suffix at all is `ArchiveSeam`'s
+ * (`components/ArchivedSessionView.tsx`) and is deliberately not re-derived here: a *marked* suffix is
+ * a different artifact from the silent truncation issue #224 refused, because the reader is told where
+ * the record starts. The two bars are not one component because almost nothing but the container is
+ * shared — the archive's says how many bytes of how many it holds and carries the control that fetches
+ * the next step, and neither exists here: a live page is bounded by the daemon's defaults, and the
+ * fetch is the scroll itself (`WindowedMessages`' `start === 0` branch), so there is no button and no
+ * total to name.
+ *
+ * The Claude caveat is named rather than buried because it is the one residual the marker cannot
+ * remove: a rewind whose surviving version lies above the window can no longer be told from the draft
+ * it replaced, so an edited prompt can appear more than once up here. Exact for every branch point
+ * *inside* the window; honest about the one class that is not. See
+ * `crates/cadre-adapter/src/claude_tail/mod.rs`.
+ *
+ * `role="status"` for the reason it carries on the archive bar, with one honest difference: the
+ * archive bar's *numbers* move as steps land, and here it is the bar's **presence** that is the
+ * change - it appears the moment the scrollback stops being the whole conversation. That is a live
+ * region being inserted rather than one whose text changed, which not every screen reader announces,
+ * so the load-bearing half is that the words are ordinary text inside the `role="log"` viewport and
+ * are therefore read in sequence, at the place in the record they describe. The role is what makes
+ * the *appearance* audible where the AT supports it.
+ */
+function TranscriptSeam({ vendor }: TranscriptSeamState) {
+  const tr = useT();
+  return (
+    <div
+      data-transcript-seam
+      role="status"
+      className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground"
+    >
+      <span>{tr("session.transcript.seamNote")}</span>
+      {/*
+        `w-full`, so the caveat takes a line of its own inside the wrapping row rather than running on
+        from the sentence above it. Two claims separated by a `gap-x-2` read as one sentence with an
+        odd space in it, and the second is a warning - it has to be legible as a separate statement.
+      */}
+      {vendor === "claude" ? (
+        <span data-seam-rewind-caveat className="w-full">{tr("session.transcript.seamRewindCaveat")}</span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Gated on `start === 0` as well as on the flag, and both halves are load-bearing.
+ *
+ * The bar sits at the top of the *viewport's content*, so it claims to be the boundary of what is
+ * loaded. While the window is holding messages back that claim is false — the content above the fold
+ * is the top of the window, not the top of history — and a marker in the wrong place is worse than no
+ * marker, because a reader who scrolls past it reads the messages above the seam as being below it.
+ * At `start === 0` the two coincide, and that is also the moment the scroll listener starts asking for
+ * the next page, so the bar appears exactly where the reader will find it.
+ *
+ * **The bar's appearance is not scroll-compensated, and saying it is would be false.** It appears when
+ * a `session.history` page lands, not when `start` moves, and the scroll listener's `start === 0`
+ * branch returns *before* capturing an anchor - so nothing in {@link WindowedMessages} measures the
+ * height the transcript gains. That is the existing behaviour of the whole prepend rather than
+ * something this bar introduces: the page arriving underneath it brings a screenful of older
+ * transcript with the same absence of compensation, against which one line of chrome is the small
+ * term. Left as it is deliberately, so that whoever anchors the prepend anchors both at once instead
+ * of compensating a bar inside an uncompensated insertion. The reader is within
+ * {@link WINDOW_LOOKAHEAD_PX} of the top when it happens, which is where the bar belongs.
+ */
+function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined }) {
+  const { start } = useContext(WindowContext);
+  if (seam === undefined || start !== 0) return null;
+  return <TranscriptSeam vendor={seam.vendor} />;
+}
+
+/**
  * The scrolling conversation. `Viewport` owns auto-scroll.
  *
  * The viewport itself carries no type styling any more: a bubble is prose in the UI font, a tool
@@ -806,7 +905,17 @@ function WindowedMessages() {
  * {@link WindowedMessages}. Without it this row is the one that pays: it is last, so a viewport
  * that loses height clips it first.
  */
-export function TranscriptThread({ activity }: { activity?: ReactNode } = {}) {
+export function TranscriptThread({
+  activity,
+  seam,
+}: {
+  activity?: ReactNode;
+  /**
+   * Present when the oldest event held opens mid-conversation. See {@link TranscriptSeamState}; the
+   * bar itself only renders once the window has nothing left to hold back.
+   */
+  seam?: TranscriptSeamState | undefined;
+} = {}) {
   const tr = useT();
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
@@ -844,6 +953,14 @@ export function TranscriptThread({ activity }: { activity?: ReactNode } = {}) {
          */
         className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm [overflow-anchor:none]"
       >
+        {/*
+          Inside the scroll box, above the messages, rather than a fixed strip over the transcript.
+          It is a *seam* - a place in the record - so it has to be where that place is, and a reader
+          who has scrolled up to find the top of history is the reader it is addressed to. A bar
+          pinned above the viewport would also be on screen for the whole session, including while
+          the reader sits at the newest message, which is the one moment they are not reading history.
+        */}
+        <TranscriptSeamAtStart seam={seam} />
         <WindowedMessages />
         {activity}
       </ThreadPrimitive.Viewport>
