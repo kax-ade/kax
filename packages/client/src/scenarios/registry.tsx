@@ -3436,6 +3436,80 @@ function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
   };
 }
 
+/**
+ * The same archive, chunked the way a long one really is: one chunk per record.
+ *
+ * A real archive is a stream of deltas, so a long session arrives as many chunks with a byte offset
+ * each - which is what the reader prefix-sums to choose a window. The single-chunk fixture above
+ * cannot pose that, so this one exists beside it rather than replacing it.
+ *
+ * `windowBytes` is sized to hold exactly the last `tailRecords` of them, so the seam is a property of
+ * the fixture rather than of a magic number in the scenario.
+ */
+function chunkedArchiveFixture(rawJsonl: string, tailRecords: number) {
+  const server = {
+    ...RELAY_USER,
+    usk: RELAY_USER.secretKey,
+    recoverySecretKey: RELAY_USER.secretKey,
+    recoveryPublicKey: RELAY_USER.publicKey,
+  };
+  const sessionId = "session-archived";
+  const sessionKey = generateSymmetricKey();
+  const records = rawJsonl.split("\n").filter((line) => line.length > 0).map((line) => `${line}\n`);
+  const parts = records.map((record) => new TextEncoder().encode(record));
+  const sealed = parts.map((bytes, index) => {
+    const chunk = secretboxSeal(b64(bytes), sessionKey);
+    return {
+      entry: {
+        index,
+        keyId: 0,
+        nonce: chunk.nonce,
+        size: bytes.byteLength,
+        getUrl: `https://minio.test/archive/${sessionId}/${index}.bin`,
+      },
+      cipherBytes: b64decode(chunk.ciphertext),
+    };
+  });
+  const sender = generateSigningKeyPair();
+  const recipientCurve = convertPublicKey(server.recoveryPublicKey);
+  if (recipientCurve === null) throw new Error("invalid scenario recovery public key");
+  const sealedKey = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
+  const now = Date.parse("2026-06-26T00:00:00.000Z");
+
+  return {
+    server,
+    sessionId,
+    windowBytes: parts.slice(-tailRecords).reduce((total, part) => total + part.byteLength, 0),
+    cipherByUrl: new Map(sealed.map((chunk) => [chunk.entry.getUrl, chunk.cipherBytes])),
+    contents: {
+      archive: {
+        id: "archive-session-archived",
+        sessionId,
+        workspaceId: "workspace-core",
+        ownerUserId: server.userId,
+        vendor: "claude" as const,
+        status: "complete" as const,
+        currentKeyId: 0,
+        chunkCount: sealed.length,
+        totalBytes: parts.reduce((total, part) => total + part.byteLength, 0),
+        createdAt: now,
+        updatedAt: now,
+        ownerRecoveryPublicKey: server.recoveryPublicKey,
+        orgRecoveryPublicKey: null,
+      },
+      chunks: sealed.map((chunk) => chunk.entry),
+      unwraps: [{
+        kind: "owner" as const,
+        boxed: sealedKey.ciphertext,
+        nonce: sealedKey.nonce,
+        senderPublicKey: sender.publicKey,
+        keyId: 0,
+      }],
+      urlTtlSeconds: 60,
+    },
+  };
+}
+
 const DAEMON_URL = "ws://127.0.0.1:7878";
 const DAEMON_STATE_DIR = "C:/Users/dev/.cadre";
 const DAEMON_LOG_FILE = `${DAEMON_STATE_DIR}/logs/daemon.log`;
@@ -4092,27 +4166,40 @@ function joinServerScenario(mode: "light" | "dark"): ReactElement {
 }
 
 /**
- * An archive over the page's byte ceiling (#224): refused whole, with both numbers named and no
- * prefix rendered.
+ * A long archive read tail-first: the end of the conversation, and a seam saying the rest is above
+ * it.
  *
- * The manifest declares 48 MB, which is all it takes - `readArchive` refuses on the declared total
- * before it fetches a chunk, so this scenario costs nothing to render.
+ * This is the shape that replaced #224's refusal. That decision - render no prefix, ever - was right
+ * that an *unmarked* truncation cannot be told from a short conversation, but the price was that a
+ * 67 MB session could not be opened at all. So the reader gets the tail, the marker says where the
+ * record starts and how much of it is here, and the control extends it.
+ *
+ * Nothing here is faked past the window size: one chunk per record, sealed the way a real archive is
+ * sealed, decrypted in the page, and the window really does select by cumulative bytes. Only the
+ * window *size* is injected, because a scenario that had to allocate 8 MB to show a seam is a
+ * scenario nobody runs.
  */
-function oversizeArchiveScenario(mode: "light" | "dark"): ReactElement {
+function windowedArchiveScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode });
-  const fixture = archivedScenarioFixture();
+  const fixture = chunkedArchiveFixture(OLD_ARCHIVE_JSONL, 3);
   activateServer(store, fixture.server);
   store.getState().patchContext(fixture.server.serverId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = "scenario-token";
   });
-  const oversize: typeof fetch = async (input) => {
-    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
-    if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
-      return jsonResponse({ ...fixture.contents, archive: { ...fixture.contents.archive, totalBytes: 48 * 1024 * 1024 } });
+  const archiveFetch: typeof fetch = async (input) => {
+    const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+    if (new URL(rawUrl).pathname === `/archives/${fixture.sessionId}/contents`) {
+      return jsonResponse(fixture.contents);
     }
+    const bytes = fixture.cipherByUrl.get(rawUrl);
+    if (bytes !== undefined) return new Response(arrayBufferOf(bytes), { status: 200 });
     return jsonResponse({ error: "not found" }, 404);
   };
-  return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={oversize} />);
+  return renderComponent(
+    store,
+    controller,
+    <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} windowBytes={fixture.windowBytes} />,
+  );
 }
 
 /**
@@ -4266,19 +4353,21 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "archive-too-large",
-    title: "Archive - too large to open",
-    description: "Over the page's byte ceiling: the refusal names the archive's size and the ceiling, and renders no prefix.",
+    id: "archive-windowed",
+    title: "Archive - windowed, read from the end",
+    description:
+      "A long archive read tail-first. The seam says earlier history is not loaded and how much of "
+      + "the file is here, and the control fetches the next step upwards.",
     render() {
-      return oversizeArchiveScenario("light");
+      return windowedArchiveScenario("light");
     },
   },
   {
-    id: "archive-too-large-dark",
-    title: "Archive - too large to open (dark)",
-    description: "The same refusal under the dark tokens.",
+    id: "archive-windowed-dark",
+    title: "Archive - windowed, read from the end (dark)",
+    description: "The same seam under the dark tokens.",
     render() {
-      return oversizeArchiveScenario("dark");
+      return windowedArchiveScenario("dark");
     },
   },
   {

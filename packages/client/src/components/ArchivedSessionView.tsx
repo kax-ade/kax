@@ -6,7 +6,14 @@ import type { ArchiveContentsResponse, SessionEventMsg } from "@cadre/protocol";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
-import { ArchiveReadError, hasOrgUnwrap, orgSecretOpensArchive, readArchive, type ArchiveReadResult } from "../crypto/archive-reader.js";
+import {
+  ARCHIVE_WINDOW_BYTES,
+  ArchiveReadError,
+  hasOrgUnwrap,
+  orgSecretOpensArchive,
+  readArchive,
+  type ArchiveReadResult,
+} from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
 import { t, useT, type MessageKey } from "../i18n/index.js";
@@ -15,6 +22,13 @@ import { selectActiveServer, type JoinedServer } from "../store/context.js";
 interface Props {
   sessionId: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Plaintext bytes per window step, overriding {@link ARCHIVE_WINDOW_BYTES}.
+   *
+   * Injectable for the same reason `fetchImpl` is: a scenario that had to allocate 8 MB of transcript
+   * to show what a seam looks like would not be a scenario anybody runs. Production passes nothing.
+   */
+  windowBytes?: number;
 }
 
 type ArchiveServer = JoinedServer & {
@@ -107,7 +121,7 @@ const ANCHOR_LEASH_MS = 4000;
  */
 export const ARCHIVE_SEQ_END = 1_000_000_000;
 
-export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
+export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes }: Props) {
   /**
    * `useShallow`, and it is the difference between reading an archive once and reading it forever.
    *
@@ -172,7 +186,11 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
         const token = server.accessToken ?? await relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, fetchImpl);
         const archiveContents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
         if (!cancelled) setContents(archiveContents);
-        const result = await readArchive(archiveContents, { ...keyInputs, fetchImpl });
+        const result = await readArchive(archiveContents, {
+          ...keyInputs,
+          fetchImpl,
+          ...(windowBytes !== undefined ? { windowBytes } : {}),
+        });
         if (cancelled) return;
         held.current = result;
         setState({ status: "ok", window: result, events: toSessionEventMsgs(sessionId, result.events) });
@@ -193,7 +211,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [server, fetchImpl, keyInputs, sessionId]);
+  }, [server, fetchImpl, keyInputs, sessionId, windowBytes]);
 
   /**
    * One step further up the file, prepended into the transcript that is already on screen.

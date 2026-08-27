@@ -303,10 +303,15 @@ describe("ArchivedSessionView", () => {
       displayName: "User",
     });
     vi.mocked(getArchiveContents).mockResolvedValue(contents);
-    vi.mocked(readArchive).mockResolvedValue(windowedArchive(
+    const window = windowedArchive(
       [{ kind: "assistant_text", data: { text: "the tail" } }],
       [[{ kind: "assistant_text", data: { text: "one step earlier" } }]],
-    ));
+    );
+    // Asserted on the spy rather than on the DOM: "the text has not appeared yet" would also be true
+    // of a step that *was* asked for and has not resolved, which is a test that passes either way.
+    const loadMore = vi.fn(window.loadMore!);
+    window.loadMore = loadMore;
+    vi.mocked(readArchive).mockResolvedValue(window);
 
     render(
       <AppProvider value={{ store, controller: noopController() }}>
@@ -316,17 +321,24 @@ describe("ArchivedSessionView", () => {
     expect(await screen.findByText("the tail")).toBeDefined();
     const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
     const marker = document.querySelector<HTMLElement>("[data-transcript-window]")!;
-    Object.defineProperty(viewport, "scrollTop", { configurable: true, value: 0, writable: true });
+    let scrollTop = 4000;
+    Object.defineProperty(viewport, "scrollTop", { configurable: true, get: () => scrollTop });
 
-    // Still holding messages back: the reader has reached the top of the window, not of the archive.
+    // Nowhere near the top: nothing to ask for.
+    fireEvent.scroll(viewport);
+    expect(loadMore).not.toHaveBeenCalled();
+
+    // At the top of the *window*, with the transcript still holding messages back - so the reader
+    // has more history in the page already and the network is not the way to it.
+    scrollTop = 0;
     marker.setAttribute("data-holding-back", "40");
     fireEvent.scroll(viewport);
-    await Promise.resolve();
-    expect(screen.queryByText("one step earlier")).toBeNull();
+    expect(loadMore).not.toHaveBeenCalled();
 
     // Nothing held back and the reader is at the top: now there really is no more, so fetch.
     marker.removeAttribute("data-holding-back");
     fireEvent.scroll(viewport);
+    expect(loadMore).toHaveBeenCalledTimes(1);
 
     expect(await screen.findByText("one step earlier")).toBeDefined();
   });
