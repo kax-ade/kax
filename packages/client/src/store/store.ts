@@ -2251,9 +2251,12 @@ export function createSessionStore(options: {
           /**
            * Two conditions, and both are needed.
            *
-           * `alive` excludes what a tailer reads: a mirror's lines are stamped at *read* time, so a
-           * tail that is running now produces events claiming "now" for a conversation nobody has
-           * touched in a week.
+           * `alive` excludes a mirror, whose `modifiedAt` is the file's mtime and whose events are
+           * not this client's business to date the row from. It used to be justified by a mirror's
+           * lines being stamped at *read* time — a tail running now claiming "now" for a
+           * conversation nobody had touched in a week — and #455 removed that: a replayed line now
+           * carries the vendor's own instant. The condition is unchanged and is now *safer*, because
+           * a backfill's stamps are genuinely old and this only ever takes the maximum.
            *
            * `seq > lastSeq` excludes what the roster has already accounted for, which is what makes
            * a **first attach** safe. `cadred` sets `last_seq` and advances `modified_at` in the same

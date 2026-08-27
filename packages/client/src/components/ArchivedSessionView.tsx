@@ -211,12 +211,33 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   return <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={server?.userId} />;
 }
 
+/**
+ * The archive's normalized events as the wire messages the transcript renderer consumes.
+ *
+ * **`seq` is the array index and `ts` is the vendor's own instant, and the two are separate
+ * questions on purpose.** `seq` is position: the archive is the vendor's file in file order, so the
+ * index *is* the order, and it stays the index however the instants inside sort. A rewound or merged
+ * transcript really does hold stamps that go backwards (10 of 8,780 sampled real Claude records do),
+ * and re-sorting the log by clock to hide that would reorder a conversation nobody reordered.
+ *
+ * `ts` was `new Date(0)` — 1970-01-01, for every event of every archived session — which is issue
+ * #455: the times were false, and #447's separators had no calendar-day change and no hour-long gap
+ * to find anywhere in the transcript. `occurredAt` is what the normalizer read out of the record
+ * (`packages/adapter/src/mirror/transcript.ts`, `vendorTimestamp`).
+ *
+ * **The epoch is kept as the fallback, and that is what leaves an older archive rendering.** An
+ * archive is the vendor's transcript copied verbatim, so a stamp is either in the bytes or nowhere —
+ * there is no clock worth asking about a file written months ago on another machine, and `Date.now()`
+ * here would be the same lie in a fresher costume. So an unstamped record keeps exactly the epoch
+ * `ts` it has always had: `SessionEventMsg.ts` stays a valid instant, the renderer keeps working,
+ * and the one thing that changes is that records which *do* carry a stamp now use it.
+ */
 export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[]): SessionEventMsg[] {
-  return events.map((event, seq) => ({
+  return events.map(({ occurredAt, ...event }, seq) => ({
     type: "session.event",
     sessionId,
     seq,
-    ts: new Date(0).toISOString(),
+    ts: occurredAt ?? new Date(0).toISOString(),
     event,
   }));
 }

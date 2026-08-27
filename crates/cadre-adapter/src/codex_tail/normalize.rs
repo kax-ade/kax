@@ -22,7 +22,9 @@ use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
 use crate::mirror::human_input::extract_codex_human_input;
-use crate::mirror::transcript::{human_turn, unclassified_record, TranscriptNormalizeOptions};
+use crate::mirror::transcript::{
+    human_turn, stamped, unclassified_record, vendor_timestamp, TranscriptNormalizeOptions,
+};
 use crate::types::NormalizedEvent;
 
 const SCOPE: &str = "codex-tail";
@@ -38,6 +40,17 @@ pub fn normalize_codex_rollout(
     if !parsed.is_object() {
         return unclassified_record(SCOPE, line, "<non-object>", opts, Some(&parsed));
     }
+    // **Issue #455.** `timestamp` is the first field of every rollout line — named in this module's
+    // header since the mirror shipped, and until now read by nobody — and it is when the event
+    // happened. Read once for the whole line, so no arm can be forgotten.
+    stamped(classify_line(&parsed, line, opts), vendor_timestamp(&parsed))
+}
+
+fn classify_line(
+    parsed: &Value,
+    line: &str,
+    opts: &TranscriptNormalizeOptions,
+) -> Vec<NormalizedEvent> {
     let payload = parsed.get("payload");
     match parsed.get("type").and_then(Value::as_str) {
         Some(
@@ -57,10 +70,10 @@ pub fn normalize_codex_rollout(
             EventKind::Status,
             detailed("compacted", payload.and_then(|p| p.get("message"))),
         )],
-        Some("event_msg") => event_msg(payload, line, opts, &parsed),
-        Some("response_item") => response_item(payload, line, opts, &parsed),
-        Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(&parsed)),
-        None => unclassified_record(SCOPE, line, "undefined", opts, Some(&parsed)),
+        Some("event_msg") => event_msg(payload, line, opts, parsed),
+        Some("response_item") => response_item(payload, line, opts, parsed),
+        Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(parsed)),
+        None => unclassified_record(SCOPE, line, "undefined", opts, Some(parsed)),
     }
 }
 
@@ -475,6 +488,38 @@ mod tests {
         {
             assert!(normalize(json!({ "type": kind, "payload": {} })).is_empty(), "{kind}");
         }
+    }
+
+    /// **Issue #455.** The line's `timestamp` — named in this module's header since the mirror
+    /// shipped and never read until now — is when the event happened. Measured over 40 real
+    /// rollouts: present on 1,271 of 1,271 records, every one in this 24-character `…Z` form.
+    #[test]
+    fn a_lines_own_timestamp_is_what_the_event_happened_at() {
+        let events = normalize(json!({
+            "type": "event_msg",
+            "timestamp": "2026-08-24T09:07:53.994Z",
+            "payload": { "type": "agent_message", "message": "done" },
+        }));
+        assert_eq!(events[0].kind, EventKind::AssistantText);
+        assert_eq!(events[0].occurred_at.as_deref(), Some("2026-08-24T09:07:53.994Z"));
+    }
+
+    /// A stamp this build cannot read degrades to "ask the clock" rather than dropping the event or
+    /// putting a string on the wire that `SessionEventMsg.ts` would refuse.
+    #[test]
+    fn a_stamp_this_build_cannot_read_leaves_the_clock_to_answer() {
+        for timestamp in [Value::Null, json!("later"), json!(1_755_000_000_000_i64), json!("")] {
+            let events = normalize(json!({
+                "type": "event_msg",
+                "timestamp": timestamp,
+                "payload": { "type": "agent_message", "message": "done" },
+            }));
+            assert_eq!(events.len(), 1, "the event survives {timestamp}");
+            assert_eq!(events[0].occurred_at, None, "{timestamp}");
+        }
+        let bare =
+            normalize(json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }));
+        assert_eq!(bare[0].occurred_at, None);
     }
 
     #[test]

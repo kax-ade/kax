@@ -105,7 +105,7 @@ pub struct ScriptedEvent {
 
 impl From<&ScriptedEvent> for NormalizedEvent {
     fn from(event: &ScriptedEvent) -> Self {
-        Self { kind: event.kind, data: event.data.clone() }
+        Self::new(event.kind, event.data.clone())
     }
 }
 

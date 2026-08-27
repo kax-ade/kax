@@ -42,7 +42,8 @@ use serde_json::{json, Value};
 use crate::claude::normalize::normalize_claude;
 use crate::mirror::human_input::extract_claude_human_input;
 use crate::mirror::transcript::{
-    human_turn, report_unknown, unclassified_record, TranscriptNormalizeOptions,
+    human_turn, report_unknown, stamped, unclassified_record, vendor_timestamp,
+    TranscriptNormalizeOptions,
 };
 use crate::types::NormalizedEvent;
 
@@ -88,6 +89,18 @@ pub fn normalize_claude_transcript_line(
 /// `line` is only used for the raw fallback under `raw_unknown_lines`.
 #[must_use]
 pub fn normalize_claude_transcript_record(
+    rec: &Value,
+    line: &str,
+    opts: &TranscriptNormalizeOptions,
+) -> Vec<NormalizedEvent> {
+    // **Issue #455**, and stamped here rather than inside each arm on purpose: the record's own
+    // `timestamp` is a property of the *record*, so one read covers every arm — including `result`,
+    // which delegates to the SDK normalizer, and the raw fallback under `raw_unknown_lines`. A
+    // per-arm copy would be nine chances for one of them to keep dating a week-old line "now".
+    stamped(classify_record(rec, line, opts), vendor_timestamp(rec))
+}
+
+fn classify_record(
     rec: &Value,
     line: &str,
     opts: &TranscriptNormalizeOptions,
@@ -430,6 +443,74 @@ mod tests {
             &*seen.lock().unwrap(),
             &["<unparseable>".to_string(), "<non-object>".to_string()]
         );
+    }
+
+    /// **Issue #455.** The record says when it happened and the event has to carry it, or a
+    /// conversation read off disk today claims every one of its messages was written today.
+    ///
+    /// Measured over 40 real transcripts: `timestamp` is present on 3,083 of 3,083 `user` records
+    /// and 5,697 of 5,697 `assistant` records, and all 10,672 stamps were this 24-character `…Z`
+    /// form.
+    #[test]
+    fn a_records_own_timestamp_is_what_the_event_happened_at() {
+        let line = json!({
+            "type": "user",
+            "timestamp": "2026-08-20T12:57:01.144Z",
+            "message": { "content": "hello" },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events[0].kind, EventKind::UserMessage);
+        assert_eq!(events[0].occurred_at.as_deref(), Some("2026-08-20T12:57:01.144Z"));
+    }
+
+    /// One record, several events, **one** instant: an assistant record holding text beside a tool
+    /// call is one thing the vendor timed once, and letting the blocks disagree would invent an
+    /// ordering the file does not record.
+    #[test]
+    fn every_event_of_one_record_shares_that_records_instant() {
+        let line = json!({
+            "type": "assistant",
+            "timestamp": "2026-08-20T12:57:01.144Z",
+            "message": { "content": [
+                { "type": "text", "text": "on it" },
+                { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "cmd": "ls" } },
+            ] },
+        })
+        .to_string();
+        let events = normalize(&line);
+        assert_eq!(events.len(), 2);
+        for event in &events {
+            assert_eq!(event.occurred_at.as_deref(), Some("2026-08-20T12:57:01.144Z"));
+        }
+    }
+
+    /// A stamp this build cannot read degrades to "ask the clock" — it never drops the event and
+    /// never reaches the wire, where `SessionEventMsg.ts` is a validated RFC 3339 instant and a
+    /// `"last tuesday"` would be refused. The seven metadata record types that carry no `timestamp`
+    /// at all (`mode`, `last-prompt`, …) take the same path.
+    #[test]
+    fn a_stamp_this_build_cannot_read_leaves_the_clock_to_answer() {
+        for timestamp in [
+            Value::Null,
+            json!("last tuesday"),
+            json!("2026-13-45T99:99:99Z"),
+            json!(1_755_000_000_000_i64),
+            json!(""),
+        ] {
+            let line = json!({
+                "type": "user",
+                "timestamp": timestamp,
+                "message": { "content": "hello" },
+            })
+            .to_string();
+            let events = normalize(&line);
+            assert_eq!(events.len(), 1, "the event survives {timestamp}");
+            assert_eq!(events[0].occurred_at, None, "{timestamp}");
+        }
+        // Absent entirely, which is what all seven dropped metadata types look like.
+        let bare = json!({ "type": "user", "message": { "content": "hello" } }).to_string();
+        assert_eq!(normalize(&bare)[0].occurred_at, None);
     }
 
     #[test]

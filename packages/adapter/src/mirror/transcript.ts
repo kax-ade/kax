@@ -102,6 +102,58 @@ function warnOnce(scope: string, type: string): void {
 }
 
 /**
+ * When the vendor says one transcript record happened, as an RFC 3339 UTC instant — or `undefined`
+ * when the record carries nothing this build can read as one.
+ *
+ * **Both vendors write it under the same key.** A Claude record's `timestamp` sits at the top level
+ * beside `type`; a Codex rollout line is `{ timestamp, type, payload }`. Measured over 40 real
+ * transcripts per vendor: 3,083/3,083 Claude `user` records, 5,697/5,697 Claude `assistant` records
+ * and 1,271/1,271 Codex records carried one, all in the 24-character `…Z` form. Claude's seven
+ * metadata types (`mode`, `last-prompt`, `ai-title`, …) carry none, and all seven are dropped here
+ * anyway.
+ *
+ * **Parsed rather than copied**, which is the whole point of the function: `SessionEventMsg.ts` is a
+ * validated RFC 3339 instant, so a record whose `timestamp` is `"last tuesday"`, a number, or an
+ * empty string has to be recognised as unusable *here* — where the answer is simply "no stamp" —
+ * rather than reaching a renderer as a `NaN` date. `new Date(raw)` alone is deliberately not the
+ * check: it accepts `"2026"` and a pile of implementation-defined forms, so this insists on the
+ * shape both vendors write and *then* confirms it names a real instant.
+ *
+ * **Canonicalized to UTC millis**, so nothing downstream has to cope with two spellings of one
+ * instant. An offset form names a real instant and is kept as that instant; the reader's own zone is
+ * applied in the UI, by the UI (#447).
+ *
+ * The twin of `vendor_timestamp` in `crates/cadre-adapter/src/mirror/transcript.rs`. Two copies
+ * because there is no Rust in a plain browser tab, which is the same reason this whole package
+ * exists; they are pinned to each other by the shapes named above, and both suites name the same
+ * cases so a drift shows up as a failure rather than as a conversation that reads differently in
+ * the live mirror and in the archive.
+ */
+export function vendorTimestamp(rec: unknown): string | undefined {
+  if (rec === null || typeof rec !== "object") return undefined;
+  const raw = (rec as { timestamp?: unknown }).timestamp;
+  if (typeof raw !== "string") return undefined;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(raw)) return undefined;
+  const at = new Date(raw);
+  return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
+}
+
+/**
+ * Say that every event a record produced happened at that record's instant.
+ *
+ * One record, one instant, however many events came out of it: an assistant record holding text
+ * beside a tool call is one thing the vendor timed once, and letting its blocks disagree would
+ * invent an ordering the file does not record.
+ *
+ * A no-op when there is no stamp — and specifically it does not write `occurredAt: undefined`, so an
+ * unstamped event stays exactly the object it was.
+ */
+export function stamped(events: NormalizedEvent[], occurredAt: string | undefined): NormalizedEvent[] {
+  if (occurredAt === undefined) return events;
+  return events.map((event) => ({ ...event, occurredAt }));
+}
+
+/**
  * Report something the normalizer had to drop. Used for whole records and for
  * unknown *blocks* inside a record it did classify — a vendor adding, say, a new
  * assistant content block should not disappear from mirrors in silence.

@@ -121,6 +121,59 @@ pub fn human_turn(full: &str, extract: impl Fn(&str) -> HumanInput) -> Vec<Norma
     )]
 }
 
+/// When the vendor says one transcript record happened, as an RFC 3339 UTC instant — or `None` when
+/// the record carries nothing this build can read as one.
+///
+/// **Both vendors write it under the same key.** A Claude record's `timestamp` sits at the top
+/// level beside `type`; a Codex rollout line is `{ timestamp, type, payload }`. Measured over 40
+/// real transcripts per vendor: 3,083/3,083 Claude `user` records, 5,697/5,697 Claude `assistant`
+/// records and 1,271/1,271 Codex records carried one, all in the 24-character `…Z` form. Claude's
+/// seven metadata types (`mode`, `last-prompt`, `ai-title`, …) carry none — all seven are records
+/// this crate drops anyway.
+///
+/// **Parsed rather than copied, and that is the whole point of the function.** `SessionEventMsg.ts`
+/// is a validated RFC 3339 instant (`Timestamp` in `packages/protocol/src/primitives.ts`), so a
+/// record whose `timestamp` is `"last tuesday"`, a number, or an empty string has to be recognised
+/// as unusable *here* — where the answer is simply "no stamp, ask the clock" — rather than reaching
+/// the wire and being refused where nothing can fall back. Degrading, never dropping: the event
+/// itself is unaffected either way.
+///
+/// **Canonicalized to UTC millis**, which is the shape [`crate`]'s consumer already emits for its
+/// own clock, so nothing downstream has to cope with two spellings of the same instant. An offset
+/// form (`+08:00`) names a real instant and is kept as that instant; the reader's own zone is
+/// applied in the UI, by the UI (#447).
+///
+/// **The leap-second guard is not defensive tidiness; it is the one input that would break the
+/// rule above.** `chrono` accepts `23:59:60` and writes the `60` straight back out, and the wire
+/// does not: `SessionEvent`'s Zod `Timestamp` refuses it (measured), and the browser twin
+/// `vendorTimestamp` refuses it too because `new Date` yields `Invalid Date`. Left in, it would be
+/// the only path in this function that emits a schema-invalid `ts`, *and* the only input on which
+/// the two halves of the mirror disagree — the same archive reading differently in the live tail
+/// and in the page. `subsec_nanos >= 1_000_000_000` is how chrono represents one (measured:
+/// exactly `1_000_000_000` for `…23:59:60.000Z`, against `0` for the second before it).
+#[must_use]
+pub fn vendor_timestamp(rec: &Value) -> Option<String> {
+    let raw = rec.get("timestamp").and_then(Value::as_str)?;
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    if parsed.timestamp_subsec_nanos() >= 1_000_000_000 {
+        return None;
+    }
+    Some(parsed.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Say that every event a record produced happened at that record's instant.
+///
+/// One record, one instant, however many events came out of it: an assistant record holding text
+/// beside a tool call is one thing the vendor timed once, and letting its blocks disagree would
+/// invent an ordering the file does not record.
+///
+/// A no-op when there is no stamp, which is what leaves a live adapter's arrival time alone.
+#[must_use]
+pub fn stamped(events: Vec<NormalizedEvent>, occurred_at: Option<String>) -> Vec<NormalizedEvent> {
+    let Some(at) = occurred_at else { return events };
+    events.into_iter().map(|event| event.at(Some(at.clone()))).collect()
+}
+
 /// Report an unrecognized record type **once per process**, not once per record: a transcript holds
 /// thousands of lines of any given type, and dropping silently would make a *new* vendor record
 /// type invisible.
@@ -219,6 +272,91 @@ mod tests {
             .with_reporter(move |t| sink.lock().unwrap().push(t.to_string()));
         assert!(unclassified_record("claude-tail", "{}", "mode", &opts, None).is_empty());
         assert_eq!(&*seen.lock().unwrap(), &["mode".to_string()]);
+    }
+
+    /// The measured shape, unchanged by the round trip: all 10,672 Claude stamps and all 1,271
+    /// Codex stamps sampled were this 24-character `…Z` form, so the common case must come back
+    /// byte-identical rather than merely equivalent.
+    #[test]
+    fn the_shape_both_vendors_actually_write_survives_unchanged() {
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2026-08-20T12:57:01.144Z" })).as_deref(),
+            Some("2026-08-20T12:57:01.144Z"),
+        );
+    }
+
+    /// An offset names a real instant, and the instant is what is carried: the wire is UTC and the
+    /// reader's own zone is applied in the UI, by the UI (#447). A host-locale fallback down here
+    /// would date a message by where the daemon runs rather than by where it is read.
+    #[test]
+    fn an_offset_stamp_is_carried_as_the_utc_instant_it_names() {
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2026-08-20T20:57:01.144+08:00" })).as_deref(),
+            Some("2026-08-20T12:57:01.144Z"),
+        );
+        // No fractional part in the source is still an instant; it gains the millis the wire spells.
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2026-08-20T12:57:01Z" })).as_deref(),
+            Some("2026-08-20T12:57:01.000Z"),
+        );
+    }
+
+    /// Anything this build cannot read as an instant is *no* stamp, because the alternative is a
+    /// `SessionEventMsg.ts` the protocol's `Timestamp` would refuse — and the refusal would land
+    /// where nothing can fall back to a clock.
+    #[test]
+    fn nothing_that_is_not_an_instant_is_treated_as_one() {
+        for record in [
+            json!({}),
+            json!({ "timestamp": Value::Null }),
+            json!({ "timestamp": "" }),
+            json!({ "timestamp": "last tuesday" }),
+            json!({ "timestamp": "2026-13-45T99:99:99Z" }),
+            // Epoch millis: a number is not a string, and coercing one would guess at its unit.
+            json!({ "timestamp": 1_755_000_000_000_i64 }),
+            json!({ "timestamp": "2026-08-20" }),
+            // No zone at all does not name an instant; whose midnight it is would be a guess.
+            json!({ "timestamp": "2026-08-20T12:57:01.144" }),
+        ] {
+            assert_eq!(vendor_timestamp(&record), None, "{record}");
+        }
+    }
+
+    /// **A leap second is the one input chrono accepts that the wire refuses, and it is the one
+    /// input on which the two halves of this function could disagree.** Found by an independent
+    /// review of the first version, and confirmed by measurement rather than accepted:
+    /// `parse_from_rfc3339("2016-12-31T23:59:60.000Z")` succeeds, `to_rfc3339_opts` writes the `60`
+    /// straight back, and `SessionEvent`'s Zod `Timestamp` rejects it (measured: `safeParse` →
+    /// `false`). So without the guard this is the one path that puts a schema-invalid `ts` on the
+    /// wire — and the browser twin already refuses it, because `new Date` returns `Invalid Date`,
+    /// so the same archive would read differently in the mirror and in the page.
+    ///
+    /// Real vendors cannot produce one (neither Node nor Rust's `SystemTime` counts a leap second),
+    /// which is exactly why it needs a test rather than a comment: nothing else would ever hit it.
+    #[test]
+    fn a_leap_second_is_refused_because_the_wire_refuses_it() {
+        assert_eq!(vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60.000Z" })), None);
+        assert_eq!(vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60Z" })), None);
+        // The ordinary second either side is untouched.
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:59.000Z" })).as_deref(),
+            Some("2016-12-31T23:59:59.000Z"),
+        );
+    }
+
+    /// One record, one instant, however many events it produced.
+    #[test]
+    fn stamping_reaches_every_event_a_record_produced_and_nothing_else() {
+        let events = vec![
+            NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "a" })),
+            NormalizedEvent::new(EventKind::ToolCall, json!({ "name": "Bash" })),
+        ];
+        let at = Some("2026-08-20T12:57:01.144Z".to_string());
+        let stamped_events = stamped(events.clone(), at.clone());
+        assert!(stamped_events.iter().all(|e| e.occurred_at == at));
+        // Without a stamp nothing is touched, which is what leaves a live adapter's arrival time to
+        // the daemon's clock.
+        assert_eq!(stamped(events.clone(), None), events);
     }
 
     #[test]

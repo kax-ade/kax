@@ -1,5 +1,11 @@
 import { extractCodexHumanInput } from "../mirror/human-input.js";
-import { humanTurn, unclassifiedRecord, type TranscriptNormalizeOptions } from "../mirror/transcript.js";
+import {
+  humanTurn,
+  stamped,
+  unclassifiedRecord,
+  vendorTimestamp,
+  type TranscriptNormalizeOptions,
+} from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
 
 /**
@@ -36,6 +42,13 @@ export function normalizeCodexRollout(
   }
   if (!parsed || typeof parsed !== "object") return unclassified(line, "<non-object>", opts, parsed);
 
+  // **Issue #455.** `timestamp` is the first field of every rollout line — named in this file's
+  // header since the mirror shipped, and until now read by nobody — and it is when the event
+  // happened. Read once for the whole line, so no arm can be forgotten.
+  return stamped(classifyLine(parsed, line, opts), vendorTimestamp(parsed));
+}
+
+function classifyLine(parsed: any, line: string, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
   switch (parsed.type) {
     case "session_meta":
     case "turn_context":
