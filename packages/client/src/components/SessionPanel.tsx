@@ -315,6 +315,21 @@ export function SessionPanel({
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
   /**
+   * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
+   *
+   * A boolean off the slice rather than the slice itself, so the selector publishes on the flag and
+   * not on every page's array identity. `false` until a page has come back at all -- an unattached or
+   * short session has no seam to mark, and marking one before the daemon has said so would put the
+   * bar on every transcript in the app.
+   */
+  const historySeam = useSessionState((s) => s.history.get(sessionId)?.seam ?? false);
+  const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
+  /*
+    Memoized on the two primitives, not rebuilt per render: `TranscriptThread` takes it as a prop and
+    a fresh object per render would defeat any memoization downstream of it.
+  */
+  const seam = useMemo(() => (historySeam ? { vendor } : undefined), [historySeam, vendor]);
+  /**
    * One `session.history` page in flight at a time, per panel.
    *
    * The transcript calls `onReachedStart` on **every** scroll event while the reader sits at the
@@ -1344,7 +1359,10 @@ export function SessionPanel({
           bottom of the window, which meant the eye had to leave the conversation to find out whether
           anything was happening at all.
         */}
-        <TranscriptThread activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />} />
+        <TranscriptThread
+          seam={seam}
+          activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
+        />
         {pending?.event.kind === "permission_request" ? (
           resolution ? (
             <PermissionPrompt

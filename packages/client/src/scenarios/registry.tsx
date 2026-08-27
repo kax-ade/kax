@@ -4213,6 +4213,50 @@ function joinServerScenario(mode: "light" | "dark"): ReactElement {
 }
 
 /**
+ * A **live** session whose scrollback has been paged into from `session.history`, with the seam that
+ * says so.
+ *
+ * The archive scenarios below pose the other half of the same policy. This is the half the daemon
+ * feeds: the reader scrolled to the top of what the replay ring held, a page of older transcript came
+ * back, and the page reported `seam` - the window it resolved began mid-file, so the record on screen
+ * does not start where the conversation did.
+ *
+ * `applyHistoryPage` rather than a hand-built store patch, because the flag has to arrive the way a
+ * real page delivers it - the slice is the store's own and its `seam` is what the bar reads. The
+ * page's events are stamped **before** the live ones on purpose: `joinHistory` cuts the overlap by
+ * timestamp, so history stamped after the ring's oldest event would be discarded and the scenario
+ * would show a seam above nothing.
+ */
+function liveTranscriptSeamScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  const sessionId = seedActiveTranscript(store, "session-claude");
+  store.getState().applyHistoryPage(sessionId, {
+    // `seq` counts transcript **bytes**, which is why these are not 0 and 1: a history event's key is
+    // its byte offset in the file, not its position in the ring.
+    events: [
+      {
+        type: "session.event",
+        sessionId,
+        seq: 41_200,
+        ts: "2026-06-15T08:55:00.000Z",
+        event: { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Where did the chat list regress?" } },
+      },
+      {
+        type: "session.event",
+        sessionId,
+        seq: 41_910,
+        ts: "2026-06-15T08:55:12.000Z",
+        event: { kind: "assistant_text", data: { text: "In the row's title cell - it stopped shrinking before the timestamp did." } },
+      },
+    ],
+    cursor: "scenario-cursor",
+    hasMore: true,
+    seam: true,
+  });
+  return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+}
+
+/**
  * A long archive read tail-first: the end of the conversation, and a seam saying the rest is above
  * it.
  *
@@ -4397,6 +4441,25 @@ export const SCENARIOS: Scenario[] = [
     description: "The same failure under the dark tokens.",
     render() {
       return unreadableArchiveScenario("dark");
+    },
+  },
+  {
+    id: "live-transcript-seam",
+    title: "Session - the seam at the top of a paged transcript",
+    description:
+      "A live session whose scrollback has been paged into from `session.history`. The seam says "
+      + "earlier history is above the line and names the one thing it cannot promise: a Claude prompt "
+      + "edited above the window can appear here more than once.",
+    render() {
+      return liveTranscriptSeamScenario("light");
+    },
+  },
+  {
+    id: "live-transcript-seam-dark",
+    title: "Session - the seam at the top of a paged transcript (dark)",
+    description: "The same seam under the dark tokens.",
+    render() {
+      return liveTranscriptSeamScenario("dark");
     },
   },
   {
