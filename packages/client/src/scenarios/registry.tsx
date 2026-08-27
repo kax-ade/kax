@@ -8394,8 +8394,8 @@ export const SCENARIOS: Scenario[] = [
     id: "sidebar-session-horizon",
     title: "Sidebar - Sort And Horizon",
     description:
-      "The two menus on a machine's header line, and what they are for: Studio's eleven sessions cut "
-      + "to the four answered in the last week, and a laptop the same cut empties saying so - with "
+      "The two view controls in a machine's ... menu, and what they are for: Studio's eleven sessions "
+      + "cut to the four answered in the last week, and a laptop the same cut empties saying so - with "
       + "one click back to all of it - rather than reading as a machine nobody has used.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });

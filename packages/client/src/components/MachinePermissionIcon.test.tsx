@@ -73,4 +73,31 @@ describe("MachinePermissionIcon", () => {
     mount(new Map([["m-other", "write"]]));
     expect(screen.queryByRole("img")).toBeNull();
   });
+
+  /*
+    `none` is the only loud one, and it is loud because it inherited the job of the red `NO ACCESS`
+    badge that used to sit beside it (design 2026-08-28). Dropping that badge without this would have
+    made the state most worth noticing the quietest thing on the row.
+
+    `read` is asserted grey in the same breath, because that is the mistake this invites: a smaller
+    permission is not a fault, and painting it red would say the machine is broken when it is working
+    exactly as shared.
+  */
+  it.each([
+    ["none", true],
+    ["read", false],
+    ["write", false],
+  ] as const)("paints %s destructive: %s", (permission, destructive) => {
+    mount(new Map([["m-1", permission]]));
+    expect(screen.getByRole("img").className.includes("text-destructive")).toBe(destructive);
+  });
+
+  // Colour is never the only carrier. The words survive whatever the ink does, which is what keeps
+  // the red an emphasis rather than the message.
+  it("still says it in words when it says it in red", () => {
+    mount(new Map([["m-1", "none"]]));
+    const glyph = screen.getByRole("img");
+    expect(glyph.getAttribute("aria-label")).toBe("You have no access to this machine");
+    expect(glyph.getAttribute("title")).toBe("You have no access to this machine");
+  });
 });

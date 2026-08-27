@@ -61,6 +61,7 @@ import {
   type RunningDaemon,
 } from "../src/test-support/rust-daemon.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
+import { newChatOnAnyMachine } from "./_newChat.js";
 
 let dist: DistServer;
 
@@ -222,7 +223,7 @@ test.afterEach(async () => {
  * the editor part, so its arrival is what proves the tab really opened.
  */
 async function openDraft(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /^new chat on / }).click();
+  await newChatOnAnyMachine(page);
   await expect(page.getByRole("group", { name: "new chat settings" })).toBeVisible({ timeout: 30_000 });
 }
 

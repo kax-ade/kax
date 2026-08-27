@@ -108,17 +108,21 @@ function overlaps(a: Box, b: Box): boolean {
   );
 }
 
-test("the machine header's three controls are each a 24px target, and they do not overlap", async ({ page }) => {
+test("the machine header's two controls are each a 24px target, and they do not overlap", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  const header = page.locator("h3:has(button[aria-label^='settings for'])").first();
+  /*
+    Two controls now, not three. The gear and the spawn `+` were folded into one `...` when the header
+    became a single line (design 2026-08-28) - so this locates the row by that menu, and the density
+    constraint below is the one that carried over unchanged: the row must still fit in 28.5px, and it
+    now has to do so with the permission glyph and the this-machine glyph on it as well.
+  */
+  const header = page.locator("h3:has([aria-label^='more actions for'])").first();
   await expect(header).toBeVisible();
 
   const controls: Record<string, Locator> = {
     fold: header.locator("button[aria-label^='collapse '], button[aria-label^='expand ']"),
-    settings: header.locator("button[aria-label^='settings for']"),
-    // The spawn `+`, or - on the pending row - the enrol button that stands in its place.
-    add: header.locator("button[aria-label^='new chat on'], button[aria-label='add this machine to the workspace']"),
+    menu: header.locator("[aria-label^='more actions for']"),
   };
 
   const boxes: Record<string, Box> = {};
@@ -162,7 +166,7 @@ test("the machine header's three controls are each a 24px target, and they do no
   /**
    * And the targets stayed **inside** it, vertically.
    *
-   * The pairwise check above only compares the three controls with each other, so an expansion that
+   * The pairwise check above only compares the two controls with each other, so an expansion that
    * spilled over the header's edge would pass it while quietly taking clicks from the session row
    * above or below - the same mis-hit defect, one row over. Nothing else in this file would notice,
    * because the rows the square would reach into are not part of the loop.

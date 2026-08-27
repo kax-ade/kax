@@ -1,8 +1,9 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
+import { openMachineMenu } from "./_newChat.js";
 
 /**
- * **What you may do on each machine, said under its name.**
+ * **What you may do on each machine, said on its name's own row.**
  *
  * The claim worth a browser rather than a component test is the *accessible* one. This badge is an
  * icon with no visible text beside it, so the only thing that says what it means is the name the
@@ -18,7 +19,7 @@ import { gotoScenario } from "./_ready";
  * already long. Nothing here shares stored state, so it stays `fullyParallel`.
  */
 test.describe("per-machine access badges", () => {
-  test("names each of the three answers under its machine", async ({ page }) => {
+  test("names each of the three answers on its machine", async ({ page }) => {
     await gotoScenario(page, "machine-access-icons");
 
     // By name, not by count: three unlabelled glyphs would satisfy a count and tell a screen-reader
@@ -28,22 +29,58 @@ test.describe("per-machine access badges", () => {
     await expect(page.getByRole("img", { name: "You have no access to this machine" })).toBeVisible();
   });
 
-  test("puts each badge under its own machine's name, not beside another's", async ({ page }) => {
+  /**
+   * The glyph is on its machine's own heading now, not on a line under it (design 2026-08-28).
+   *
+   * The badge is only ever right about *a machine*, so a fixture with three of them has to pin which
+   * one each belongs to -- and this used to do that with vertical geometry, which only worked while
+   * the glyph lived on a second line. Containment is both stronger and still true: the glyph is a
+   * descendant of exactly one heading, so a glyph that drifted onto a neighbour's row would fail here
+   * where a y-comparison between two adjacent single-line rows might not.
+   */
+  test("puts each badge on its own machine's heading, not another's", async ({ page }) => {
     await gotoScenario(page, "machine-access-icons");
 
-    // The badge is only ever right about *a machine*, so a fixture with three of them has to pin
-    // which one each belongs to. Geometry is the honest test: the icon sits on the line below its
-    // heading, above the next machine's.
     const laptop = page.getByRole("heading", { name: /Travel Laptop/ });
     const lab = page.getByRole("heading", { name: /Offline Lab Box/ });
-    const readIcon = page.getByRole("img", { name: "You can watch here, but not type" });
+    const READ = "You can watch here, but not type";
 
-    const [laptopBox, labBox, iconBox] = await Promise.all([
-      laptop.boundingBox(), lab.boundingBox(), readIcon.boundingBox(),
+    await expect(laptop.getByRole("img", { name: READ })).toHaveCount(1);
+    await expect(lab.getByRole("img", { name: READ })).toHaveCount(0);
+    await expect(lab.getByRole("img", { name: "You have no access to this machine" })).toHaveCount(1);
+
+    // ...and it is genuinely on that row rather than merely nested in its markup: the glyph's box
+    // sits inside the heading's, which is what "one line" means to a reader.
+    const [labelBox, iconBox] = await Promise.all([
+      laptop.boundingBox(),
+      laptop.getByRole("img", { name: READ }).boundingBox(),
     ]);
-    expect(laptopBox && labBox && iconBox).toBeTruthy();
-    expect(iconBox!.y).toBeGreaterThan(laptopBox!.y);
-    expect(iconBox!.y).toBeLessThan(labBox!.y);
+    expect(labelBox && iconBox).toBeTruthy();
+    expect(iconBox!.y).toBeGreaterThanOrEqual(labelBox!.y - 0.5);
+    expect(iconBox!.y + iconBox!.height).toBeLessThanOrEqual(labelBox!.y + labelBox!.height + 0.5);
+  });
+
+  /**
+   * `none` is the loud one, because it inherited the job of the red `NO ACCESS` badge the row dropped
+   * for width. A browser rather than a component test because the class resolves through Tailwind and
+   * the theme: `text-destructive` is a class name in jsdom and a colour here, and only the colour is
+   * what a reader sees.
+   *
+   * `read` is asserted *not* red in the same breath -- a smaller permission is not a fault, and
+   * painting it as one would say the machine is broken when it is working exactly as shared.
+   */
+  test("paints no-access red, and read-only not", async ({ page }) => {
+    await gotoScenario(page, "machine-access-icons");
+
+    const ink = async (name: string) =>
+      page.getByRole("img", { name, exact: true }).first().evaluate((el) => getComputedStyle(el).color);
+
+    const refused = await ink("You have no access to this machine");
+    const readOnly = await ink("You can watch here, but not type");
+    const writable = await ink("You can run and type here");
+
+    expect(refused).not.toBe(readOnly);
+    expect(readOnly).toBe(writable);
   });
 });
 
@@ -64,12 +101,18 @@ test.describe("machines you cannot use", () => {
     // Neither is hidden, and the one you *can* use is still there to compare against.
     await expect(chats.getByRole("heading", { name: /Studio Workstation/ })).toBeVisible();
     await expect(chats.getByRole("heading", { name: /Shared Build Box/ })).toBeVisible();
-    await expect(chats.getByText("no access")).toHaveCount(2);
+    /*
+      The refusal is a glyph now, not a red `NO ACCESS` chip: that chip cost ~60px of a 287px row and
+      said what the permission icon beside it already said (design 2026-08-28). Two of them, one per
+      refused machine, counted by their accessible name rather than by visible text -- which is the
+      only thing an icon-only mark has, and therefore the thing worth asserting.
+    */
+    await expect(chats.getByRole("img", { name: "You have no access to this machine" })).toHaveCount(2);
 
     /*
       The dot's own sentence, which is the accessible half of the colour. `exact` is load-bearing:
       `getByRole`'s name option is a *substring* match by default, so without it this also matches the
-      permission glyph on the line below ("You have no access to this machine") and counts four.
+      permission glyph on the same row ("You have no access to this machine") and counts four.
     */
     await expect(page.getByRole("img", { name: "no access to this machine", exact: true })).toHaveCount(1);
     // The refused machine that is *also* down says both, because the red swatch can only carry one.
@@ -93,7 +136,19 @@ test.describe("machines you cannot use", () => {
     const chats = page.getByLabel("chats", { exact: true });
     await expect(chats.getByRole("heading", { name: /machine-elsewhere/i })).toBeVisible();
     // No offer to spawn there: nothing can confirm the machine, which is what `known: false` means.
-    await expect(chats.getByRole("button", { name: "new chat on machine-elsewhere" })).toBeDisabled();
+    /*
+      Refused, and refused *reachably*. It is a menu item now rather than a `+`, so the mark is
+      `aria-disabled` and not `disabled`: Radix's `disabled` would drop the item from roving focus and
+      kill its pointer events, which would make the sentence explaining the refusal the one thing on
+      screen nobody could get to.
+    */
+    await openMachineMenu(page, "machine-elsewhere");
+    const refused = page.getByRole("menuitem", { name: "new chat on machine-elsewhere" });
+    await expect(refused).toHaveAttribute("aria-disabled", "true");
+    await expect(refused).toHaveAttribute(
+      "title",
+      "machine-elsewhere is not in this workspace's machine list",
+    );
   });
 });
 

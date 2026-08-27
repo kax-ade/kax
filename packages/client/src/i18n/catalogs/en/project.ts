@@ -156,8 +156,15 @@ export const project = {
 
   projectActions: {
     /*
-     * The `+` on a machine row. It opens a **draft chat** rather than a spawn dialog (design
-     * 2026-08-21 §3.6), so it names the thing it creates rather than the act of spawning.
+     * Starting a chat, in the two places that offer it.
+     *
+     * It opens a **draft chat** rather than a spawn dialog (design 2026-08-21 §3.6), so all of these
+     * name the thing they create rather than the act of spawning.
+     *
+     * The machine-named three are now worn by a *menu item* under the machine's `...` rather than by
+     * a `+` on its row (design 2026-08-28). Kept verbatim: they already interpolate the machine,
+     * which is exactly what an item inside one machine's menu needs to say, and the e2e that reads
+     * them is testing the affordance rather than its shape.
      *
      * `newChatUnknown` is the one refusal left: a synthetic machine row, invented because a session
      * named a machine the roster does not have. There is nothing to advertise capabilities and nobody
@@ -166,6 +173,27 @@ export const project = {
     newChatAria: "new chat on {{machine}}",
     newChatTitle: "New chat on {{machine}}",
     newChatUnknown: "{{machine}} is not in this workspace's machine list",
+    /*
+     * `New chat here` -- the item's *visible* label, where `newChatTitle` is its tooltip.
+     *
+     * "here" rather than the machine's name because the machine is the heading this menu hangs off:
+     * repeating it would make every item in the menu restate what opening the menu already said, and
+     * the row is 287px wide. The accessible name still carries the machine (`newChatAria`), so
+     * nothing that cannot see the menu's position loses the answer.
+     */
+    newChatHere: "New chat here",
+    /*
+     * The `+` on the CHATS row, which names no machine because it does not have one yet: the target
+     * is inferred (this machine, else the only one, else the first writable one) and the folder the
+     * draft opens on is the last one used there.
+     *
+     * `newChatNoMachine` is the refusal when none of those exist -- a project listing only machines
+     * this caller cannot drive. It points at what would fix it rather than at the machine menus,
+     * because a reader in that state has no machine worth opening a menu on.
+     */
+    newChatAnyAria: "new chat",
+    newChatAnyTitle: "New chat",
+    newChatNoMachine: "Add a machine to this project to start a chat",
 
     /*
      * Share, and reconnect below it, are plurals whose two branches say *different things* rather

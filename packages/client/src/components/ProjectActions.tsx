@@ -1,90 +1,82 @@
+import { useId } from "react";
 import { Plus } from "lucide-react";
 import type { MachineInfo } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
-import { openDraftPane } from "../workbench/openDraft.js";
+import { cn } from "../lib/utils.js";
+import { useNewChatTarget, useOpenNewChat } from "./newChat.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
+import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import type { HostGroup, ProjectCheckout, ProjectEntry } from "./session-list.js";
 
 /**
  * The project-level actions the retired Projects pane owned, re-homed on the switcher.
  *
- * They are split across three exports because they want three different places on screen: the menu
- * items belong in the switcher's dropdown, the `+` belongs on each machine row inside the chat list,
- * and the reconnect prompt belongs under both, where a broken project can say so without being
- * opened.
+ * They are split across two exports because they want two different places on screen: the menu items
+ * belong in the switcher's dropdown, and the reconnect prompt belongs under it, where a broken
+ * project can say so without being opened.
  *
  * ## One project, several machines
  *
  * Over a relay one project can be checked out on several machines - and, now that it is a name
  * rather than a directory, on none. The pane drew a `+` and a `Share` per checkout; the switcher has
- * one row, so it kept the `Share` and gave the `+` away to the machine rows, which are the only
- * surface that can name a target without guessing. What is never done is picking one silently -
- * "spawn" landing on whichever checkout sorted first is the kind of mistake that is only noticed
- * after the agent has written files.
+ * one row, so it kept the `Share` and gave the `+` away. What is never done is picking a checkout
+ * silently - "spawn" landing on whichever one sorted first is the kind of mistake that is only
+ * noticed after the agent has written files.
+ *
+ * The `+` itself went to the machine rows, and has since moved on again: to the CHATS heading, with
+ * the per-machine version inside each machine's `...` (design 2026-08-28). Both live in
+ * {@link ../newChat.js}, which owns the one behaviour they share.
  */
-
 
 /**
- * Start a chat on one machine: create this machine's draft, or focus the one it already has.
+ * The `+` on the CHATS heading: a new chat, without first naming a machine.
  *
- * One of these per machine row, which is what replaced the single project-level `+`. The project
- * says *which* tree; the machine row says *where*. It used to open `SpawnFlow`, a modal that
- * collected folder / vendor / interface / worktree, spawned, and closed - leaving an empty session to
- * then type into. The composer collects all of that now (design 2026-08-21 §3.6), so this button's
- * whole job is to put the draft on screen.
+ * It replaces one `+` per machine row, which was the surface that could name a target without
+ * guessing - and that is exactly what this has to do instead, so it does the guessing in the open:
+ * {@link useNewChatTarget} applies four ordered rules and answers `undefined` rather than picking
+ * something indefensible. Disabled in that case, with a sentence saying what would fix it.
  *
- * **It never creates a second draft.** One per machine (D5), so a machine that already has one is
- * *focused* rather than reset - which is what makes the button safe to press twice, and what stops a
- * stray click discarding a message somebody was in the middle of writing.
- *
- * Not gated on `host.online`, for the reason the dialog was not: the dot beside the name already
- * reports liveness, and a daemon that reconnects between opening a draft and sending it is ordinary.
- * It *is* gated on `host.known` - a synthetic group invented for a session naming a machine the
- * roster does not have has no capabilities to advertise and no owner to ask, so the strip inside a
- * draft would have nothing to offer and nothing to explain.
- *
- * There is deliberately no gate on whether anything is *registered* on the machine any more. The
- * dialog needed one, because a path was the one thing it could not obtain; the strip's `Add folder…`
- * obtains it, so a machine with nothing checked out is a machine you can now start on.
+ * There is deliberately no gate on whether anything is *registered* on the target. The old spawn
+ * dialog needed one, because a path was the one thing it could not obtain; the composer's
+ * `Add folder…` obtains it, so a machine with nothing checked out is a machine you can start on.
  */
-export function MachineSpawnButton({ host, entry }: { host: HostGroup; entry?: ProjectEntry }) {
+export function NewChatButton({ hosts }: { hosts: readonly HostGroup[] }) {
   const t = useT();
-  const drafts = useSessionState((s) => s.drafts);
-  const setDraft = useSessionState((s) => s.setDraft);
-  void entry;
-
-  if (!host.known) {
-    return (
-      <button
-        type="button"
-        aria-label={t("project.projectActions.newChatAria", { machine: host.name })}
-        title={t("project.projectActions.newChatUnknown", { machine: host.name })}
-        disabled
-        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-50 ${HIT_TARGET_24}`}
-      >
-        <Plus className="h-3.5 w-3.5" aria-hidden />
-      </button>
-    );
-  }
+  const openNewChat = useOpenNewChat();
+  const target = useNewChatTarget(hosts);
+  const reasonId = useId();
+  const blocked = target === undefined;
 
   return (
     <button
       type="button"
-      aria-label={t("project.projectActions.newChatAria", { machine: host.name })}
-      title={t("project.projectActions.newChatTitle", { machine: host.name })}
-      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24}`}
+      aria-label={t("project.projectActions.newChatAnyAria")}
+      title={blocked ? t("project.projectActions.newChatNoMachine") : t("project.projectActions.newChatAnyTitle")}
+      /*
+        `aria-disabled`, not `disabled`, and for the reason `MachineRowMenu`'s blocked item gives:
+        a natively disabled button leaves the focus order, so the sentence explaining the refusal is
+        reachable only by hovering -- which a keyboard or screen-reader user cannot do. Focusable and
+        inert instead, with the reason named by `aria-describedby`. The click is guarded below, since
+        `aria-disabled` stops nothing on its own.
+      */
+      {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
+      className={cn(
+        `flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground ${HIT_TARGET_24} ${FOCUS_RING}`,
+        blocked ? "cursor-default opacity-50" : "hover:bg-accent hover:text-foreground",
+      )}
       onClick={() => {
-        // Only when there is none. `setDraft` with an empty patch would merge nothing but still
-        // rewrite the settings document, and - more to the point - "create or focus" has to be
-        // *visibly* idempotent, which a store write on every click is not.
-        if (drafts[host.machineId] === undefined) setDraft(host.machineId, {});
-        void openDraftPane(host.machineId);
+        if (target !== undefined) openNewChat(target);
       }}
     >
       <Plus className="h-3.5 w-3.5" aria-hidden />
+      {blocked ? (
+        <span id={reasonId} className="sr-only">
+          {t("project.projectActions.newChatNoMachine")}
+        </span>
+      ) : null}
     </button>
   );
 }

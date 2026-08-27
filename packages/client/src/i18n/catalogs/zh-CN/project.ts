@@ -120,6 +120,10 @@ export const project = {
     newChatAria: "在 {{machine}} 上新建对话",
     newChatTitle: "在 {{machine}} 上新建对话",
     newChatUnknown: "{{machine}} 不在这个工作区的机器列表中",
+    newChatHere: "在此新建对话",
+    newChatAnyAria: "新建对话",
+    newChatAnyTitle: "新建对话",
+    newChatNoMachine: "先向这个项目添加机器，然后才能新建对话",
 
     // Chinese has one plural form; `_one` and `_other` both exist anyway because i18next selects on
     // the key suffix, and a missing branch would resolve to the key itself.

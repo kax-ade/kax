@@ -1,6 +1,7 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
+import { newChatOnMachine } from "./_newChat.js";
 
 /**
  * The bubble a turn's text is drawn in.
@@ -191,7 +192,7 @@ test("the sidebar carries a new chat per machine, and marks a project whose VCS 
   await gotoScenario(page, "sidebar-default");
 
   // One click from the machine row, and a placeholder row appears under that machine for the draft.
-  await page.getByRole("button", { name: "new chat on Studio Workstation" }).click();
+  await newChatOnMachine(page, "Studio Workstation");
   await expect(page.getByRole("button", { name: /open the new chat on Studio Workstation/ })).toBeVisible();
 
   await gotoScenario(page, "sidebar-project-unhealthy");
