@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { MentionRef, SessionEventMsg } from "@cadre/protocol";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
 /**
@@ -292,6 +292,15 @@ export type CadreAuthor = { userId: string; name: string };
  * was given makes it undebuggable.
  */
 export type CadreSentPayload = { fullText: string; injected: { kind: string; chars: number }[] };
+
+/**
+ * The people a turn named, when it named any — and therefore whether the agent ever saw it.
+ *
+ * Not a rendering hint. A turn carrying these was **held**: logged for the humans and deliberately
+ * never handed to the model, so a bubble that draws it like every other turn tells the reader the
+ * agent knows something it does not.
+ */
+export type CadreMentions = MentionRef[];
 
 /** `toolName` for a tool result whose `tool_call` never arrived - the name is genuinely unknown. */
 export const UNKNOWN_TOOL_NAME = "unknown";
@@ -842,6 +851,12 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
             fullText: d.fullText,
             injected: Array.isArray(d.injected) ? (d.injected as CadreSentPayload["injected"]) : [],
           } satisfies CadreSentPayload;
+        }
+        // Present and non-empty means this turn was addressed to a colleague and withheld from the
+        // agent. Carried even when empty-after-filtering is impossible, because the *absence* of the
+        // key is what every older event has and must keep meaning "an ordinary turn".
+        if (Array.isArray(d.mentions) && d.mentions.length > 0) {
+          custom["mentions"] = d.mentions as CadreMentions;
         }
         out.push({
           role: "user",

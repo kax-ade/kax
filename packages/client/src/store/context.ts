@@ -141,6 +141,8 @@ export interface RelayContext {
    * `pendingFor` is the one place that says so.
    */
   mentions: Map<string, Record<string, number>>;
+  /** See {@link SessionState.knownUsers} - everyone this context can put a name to. */
+  knownUsers: Map<string, { userId: string; name: string }>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
   /**
@@ -304,6 +306,8 @@ export interface ActiveProjection {
    * `pendingFor` is the one place that says so.
    */
   mentions: Map<string, Record<string, number>>;
+  /** See {@link SessionState.knownUsers} - everyone this context can put a name to. */
+  knownUsers: Map<string, { userId: string; name: string }>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link RelayContext.liveEventAt}. */
@@ -325,6 +329,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     machineAccessStatus: "unasked",
     presence: new Map<string, PresenceViewer[]>(),
     mentions: new Map<string, Record<string, number>>(),
+    knownUsers: new Map<string, { userId: string; name: string }>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
     liveEventAt: new Map<string, string>(),
@@ -354,6 +359,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       relayScoped: false,
       presence: new Map<string, PresenceViewer[]>(),
       mentions: new Map<string, Record<string, number>>(),
+      knownUsers: new Map<string, { userId: string; name: string }>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),
       liveEventAt: new Map<string, string>(),
@@ -376,6 +382,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     relayScoped: context.kind === "relay",
     presence: context.presence,
     mentions: context.mentions,
+    knownUsers: context.knownUsers,
     turns: context.turns,
     transcripts: context.transcripts,
     liveEventAt: context.liveEventAt,

@@ -1,0 +1,131 @@
+/**
+ * A message with `@name` runs drawn as links.
+ *
+ * The rules this renders are in `mentions.ts` and are tested there without React. What lives here is
+ * only the part that needs the store: *who this client can currently name*, which is what decides
+ * whether a mention is a link, a departed colleague, or somebody from another relay entirely.
+ */
+
+import { useMemo } from "react";
+import type { MentionRef } from "@cadre/protocol";
+import { useSessionState } from "../../react/context.js";
+import { useT } from "../../i18n/index.js";
+import { cn } from "../../lib/utils.js";
+import { openProfilePane } from "../../workbench/openProfile.js";
+import { segmentMessage, type KnownUser, type MentionContext } from "./mentions.js";
+
+/**
+ * Everyone this client can put a **current** name to, and the relay whose namespace they live in.
+ *
+ * The directory is `knownUsers`, which accumulates: presence tops it up on every roster, and a
+ * fetched workspace roster can be folded in with `rememberUsers`. Accumulating matters here more
+ * than freshness does — this hook answers "who is `u-2`" for a message written an hour ago, so a
+ * directory that forgot somebody the moment they detached would make an old mention un-nameable
+ * exactly when the reader scrolls back to it.
+ *
+ * `relayUrl` is `undefined` for a direct daemon connection, and that absence is **meaningful rather
+ * than missing**: a daemon-local mention seen over a direct connection is local, and the very same
+ * mention seen through a relay is foreign. `resolveMention` treats both-absent as a match.
+ */
+export function useMentionContext(): MentionContext {
+  const directory = useSessionState((s) => s.knownUsers);
+  const servers = useSessionState((s) => s.servers);
+  const activeContextId = useSessionState((s) => s.active.contextId);
+  const relayUrl = useMemo(
+    () => servers.find((server) => server.serverId === activeContextId)?.relayUrl,
+    [servers, activeContextId],
+  );
+  return useMemo(() => ({ relayUrl, directory }), [relayUrl, directory]);
+}
+
+/**
+ * One mention, as a link or as an explanation of why it is not one.
+ *
+ * Every state is clickable. A reader who cannot tell *why* a name is grey has been told less than
+ * one who can click it and read "this person is not in this relay" — and the profile pane is the
+ * only surface with room for that sentence.
+ */
+function Mention({
+  text,
+  state,
+  userId,
+  title,
+}: {
+  text: string;
+  state: "linked" | "departed" | "foreign";
+  userId: string;
+  title: string;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      // `-my-0.5 py-0.5` keeps the inline box from growing the line height: a button inside a
+      // paragraph of prose must not re-space the paragraph.
+      className={cn(
+        "-my-0.5 rounded px-0.5 py-0.5 font-medium underline decoration-dotted underline-offset-2",
+        state === "linked" ? "text-inherit hover:decoration-solid" : "opacity-70 hover:opacity-100",
+      )}
+      onClick={(event) => {
+        // The bubble is inside a clickable row in some layouts; a mention click is about the person,
+        // not about the turn.
+        event.stopPropagation();
+        void openProfilePane(userId);
+      }}
+    >
+      {text}
+    </button>
+  );
+}
+
+export function MentionedText({
+  text,
+  mentions,
+}: {
+  text: string;
+  mentions: readonly MentionRef[] | undefined;
+}) {
+  const t = useT();
+  const context = useMentionContext();
+  const segments = useMemo(() => segmentMessage(text, mentions, context), [text, mentions, context]);
+
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.kind === "text" ? (
+          // eslint-disable-next-line react/no-array-index-key -- segments are positional by nature
+          <span key={index}>{segment.text}</span>
+        ) : (
+          <Mention
+            // eslint-disable-next-line react/no-array-index-key -- ditto
+            key={index}
+            text={segment.text}
+            state={segment.resolution.state}
+            userId={segment.resolution.userId}
+            title={
+              segment.resolution.state === "foreign"
+                ? t("session.mentions.foreignTitle", { name: segment.resolution.display })
+                : segment.resolution.state === "departed"
+                  ? t("session.mentions.departedTitle", { name: segment.resolution.display })
+                  : t("session.mentions.linkedTitle", { name: segment.resolution.display })
+            }
+          />
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * The notice on a turn the agent never received.
+ *
+ * Separate from the bubble's own styling on purpose: the fact that matters is not "this message
+ * mentions somebody" — a reader can see the `@` — but "the model has not been told this", which is
+ * invisible and changes how the rest of the conversation should be read.
+ */
+export function HeldNotice() {
+  const t = useT();
+  return (
+    <p className="px-1 text-xs italic text-muted-foreground">{t("session.mentions.heldNotice")}</p>
+  );
+}

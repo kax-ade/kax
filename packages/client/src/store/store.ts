@@ -258,6 +258,18 @@ export interface SessionState {
   /** See {@link RelayContext.mentions} - outstanding @-mentions, by session then user. */
   mentions: Map<string, Record<string, number>>;
   /**
+   * Everyone this client can currently put a name to, by `userId`.
+   *
+   * **Accumulating, and deliberately never pruned.** Its job is to answer "who is `u-2`" for a
+   * message written an hour ago, so forgetting somebody the moment they detach would make an old
+   * mention un-nameable exactly when the reader scrolls back to it. Presence tops it up for free on
+   * every roster; `rememberUsers` is how a fetched workspace roster gets in.
+   *
+   * Relay-scoped by construction: it lives per context, and a `userId` means nothing outside the
+   * relay that minted it (see `MentionRef.relayUrl`).
+   */
+  knownUsers: Map<string, { userId: string; name: string }>;
+  /**
    * `takenFrom` is present only on a forced hand-over, and only until the next `turn` event
    * replaces it — which is right: it describes a *moment*, not a standing condition.
    */
@@ -421,6 +433,8 @@ export interface SessionState {
   clearMachineDialFailures(): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
+  /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
+  rememberUsers(users: readonly { userId: string; name: string }[]): void;
   setName(name: string): void;
   /**
    * Persist a joined server, replacing the row for the same identity if there is one.
@@ -1379,6 +1393,7 @@ const CONTEXT_MAPS = [
   "machines",
   "presence",
   "mentions",
+  "knownUsers",
   "turns",
   "transcripts",
   "liveEventAt",
@@ -1587,6 +1602,12 @@ export function createSessionStore(options: {
     }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
+    rememberUsers: (users) => {
+      if (users.length === 0) return;
+      get().patchContext(get().active.contextId, (ctx) => {
+        for (const user of users) ctx.knownUsers.set(user.userId, user);
+      });
+    },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
     addServer: (server) => {
       set((s) => {
@@ -2235,6 +2256,14 @@ export function createSessionStore(options: {
         case "presence": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.presence.set(event.sessionId, event.viewers);
+            /*
+              Every roster is also a free directory update, and this is the cheapest place to take
+              it: a viewer's name came from a live connection, so it is fresher than any snapshot,
+              and remembering it here means a mention stays nameable after they detach.
+            */
+            for (const viewer of event.viewers) {
+              ctx.knownUsers.set(viewer.userId, { userId: viewer.userId, name: viewer.name });
+            }
           });
           break;
         }
