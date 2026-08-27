@@ -222,7 +222,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    * half of the pane over the broken half. The problem is reported beside the seam instead.
    */
   const loadEarlier = useCallback(async (): Promise<void> => {
-    const more = held.current?.loadMore;
+    /*
+     * The window this step was asked of, kept so the answer can be dropped if the pane has moved on.
+     * `load` clears `held` before it re-reads, so an identity check covers both a retarget to another
+     * session and a re-read of this one - and without it a step in flight would land its stale
+     * transcript on top of whatever replaced it.
+     */
+    const asked = held.current;
+    const more = asked?.loadMore;
     if (more === undefined || stepping.current) return;
     stepping.current = true;
     setStepProblem(undefined);
@@ -231,10 +238,12 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     if (viewport) anchor.current = { scrollTop: viewport.scrollTop, scrollHeight: viewport.scrollHeight };
     try {
       const next = await more();
+      if (held.current !== asked) return;
       held.current = next;
       setState({ status: "ok", window: next, events: toSessionEventMsgs(sessionId, next.events) });
     } catch (err) {
       anchor.current = undefined;
+      if (held.current !== asked) return;
       setStepProblem(err instanceof ArchiveReadError ? failureMessage(err.reason) : String(err));
     } finally {
       stepping.current = false;
