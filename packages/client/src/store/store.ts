@@ -2089,6 +2089,13 @@ export function createSessionStore(options: {
             transcript no page had been fetched for; `hasMore`, which `Controller.loadOlderHistory`
             short-circuits on, so a stale `false` makes scroll-up paging resolve without ever asking;
             and the events themselves, which `joinHistory` concatenates in front of the live ones.
+
+            **It closes the standing leak and not the in-flight one.** A `session.history` reply
+            already on the wire when the machine goes will still reach `applyHistoryPage`, which asks
+            nothing about the roster, and write the slice back. That is general rather than particular
+            to history -- no pending-request map in `controller.ts` is cancelled when a machine leaves
+            the pool; every one of them relies on its own `fsTimeoutMs` deadline -- so cancelling them
+            is a change of its own, with its own review, rather than a line here.
           */
           ctx.history.delete(sessionId);
           ctx.liveEventAt.delete(sessionId);

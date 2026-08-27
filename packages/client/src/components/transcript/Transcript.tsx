@@ -637,11 +637,21 @@ interface Anchor {
    *   clipping defect. No test covers the clause on its own, precisely because both of the paths that
    *   would show it are masked by the library re-pinning.
    *
-   * What is left of the failure modes is bounded rather than absent: a `true` anchor whose page
-   * never lands survives until the reader returns to the bottom or the pane retargets, and would be
-   * spent on a *later* prepend. That costs at most one mis-restore of the height the transcript
-   * gained meanwhile, and the re-measure above is what keeps it to that -- nothing is disabled, and
-   * the next scroll still asks.
+   * What is left of the failure modes is bounded rather than absent: a `true` anchor whose page never
+   * lands survives until the reader returns to the bottom or the pane retargets, and would be spent
+   * on a *later* prepend. That costs at most one mis-restore of the height the transcript gained
+   * meanwhile, and the re-measure above is what keeps it to that -- nothing is disabled, and the next
+   * scroll still asks.
+   *
+   * **The one thing that would make a long-lived anchor unsafe is `ids[0]` changing for a reason that
+   * is not a prepend**, since the restore below would spend the anchor on it. Reviewed, and it cannot
+   * happen on the live path: `store.ts`'s `insertBySeq` only ever inserts, the client's `transcripts`
+   * array has no cap and evicts nothing (the ring that does is the *daemon's*, which is why
+   * `session.history` exists at all), and a negative-`seq` out-of-band refusal is explicitly appended
+   * rather than sorted to the front. The one path that empties it is `removeMachineSessions`, which
+   * replaces the whole pane with `SessionPanel`'s "no longer available" panel, clamps the restore to
+   * `0`, and affects the synchronous anchor identically -- so it is the existing arrival signal's
+   * residual and not this flag's.
    */
   awaited: boolean;
 }
