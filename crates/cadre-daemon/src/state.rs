@@ -463,6 +463,15 @@ pub(crate) struct State {
     /// already on does.
     pub session_meta: cadre_daemon_support::session_meta::SessionMetaSet,
 
+    /// What each mirrored transcript was last derived to be about, read once at boot.
+    ///
+    /// A set rather than a store handle for [`Self::session_meta`]'s reason exactly: it is consulted
+    /// in [`Self::apply_session_meta`], which runs under the state lock where nothing may await. That
+    /// is also what it is *for* — a title that cannot be read there is a title that cannot reach the
+    /// first roster, and a roster published without one names every conversation after its folder.
+    /// See [`cadre_daemon_support::mirror_title`].
+    pub mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet,
+
     /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
     /// The state mutex orders the mutations; it cannot order the `store.save` each of them starts
@@ -544,6 +553,7 @@ impl State {
             session_meta: cadre_daemon_support::session_meta::SessionMetaSet::with_cap(
                 deps_meta_cap,
             ),
+            mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
@@ -862,6 +872,21 @@ impl State {
     /// the guess standing, which is why the record's `name` is an `Option` rather than an empty
     /// string.
     pub fn apply_session_meta(&mut self, summary: &mut SessionSummary) {
+        // **The stored title, before the chain below reads it.** `discovered_summary` cannot know it
+        // (it is a free function, and deriving one costs a transcript read the boot deliberately does
+        // not pay), so until this existed the `None` branch below had nothing to promote and every
+        // freshly discovered row went out named after its folder — 323 of them reading the same word
+        // in the report that opened #436. A daemon that has seen this transcript before already knows
+        // the answer; this is where it remembers.
+        //
+        // Only when the caller brought none. A summary that already carries a title got it from
+        // `mark_title`, which is this sweep's *fresh* read of a file that may have grown since the
+        // stored answer was written.
+        if summary.title.is_none() {
+            if let Some(title) = self.mirror_titles.title(&summary.session_id) {
+                summary.title = Some(title.to_owned());
+            }
+        }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
         match record.and_then(|record| record.name.clone()) {

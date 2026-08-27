@@ -238,6 +238,20 @@ CREATE TABLE IF NOT EXISTS session_meta (
   done INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+-- What a transcript said it was about, so a restart inherits it instead of re-deriving from zero.
+-- See [`crate::mirror_title`] for why this is not a column on `session_meta`: that table means a
+-- person chose this name, and `mark_title` reads its presence to decide whether it may write
+-- `summary.name` at all — so a derived title stored there would freeze the row it describes.
+--
+-- `size` is the transcript's length when the title was read. It is the same growth trigger the
+-- in-memory memo uses, persisted: Claude rewrites its `ai-title` as a conversation develops, so a
+-- title is only good for the file length it was derived at.
+CREATE TABLE IF NOT EXISTS mirror_title (
+  session_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
 -- One-time migrations that have already run, so they do not run again. The only key so far is
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
 -- after the user has cleared every flag it carried over, so an empty table cannot be the question,
@@ -881,6 +895,73 @@ fn replace_session_meta(
         )?;
     }
     Ok(())
+}
+
+/// `mirror_title`: what a transcript said it was about. See [`crate::mirror_title`].
+#[async_trait::async_trait]
+impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
+    async fn load(
+        &self,
+    ) -> Result<Vec<crate::mirror_title::MirrorTitleRecord>, crate::mirror_title::MirrorTitleStoreError>
+    {
+        self.with_db(move |db| {
+            let mut stmt =
+                db.prepare("SELECT session_id, title, size, updated_at FROM mirror_title")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(crate::mirror_title::MirrorTitleRecord {
+                    session_id: row.get(0)?,
+                    title: row.get(1)?,
+                    // Stored as SQLite's signed INTEGER, so a value that somehow went negative is a
+                    // corrupt row rather than a real length. Clamped to 0, which re-derives it on the
+                    // next sweep — the safe direction, since `titled_size` only ever *skips* work.
+                    size: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    updated_at: row.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(|err| crate::mirror_title::MirrorTitleStoreError::Store(err.to_string()))
+    }
+
+    async fn put(
+        &self,
+        record: &crate::mirror_title::MirrorTitleRecord,
+        cap: usize,
+    ) -> Result<(), crate::mirror_title::MirrorTitleStoreError> {
+        let record = record.clone();
+        self.with_db(move |db| {
+            // UPSERT rather than the whole-table replace `session_meta` uses: this is written once
+            // per derivation, and a cold boot deriving several hundred titles would otherwise rewrite
+            // the entire table once per title.
+            db.execute(
+                "INSERT INTO mirror_title (session_id, title, size, updated_at) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(session_id) DO UPDATE SET title = excluded.title,
+                     size = excluded.size, updated_at = excluded.updated_at",
+                params![
+                    record.session_id,
+                    record.title,
+                    i64::try_from(record.size).unwrap_or(i64::MAX),
+                    record.updated_at
+                ],
+            )?;
+            // Pruned here rather than on a timer, because this is the only thing that grows the
+            // table. Oldest-written first: unlike `session_meta`, nothing here is an eviction queue
+            // whose order a restart must reproduce — a wrongly evicted row costs one re-derivation,
+            // not a name somebody typed — so `updated_at` is a good enough key and needs no rowid
+            // bookkeeping. Kept as one statement so the common case (under cap) is a cheap no-op.
+            db.execute(
+                "DELETE FROM mirror_title WHERE session_id IN (
+                     SELECT session_id FROM mirror_title
+                     ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                 )",
+                params![i64::try_from(cap).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| crate::mirror_title::MirrorTitleStoreError::Store(err.to_string()))
+    }
 }
 
 /// §2.2's `live_session`: the PTY-backed processes this daemon owns.
