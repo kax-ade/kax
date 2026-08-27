@@ -383,6 +383,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(crate::transcripts::VendorTranscripts),
         Arc::clone(&mirror_index),
     );
+    // The same index, and for the same reason it is shared with `search`: a scroll-up over a
+    // binding must reach the transcripts a local one reaches. See [`crate::history`].
+    let history = crate::history::HistoryService::new(
+        manager.clone(),
+        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::clone(&mirror_index),
+    );
 
     let uplinks = options.relay.then(|| {
         Arc::new(crate::bindings::BindingUplinks::new(
@@ -419,6 +426,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // mirror index. A second service would compile, and would silently answer from a
                 // cell nothing ever published.
                 search: Arc::clone(&search),
+                history: Arc::clone(&history),
                 default_binding: default_binding.clone(),
             },
         ))
@@ -526,6 +534,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.
         .with_search(Arc::clone(&search))
+        .with_history(Arc::clone(&history))
         // The same binding mirror discovery below attributes a *discovered* session to, and for
         // the same reason: a session no uplink owns is a session no relay ever hears about (#184).
         // The **cell**, not a value: a daemon that gains its first binding at runtime has to start
@@ -844,6 +853,7 @@ pub(crate) fn binding_host(
     fs: cadre_fs::FsManager,
     models: Arc<crate::models::ModelsStore>,
     search: Arc<crate::search::SearchService>,
+    history: Arc<crate::history::HistoryService>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
@@ -874,6 +884,9 @@ pub(crate) fn binding_host(
     // and a swallowed search is worse than a refused one, because the client cannot tell "this
     // machine has no history" from "this machine never answered". See [`crate::search`].
     let host = crate::search::RelaySearchHost::new(Arc::new(host), search, manager);
+    // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
+    // reader scrolling up on a shared machine would sit on a spinner that never resolves.
+    let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
     // And `RelayModelsHost` for the `machine.models.*` pair. Without it they would reach
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
     // machine's models would see nothing at all but its own deadline, which is exactly how
@@ -1074,6 +1087,7 @@ mod tests {
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
             test_search(&manager),
+            test_history(&manager),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1128,6 +1142,7 @@ mod tests {
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
             test_search(&manager),
+            test_history(&manager),
         );
 
         assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
@@ -1148,6 +1163,15 @@ mod tests {
     /// disk, and the point here is the chain, not the scan.
     fn test_search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
         crate::search::SearchService::new(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            crate::search::MirrorIndex::new(),
+        )
+    }
+
+    /// The history reader's twin of [`test_search`], and empty for the same reason.
+    fn test_history(manager: &SessionManager) -> Arc<crate::history::HistoryService> {
+        crate::history::HistoryService::new(
             manager.clone(),
             Arc::new(crate::transcripts::VendorTranscripts),
             crate::search::MirrorIndex::new(),
@@ -1189,6 +1213,7 @@ mod tests {
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
             test_search(&manager),
+            test_history(&manager),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<cadre_protocol::generated::DaemonEvent>::new()));

@@ -249,6 +249,15 @@ interface TranscriptWindow {
   atBottom: MutableRefObject<boolean>;
   /** Mount one more step upwards, from wherever the window currently starts. */
   extend: () => void;
+  /**
+   * The reader has reached the top of everything this client holds. See
+   * {@link TranscriptRuntimeProvider}'s `onReachedStart`.
+   *
+   * A **ref** rather than the callback, for the same reason {@link atBottom} is one: the scroll
+   * listener that calls it is installed by an effect keyed on this context's members, and a parent
+   * passing an inline arrow would otherwise re-subscribe it on every render.
+   */
+  reachedStart: MutableRefObject<(() => void) | undefined>;
 }
 
 /**
@@ -260,6 +269,7 @@ const WHOLE_CONVERSATION: TranscriptWindow = {
   sessionId: "",
   atBottom: { current: true },
   extend: () => {},
+  reachedStart: { current: undefined },
 };
 
 const WindowContext = createContext<TranscriptWindow>(WHOLE_CONVERSATION);
@@ -272,6 +282,7 @@ export function TranscriptRuntimeProvider({
   disabled = false,
   viewerUserId,
   ownsUnattributed = false,
+  onReachedStart,
   children,
 }: {
   events: readonly SessionEventMsg[];
@@ -297,6 +308,23 @@ export function TranscriptRuntimeProvider({
    * this machine, where the unnamed human at the keyboard is the reader; see `viewer.tsx`.
    */
   ownsUnattributed?: boolean;
+  /**
+   * The reader has reached the top of everything this client holds.
+   *
+   * Called from the scroll listener that used to simply *stop* there. `start === 0` means the
+   * window is showing the oldest message in `events`, and for a live session that is not the oldest
+   * message in the conversation: the daemon's replay ring holds 1000 events and evicts from the
+   * front, and the mirror's own first read of the transcript takes the last 1 MiB. So the top of
+   * the scrollback was a dead end, and this is where it stops being one -- see `session.history`.
+   *
+   * Called **repeatedly** while the reader sits at the top, so the implementation has to be
+   * idempotent and cheap once there is nothing left to fetch. `Controller.loadOlderHistory` is:
+   * it resolves without a round trip once a page has reported the start of the conversation.
+   *
+   * Absent for a transcript with nothing behind it -- the archive reader, and every test fixture --
+   * which is what keeps this component free of a controller dependency.
+   */
+  onReachedStart?: (() => void) | undefined;
   children: ReactNode;
 }) {
   // Per transcript, and never a module constant: the memo holds the previous conversion, so two
@@ -315,6 +343,16 @@ export function TranscriptRuntimeProvider({
    */
   const [requestedStart, setRequestedStart] = useState(() => Math.max(0, conversation.length - WINDOW_STEP));
   const atBottom = useRef(true);
+  /**
+   * The scroll listener's copy of {@link onReachedStart}, through a ref.
+   *
+   * The effect that installs the listener is keyed on `[start, sessionId, atBottom, extend]`, and
+   * adding a callback to that list would re-subscribe on every render of any parent that passes an
+   * inline arrow -- which `SessionPanel` does. A ref keeps the identity stable and the callback
+   * current, which is the pair a scroll handler needs.
+   */
+  const reachedStart = useRef(onReachedStart);
+  reachedStart.current = onReachedStart;
   /** The conversation this window's state belongs to; see the reset below. */
   const windowedSession = useRef(sessionId);
   /** The last *committed* window start, so `extend` can step from it without re-creating itself. */
@@ -374,7 +412,7 @@ export function TranscriptRuntimeProvider({
   }, []);
 
   const liveWindow = useMemo<TranscriptWindow>(
-    () => ({ start, sessionId, atBottom, extend }),
+    () => ({ start, sessionId, atBottom, extend, reachedStart }),
     [start, sessionId, extend],
   );
 
@@ -596,7 +634,7 @@ interface Anchor {
  */
 function WindowedMessages() {
   const ids = unstable_useThreadMessageIds();
-  const { start, sessionId, atBottom, extend } = useContext(WindowContext);
+  const { start, sessionId, atBottom, extend, reachedStart } = useContext(WindowContext);
   const marker = useRef<HTMLDivElement>(null);
   /** Scroll metrics captured just before a step is asked for; consumed by the layout effect. */
   const anchor = useRef<Anchor | undefined>(undefined);
@@ -658,7 +696,21 @@ function WindowedMessages() {
       // after the other with only the first compensated - the reader would be thrown by exactly the
       // height of the second. One step in flight at a time; the next scroll after it lands asks
       // again.
-      if (atBottom.current || start === 0 || anchor.current || viewport.scrollTop > WINDOW_LOOKAHEAD_PX) return;
+      if (atBottom.current || anchor.current || viewport.scrollTop > WINDOW_LOOKAHEAD_PX) return;
+      /*
+        The top of what is held is where the scroll-up used to end. It is not the top of the
+        conversation for a live session -- the ring evicts from the front -- so this is a *fetch*
+        trigger rather than a stop: ask for a page of older transcript, and let the events that
+        arrive grow `conversation` so the window has somewhere to extend to on the next scroll.
+
+        Before `extend()` and returning, because there is nothing to extend into: `windowStart`
+        clamps the request to the number of messages held, so calling `extend` at zero is a state
+        write that changes nothing and re-renders anyway.
+      */
+      if (start === 0) {
+        reachedStart.current?.();
+        return;
+      }
       anchor.current = {
         scrollHeight: viewport.scrollHeight,
         scrollTop: viewport.scrollTop,

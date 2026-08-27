@@ -29,6 +29,7 @@ import {
   type JoinedServer,
   type PinnedWorkspace,
   type RelayContext,
+  type SessionHistorySlice,
 } from "./context.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
@@ -283,6 +284,8 @@ export interface SessionState {
   /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
   relayScoped: boolean;
   transcripts: Map<string, SessionEventMsg[]>;
+  /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
+  history: Map<string, SessionHistorySlice>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
@@ -564,6 +567,25 @@ export interface SessionState {
    * quadratic was never slow calls; it was the count of them.
    */
   applySessionEvents(events: readonly SessionEventMsg[], contextId?: ContextId): void;
+  /**
+   * Fold one `session.history` page into {@link SessionState.history}.
+   *
+   * **Prepends**, because a page always covers the stretch *below* what is already held: the reader
+   * scrolls up, the cursor moves back, and each answer is older than the last.
+   *
+   * De-duplicated on `seq`, which is a transcript byte offset and therefore stable across windows
+   * (`packages/protocol/src/history.ts` says why that matters). So a page re-requested after a
+   * reconnect, or one whose window overlapped its predecessor's, costs a comparison rather than a
+   * duplicated message.
+   *
+   * `cursor`/`hasMore`/`seam` are taken from **this** page, since they describe the oldest thing
+   * held -- which is exactly what a page prepended at the front becomes.
+   */
+  applyHistoryPage(
+    sessionId: string,
+    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean; seam: boolean },
+    contextId?: ContextId,
+  ): void;
 
   setKeybindings(bindings: KeyBindings): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
@@ -1502,6 +1524,7 @@ const CONTEXT_MAPS = [
   "knownUsers",
   "turns",
   "transcripts",
+  "history",
   "liveEventAt",
 ] as const satisfies readonly (keyof RelayContext)[];
 
@@ -2331,6 +2354,34 @@ export function createSessionStore(options: {
           changed = true;
         }
         return changed ? undefined : UNCHANGED;
+      });
+    },
+    applyHistoryPage: (sessionId, page, contextId) => {
+      const target = contextId ?? get().active.contextId;
+      get().patchContext(target, (ctx) => {
+        const held = ctx.history.get(sessionId);
+        const known = new Set((held?.events ?? []).map((event) => event.seq));
+        const fresh = page.events.filter((event) => !known.has(event.seq));
+        const next: SessionHistorySlice = {
+          events: fresh.length === 0 ? (held?.events ?? []) : [...fresh, ...(held?.events ?? [])],
+          cursor: page.cursor,
+          hasMore: page.hasMore,
+          seam: page.seam,
+        };
+        // An empty page whose flags say nothing new is a publish with nothing to publish, and a
+        // publish notifies every mounted selector synchronously. That is the shape of the last page
+        // when the reader keeps scrolling past the start of the conversation.
+        if (
+          held !== undefined
+          && fresh.length === 0
+          && held.cursor === next.cursor
+          && held.hasMore === next.hasMore
+          && held.seam === next.seam
+        ) {
+          return UNCHANGED;
+        }
+        ctx.history.set(sessionId, next);
+        return undefined;
       });
     },
     applyEvent: (event, contextId) => {

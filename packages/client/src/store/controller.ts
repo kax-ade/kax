@@ -22,6 +22,7 @@ import type {
   PtySnapshotMsg,
   Role,
   SessionEventMsg,
+  SessionHistoryResultMsg,
   SpawnTargetMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -484,6 +485,25 @@ export interface Controller {
     vendor: Vendor,
     profileId: string,
   ): Promise<DiscoveredProviderModels>;
+  /**
+   * Fetch one page of transcript **older** than what this client holds, and fold it into
+   * `store.history`.
+   *
+   * The one command that reaches history no attach can. A `session.attach` replays the daemon's
+   * replay ring, which holds 1000 events and evicts from the front, and the mirror's own first read
+   * takes only the last 1 MiB of the file -- so a reader who scrolls to the top of a long
+   * conversation is at the top of the last few hundred lines of it, with no way to ask for the rest.
+   *
+   * Idempotent under repeated calls: the page's cursor comes from what is already held, and
+   * `applyHistoryPage` de-duplicates on `seq`. Resolves `{ fetched: 0, hasMore: false }` once the
+   * start of the conversation has been reached, so a caller driven by a scroll listener stops
+   * asking on its own rather than needing to remember that it already did.
+   *
+   * Rejects on a timeout, exactly as {@link discoverProviderModels} does, and for the same reason:
+   * a daemon that predates `session.history` drops what it cannot parse and answers nothing at all,
+   * so the deadline is the only thing that can say "this machine cannot page history".
+   */
+  loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -1674,6 +1694,37 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return true;
   }
 
+  /**
+   * The `session.history` reads in flight, by `requestId`.
+   *
+   * Its own map for the reason {@link pendingModels} is not a second use of `pendingAdd`: it settles
+   * on a different result type, and one map holding both would need a discriminant at every use to
+   * recover a fact the caller already knew.
+   *
+   * Keyed **only** by `requestId`, with no positional fallback. One client holds a connection per
+   * machine under fan-out, so settling the oldest entry would answer a scroll-up in one
+   * conversation with another conversation's history -- silently, and prepended as though it
+   * belonged there.
+   */
+  const pendingHistory = new Map<string, Pending<SessionHistoryResultMsg>>();
+
+  /** Correlated strictly, with no positional fallback -- see {@link settleModels}. */
+  function settleHistory(result: SessionHistoryResultMsg): void {
+    const entry = pendingHistory.get(result.requestId);
+    if (!entry) return;
+    pendingHistory.delete(result.requestId);
+    clearTimeout(entry.timer);
+    /*
+      A carried `error` is rejected rather than resolved as an empty page, and the distinction is
+      the reader's: "there is nothing older" ends the scroll-up, while "this machine would not say"
+      is a failure a caller may want to retry or surface. Resolving both as `{ fetched: 0 }` would
+      make a refused read indistinguishable from the start of the conversation, and the scroll-up
+      would stop for good on a session that was merely momentarily unreadable.
+    */
+    if (result.error !== undefined) entry.reject(new Error(result.error));
+    else entry.resolve(result);
+  }
+
   function askModels(
     machineId: string,
     what: string,
@@ -1877,6 +1928,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         modelVersions: event.modelVersions,
         modelDefaults: event.modelDefaults,
       });
+    }
+    if (event.type === "session.history.result") {
+      settleHistory(event);
     }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
@@ -2993,6 +3047,71 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         });
         if (!sent) {
           pendingDiscovery.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`${what} was not sent: no connection to this machine`));
+        }
+      });
+    },
+    loadOlderHistory(sessionId) {
+      const state = store.getState();
+      const held = state.history.get(sessionId);
+      // The start of the conversation has already been reached, so there is nothing to ask for and
+      // asking would cost a round trip to be told so again. `hasMore` can only be false here once a
+      // page has said so; a session with no page yet has no entry at all.
+      if (held !== undefined && !held.hasMore) {
+        return Promise.resolve({ fetched: 0, hasMore: false });
+      }
+      const machineId = state.sessions.get(sessionId)?.machineId;
+      if (machineId === undefined) {
+        return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
+      }
+      return new Promise<{ fetched: number; hasMore: boolean }>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const what = `session.history ${sessionId}`;
+        const timer = setTimeout(() => {
+          pendingHistory.delete(requestId);
+          reject(new Error(`${what} timeout`));
+        }, fsTimeoutMs);
+        pendingHistory.set(requestId, {
+          timer,
+          reject,
+          resolve: (result) => {
+            /*
+              Converted to `session.event` frames on the way in, so everything downstream of the
+              store -- the transcript converter, the tool pairing, the announcer -- reads one shape.
+
+              `ts` is carried verbatim: it is the stamp the *vendor* wrote, so a page resolved today
+              out of a three-week-old transcript is not dated today. That is issue #455 applied to a
+              paged read, and it is what leaves the transcript's day separators something to find.
+            */
+            const events: SessionEventMsg[] = result.events.map((page) => ({
+              type: "session.event" as const,
+              sessionId,
+              seq: page.seq,
+              ts: page.ts,
+              event: page.event,
+            }));
+            store.getState().applyHistoryPage(sessionId, {
+              events,
+              ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
+              hasMore: result.hasMore,
+              seam: result.seam,
+            });
+            resolve({ fetched: events.length, hasMore: result.hasMore });
+          },
+        });
+        const sent = engine.send({
+          type: "session.history",
+          machineId,
+          requestId,
+          sessionId,
+          // The window bounds are left to the daemon's defaults: the client has no reason to differ
+          // yet, and a second place that decides how big a page is would be a second thing to keep
+          // in step with the protocol's ceilings.
+          ...(held?.cursor === undefined ? {} : { before: held.cursor }),
+        });
+        if (!sent) {
+          pendingHistory.delete(requestId);
           clearTimeout(timer);
           reject(new Error(`${what} was not sent: no connection to this machine`));
         }

@@ -16,6 +16,7 @@ import {
   FsStatResult, FsWriteFileResult,
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
+import { SessionHistoryResult } from "./history.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 /**
@@ -1281,6 +1282,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // is dropped has already done the work — which is why the client's coverage report treats a
   // machine that never answers as "did not search" rather than as "found nothing".
   SessionSearchResult,
+  // Additive for the same reason, and with the same asymmetry: a client that predates it drops
+  // the reply, and a daemon whose reply is dropped has already read the file.
+  SessionHistoryResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.

@@ -21,6 +21,7 @@ export * from "./events.js";
 export * from "./vcs.js";
 export * from "./fs.js";
 export * from "./search.js";
+export * from "./history.js";
 export * from "./paths.js";
 export * from "./relay.js";
 export * from "./signaling.js";

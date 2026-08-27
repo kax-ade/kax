@@ -187,6 +187,7 @@ pub mod bindings;
 pub mod daemon;
 pub mod discovery;
 pub mod fs;
+pub mod history;
 pub mod host;
 pub mod http;
 pub mod lock;
