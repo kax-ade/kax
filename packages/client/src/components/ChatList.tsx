@@ -6,7 +6,6 @@ import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
-import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
 import { MachineSpawnButton } from "./ProjectActions.js";
@@ -365,8 +364,12 @@ function DraftRow({
         className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left"
         onClick={() => void openDraftPane(machineId)}
       >
-        {/* Not a `VendorIcon`: a draft with no provider chosen has no vendor to draw, and one that
-            has would claim more certainty than a row for an unsent message should. */}
+        {/* The one icon left in the list, and with the italics the only mark that says this row is
+            not a conversation yet. Session rows carry no icon of their own any more - a vendor badge
+            repeated down every row of a single-vendor machine said the same thing on all of them -
+            so this glyph reads as *draft* rather than as *some other vendor*. It is not a vendor
+            mark in any case: a draft with no provider chosen has no vendor to draw, and one that has
+            would claim more certainty than a row for an unsent message should. */}
         <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 truncate text-sm italic text-muted-foreground">{title}</span>
       </button>
@@ -460,9 +463,14 @@ function SessionRow({
         className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
-        <VendorIcon vendor={session.vendor} />
-        {/* The only elastic cell on the row: everything to its right is `shrink-0`, so a long title
-            is truncated rather than pushing the time and the dot off the end of a narrow sidebar.
+        {/* The row's first cell now, and its only elastic one: everything to its right is
+            `shrink-0`, so a long title is truncated rather than pushing the time and the dot off the
+            end of a narrow sidebar.
+
+            **No vendor mark leads it.** Sessions are grouped under the machine that runs them and a
+            machine is one vendor's, so a badge on the row restated its own heading - the same glyph
+            on every row of the group, carrying nothing that told one row from the next. The vendor
+            is still on the session's own header, where it is read once rather than N times.
 
             **Only the title is dimmed and struck through.** The status dot and the timestamp keep
             their own colours deliberately (design §3.3): a session that ended in error is still an
