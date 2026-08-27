@@ -87,6 +87,8 @@ function setup(options: {
   observer?: boolean;
   /** What `machine.providers.read` answers. Absent is the ordinary machine: nothing configured. */
   providers?: MachineProvidersSnapshot;
+  /** Mount the pane twice, as a split editor does. See the render below. */
+  panes?: 2;
 } = {}) {
   const store = createSessionStore();
   if (options.machine !== undefined) store.getState().setMachines([options.machine]);
@@ -120,7 +122,15 @@ function setup(options: {
   const controller = stub(
     options.providers === undefined ? {} : { readMachineProviders: vi.fn(async () => options.providers) },
   );
-  render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+  render(
+    <AppProvider value={{ store, controller }}>
+      <SessionPanel sessionId="s-1" />
+      {/* A second pane over the same session, exactly as a split editor mounts one, when a case is
+          about work the two panes must not duplicate. Off by default because every query here is a
+          `getBy*` and two panes make each of them ambiguous. */}
+      {options.panes === 2 ? <SessionPanel sessionId="s-1" /> : null}
+    </AppProvider>,
+  );
   return { controller, store };
 }
 
@@ -461,18 +471,42 @@ describe("what the picker calls a model", () => {
   });
 
   /**
-   * One read per machine however many rows ask, and however many panes are open. The menu is six
-   * rows and a split editor is two of them; a request per row would be a page of traffic for a
-   * second line.
+   * **A stored profile that is not the one in use says nothing about this session.**
+   *
+   * `cadred::providers::session_env` injects nothing under `cli` or `settings-file`, so the vendor
+   * resolves its own endpoint and the profile's list describes a gateway this session will never
+   * talk to. Naming rows from it would be the same confidently-wrong claim as the alias table,
+   * sourced one step further away.
    */
-  it("asks each machine's endpoint once", async () => {
+  it("ignores a profile the machine is not authenticating with", async () => {
     const user = userEvent.setup();
+    const cliMode = servingProfile(["claude-opus-4-8"]);
+    setup({
+      machine: ALIASES,
+      summary: { model: "opus" },
+      providers: { ...cliMode, providers: [{ ...cliMode.providers[0]!, mode: "cli" }] },
+    });
+    const rows = (await open(user)).join("|");
+    expect(rows).toContain("Opusopus");
+    expect(rows).not.toContain("listed by");
+  });
+
+  /**
+   * One read per machine however many panes are open.
+   *
+   * **Two panes, and that is load-bearing**: with one, the effect runs once whether or not anything
+   * is cached, so a single-pane assertion of "called once" passes against a hook with no cache at
+   * all. It was written that way first and survived the mutation that deleted the cache, which is
+   * the whole reason this fixture mounts a split editor.
+   */
+  it("asks each machine's endpoint once however many panes are open", async () => {
     const { controller } = setup({
       machine: ALIASES,
       summary: { model: "opus" },
       providers: servingProfile(["claude-opus-4-8"]),
+      panes: 2,
     });
-    await open(user);
+    await vi.waitFor(() => expect(controller.readMachineProviders).toHaveBeenCalled());
     expect(controller.readMachineProviders).toHaveBeenCalledTimes(1);
   });
 });
