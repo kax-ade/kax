@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["FsDenialReason", "InjectedSpanKind", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["FsDenialReason", "InjectedSpanKind", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -758,6 +758,8 @@ pub enum ClientCommand {
     FsDeleteCmd(FsDeleteCmd),
     /// `type`: `fs.rename`
     FsRenameCmd(FsRenameCmd),
+    /// `type`: `session.search`
+    SessionSearchCmd(SessionSearchCmd),
     /// `type`: `request.cancel`
     RequestCancel(RequestCancel),
     /// `type`: `binary.frame`
@@ -937,6 +939,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("fs.rename") => serde_json::from_value(value)
                 .map(Self::FsRenameCmd)
                 .map_err(D::Error::custom),
+            Some("session.search") => serde_json::from_value(value)
+                .map(Self::SessionSearchCmd)
+                .map_err(D::Error::custom),
             Some("request.cancel") => serde_json::from_value(value)
                 .map(Self::RequestCancel)
                 .map_err(D::Error::custom),
@@ -1079,6 +1084,8 @@ pub enum DaemonEvent {
     FsDeleteResult(FsDeleteResult),
     /// `type`: `fs.rename.result`
     FsRenameResult(FsRenameResult),
+    /// `type`: `session.search.result`
+    SessionSearchResult(SessionSearchResult),
     /// `type`: `daemon.protocol.mismatch`
     DaemonProtocolMismatch(DaemonProtocolMismatch),
     /// `type`: `request.cancelled`
@@ -1202,6 +1209,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("fs.rename.result") => serde_json::from_value(value)
                 .map(Self::FsRenameResult)
+                .map_err(D::Error::custom),
+            Some("session.search.result") => serde_json::from_value(value)
+                .map(Self::SessionSearchResult)
                 .map_err(D::Error::custom),
             Some("daemon.protocol.mismatch") => serde_json::from_value(value)
                 .map(Self::DaemonProtocolMismatch)
@@ -4766,6 +4776,203 @@ impl<'de> serde::Deserialize<'de> for RoomRequest {
     }
 }
 
+/// `#/$defs/SearchAuthor`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SearchAuthor {
+    /// `user`
+    User,
+    /// `agent`
+    Agent,
+    /// `tool`
+    Tool,
+    /// `system`
+    System,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl SearchAuthor {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["user", "agent", "tool", "system"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::User => "user",
+            Self::Agent => "agent",
+            Self::Tool => "tool",
+            Self::System => "system",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for SearchAuthor {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "user" => Self::User,
+            "agent" => Self::Agent,
+            "tool" => Self::Tool,
+            "system" => Self::System,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for SearchAuthor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for SearchAuthor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SearchAuthor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/SearchHas`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SearchHas {
+    /// `code`
+    Code,
+    /// `file`
+    File,
+    /// `link`
+    Link,
+    /// `tool`
+    Tool,
+    /// `error`
+    Error,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl SearchHas {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["code", "file", "link", "tool", "error"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Code => "code",
+            Self::File => "file",
+            Self::Link => "link",
+            Self::Tool => "tool",
+            Self::Error => "error",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for SearchHas {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "code" => Self::Code,
+            "file" => Self::File,
+            "link" => Self::Link,
+            "tool" => Self::Tool,
+            "error" => Self::Error,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for SearchHas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for SearchHas {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SearchHas {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/SearchRange`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SearchRange {
+    pub len: i64,
+    pub start: i64,
+}
+
 /// `#/$defs/SessionActivityState`
 ///
 /// **Open: a peer may send a member this build does not know**, and it is
@@ -5171,6 +5378,92 @@ pub struct SessionRotateKeyEvent {
 impl SessionRotateKeyEvent {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.rotate-key";
+}
+
+/// `#/$defs/SessionSearchCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSearchCmd {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub authors: Option<Vec<SearchAuthor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub has: Option<Vec<SearchHas>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub kinds: Option<Vec<EventKind>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub limit: Option<i64>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionIds", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_ids: Option<Vec<SessionId>>,
+    pub terms: Vec<String>,
+    pub r#type: String,
+}
+
+impl SessionSearchCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.search";
+}
+
+/// `#/$defs/SessionSearchHit`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSearchHit {
+    pub author: SearchAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cwd: Option<String>,
+    pub excerpt: String,
+    pub has: Vec<SearchHas>,
+    pub kind: EventKind,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub ranges: Vec<SearchRange>,
+    pub score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub seq: Option<i64>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sessionName", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_name: Option<String>,
+    pub ts: Timestamp,
+    pub vendor: Vendor,
+}
+
+/// `#/$defs/SessionSearchResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSearchResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub hits: Vec<SessionSearchHit>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "nextCursor", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub next_cursor: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "scannedBytes")]
+    pub scanned_bytes: i64,
+    #[serde(rename = "scannedSessions")]
+    pub scanned_sessions: i64,
+    pub truncated: bool,
+    pub r#type: String,
+}
+
+impl SessionSearchResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.search.result";
 }
 
 /// `#/$defs/SessionSetDone`
