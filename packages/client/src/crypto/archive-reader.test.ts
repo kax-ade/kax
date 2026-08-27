@@ -16,7 +16,7 @@ import {
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { buildProvisioning } from "./recovery.js";
 import {
-  ArchiveReadError,
+  ARCHIVE_WINDOW_BYTES,
   hasOrgUnwrap,
   MAX_ARCHIVE_PLAINTEXT_BYTES,
   orgSecretOpensArchive,
@@ -234,17 +234,23 @@ describe("ArchiveReader", () => {
 });
 
 /**
- * The byte ceiling (#224), decided as: bound bytes **as received**, refuse the whole archive.
+ * The tail window, which replaced a refusal.
  *
- * The threat is not a hostile archive so much as an honest enormous one - this runs in a browser tab
- * whose peak is roughly twice the plaintext plus the parsed thread, so a large-but-valid transcript
- * can get the tab killed before it renders anything. None of these tests allocates 32 MB: the
- * ceiling is injectable, and the one test that exercises the production default trips it with a
- * *declared* total, which costs nothing to state.
+ * `MAX_ARCHIVE_PLAINTEXT_BYTES` used to bound the *whole* archive and `readArchive` threw when the
+ * bound was crossed (#224), so a 67 MB Claude or 308 MB Codex session could not be opened at all -
+ * a dead path, not a slow one. The reader now holds a byte-bounded suffix and walks up it on demand,
+ * and the marker on screen is what makes a suffix a different artifact from the indistinguishable
+ * truncation that argument was aimed at.
+ *
+ * Selection is by cumulative **bytes**, never by chunk count: `FLUSH_SIZE_THRESHOLD` is a minimum
+ * flush trigger and nothing caps a chunk's size, so "the last k chunks" has unbounded cost. None of
+ * these tests allocates 8 MB - both bounds are injectable.
  */
-describe("the archive size ceiling", () => {
+describe("the tail window", () => {
   const codexLine = (message: string): string => `${JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } })}\n`;
   const urlOf = (index: number): string => `https://minio.test/bound-${index}`;
+  const textsOf = (events: { kind: string; data: unknown }[]): string[] =>
+    events.filter((e) => e.kind === "assistant_text").map((e) => String((e.data as { text?: unknown }).text));
 
   /** One chunk per message, plus a fetch that records what was actually asked for. */
   function codexArchive(opts: { messages: string[]; declaredTotalBytes?: number }) {
@@ -285,101 +291,353 @@ describe("the archive size ceiling", () => {
     };
   }
 
-  it("refuses a manifest that declares more than the ceiling before fetching anything", async () => {
-    // 64 MB *claimed*, against the shipped 32 MB default - so this covers the production ceiling
-    // without allocating a byte of it.
-    const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 64 * 1024 * 1024 });
+  it("reads the last chunks that fit the window and fetches nothing above them", async () => {
+    const archive = codexArchive({ messages: ["one", "two", "three", "four"] });
+    // Room for the last two lines and no more.
+    const windowBytes = archive.chunkBytes[2]! + archive.chunkBytes[3]!;
 
-    const err = await readArchive(archive.contents, archive.inputs).catch((e: unknown) => e);
+    const result = await readArchive(archive.contents, { ...archive.inputs, windowBytes });
 
-    expect(err).toBeInstanceOf(ArchiveReadError);
-    expect(err).toMatchObject({ reason: "too-large" });
-    expect((err as ArchiveReadError).tooLarge).toEqual({
-      bytes: 64 * 1024 * 1024,
-      limitBytes: MAX_ARCHIVE_PLAINTEXT_BYTES,
-      source: "manifest",
+    expect(textsOf(result.events)).toEqual(["three", "four"]);
+    // The point of choosing by declared size: the first two chunks were never downloaded, never
+    // decrypted, and never paid for. On a 308 MB session that is the whole difference.
+    expect(archive.fetched).toEqual([urlOf(3), urlOf(2)]);
+    // Where the window starts, prefix-summed from `ArchiveChunkEntry.size` - no protocol change.
+    expect(result.windowStart).toBe(archive.chunkBytes[0]! + archive.chunkBytes[1]!);
+    expect(result.declaredTotalBytes).toBe(archive.plaintextBytes);
+    expect(result.bytesRead).toBe(windowBytes);
+    expect(result.loadMore).toBeTypeOf("function");
+  });
+
+  it("extends upward on demand without re-fetching what it already holds", async () => {
+    const archive = codexArchive({ messages: ["one", "two", "three", "four"] });
+    const windowBytes = archive.chunkBytes[3]!;
+
+    const first = await readArchive(archive.contents, { ...archive.inputs, windowBytes });
+    expect(textsOf(first.events)).toEqual(["four"]);
+    const second = await first.loadMore!();
+
+    // The accumulated window, re-normalized whole: the older event is prepended, not appended.
+    expect(textsOf(second.events)).toEqual(["three", "four"]);
+    expect(second.windowStart).toBeLessThan(first.windowStart);
+    expect(second.bytesRead).toBe(archive.chunkBytes[2]! + archive.chunkBytes[3]!);
+    // Only the new chunk crossed the network. Re-reading the held tail would double the cost of
+    // every scroll-up and re-presign every URL.
+    expect(archive.fetched).toEqual([urlOf(3), urlOf(2)]);
+  });
+
+  it("hands the same window back when the same step is asked for twice", async () => {
+    const archive = codexArchive({ messages: ["one", "two", "three"] });
+    const first = await readArchive(archive.contents, { ...archive.inputs, windowBytes: archive.chunkBytes[2]! });
+
+    const [a, b] = [await first.loadMore!(), await first.loadMore!()];
+
+    // A scroll handler fires far faster than a network round trip, so a step that advanced twice
+    // from one captured state would skip history. Each call steps from the state it captured.
+    expect(textsOf(a.events)).toEqual(["two", "three"]);
+    expect(textsOf(b.events)).toEqual(["two", "three"]);
+  });
+
+  it("walks to the start of the file and then offers no more", async () => {
+    const archive = codexArchive({ messages: ["one", "two", "three"] });
+    let window = await readArchive(archive.contents, { ...archive.inputs, windowBytes: archive.chunkBytes[2]! });
+
+    while (window.loadMore) window = await window.loadMore();
+
+    expect(textsOf(window.events)).toEqual(["one", "two", "three"]);
+    // Zero is the statement "this is the whole file", which is what a view reads to decide whether
+    // to render a seam at all.
+    expect(window.windowStart).toBe(0);
+    expect(window.rawJsonl).toBe(["one", "two", "three"].map(codexLine).join(""));
+  });
+
+  it("stops offering more once the accumulated ceiling is reached", async () => {
+    const archive = codexArchive({ messages: ["one", "two", "three", "four"] });
+    const oneChunk = archive.chunkBytes[3]!;
+
+    const first = await readArchive(archive.contents, {
+      ...archive.inputs,
+      windowBytes: oneChunk,
+      // Two chunks' worth of total plaintext, and not a byte more.
+      maxBytes: oneChunk + archive.chunkBytes[2]!,
     });
-    // "Early and cheaply" means exactly this: no chunk was downloaded.
-    expect(archive.fetched).toEqual([]);
+    const second = await first.loadMore!();
+
+    // The ceiling is a memory bound, not a refusal: the reader keeps the two chunks they have and
+    // the seam says the page will hold no more. Nothing is thrown and nothing is discarded.
+    expect(textsOf(second.events)).toEqual(["three", "four"]);
+    expect(second.windowStart).toBeGreaterThan(0);
+    expect(second.loadMore).toBeUndefined();
+    expect(archive.fetched).toEqual([urlOf(3), urlOf(2)]);
   });
 
-  it("counts bytes as they arrive, so a manifest that under-reports is still refused", async () => {
-    // `totalBytes: 0` is the lie the early check cannot catch. The relay never sees payload bytes,
-    // so it cannot validate that number either - the accumulator is the authority.
-    const archive = codexArchive({ messages: ["one", "two", "three"], declaredTotalBytes: 0 });
-    const ceiling = archive.chunkBytes[0]!; // the first chunk fits exactly; the second crosses
-
-    const err = await readArchive(archive.contents, { ...archive.inputs, maxBytes: ceiling }).catch((e: unknown) => e);
-
-    expect(err).toMatchObject({ reason: "too-large" });
-    expect((err as ArchiveReadError).tooLarge).toEqual({
-      bytes: archive.chunkBytes[0]! + archive.chunkBytes[1]!,
-      limitBytes: ceiling,
-      source: "received",
-    });
-    // The check is *inside* the loop, which is where most of its value is: the third chunk was
-    // never fetched, never decrypted, and the concatenation never ran.
-    expect(archive.fetched).toEqual([urlOf(0), urlOf(1)]);
-  });
-
-  it("renders no prefix when the bound trips - it throws rather than returning what fit", async () => {
-    const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 0 });
-
-    const outcome = await readArchive(archive.contents, { ...archive.inputs, maxBytes: archive.chunkBytes[0]! })
-      .catch((e: unknown) => e);
-
-    // A truncated transcript is indistinguishable from a short session, and a partial Claude file
-    // can resolve its DAG differently from the whole one - so a prefix is not merely incomplete, it
-    // can be wrong about which messages were really sent. Nothing readable comes back.
-    expect(outcome).toBeInstanceOf(ArchiveReadError);
-    expect((outcome as { events?: unknown }).events).toBeUndefined();
-    expect((outcome as { rawJsonl?: unknown }).rawJsonl).toBeUndefined();
-  });
-
-  it("admits an archive that lands exactly on the ceiling", async () => {
+  it("takes one chunk however small the window, so a step always makes progress", async () => {
     const archive = codexArchive({ messages: ["one", "two"] });
 
-    const result = await readArchive(archive.contents, { ...archive.inputs, maxBytes: archive.plaintextBytes });
+    // A window of zero would otherwise select nothing, and a "load earlier" that loads nothing is
+    // worse than no button. A single chunk larger than the whole ceiling is the same case.
+    const result = await readArchive(archive.contents, { ...archive.inputs, windowBytes: 0, maxBytes: 0 });
 
-    expect(result.bytesRead).toBe(archive.plaintextBytes);
-    expect(result.events).toEqual([
-      { kind: "assistant_text", data: { text: "one" } },
-      { kind: "assistant_text", data: { text: "two" } },
-    ]);
+    expect(textsOf(result.events)).toEqual(["two"]);
+    expect(result.bytesRead).toBe(archive.chunkBytes[1]!);
   });
 
-  it("defaults to 32 MB of plaintext when no ceiling is injected", async () => {
-    expect(MAX_ARCHIVE_PLAINTEXT_BYTES).toBe(32 * 1024 * 1024);
-    const archive = codexArchive({ messages: ["one"] });
+  it("holds the whole archive with no seam when it fits inside the window", async () => {
+    const archive = codexArchive({ messages: ["one", "two"] });
 
-    await expect(readArchive(archive.contents, archive.inputs)).resolves.toMatchObject({
-      bytesRead: archive.plaintextBytes,
-    });
+    const result = await readArchive(archive.contents, archive.inputs);
+
+    expect(result.windowStart).toBe(0);
+    expect(result.loadMore).toBeUndefined();
+    expect(textsOf(result.events)).toEqual(["one", "two"]);
+    expect(result.bytesRead).toBe(archive.plaintextBytes);
+  });
+
+  it("defaults to an 8 MB window inside a 32 MB page ceiling", async () => {
+    expect(ARCHIVE_WINDOW_BYTES).toBe(8 * 1024 * 1024);
+    expect(MAX_ARCHIVE_PLAINTEXT_BYTES).toBe(32 * 1024 * 1024);
+    // 8 MB is a quarter of the ceiling and far above the p90 of either corpus, so an ordinary
+    // archive still opens whole. Nothing here allocates it: two lines fit trivially.
+    const archive = codexArchive({ messages: ["one", "two"] });
+
+    await expect(readArchive(archive.contents, archive.inputs)).resolves.toMatchObject({ windowStart: 0 });
   });
 
   /*
-   * An unusable ceiling means the default, never *no* ceiling. This is the failure mode a byte bound
-   * is most likely to die of quietly: every check in the reader is a `>` comparison, and `x > NaN` is
-   * `false`, so one `Number("32mb")` upstream would have switched the whole bound off with no error,
-   * no warning, and a passing test suite. `Infinity` is the same hole worn openly, and a negative or
-   * fractional ceiling is a caller's mistake rather than a policy worth honouring.
+   * An unusable bound means the default, never *no* bound. This is the failure mode a byte bound is
+   * most likely to die of quietly: every check is a `>` comparison and `x > NaN` is `false`, so one
+   * `Number("8mb")` upstream would have switched the whole thing off with no error, no warning and a
+   * passing suite. `Infinity` is the same hole worn openly, and a negative or fractional bound is a
+   * caller's mistake rather than a policy worth honouring.
    */
   it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
-    "ignores a ceiling of %p and applies the default rather than no bound at all",
-    async (maxBytes) => {
-      const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 64 * 1024 * 1024 });
+    "ignores a window of %p and applies the shipped default rather than no window at all",
+    async (windowBytes) => {
+      const archive = codexArchive({ messages: ["one", "two"] });
 
-      const err = await readArchive(archive.contents, { ...archive.inputs, maxBytes }).catch((e: unknown) => e);
+      const result = await readArchive(archive.contents, { ...archive.inputs, windowBytes });
 
-      expect(err).toBeInstanceOf(ArchiveReadError);
-      expect((err as ArchiveReadError).tooLarge).toEqual({
-        bytes: 64 * 1024 * 1024,
-        limitBytes: MAX_ARCHIVE_PLAINTEXT_BYTES,
-        source: "manifest",
-      });
-      expect(archive.fetched).toEqual([]);
+      // The default is 8 MB, so both chunks fit: a `NaN` window that had disabled the bound would
+      // look identical here, which is why the ceiling case below is asserted the other way round.
+      expect(textsOf(result.events)).toEqual(["one", "two"]);
     },
   );
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
+    "ignores a ceiling of %p, so the window stays extendable up to the shipped 32 MB",
+    async (maxBytes) => {
+      const archive = codexArchive({ messages: ["one", "two", "three"] });
+
+      const result = await readArchive(archive.contents, {
+        ...archive.inputs,
+        windowBytes: archive.chunkBytes[2]!,
+        maxBytes,
+      });
+
+      // A ceiling of 0 - which is what `Math.min(step, NaN)` and friends would collapse to - would
+      // leave `loadMore` absent after the first chunk.
+      expect(result.loadMore).toBeTypeOf("function");
+    },
+  );
+});
+
+/**
+ * A chunk boundary is an arbitrary byte offset - mid-line and even mid-UTF-8-codepoint - because
+ * `SessionArchiver` writes whatever the delta read returned (`crates/cadre-archive/src/archiver.rs`)
+ * and tolerates a short read. Two consequences, both pinned here.
+ */
+describe("a window that starts mid-file", () => {
+  const line = (message: string): string => `${JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } })}\n`;
+  const urlOf = (index: number): string => `https://minio.test/cut-${index}`;
+
+  /** One archive holding `raw`, cut into chunks at the given byte offsets. */
+  function cutArchive(raw: string, cuts: number[]) {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const bytes = new TextEncoder().encode(raw);
+    const bounds = [0, ...cuts, bytes.byteLength];
+    const parts = bounds.slice(0, -1).map((from, i) => bytes.slice(from, bounds[i + 1]));
+    const sealed = parts.map((part, index) => sealChunk({ bytes: part, sessionKey, index, getUrl: urlOf(index) }));
+    const cipherByUrl = new Map(sealed.map((chunk, index) => [urlOf(index), chunk.cipherBytes]));
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("codex"), chunkCount: sealed.length, totalBytes: bytes.byteLength },
+      chunks: sealed.map((chunk) => chunk.entry),
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
+      urlTtlSeconds: 60,
+    };
+    return {
+      contents,
+      inputs: {
+        deviceSecretKeyB64: device.secretKey,
+        fetchImpl: fakeFetch(Object.fromEntries(cipherByUrl)),
+      },
+      chunkBytes: parts.map((part) => part.byteLength),
+    };
+  }
+
+  it("drops the partial first line rather than handing a torn record to the normalizer", async () => {
+    const raw = `${line("first")}${line("second")}${line("third")}`;
+    // The cut lands in the middle of the second record, so a window starting there begins with the
+    // tail of a JSON object.
+    const midSecond = raw.indexOf("second") + 2;
+    const archive = cutArchive(raw, [midSecond]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const result = await readArchive(archive.contents, {
+        ...archive.inputs,
+        windowBytes: archive.chunkBytes[1]!,
+      });
+
+      // The torn half-record is gone and the whole record below it survives. Keeping it would have
+      // rendered an `<unparseable>` diagnostic at the top of every windowed archive.
+      expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "third" } }]);
+      expect(warn.mock.calls.flat().join("\n")).not.toContain("<unparseable>");
+      // The reported offset is past the trimmed remnant, not the chunk boundary: it is where the
+      // first *whole* record of the window begins.
+      expect(result.windowStart).toBe(raw.indexOf(line("third")));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("stitches the window before decoding, so a codepoint split across a boundary survives", async () => {
+    const raw = `${line("café — 你好")}${line("second")}`;
+    const utf8 = new TextEncoder().encode(raw);
+    // Inside the three-byte U+4F60. A per-chunk `TextDecoder` is non-fatal, so it would replace the
+    // halves with U+FFFD on each side and say nothing at all about it.
+    const insideCodepoint = utf8.lastIndexOf(0xe4) + 1;
+    const archive = cutArchive(raw, [insideCodepoint]);
+
+    const result = await readArchive(archive.contents, archive.inputs);
+
+    expect(result.windowStart).toBe(0);
+    expect(result.rawJsonl).not.toContain("�");
+    expect(result.events).toEqual([
+      { kind: "assistant_text", data: { text: "café — 你好" } },
+      { kind: "assistant_text", data: { text: "second" } },
+    ]);
+  });
+
+  it("yields nothing rather than a torn line when the whole window is one record", async () => {
+    const raw = `${line("first")}${line("second")}`;
+    const archive = cutArchive(raw, [raw.indexOf("second")]);
+
+    // A window smaller than the record it lands in holds no complete record at all. Emitting the
+    // fragment would put invalid JSON through the normalizer; the reader steps further up instead.
+    const result = await readArchive(archive.contents, { ...archive.inputs, windowBytes: 1, maxBytes: 1 });
+
+    expect(result.events).toEqual([]);
+    expect(result.rawJsonl).toBe("");
+  });
+});
+
+/**
+ * Which epochs a read has to be able to open: **the ones in its window, and no others.**
+ *
+ * `unwrapArchiveSessionKeys` used to throw on the first epoch it could not open, which locked out
+ * exactly the readers the epoch scheme exists to serve.
+ */
+describe("key epochs a window does not need", () => {
+  const line = (message: string): string => `${JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } })}\n`;
+
+  function twoEpochArchive(opts: { grantOld: boolean }) {
+    const device = generateSigningKeyPair();
+    const stranger = generateSigningKeyPair();
+    const oldKey = generateSymmetricKey();
+    const newKey = generateSymmetricKey();
+    const oldBytes = new TextEncoder().encode(line("before the rotation"));
+    const newBytes = new TextEncoder().encode(line("after the rotation"));
+    const old = sealChunk({ bytes: oldBytes, sessionKey: oldKey, index: 0, keyId: 0, getUrl: "https://minio.test/ep0" });
+    const fresh = sealChunk({ bytes: newBytes, sessionKey: newKey, index: 0, keyId: 1, getUrl: "https://minio.test/ep1" });
+    const contents: ArchiveContentsResponse = {
+      archive: {
+        ...archiveBase("codex"),
+        currentKeyId: 1,
+        chunkCount: 2,
+        totalBytes: oldBytes.byteLength + newBytes.byteLength,
+      },
+      chunks: [fresh.entry, old.entry],
+      unwraps: [
+        // The old epoch's wrap is addressed to somebody else entirely - which is what a grantee
+        // added after the rotation actually holds.
+        grantWrap(oldKey, opts.grantOld ? device.publicKey : stranger.publicKey, 0),
+        grantWrap(newKey, device.publicKey, 1),
+      ],
+      urlTtlSeconds: 60,
+    };
+    return {
+      contents,
+      inputs: {
+        deviceSecretKeyB64: device.secretKey,
+        fetchImpl: fakeFetch({
+          "https://minio.test/ep0": old.cipherBytes,
+          "https://minio.test/ep1": fresh.cipherBytes,
+        }),
+      },
+      newBytes: newBytes.byteLength,
+    };
+  }
+
+  it("reads a tail whose epoch it can open, past an older epoch it cannot", async () => {
+    const archive = twoEpochArchive({ grantOld: false });
+
+    const result = await readArchive(archive.contents, { ...archive.inputs, windowBytes: archive.newBytes });
+
+    expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "after the rotation" } }]);
+    expect(result.windowStart).toBeGreaterThan(0);
+  });
+
+  it("names the epoch it cannot open when the reader scrolls into it", async () => {
+    const archive = twoEpochArchive({ grantOld: false });
+    const window = await readArchive(archive.contents, { ...archive.inputs, windowBytes: archive.newBytes });
+
+    // Not silence and not a whole-archive refusal: a `no-key` naming the epoch, thrown only when a
+    // chunk of it is actually wanted.
+    await expect(window.loadMore!()).rejects.toMatchObject({ reason: "no-key" });
+  });
+
+  it("reads both epochs when both unwrap", async () => {
+    const archive = twoEpochArchive({ grantOld: true });
+
+    const result = await readArchive(archive.contents, archive.inputs);
+
+    expect(result.events).toEqual([
+      { kind: "assistant_text", data: { text: "before the rotation" } },
+      { kind: "assistant_text", data: { text: "after the rotation" } },
+    ]);
+  });
+
+  it("opens an archive whose org wrap the reader holds no secret for", async () => {
+    // The same lockout without any rotation at all: a workspace with org recovery configured seals
+    // every epoch to the org key *as well*, and the owner holds no share of it. Refusing on that
+    // wrap refused the owner their own archive.
+    const orgKey = generateSigningKeyPair();
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const bytes = new TextEncoder().encode(line("mine to read"));
+    const chunk = sealChunk({ bytes, sessionKey, index: 0, getUrl: "https://minio.test/org-and-grant" });
+    const sender = generateSigningKeyPair();
+    const orgCurve = convertPublicKey(orgKey.publicKey);
+    if (orgCurve === null) throw new Error("bad org public key");
+    const orgSealed = boxSeal(sessionKey, orgCurve, convertSecretKey(sender.secretKey));
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("codex"), totalBytes: bytes.byteLength, orgRecoveryPublicKey: orgKey.publicKey },
+      chunks: [chunk.entry],
+      unwraps: [
+        { kind: "org", boxed: orgSealed.ciphertext, nonce: orgSealed.nonce, senderPublicKey: sender.publicKey, keyId: 0 },
+        grantWrap(sessionKey, device.publicKey, 0),
+      ],
+      urlTtlSeconds: 60,
+    };
+
+    const result = await readArchive(contents, {
+      deviceSecretKeyB64: device.secretKey,
+      fetchImpl: fakeFetch({ "https://minio.test/org-and-grant": chunk.cipherBytes }),
+    });
+
+    expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "mine to read" } }]);
+  });
 });
 
 /**
@@ -515,6 +773,47 @@ describe("a Claude archive is a transcript file, not an SDK message stream", () 
     // `<local-command-*>` meta turns are all in the fixture and none of them is conversation.
     expect(events.every((e) => e.kind !== "transcript_line")).toBe(true);
     expect(textsOf(events, "user_message").join("\n")).not.toContain("local-command");
+  });
+
+  /**
+   * A **suffix** of the same real transcript, one chunk per line, windowed to the last few.
+   *
+   * This is the vendor whose records form a DAG, so it is the one where a window could plausibly
+   * fail rather than degrade: the check is that the reconstruction resolves at all, emits the tail's
+   * live records, and reports a seam. What a suffix loses is exact pruning of a rewind whose winning
+   * sibling is above the window - which is what the seam marker declares rather than hides.
+   */
+  it("resolves the thread over a window that starts mid-file", async () => {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const raw = readFileSync(BRANCHED_FIXTURE, "utf8");
+    const lines = raw.split("\n").filter((l) => l.length > 0).map((l) => new TextEncoder().encode(`${l}\n`));
+    const sealed = lines.map((bytes, index) =>
+      sealChunk({ bytes, sessionKey, index, getUrl: `https://minio.test/branched-line-${index}` }));
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("claude"), chunkCount: sealed.length, totalBytes: raw.length },
+      chunks: sealed.map((chunk) => chunk.entry),
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
+      urlTtlSeconds: 60,
+    };
+    const tailBytes = lines.slice(-4).reduce((n, l) => n + l.byteLength, 0);
+
+    const result = await readArchive(contents, {
+      deviceSecretKeyB64: device.secretKey,
+      windowBytes: tailBytes,
+      fetchImpl: fakeFetch(Object.fromEntries(sealed.map((chunk, index) => [
+        `https://minio.test/branched-line-${index}`,
+        chunk.cipherBytes,
+      ]))),
+    });
+
+    const whole = await readBranchedArchive();
+
+    expect(result.windowStart).toBeGreaterThan(0);
+    expect(result.events.length).toBeGreaterThan(0);
+    // The end of the conversation is what a tail-first read is for: the window's last events are
+    // the whole-file read's last events, resolved the same way.
+    expect(result.events).toEqual(whole.events.slice(-result.events.length));
   });
 });
 

@@ -194,11 +194,11 @@ export const session = {
     failureNoUnwrapSecret: "你没有能够解开此归档密钥的秘密。如果你的组织配置了恢复流程，下面的仪式可以提供它。",
     failureDecryptFailed: "此归档的内容未能解密。某个分块已损坏，或者它由当前版本无法读取的构建写入。",
     failureFetchFailed: "无法从中继下载此归档的加密分块。",
-    failureTooLarge: "此归档超过了本客户端在单页中可打开的大小，因此其中的内容都未被渲染。",
-    tooLargeReceived:
-      "此归档至少有 {{size}}，超过了本客户端在单页中可打开的 {{limit}}。其中的内容都未被渲染：部分记录无法与一段简短对话区分开来。",
-    tooLargeManifest:
-      "此归档自报为 {{size}}，超过了本客户端在单页中可打开的 {{limit}}。其中的内容都未被渲染：部分记录无法与一段简短对话区分开来。",
+    seamNote: "此行以上的更早记录尚未加载：本页当前只保存了最后的 {{size}}（共 {{total}}）。",
+    seamRewindCaveat: "在此之前被编辑并重新发送过的提示，可能会在这里出现多个版本。",
+    seamAtCapacity: "本页无法再容纳此归档的更多内容。",
+    loadEarlier: "加载更早的记录",
+    loadingEarlier: "正在加载更早的记录…",
     unitBytes: "字节",
     unitKb: "KB",
     unitMb: "MB",
