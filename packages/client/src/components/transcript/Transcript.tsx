@@ -319,7 +319,11 @@ export function TranscriptRuntimeProvider({
    *
    * Called **repeatedly** while the reader sits at the top, so the implementation has to be
    * idempotent and cheap once there is nothing left to fetch. `Controller.loadOlderHistory` is:
-   * it resolves without a round trip once a page has reported the start of the conversation.
+   * it resolves without a round trip once a page has reported the start of the conversation. The
+   * transcript deliberately does not serialize the calls itself - {@link Anchor.awaited} says why a
+   * lock held on this side, across a request whose failure it cannot observe, would disable
+   * scroll-up paging outright - so gating one page in flight is the caller's job
+   * (`SessionPanel`'s `fetchingOlder`).
    *
    * Absent for a transcript with nothing behind it -- the archive reader, and every test fixture --
    * which is what keeps this component free of a controller dependency.
@@ -579,21 +583,54 @@ const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;
 const VIEWPORT_ATTR = "data-transcript-viewport";
 
 /**
- * Where the reader was when they asked for a step, and what that answer was measured against.
+ * Where the reader was when they asked for more transcript, and what that answer was measured
+ * against.
  *
- * The last two fields are not bookkeeping: without them a step that never arrives, or a pane
+ * `atStart` and `sessionId` are not bookkeeping: without them a step that never arrives, or a pane
  * retargeted mid-request, leaves a measurement that gets applied to a viewport it says nothing
  * about.
  */
 interface Anchor {
   scrollHeight: number;
   scrollTop: number;
-  /** The head id at capture time; the step has arrived when it differs. */
+  /** The head id at capture time; the growth has arrived when it differs. */
   head: string | undefined;
   /** The window start at capture time; the request is void if the window has moved down instead. */
   atStart: number;
   /** The conversation at capture time; the request is void if the pane now shows another. */
   sessionId: string;
+  /**
+   * Whether the growth this anchor waits for is a **network round trip** rather than the next
+   * render, and therefore may never arrive at all.
+   *
+   * The two things that can push the reader's content down are not alike, and treating them alike
+   * is what left the `session.history` prepend uncompensated. `extend()` is a `setState`: the
+   * anchor it captures is consumed on the very next commit, so "an anchor exists" is a safe
+   * one-in-flight lock. `reachedStart()` is a fetch: the page can be **refused**
+   * (`Controller.loadOlderHistory` rejects with no `machineId` behind the session), can **time
+   * out**, can come back **empty**, or can be superseded by the pane retargeting - and a lock held
+   * across all four would disable scroll-up paging permanently and silently, which is worse than
+   * the jump it was meant to fix.
+   *
+   * So this flag splits the two rules that were previously one:
+   *
+   * - **Serializing.** A `false` anchor blocks the next request, because a second synchronous step
+   *   would measure the viewport the first is about to change. A `true` one blocks nothing:
+   *   `onReachedStart` is documented to be idempotent and is already gated to one page in flight by
+   *   its caller (`SessionPanel`'s `fetchingOlder`), which is where a network lock belongs -- it is
+   *   the side that knows whether the request settled.
+   * - **Re-measured, not remembered.** A `true` anchor is refreshed from the live viewport on every
+   *   scroll event, so however long the page takes it describes where the reader is *now*; and it
+   *   is dropped the moment they are back at the end, because a reader at the end is not keeping a
+   *   place and restoring one would pull them off it.
+   *
+   * What is left of the failure modes is bounded rather than absent: a `true` anchor whose page
+   * never lands survives until the reader returns to the bottom or the pane retargets, and would be
+   * spent on a *later* prepend. That costs at most one mis-restore of the height the transcript
+   * gained meanwhile, and the re-measure above is what keeps it to that -- nothing is disabled, and
+   * the next scroll still asks.
+   */
+  awaited: boolean;
 }
 
 /**
@@ -642,18 +679,28 @@ function WindowedMessages() {
   const head = useRef(ids[0]);
 
   /**
-   * Re-anchor once a step has actually arrived, and no sooner.
+   * Re-anchor once more transcript has actually arrived, and no sooner.
    *
    * Deliberately no dependency array, and deliberately keyed on the head *id* rather than on the
    * window's start. The start now lives above the runtime, and `useExternalStoreRuntime` republishes
    * its adapter from a passive effect - so the commit that changes `start` is not the commit that
    * renders the new messages, and an effect keyed on `start` would restore the scroll offset against
    * a viewport whose content had not grown yet. The first mounted id changes when, and only when,
-   * the step is really there - an append below never touches it - and {@link windowHead} is what
+   * the growth is really there - an append below never touches it - and {@link windowHead} is what
    * guarantees the converse, by putting the head of every window on a message with an id of its own.
    *
+   * **That is also what makes this the one restore for both kinds of growth.** A window extension
+   * and a `session.history` prepend both change the first mounted id and nothing else does, so an
+   * anchor captured for either is consumed here by the same test. It is why {@link Anchor.awaited}
+   * changes only the *capture* rules and not a line of this effect: at `start === 0` the whole
+   * conversation is live, so a page prepended to it mounts in full and the head id it brings is the
+   * arrival signal, exactly as a step's is.
+   *
    * The arithmetic preserves distance from the *bottom*, which is what makes a late anchor harmless:
-   * applied to a viewport whose height has not changed, it restores the offset to itself.
+   * applied to a viewport whose height has not changed, it restores the offset to itself. That is
+   * also what lets the seam bar ride along for free -- it appears in the commit the page lands in,
+   * one commit *before* the runtime republishes the messages, so the `scrollHeight` measured here
+   * already contains it.
    *
    * An anchor is thrown away rather than applied when the thing it was measured against is gone -
    * the window moved the other way (a tail slide), or the pane was pointed at another conversation
@@ -685,39 +732,70 @@ function WindowedMessages() {
    * and the two would trade the same 120 messages back and forth forever. Reading the scroll
    * offset instead lets the two questions share the one answer that separates them - a reader at
    * the end is not reading history, whatever is on their screen.
+   *
+   * **Both jobs anchor, and the asymmetry between how they do it is {@link Anchor.awaited}.** Read
+   * that field before changing anything below: the ordering here is the whole of it.
    */
   useEffect(() => {
     const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
     if (!viewport) return undefined;
+    const measure = (awaited: boolean): Anchor => ({
+      scrollHeight: viewport.scrollHeight,
+      scrollTop: viewport.scrollTop,
+      head: head.current,
+      atStart: start,
+      sessionId,
+      awaited,
+    });
     const onScroll = () => {
       atBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AT_BOTTOM_PX;
-      // A pending anchor means a step has been asked for and has not arrived. Asking for a second
-      // one would measure the viewport it is already about to change, and the two would land one
-      // after the other with only the first compensated - the reader would be thrown by exactly the
-      // height of the second. One step in flight at a time; the next scroll after it lands asks
-      // again.
-      if (atBottom.current || anchor.current || viewport.scrollTop > WINDOW_LOOKAHEAD_PX) return;
+      /*
+        An awaited anchor is re-measured here, before any of the exits below, and it has to be: a
+        page can be in flight for as long as the round trip takes, and every scroll during it makes
+        the measurement it was captured from a little less true. Since the restore preserves
+        distance from the *bottom*, the newest measurement is always the one that keeps the reader
+        where they actually are -- and re-measuring is free, because this handler already read every
+        metric it needs.
+
+        Dropped outright rather than refreshed once the reader is back at the end. They are not
+        keeping a place any more; restoring one would be the tail-follow's exact opposite, yanking
+        them off the bottom by the height of a page they had stopped waiting for.
+      */
+      if (anchor.current?.awaited === true) {
+        anchor.current = atBottom.current ? undefined : measure(true);
+      }
+      if (atBottom.current) return;
+      // A pending *synchronous* step means an extension has been asked for and has not rendered.
+      // Asking for a second one would measure the viewport it is already about to change, and the
+      // two would land one after the other with only the first compensated - the reader would be
+      // thrown by exactly the height of the second. One step in flight at a time; the next scroll
+      // after it lands asks again. An awaited page deliberately does not gate anything here: see
+      // `Anchor.awaited` for why a lock on a request that may never settle is the worse bug.
+      if (anchor.current?.awaited === false) return;
+      if (viewport.scrollTop > WINDOW_LOOKAHEAD_PX) return;
       /*
         The top of what is held is where the scroll-up used to end. It is not the top of the
         conversation for a live session -- the ring evicts from the front -- so this is a *fetch*
         trigger rather than a stop: ask for a page of older transcript, and let the events that
         arrive grow `conversation` so the window has somewhere to extend to on the next scroll.
 
+        Anchored, and it used to return before it was: the page prepends to a conversation that is
+        live in full at `start === 0`, so every message of it mounts and pushes the reader's content
+        down by the page's whole height - the reader scrolled *up* to find older transcript and was
+        pushed away from it for their trouble. `extend()`'s path below has always compensated; this
+        one skipped the capture entirely, and a comment further down this file claimed the restore
+        covered it, which it did not.
+
         Before `extend()` and returning, because there is nothing to extend into: `windowStart`
         clamps the request to the number of messages held, so calling `extend` at zero is a state
         write that changes nothing and re-renders anyway.
       */
       if (start === 0) {
+        anchor.current = measure(true);
         reachedStart.current?.();
         return;
       }
-      anchor.current = {
-        scrollHeight: viewport.scrollHeight,
-        scrollTop: viewport.scrollTop,
-        head: head.current,
-        atStart: start,
-        sessionId,
-      };
+      anchor.current = measure(false);
       extend();
     };
     viewport.addEventListener("scroll", onScroll, { passive: true });
@@ -751,8 +829,11 @@ function WindowedMessages() {
     const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
     if (!viewport || typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(() => {
-      // A pending anchor means a step has arrived or is arriving and its offset is about to be
-      // restored; pinning to the end here would throw away the place that restore exists to keep.
+      // A pending anchor means more transcript has arrived or is arriving and its offset is about to
+      // be restored; pinning to the end here would throw away the place that restore exists to keep.
+      // The `atBottom` half already covers an awaited page on its own - such an anchor is only ever
+      // captured away from the end and is dropped the moment the reader returns to it - so this is
+      // one guard for both kinds rather than two rules to keep in step.
       if (!atBottom.current || anchor.current) return;
       viewport.scrollTop = viewport.scrollHeight;
     });
@@ -863,15 +944,13 @@ function TranscriptSeam({ vendor }: TranscriptSeamState) {
  * At `start === 0` the two coincide, and that is also the moment the scroll listener starts asking for
  * the next page, so the bar appears exactly where the reader will find it.
  *
- * **The bar's appearance is not scroll-compensated, and saying it is would be false.** It appears when
- * a `session.history` page lands, not when `start` moves, and the scroll listener's `start === 0`
- * branch returns *before* capturing an anchor - so nothing in {@link WindowedMessages} measures the
- * height the transcript gains. That is the existing behaviour of the whole prepend rather than
- * something this bar introduces: the page arriving underneath it brings a screenful of older
- * transcript with the same absence of compensation, against which one line of chrome is the small
- * term. Left as it is deliberately, so that whoever anchors the prepend anchors both at once instead
- * of compensating a bar inside an uncompensated insertion. The reader is within
- * {@link WINDOW_LOOKAHEAD_PX} of the top when it happens, which is where the bar belongs.
+ * **The bar's appearance is scroll-compensated, and not by anything here.** It used not to be: the
+ * scroll listener's `start === 0` branch returned before capturing an anchor, so neither the page nor
+ * the line of chrome above it was measured, and this docblock said so and left it. Both are anchored
+ * now by the one mechanism, which is the point - the bar renders in the commit the page lands in, one
+ * commit before the runtime republishes the messages, so the `scrollHeight` the restore in
+ * {@link WindowedMessages} measures already contains it. Compensating a bar separately from the
+ * insertion it sits inside would have been two answers to one question. See {@link Anchor.awaited}.
  */
 function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined }) {
   const { start } = useContext(WindowContext);
