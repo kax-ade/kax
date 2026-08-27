@@ -31,12 +31,36 @@ use crate::queue::Events;
 pub struct NormalizedEvent {
     pub kind: EventKind,
     pub data: Value,
+    /// When the **vendor** says this happened, for a source that records it — an RFC 3339 instant
+    /// in UTC, canonicalized by [`crate::mirror::transcript::vendor_timestamp`].
+    ///
+    /// `None` is the ordinary answer and it means *"ask the clock"*: a live adapter observes an
+    /// event as it arrives, so the moment the daemon emits it **is** the moment it happened, and
+    /// inventing a second reading of that would only be a worse copy of `SessionEventMsg.ts`.
+    ///
+    /// It is `Some` for exactly one class of source: a transcript being replayed. A three-week-old
+    /// conversation read off disk today produces events whose arrival time says today, which is
+    /// false about every message in it and leaves #447's time separators with no day change and no
+    /// hour-long gap to find — the whole of issue #455. The vendor wrote the true instant into the
+    /// file and this is how it reaches the wire.
+    ///
+    /// **Never a second stored copy.** Nothing persists this: the vendor's file is the record (the
+    /// `artifact` row already names where it lives), and this field only carries the stamp from the
+    /// line being normalized to the `ts` the daemon stamps on the event it emits.
+    pub occurred_at: Option<String>,
 }
 
 impl NormalizedEvent {
     #[must_use]
     pub fn new(kind: EventKind, data: Value) -> Self {
-        Self { kind, data }
+        Self { kind, data, occurred_at: None }
+    }
+
+    /// Say when the vendor recorded this happening. See [`NormalizedEvent::occurred_at`].
+    #[must_use]
+    pub fn at(mut self, occurred_at: Option<String>) -> Self {
+        self.occurred_at = occurred_at;
+        self
     }
 }
 

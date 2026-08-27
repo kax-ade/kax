@@ -1223,8 +1223,18 @@ impl State {
         if session.epoch != epoch {
             return;
         }
+        // `now` stays the *observation* time, and the two readings are deliberately not merged.
+        // `from_agent` ages the pending-author ledger, which is a fact about this daemon's own
+        // clock — feeding it a stamp from a week-old transcript line would expire (or refuse to
+        // expire) parked identities against a time that has nothing to do with when they were
+        // parked.
         let data = session.from_agent(event.kind, event.data, &now);
-        let emitted = session.emit_event(event.kind, data, &now);
+        // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
+        // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
+        // the fallback and not the rule, because it is right for a live adapter (arrival *is*
+        // occurrence there) and false for every line of a conversation read off disk.
+        let ts = event.occurred_at.as_deref().unwrap_or(now.as_str());
+        let emitted = session.emit_event(event.kind, data, ts);
         self.on_emitted(session_id, emitted);
     }
 

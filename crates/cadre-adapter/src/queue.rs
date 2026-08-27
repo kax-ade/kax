@@ -86,7 +86,7 @@ impl<T> EventSink<T> {
 impl EventSink<NormalizedEvent> {
     /// `push({ kind, data })` with the `serde_json::json!` noise moved off the call site.
     pub fn emit(&self, kind: EventKind, data: Value) {
-        self.push(NormalizedEvent { kind, data });
+        self.push(NormalizedEvent::new(kind, data));
     }
 }
 

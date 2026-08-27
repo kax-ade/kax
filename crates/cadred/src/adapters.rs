@@ -312,7 +312,13 @@ impl dm::AgentAdapter for BridgedAdapter {
             // `error`-kind event instead. So every item is `Ok`, and that is a faithful mapping
             // rather than a swallowed error: there is no `Err` on the input side to lose.
             events: Box::pin(events.into_stream().map(|event| {
-                Ok(dm::NormalizedEvent { kind: event.kind, data: event.data })
+                Ok(dm::NormalizedEvent {
+                    kind: event.kind,
+                    data: event.data,
+                    // Carried across the seam rather than re-derived: only the normalizer that read
+                    // the vendor's line knows whether it had a stamp (#455).
+                    occurred_at: event.occurred_at,
+                })
             })),
         })
     }
