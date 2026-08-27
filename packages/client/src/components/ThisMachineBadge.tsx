@@ -1,5 +1,7 @@
+import { House } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
+import { cn } from "../lib/utils.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { sameRelay } from "../daemon/enrolment.js";
 import { selectActiveRelayUrl } from "../store/context.js";
@@ -64,6 +66,45 @@ export function ThisMachineBadge({ className }: { className?: string } = {}) {
       className={`${ROW_BADGE_CLASS} bg-accent text-muted-foreground${className === undefined ? "" : ` ${className}`}`}
     >
       {t("session.chatList.thisMachineBadge")}
+    </span>
+  );
+}
+
+/**
+ * The same fact as {@link ThisMachineBadge}, as a house, for a row with no width to spare.
+ *
+ * # Why both exist
+ *
+ * The badge is the better rendering wherever it fits: words need no legend. It stopped fitting on
+ * the chat list's machine row, which is 287px wide in the real sidebar and spends that width on a
+ * machine name the reader came for -- two text badges after the name pushed the name into an
+ * ellipsis to say things that are true of the row rather than things the reader was looking for.
+ * So the sidebar wears glyphs and the wide surfaces keep their words: the draft folder menu's
+ * machine heading and the workspace machines list both have room, and neither is scanned for a name
+ * the way the sidebar is.
+ *
+ * # Not `Monitor`, not `Laptop`
+ *
+ * `Monitor` is one rail-width away meaning *a local workspace* (`WorkspaceRail`), and the same glyph
+ * meaning two things in one window is the trap `MachinePermissionIcon` avoided by not using
+ * `Pencil`. `Laptop` is a hardware silhouette that would sit directly beside `Keyboard` at 12px,
+ * where the two are one shape. `House` reads as "your own box" and collides with nothing.
+ *
+ * `role="img"` with both an `aria-label` and a `title`, for the reason `MachinePermissionIcon`
+ * spells out: an `aria-label` on a bare `span` labels a `generic` role that assistive tech may skip,
+ * and there is no visible text beside this to say what it means.
+ */
+export function ThisMachineIcon({ className }: { className?: string } = {}) {
+  const t = useT();
+  const label = t("session.chatList.thisMachineBadge");
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={cn("inline-flex shrink-0 text-muted-foreground", className)}
+    >
+      <House className="h-3 w-3" aria-hidden />
     </span>
   );
 }

@@ -132,12 +132,13 @@ function relayStore(): ReturnType<typeof createSessionStore> {
 beforeEach(() => localStorage.clear());
 
 /**
- * The `+`, which opens a **draft chat** rather than the spawn dialog it used to open.
+ * Starting a chat, which opens a **draft** rather than the spawn dialog it used to open.
  *
  * These render the chat list rather than the switcher for the reason they always did: a project is a
- * name, and the machine row is the first place on screen that can say where a session should run.
- * What changed is what the click produces - store state and an editor tab, instead of a modal - so
- * these assert the draft rather than a dialog title. The tab itself is the workbench's, and
+ * name, and something further down has to say where a session should run. What changed on
+ * 2026-08-28 is that there are now **two** places that say it - the `+` on the CHATS row, which
+ * infers a machine, and a `New chat here` item inside each machine's `...`, which names one - so the
+ * cases below cover both and the shared behaviour once. The tab itself is the workbench's, and
  * `e2e/interactions.spec.ts` is where a real one is opened.
  */
 describe("new chat", () => {
@@ -152,6 +153,12 @@ describe("new chat", () => {
     return { store, controller };
   }
 
+  /** Reach one machine's `New chat here`, which lives behind its row menu. */
+  async function newChatOn(user: ReturnType<typeof userEvent.setup>, machine: string): Promise<void> {
+    await user.click(screen.getByLabelText(`more actions for ${machine}`));
+    await user.click(await screen.findByLabelText(`new chat on ${machine}`));
+  }
+
   it("creates the machine's draft and a row for it", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
@@ -160,17 +167,17 @@ describe("new chat", () => {
     renderChats(store);
     expect(store.getState().drafts["m-1"]).toBeUndefined();
 
-    await user.click(screen.getByLabelText("new chat on Studio"));
+    await newChatOn(user, "Studio");
 
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
     expect(screen.getByLabelText("open the new chat on Studio, New chat")).toBeDefined();
   });
 
   /**
-   * "Create **or focus**" (D5), which is the property that makes the button safe to press twice.
+   * "Create **or focus**" (D5), which is the property that makes this safe to invoke twice.
    *
-   * A second `+` that reset the draft would discard whatever somebody had already typed into it, and
-   * the row above is the only thing on screen that would have said so.
+   * A second click that reset the draft would discard whatever somebody had already typed into it,
+   * and the row above is the only thing on screen that would have said so.
    */
   it("focuses the existing draft rather than replacing it", async () => {
     const user = userEvent.setup();
@@ -180,18 +187,18 @@ describe("new chat", () => {
     store.getState().setDraft("m-1", { text: "half a thought", vendor: "claude" });
     renderChats(store);
 
-    await user.click(screen.getByLabelText("new chat on Studio"));
+    await newChatOn(user, "Studio");
 
     expect(store.getState().drafts["m-1"]).toMatchObject({ text: "half a thought", vendor: "claude" });
   });
 
   /** One draft per machine, so two machines are two drafts and two rows. */
-  it("gives each machine in the workspace its own +", async () => {
+  it("gives each machine in the workspace its own way in", async () => {
     const user = userEvent.setup();
     const { store } = renderChats(relayStore());
 
-    await user.click(screen.getByLabelText("new chat on Studio"));
-    await user.click(screen.getByLabelText("new chat on Laptop"));
+    await newChatOn(user, "Studio");
+    await newChatOn(user, "Laptop");
 
     expect(Object.keys(store.getState().drafts).sort()).toEqual(["m-1", "m-2"]);
   });
@@ -205,8 +212,13 @@ describe("new chat", () => {
    * The row is named by its **id**, which is what the refusal has to say out loud: "m-gone is not in
    * this workspace's machine list" tells you which box was meant, and the placeholder it replaced
    * ("Unknown machine is not in…") was a sentence with a hole where its subject should be.
+   *
+   * `aria-disabled` rather than `disabled` now that it is a menu item: Radix's `disabled` removes an
+   * item from roving focus and kills its pointer events, which would make the sentence above the one
+   * thing on screen nobody could reach.
    */
-  it("refuses the + on a machine only a session names", () => {
+  it("refuses a new chat on a machine only a session names", async () => {
+    const user = userEvent.setup();
     const store = relayStore();
     store.getState().applyEvent({
       type: "session.list.result",
@@ -217,10 +229,13 @@ describe("new chat", () => {
     });
     renderChats(store);
 
-    expect((screen.getByLabelText("new chat on Studio") as HTMLButtonElement).disabled).toBe(false);
-    const ghost = screen.getByLabelText("new chat on m-gone") as HTMLButtonElement;
-    expect(ghost.disabled).toBe(true);
-    expect(ghost.title).toBe("m-gone is not in this workspace's machine list");
+    await user.click(screen.getByLabelText("more actions for m-gone"));
+    const ghost = await screen.findByLabelText("new chat on m-gone");
+    expect(ghost.getAttribute("aria-disabled")).toBe("true");
+    expect(ghost.getAttribute("title")).toBe("m-gone is not in this workspace's machine list");
+
+    await user.click(ghost);
+    expect(store.getState().drafts["m-gone"]).toBeUndefined();
   });
 
   /**
@@ -231,7 +246,8 @@ describe("new chat", () => {
    * unregistered directory is now a machine you can start a chat on - and the strip is where the
    * missing folder is reported.
    */
-  it("offers the + on a machine with nothing registered", () => {
+  it("allows a new chat on a machine with nothing registered", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({
@@ -243,7 +259,37 @@ describe("new chat", () => {
     });
     renderChats(store);
 
-    expect((screen.getByLabelText("new chat on Studio") as HTMLButtonElement).disabled).toBe(false);
+    await newChatOn(user, "Studio");
+
+    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
+  });
+
+  /*
+    The CHATS row's `+`. Its target rules are unit-tested against `newChatTarget`; what these two add
+    is that the button is wired to them at all, and that the disabled case is reachable through the
+    real list rather than only through the pure function.
+  */
+  it("starts a chat from the CHATS row on the only machine there is", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    machines(store);
+    store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
+    renderChats(store);
+
+    await user.click(screen.getByLabelText("new chat"));
+
+    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
+  });
+
+  it("greys the CHATS row's + when no machine qualifies, and says why", () => {
+    // No machines at all, which is the honest end of an inferred target: there is nothing to infer.
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [] });
+    renderChats(store);
+
+    const plus = screen.getByLabelText("new chat") as HTMLButtonElement;
+    expect(plus.disabled).toBe(true);
+    expect(plus.title).toBe("Add a machine to this project to start a chat");
   });
 });
 

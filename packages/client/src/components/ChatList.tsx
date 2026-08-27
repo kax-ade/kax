@@ -9,7 +9,9 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24_POSITIONED } from "./ui/hit-target.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
-import { MachineSpawnButton } from "./ProjectActions.js";
+import { useNewChatTarget, useOpenNewChat } from "./newChat.js";
+import { NewChatButton } from "./ProjectActions.js";
+import { setNewChatAction } from "../workbench/chatsViewActions.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineButton } from "./AddThisMachine.js";
@@ -117,6 +119,30 @@ export function ChatList({
    */
   const connection = useSessionState((s) => s.connection);
   const now = useClock();
+  /*
+    The `+` when this list is a view pane, which cannot render one of its own.
+
+    The pane's title bar is VS Code's, so the button there is a contributed action and the command
+    behind it runs outside React - it needs a target computed from the store, which is what this
+    component already has. So the target is published to the workbench rather than recomputed there;
+    see `chatsViewActions.ts` on why the dependency points this way.
+
+    Published only when we are *not* drawing our own heading. Both at once would put two `+`s on
+    screen, and the effect deciding which one is live has to agree with the JSX below it.
+  */
+  const newChatTargetMachine = useNewChatTarget(hosts);
+  const openNewChat = useOpenNewChat();
+  useEffect(() => {
+    if (heading) return;
+    setNewChatAction({
+      enabled: newChatTargetMachine !== undefined,
+      run: () => {
+        if (newChatTargetMachine !== undefined) openNewChat(newChatTargetMachine);
+      },
+    });
+    // Withdrawn on unmount, so a command cannot outlive the tree it closed over.
+    return () => setNewChatAction(undefined);
+  }, [heading, newChatTargetMachine, openNewChat]);
 
   return (
     /**
@@ -137,10 +163,26 @@ export function ChatList({
      * A no-op in the block and column-flex parents this component has elsewhere.
      */
     <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 min-w-0 flex-auto flex-col">
+      {/*
+        The `+` sits here, on the CHATS row, rather than on each machine's header.
+
+        A project is a name, so it has no machine to aim a spawn at - which is why the `+` was given
+        to the machine rows in the first place. It came back up because those rows had no width left:
+        a 287px header spending five slots on chrome truncates the machine name, which is the one
+        thing the reader came for. So the target is *inferred* here (see `newChatTarget`) and the
+        per-machine version moved into each machine's `...`, where naming a machine costs no width.
+
+        Only when this component draws the heading. In the real workbench the view pane draws its own
+        "CHATS" title and the `+` is registered as a view-title action against it
+        (`workbench/chatsViewActions.ts`), because there is no element here to hang it on.
+      */}
       {heading ? (
-        <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-          {t("session.chatList.heading")}
-        </h2>
+        <div className="flex items-center gap-1 px-3 pb-1 pt-2">
+          <h2 className="min-w-0 flex-1 truncate text-[10px] uppercase tracking-wider text-muted-foreground">
+            {t("session.chatList.heading")}
+          </h2>
+          <NewChatButton hosts={hosts} />
+        </div>
       ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {/* Guidance, not a second control. "Add project" has exactly one home - the project menu -
@@ -171,10 +213,17 @@ export function ChatList({
           <MachineSection
             key={host.machineId}
             host={host}
+            /*
+              Only the pending row passes anything here, and a pending row gets *no* `...`.
+
+              Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this box
+              and then opens a draft against the id the relay just gave it. A menu in its place would
+              be three dead items - a machine that is not enrolled has no sessions to order and no
+              settings to open - and the enrol button is the one affordance a reader in this state
+              needs. Every other row gets `MachineRowMenu` by default.
+            */
             addSlot={
               host.pending ? (
-                /* Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this
-                   box and then opens a draft against the id the relay just gave it. */
                 <AddThisMachineButton
                   name={host.name}
                   busy={enrolment.busy}
@@ -195,11 +244,7 @@ export function ChatList({
                     void openDraftPane(outcome.machineId);
                   }}
                 />
-              ) : (
-                /* The `+` lives here, not beside the project name: a project is a name, so it has no
-                   machine to aim a spawn at, and this row is the first place on screen that does. */
-                <MachineSpawnButton host={host} entry={active} />
-              )
+              ) : undefined
             }
           >
             <MachineSessions

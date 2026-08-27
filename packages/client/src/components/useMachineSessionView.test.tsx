@@ -224,16 +224,24 @@ describe("useMachineSessionView", () => {
 });
 
 /**
- * The second line is about the list underneath it, so a folded machine has no use for either half.
+ * Where the sort and the horizon are reached from, now that the machine row has no second line.
  *
- * Asserted on the permission glyph as well as on the two menus, because moving the glyph behind the
- * fold changes what a collapsed row shows today rather than only adding something beside it.
+ * They moved into that machine's `...` (design 2026-08-28), so the cases that used to assert "the
+ * line is there / the line is gone with the fold" are now about the menu. The fold case is the one
+ * that changed meaning rather than location: the controls used to *disappear* when a machine folded,
+ * because they were on a line that only existed while expanded. They no longer do, and that is
+ * deliberate -- ordering a folded machine's list is a reasonable thing to set before unfolding it,
+ * and the menu is the same one control either way.
+ *
+ * The permission glyph is asserted here too, for the reason it always was: it moved, and a row that
+ * silently stopped reporting access would be a real loss rather than a tidier line.
  */
-describe("MachineSection's second line", () => {
+describe("MachineSection's view controls", () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
+  const MENU = "more actions for box-m-1";
   const SORT = "sort box-m-1's sessions";
   const HORIZON = "how far back box-m-1's sessions go";
   /** `MachinePermissionIcon`'s own label for `write`, which is both its `title` and its `aria-label`. */
@@ -242,41 +250,58 @@ describe("MachineSection's second line", () => {
   function renderSection(store: StoreApi<SessionState>, sessionCount = 3) {
     render(
       <AppProvider value={{ store, controller: noop() }}>
-        <MachineSection host={host("m-1", sessionCount)} addSlot={null}>
+        <MachineSection host={host("m-1", sessionCount)}>
           <li data-testid="row">a session row</li>
         </MachineSection>
       </AppProvider>,
     );
   }
 
-  it("offers a sort and a horizon while the machine is expanded", () => {
+  it("offers a sort and a horizon inside the row's menu", async () => {
+    const user = userEvent.setup();
     renderSection(createSessionStore());
+    // Not on the row itself: that is the whole change, and asserting it here is what stops the
+    // controls creeping back onto a line this suite would otherwise still pass with.
+    expect(screen.queryByLabelText(SORT)).toBeNull();
 
-    expect(screen.getByLabelText(SORT).textContent).toContain("Last response");
-    expect(screen.getByLabelText(HORIZON).textContent).toContain("Last 7 days");
+    await user.click(screen.getByLabelText(MENU));
+
+    expect(await screen.findByLabelText(SORT)).toBeTruthy();
+    expect(screen.getByLabelText(HORIZON)).toBeTruthy();
+    // Both current answers are readable straight away, which is what the labels on the old second
+    // line did and what a submenu would have cost.
+    expect(screen.getByRole("menuitemradio", { name: "Last response" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "Last 7 days" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("hides the whole line, permission glyph included, once the machine is folded", async () => {
+  it("keeps the permission glyph on the row when the machine folds", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     act(() => store.getState().setMachineAccess(new Map([["m-1", "write"]])));
     renderSection(store);
-    // Guard: all three are on screen to begin with, so their absence below is the fold rather than a
-    // machine that never had them.
-    expect(screen.queryByLabelText(SORT)).not.toBeNull();
+    // Guard: on screen to begin with, so its presence below is not a test that never had it.
     expect(screen.queryByLabelText(GLYPH)).not.toBeNull();
 
     await user.click(screen.getByRole("button", { name: /collapse box-m-1/i }));
 
-    expect(screen.queryByLabelText(SORT)).toBeNull();
-    expect(screen.queryByLabelText(HORIZON)).toBeNull();
-    expect(screen.queryByLabelText(GLYPH)).toBeNull();
+    /*
+      Still there. It used to vanish with the fold, because it lived on a line that only existed
+      while expanded -- and "this machine is read-only" is a fact about the machine rather than about
+      its visible rows, so a folded row hiding it was the second line's accident rather than an
+      intent worth preserving.
+    */
+    expect(screen.queryByLabelText(GLYPH)).not.toBeNull();
+    expect(screen.queryByLabelText(MENU)).not.toBeNull();
   });
 
-  /** Two menus over an empty list say nothing the machine's own row does not already say. */
-  it("draws no controls on a machine with no sessions", () => {
+  /** Two submenus over an empty list say nothing the machine's own row does not already say. */
+  it("offers no ordering on a machine with no sessions", async () => {
+    const user = userEvent.setup();
     renderSection(createSessionStore(), 0);
 
+    await user.click(screen.getByLabelText(MENU));
+
     expect(screen.queryByLabelText(SORT)).toBeNull();
+    expect(screen.queryByLabelText(HORIZON)).toBeNull();
   });
 });

@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
-import { MachineSettingsButton } from "../MachineSettingsButton.js";
+import { MachineRowMenu } from "../MachineRowMenu.js";
 import { MachineSettingsModal } from "./MachineSettingsModal.js";
 import { stubPathTree } from "../../test-support/path-tree-stub.js";
 
@@ -35,11 +35,12 @@ vi.mock("../pathTree.js", () => ({
 }));
 
 /**
- * Machine settings, from the gear down to the one route that registers a folder.
+ * Machine settings, from the menu item that opens it down to the one route that registers a folder.
  *
- * The gear's own case is here rather than in a `MachineSettingsButton.test.tsx` of its own, because
- * "the gear opens the modal" and "the modal registers a folder" are one behaviour split across two
- * files, and a test that only proved the button changed state would not have caught the stub.
+ * That entry point's own case is here rather than in `MachineRowMenu`'s suite, because "the item
+ * opens the modal" and "the modal registers a folder" are one behaviour split across two files, and
+ * a test that only proved the item changed some state would not have caught the stub this replaced.
+ * It was a gear until 2026-08-28; the accessible name did not change with it.
  */
 
 function project(over: Partial<ProjectInfo> = {}): ProjectInfo {
@@ -269,22 +270,30 @@ function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvider
   };
 }
 
-describe("MachineSettingsButton", () => {
-  it("opens machine settings", async () => {
+describe("MachineRowMenu -> machine settings", () => {
+  /*
+    The route to this modal is now a menu item rather than a gear (design 2026-08-28), so the case is
+    two clicks: open the `...`, then select the item. Kept here rather than in `MachineRowMenu`'s own
+    suite because what it proves is about the *modal* -- that it opens, and that it survives the menu
+    content unmounting underneath it, which is the failure the open state living on the menu's owner
+    exists to prevent.
+  */
+  it("opens machine settings, and the modal outlives the menu", async () => {
     const store = seed();
     render(
       <AppProvider value={{ store, controller: stubController() }}>
-        <MachineSettingsButton machineId="m-1" name="Studio" />
+        <MachineRowMenu machineId="m-1" name="Studio" known sessionCount={0} />
       </AppProvider>,
     );
-    const gear = screen.getByLabelText("settings for Studio") as HTMLButtonElement;
-    // The stub this replaced rendered `disabled`, so the click below could not happen at all.
-    expect(gear.disabled).toBe(false);
-    await userEvent.click(gear);
+    await userEvent.click(screen.getByLabelText("more actions for Studio"));
+    await userEvent.click(await screen.findByLabelText("settings for Studio"));
     // The rail, not the section heading: "Local folders" is both, and asserting on the text alone
     // would match twice.
     expect(await screen.findByLabelText("machine settings sections")).toBeTruthy();
     expect(screen.getByText("The folders you work in on Studio.")).toBeTruthy();
+    // The menu itself is gone - which is the point. A `useState` held inside the menu's content
+    // would have been destroyed with it, and the modal above would never have appeared.
+    expect(screen.queryByLabelText("more actions for Studio")?.getAttribute("data-state")).not.toBe("open");
   });
 });
 

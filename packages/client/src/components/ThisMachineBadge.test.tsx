@@ -6,7 +6,7 @@ import { createSessionStore } from "../store/store.js";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 import { LocalDaemonContext } from "../daemon/context.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
-import { useThisMachineId } from "./ThisMachineBadge.js";
+import { ThisMachineBadge, ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 
 /**
  * Which roster row is the reader's own box.
@@ -113,5 +113,40 @@ describe("useThisMachineId", () => {
   it("names nothing when the daemon is too old to report bindings", () => {
     mount({ relay: true, daemon: { status: running(undefined) } });
     expect(answer()).toBe("(none)");
+  });
+});
+
+/**
+ * The two renderings of that answer, and the fact that they say the same thing.
+ *
+ * The badge is the better one wherever it fits; the sidebar's machine row is where it stopped
+ * fitting, so that row wears the glyph instead (design 2026-08-28). Both read the same catalogue
+ * key, which is what stops the two from drifting into two claims about one fact.
+ */
+describe("ThisMachineBadge and ThisMachineIcon", () => {
+  it("says it in words, where there is room", () => {
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
+        <ThisMachineBadge />
+      </AppProvider>,
+    );
+    expect(screen.getByText("this machine")).toBeTruthy();
+  });
+
+  /*
+    `getByRole("img", {name})` rather than a test id, and a `title` beside it: this is icon-only, so
+    the label is the *only* thing that says what the house means, and an `aria-label` on a bare
+    `span` labels a `generic` role that assistive tech may skip entirely.
+  */
+  it("says it as a named image, where there is not", () => {
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
+        <ThisMachineIcon />
+      </AppProvider>,
+    );
+    const glyph = screen.getByRole("img", { name: "this machine" });
+    expect(glyph.getAttribute("title")).toBe("this machine");
+    // No visible text - if this ever renders words it is the badge, and the row has no width for it.
+    expect(glyph.textContent).toBe("");
   });
 });

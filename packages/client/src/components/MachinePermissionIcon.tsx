@@ -1,6 +1,7 @@
 import { Ban, Eye, Keyboard } from "lucide-react";
 import type { MachinePermission } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
+import type { MachineAccessStatus } from "../store/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 
@@ -15,10 +16,22 @@ import { cn } from "../lib/utils.js";
  * `Record<MachinePermission, …>` rather than a switch, so a fourth permission ever added to the
  * protocol fails to compile here instead of rendering nothing at the three call sites.
  */
-const MARKS: Record<MachinePermission, { Icon: typeof Eye; key: MessageKey }> = {
-  write: { Icon: Keyboard, key: "machine.access.write" },
-  read: { Icon: Eye, key: "machine.access.read" },
-  none: { Icon: Ban, key: "machine.access.none" },
+const MARKS: Record<MachinePermission, { Icon: typeof Eye; key: MessageKey; ink: string }> = {
+  write: { Icon: Keyboard, key: "machine.access.write", ink: "text-muted-foreground" },
+  read: { Icon: Eye, key: "machine.access.read", ink: "text-muted-foreground" },
+  /*
+   * `none` is the loud one, and it is the only one.
+   *
+   * It carries the destructive ink because it inherited the job of the red `NO ACCESS` badge that
+   * used to sit beside it on the chat list's machine row -- dropping that badge for width (design
+   * 2026-08-28) would otherwise have made the state most worth noticing the quietest thing on the
+   * line. `read` deliberately stays grey: it is a smaller permission, not a fault, and painting it
+   * as one would say the machine is broken when it is working exactly as shared.
+   *
+   * Colour is not the only carrier. The `aria-label` and the `title` below say it in words for
+   * every state, so a reader who cannot distinguish the ink loses nothing.
+   */
+  none: { Icon: Ban, key: "machine.access.none", ink: "text-destructive" },
 };
 
 /**
@@ -57,7 +70,7 @@ export function MachinePermissionIcon({ machineId, className }: { machineId: str
   const permission = useMachinePermission(machineId);
   if (permission === undefined) return null;
 
-  const { Icon, key } = MARKS[permission];
+  const { Icon, key, ink } = MARKS[permission];
   const label = t(key);
   return (
     <span
@@ -70,7 +83,7 @@ export function MachinePermissionIcon({ machineId, className }: { machineId: str
       /* `title` as well, because this is icon-only by instruction: a sighted reader who does not
          recognise the glyph otherwise has no way to ask. */
       title={label}
-      className={cn("inline-flex shrink-0 text-muted-foreground", className)}
+      className={cn("inline-flex shrink-0", ink, className)}
     >
       <Icon className="h-3 w-3" aria-hidden />
     </span>
@@ -135,6 +148,27 @@ export function useMachineAccessState(machineId: string): MachineWriteAccess {
   const relayScoped = useSessionState((s) => s.relayScoped);
   const status = useSessionState((s) => s.machineAccessStatus);
   const permission = useMachinePermission(machineId);
+  return machineAccessState(permission, relayScoped, status);
+}
+
+/**
+ * {@link useMachineAccessState} without the hooks, for a caller that has to ask about **many**
+ * machines in one render.
+ *
+ * The CHATS row's `+` infers its target by scanning every machine under the active project for the
+ * first writable one, and a hook cannot be called in a loop. The alternative -- re-deriving "may I
+ * write here" at that call site -- is the second opinion `relay/permissions.ts` forbids and the
+ * exact shape of bug the `checking`/`unknown` split was introduced to fix, so the rule stays in one
+ * function and both the hook and the loop call it.
+ *
+ * The three arguments are the whole input: the relay's answer for this machine (or its absence),
+ * whether the context reaches machines through a relay at all, and how the fetch went.
+ */
+export function machineAccessState(
+  permission: MachinePermission | undefined,
+  relayScoped: boolean,
+  status: MachineAccessStatus,
+): MachineWriteAccess {
   /*
     The relay's answer first, wherever it was filed. Only *then* the context kind.
 
@@ -175,7 +209,11 @@ export function useMachineAccessState(machineId: string): MachineWriteAccess {
  * the point is not to offer it.
  */
 export function useMachineWritable(machineId: string): boolean {
-  const state = useMachineAccessState(machineId);
+  return isWritable(useMachineAccessState(machineId));
+}
+
+/** {@link useMachineWritable}'s verdict over an already-resolved state. See {@link machineAccessState}. */
+export function isWritable(state: MachineWriteAccess): boolean {
   return state === "local" || state === "write" || state === "checking";
 }
 
