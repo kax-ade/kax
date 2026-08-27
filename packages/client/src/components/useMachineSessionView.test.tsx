@@ -1,0 +1,282 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { StoreApi } from "zustand/vanilla";
+import { AppProvider } from "../react/context.js";
+import type { Controller } from "../store/controller.js";
+import { createSessionStore, type SessionState } from "../store/store.js";
+import type { MachineSessionSort, MachineSessionWindow } from "../store/machineSessionView.js";
+import { MachineSection } from "./MachineSection.js";
+import type { HostGroup } from "./session-list.js";
+import { useMachineSessionView } from "./useMachineSessionView.js";
+
+function noop(): Controller {
+  return {} as unknown as Controller;
+}
+
+function host(machineId: string, sessionCount: number): HostGroup {
+  return {
+    machineId,
+    name: `box-${machineId}`,
+    online: true,
+    sessions: Array.from({ length: sessionCount }, (_, i) => ({
+      sessionId: `${machineId}-s${i}`,
+      machineId,
+      vendor: "claude" as const,
+      cwd: "d:/repo",
+      name: "",
+      status: "running" as const,
+      startedAt: "2026-06-24T10:00:00.000Z",
+      lastSeq: -1,
+      state: "alive" as const,
+    })),
+    paths: [],
+    known: true,
+  };
+}
+
+function persisted(): Record<string, unknown> {
+  return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+}
+
+interface Setters {
+  setSort: (sort: MachineSessionSort) => void;
+  setWindow: (window: MachineSessionWindow) => void;
+}
+
+/** The hook's answer and both setters, with nothing else in the way. */
+function Answer({ machineId, onSetters }: { machineId: string; onSetters?: (setters: Setters) => void }) {
+  const { sort, window, setSort, setWindow } = useMachineSessionView(machineId);
+  onSetters?.({ setSort, setWindow });
+  return (
+    <div>
+      <span data-testid={`view-${machineId}`}>{`${sort}/${window}`}</span>
+      <button type="button" data-testid={`all-${machineId}`} onClick={() => setWindow("all")}>
+        all time
+      </button>
+    </div>
+  );
+}
+
+function Probe({ store, machineId }: { store: StoreApi<SessionState>; machineId: string }) {
+  return (
+    <AppProvider value={{ store, controller: noop() }}>
+      <Answer machineId={machineId} />
+    </AppProvider>
+  );
+}
+
+describe("useMachineSessionView", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("starts a machine nobody has configured on the last week's responses", () => {
+    render(<Probe store={createSessionStore()} machineId="m-1" />);
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
+  });
+
+  it("writes a chosen horizon to settings, and leaves the sort beside it alone", async () => {
+    const user = userEvent.setup();
+    render(<Probe store={createSessionStore()} machineId="m-1" />);
+
+    await user.click(screen.getByTestId("all-m-1"));
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all" } });
+  });
+
+  /**
+   * The setter takes a whole view, so writing one half means supplying the other.
+   *
+   * Both calls here land before React re-renders, so a `setSort` that closed over the *rendered*
+   * window would send the stale one and quietly undo the click before it: pick all time, pick date
+   * created, and the list snaps back to seven days.
+   */
+  it("keeps a horizon chosen a moment earlier when the sort changes before a re-render", () => {
+    let setters!: Setters;
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: noop() }}>
+        <Answer machineId="m-1" onSetters={(s) => { setters = s; }} />
+      </AppProvider>,
+    );
+
+    act(() => {
+      setters.setWindow("all");
+      setters.setSort("created");
+    });
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("created/all");
+  });
+
+  /** The document is rewritten whole on every write, so a default must not cost it an entry. */
+  it("leaves no entry behind when a machine is set back to the default", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    render(<Probe store={store} machineId="m-1" />);
+
+    await user.click(screen.getByTestId("all-m-1"));
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all" } });
+
+    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d" }));
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
+    expect(persisted().machineSessionViews).toEqual({});
+  });
+
+  /** The whole point of persisting it: a machine narrowed last week is still narrowed today. */
+  it("reads a view written by a previous launch", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      machineSessionViews: { "m-1": { sort: "created", window: "1m" } },
+    }));
+
+    render(<Probe store={createSessionStore()} machineId="m-1" />);
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("created/1m");
+  });
+
+  /**
+   * Per field rather than per entry, and per entry rather than per document.
+   *
+   * A build that adds a third sort and writes it here should cost the reader that sort, not the
+   * horizon beside it, and certainly not the machine next to it.
+   */
+  it("falls back field by field when a stored entry is half nonsense", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      machineSessionViews: {
+        "m-1": { sort: "by-vibes", window: "1m" },
+        "m-2": "not an object",
+        "m-3": { sort: "created", window: "all" },
+      },
+    }));
+
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: noop() }}>
+        <Answer machineId="m-1" />
+        <Answer machineId="m-2" />
+        <Answer machineId="m-3" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/1m");
+    expect(screen.getByTestId("view-m-2").textContent).toBe("activity/7d");
+    expect(screen.getByTestId("view-m-3").textContent).toBe("created/all");
+  });
+
+  it("answers per machine rather than globally", async () => {
+    const user = userEvent.setup();
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: noop() }}>
+        <Answer machineId="m-1" />
+        <Answer machineId="m-2" />
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByTestId("all-m-1"));
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
+    expect(screen.getByTestId("view-m-2").textContent).toBe("activity/7d");
+  });
+
+  /**
+   * The setter replaces the whole record, so selecting the record - or building the view object
+   * inside the selector - would re-render every machine on screen whenever any one of them changed,
+   * and each machine row carries its sessions.
+   */
+  it("does not re-render a machine when an unrelated machine's horizon changes", async () => {
+    const user = userEvent.setup();
+    let renders = 0;
+
+    function Counted() {
+      renders += 1;
+      useMachineSessionView("m-2");
+      return <span data-testid="counted" />;
+    }
+
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: noop() }}>
+        <Answer machineId="m-1" />
+        <Counted />
+      </AppProvider>,
+    );
+    const before = renders;
+
+    await user.click(screen.getByTestId("all-m-1"));
+
+    // Guard first: without this the case passes vacuously against a setter that does nothing.
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
+    expect(renders).toBe(before);
+  });
+
+  /** Settings persist to the one origin every scenario shares, so the gallery needs a way back. */
+  it("forgets every machine's choice when the scenario harness clears them", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    render(<Probe store={store} machineId="m-1" />);
+
+    await user.click(screen.getByTestId("all-m-1"));
+    act(() => store.getState().clearMachineSessionViews());
+
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
+    expect(persisted().machineSessionViews).toEqual({});
+  });
+});
+
+/**
+ * The second line is about the list underneath it, so a folded machine has no use for either half.
+ *
+ * Asserted on the permission glyph as well as on the two menus, because moving the glyph behind the
+ * fold changes what a collapsed row shows today rather than only adding something beside it.
+ */
+describe("MachineSection's second line", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  const SORT = "sort box-m-1's sessions";
+  const HORIZON = "how far back box-m-1's sessions go";
+  /** `MachinePermissionIcon`'s own label for `write`, which is both its `title` and its `aria-label`. */
+  const GLYPH = "You can run and type here";
+
+  function renderSection(store: StoreApi<SessionState>, sessionCount = 3) {
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <MachineSection host={host("m-1", sessionCount)} addSlot={null}>
+          <li data-testid="row">a session row</li>
+        </MachineSection>
+      </AppProvider>,
+    );
+  }
+
+  it("offers a sort and a horizon while the machine is expanded", () => {
+    renderSection(createSessionStore());
+
+    expect(screen.getByLabelText(SORT).textContent).toContain("Last response");
+    expect(screen.getByLabelText(HORIZON).textContent).toContain("Last 7 days");
+  });
+
+  it("hides the whole line, permission glyph included, once the machine is folded", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    act(() => store.getState().setMachineAccess(new Map([["m-1", "write"]])));
+    renderSection(store);
+    // Guard: all three are on screen to begin with, so their absence below is the fold rather than a
+    // machine that never had them.
+    expect(screen.queryByLabelText(SORT)).not.toBeNull();
+    expect(screen.queryByLabelText(GLYPH)).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /collapse box-m-1/i }));
+
+    expect(screen.queryByLabelText(SORT)).toBeNull();
+    expect(screen.queryByLabelText(HORIZON)).toBeNull();
+    expect(screen.queryByLabelText(GLYPH)).toBeNull();
+  });
+
+  /** Two menus over an empty list say nothing the machine's own row does not already say. */
+  it("draws no controls on a machine with no sessions", () => {
+    renderSection(createSessionStore(), 0);
+
+    expect(screen.queryByLabelText(SORT)).toBeNull();
+  });
+});

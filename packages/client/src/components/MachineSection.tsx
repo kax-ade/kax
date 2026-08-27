@@ -5,6 +5,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachinePermissionIcon, useMachinePermission } from "./MachinePermissionIcon.js";
 import { MachineStatusDot, NoAccessBadge } from "./MachineRowMarks.js";
+import { MachineSessionViewControls } from "./MachineSessionViewControls.js";
 import { MachineSettingsButton } from "./MachineSettingsButton.js";
 import { ThisMachineBadge, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
@@ -92,15 +93,30 @@ export function MachineSection({
         <MachineSettingsButton machineId={host.machineId} name={host.name} />
         {addSlot}
       </h3>
-      {/* A second line rather than another chip in the header row: that row is already six things
-          wide and truncates the name first, so anything appended to it competes with the one thing
-          the reader came for. Indented to sit under the name rather than under the chevron.
+      {/* A second line rather than more chips in the header row: that row is already six things wide
+          and truncates the name first, so anything appended to it competes with the one thing the
+          reader came for.
 
-          Omitted entirely, padding and all, when there is no answer yet -- see the icon's own note
-          on why "not asked yet" must not be painted as a refusal. */}
-      {permission === undefined ? null : (
-        <div className="-mt-0.5 pb-0.5 pl-9">
-          <MachinePermissionIcon machineId={host.machineId} />
+          Flush with the header row's own box (`px-2`, the h3's padding) rather than indented under
+          the name. These are the machine's controls, not entries in its list, and an indent put them
+          in the column the session rows occupy -- reading as the first two rows of the list they
+          filter. Left-aligned, the line is chrome hanging off the heading, which is what it is.
+
+          **Only while expanded**, the whole line, permission glyph included. Both things on it are
+          about the list underneath -- what you may do in these sessions, which of them are shown --
+          and a collapsed machine has no list. A folded row is one line: the name and its badges.
+
+          Omitted entirely, padding and all, when neither half has anything to say: no permission
+          answer yet (see the icon's own note on why "not asked yet" must not be painted as a
+          refusal) and no sessions to order. */}
+      {collapsed || (permission === undefined && count === 0) ? null : (
+        <div className="-mt-0.5 flex min-w-0 items-center gap-1 px-2 pb-0.5">
+          {permission === undefined ? null : <MachinePermissionIcon machineId={host.machineId} />}
+          {/* Nothing to sort and no horizon worth naming on a machine with no sessions - the
+              controls would be two menus over an empty list. */}
+          {count > 0 ? (
+            <MachineSessionViewControls machineId={host.machineId} machineName={host.name} />
+          ) : null}
         </div>
       )}
       {/* Unmounted rather than hidden while collapsed: these rows carry per-session subscriptions and

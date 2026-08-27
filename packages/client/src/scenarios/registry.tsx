@@ -669,6 +669,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveSession(undefined);
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
+  // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
+  // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
+  state.clearMachineSessionViews();
   state.setKeybindings(DEFAULT_KEYBINDINGS);
   // Project scope is persisted to the same origin every scenario shares, so a scenario that picks
   // one would otherwise leak into the next one navigated to in the same test. Reset to the
@@ -2469,6 +2472,74 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
       tracked: false,
       lastSeq: 12,
       ...over,
+    }));
+  });
+}
+
+/**
+ * Two machines against the same horizon: one the default trims, one it empties.
+ *
+ * The default window is the feature's whole argument -- a machine driven for months is unreadable
+ * long before its list is complete -- so what is worth photographing is not the menus but their
+ * effect: Studio shows four of its eleven sessions, and the Travel Laptop, whose work is all older
+ * than a week, shows the sentence saying so rather than reading as a machine nobody has used.
+ *
+ * The ages straddle both boundaries deliberately. Studio's middle tier at 10 days is inside "last
+ * month" and outside "last 7 days", so widening one step is a visible change rather than a jump
+ * straight to everything.
+ */
+function seedSessionHorizon(store: StoreApi<SessionState>): void {
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+
+  const DAY = 24 * 60;
+  const rows: [string, string, number][] = [
+    ["horizon-race", "Fix the transport race", 6],
+    ["horizon-frames", "Trim the archive manifest", 90],
+    ["horizon-budget", "Bump the bundle budget", 5 * DAY],
+    ["horizon-ingest", "Sketch the ingest endpoint", 6 * DAY + 400],
+    // Inside a month, outside a week: the rows the middle option is for.
+    ["horizon-shell", "Port the shell subsystem", 9 * DAY],
+    ["horizon-turn", "Rewrite the turn splitter", 11 * DAY],
+    ["horizon-keys", "Rotate the relay signing keys", 24 * DAY],
+    // Older than every window but "all time".
+    ["horizon-oauth", "Chase the oauth redirect loop", 47 * DAY],
+    ["horizon-schema", "Regenerate the Rust protocol types", 63 * DAY],
+    ["horizon-turn-2", "Split the rollout reader", 88 * DAY],
+    ["horizon-first", "Stand the daemon up", 121 * DAY],
+  ];
+  rows.forEach(([id, name, age], index) => {
+    seedSession(store, claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-studio",
+      projectId: "project-cadre",
+      name,
+      title: name,
+      startedAt: minutesAgo(age + 40),
+      modifiedAt: minutesAgo(age),
+      status: age > DAY ? "ended" : "running",
+      state: age > DAY ? "dead" : "alive",
+      tracked: false,
+      lastSeq: 8 + index,
+    }));
+  });
+
+  // Every one of these is months old, so the default empties the machine outright.
+  const laptop: [string, string, number][] = [
+    ["horizon-smoke", "Port the CLI smoke test", 33 * DAY],
+    ["horizon-sandbox", "Teach the sandbox about UNC paths", 58 * DAY],
+  ];
+  laptop.forEach(([id, name, age]) => {
+    seedSession(store, claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-laptop",
+      vendor: "codex",
+      name,
+      title: name,
+      startedAt: minutesAgo(age + 40),
+      modifiedAt: minutesAgo(age),
+      status: "ended",
+      state: "dead",
+      tracked: false,
+      lastSeq: 4,
     }));
   });
 }
@@ -7981,6 +8052,19 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedDeepHistory(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-session-horizon",
+    title: "Sidebar - Sort And Horizon",
+    description:
+      "The two menus on a machine's header line, and what they are for: Studio's eleven sessions cut "
+      + "to the four answered in the last week, and a laptop the same cut empties saying so - with "
+      + "one click back to all of it - rather than reading as a machine nobody has used.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSessionHorizon(store);
       return renderComponent(store, controller, sidebarFrame());
     },
   },

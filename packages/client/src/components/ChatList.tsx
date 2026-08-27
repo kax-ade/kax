@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MessageSquarePlus, Pencil } from "lucide-react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -13,7 +13,9 @@ import { MachineSpawnButton } from "./ProjectActions.js";
 import { AddThisMachineButton } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
-import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
+import { applyMachineSessionView, lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
+import { useMachineSessionView } from "./useMachineSessionView.js";
+import type { HostGroup } from "./session-list.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -197,32 +199,16 @@ export function ChatList({
               )
             }
           >
-            {/*
-              The draft, above the sessions and never sorted among them.
-
-              It is the newest thing under this machine by construction and it is not a conversation
-              yet, so it does not compete for a position in an activity-ordered list. When the spawn
-              lands the controller retires the draft and the roster already holds the real session, so
-              this row is *replaced in place* by that session's own - which is why the two are
-              deliberately drawn at the same indent and the same height.
-            */}
-            {drafts[host.machineId] !== undefined ? (
-              <DraftRow
-                machineId={host.machineId}
-                machineName={host.name}
-                active={activeDraftMachineId === host.machineId}
-              />
-            ) : null}
-            {host.sessions.map((session) => (
-              <SessionRow
-                key={session.sessionId}
-                session={session}
-                title={sessionTitle(session, transcripts)}
-                when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
-                active={!draftIsListed && session.sessionId === activeSessionId}
-                onOpenSession={onOpenSession}
-              />
-            ))}
+            <MachineSessions
+              host={host}
+              transcripts={transcripts}
+              liveEventAt={liveEventAt}
+              now={now}
+              activeSessionId={draftIsListed ? undefined : activeSessionId}
+              hasDraft={drafts[host.machineId] !== undefined}
+              draftActive={activeDraftMachineId === host.machineId}
+              onOpenSession={onOpenSession}
+            />
           </MachineSection>
         ))}
         {/* No banner between the list and the error. There used to be one carrying "this machine
@@ -254,6 +240,101 @@ export function ChatList({
  * has not happened yet, and inventing "just now" for a draft would put it in the same visual class as
  * a conversation that is actually moving.
  */
+/**
+ * One machine's rows: its draft, then the sessions its own view lets through.
+ *
+ * A component rather than the body of a `map`, because the per-machine order and horizon come from
+ * a hook and a hook cannot be called in a loop. Which is the right shape anyway: the list under a
+ * machine now depends on that machine's own state, so a change to one machine's window re-renders
+ * one of these rather than the whole sidebar.
+ */
+function MachineSessions({
+  host,
+  transcripts,
+  liveEventAt,
+  now,
+  activeSessionId,
+  hasDraft,
+  draftActive,
+  onOpenSession,
+}: {
+  host: HostGroup;
+  transcripts: Map<string, SessionEventMsg[]>;
+  liveEventAt: Map<string, string>;
+  now: number;
+  /** The open session, or `undefined` when a draft holds the highlight instead. */
+  activeSessionId: string | undefined;
+  hasDraft: boolean;
+  draftActive: boolean;
+  onOpenSession: (sessionId: string) => void;
+}) {
+  const t = useT();
+  const { sort, window, setWindow } = useMachineSessionView(host.machineId);
+  /*
+    `activeSessionId` is passed as the session to keep regardless of the horizon - see
+    `applyMachineSessionView`. Note this is the *open* session rather than the highlighted one: when
+    a draft holds the highlight the caller sends `undefined`, so a month-old session that happens to
+    still be open elsewhere is not pinned into a list that has stopped pointing at it.
+  */
+  const sessions = applyMachineSessionView(
+    host.sessions, { sort, window }, transcripts, liveEventAt, now, activeSessionId,
+  );
+
+  return (
+    <>
+      {/*
+        The draft, above the sessions and never sorted among them.
+
+        It is the newest thing under this machine by construction and it is not a conversation
+        yet, so it does not compete for a position in an activity-ordered list. When the spawn
+        lands the controller retires the draft and the roster already holds the real session, so
+        this row is *replaced in place* by that session's own - which is why the two are
+        deliberately drawn at the same indent and the same height.
+
+        Above the horizon as well as above the sort: a draft has no last response to measure, and a
+        new chat vanishing the moment it is created would be the filter contradicting the button
+        that made it.
+      */}
+      {hasDraft ? (
+        <DraftRow machineId={host.machineId} machineName={host.name} active={draftActive} />
+      ) : null}
+      {sessions.map((session) => (
+        <SessionRow
+          key={session.sessionId}
+          session={session}
+          title={sessionTitle(session, transcripts)}
+          when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
+          active={session.sessionId === activeSessionId}
+          onOpenSession={onOpenSession}
+        />
+      ))}
+      {/*
+        The horizon hid everything it had.
+
+        Only when the machine *has* sessions and the window is what is hiding them - a machine with
+        nothing at all is the list's own `noSessions` sentence, one level up, and saying both would
+        be two different explanations for one empty space. The button is the fix rather than a hint
+        at where the fix lives, because the control that caused this is four pixels above it and
+        pointing at it would be worse than doing it.
+      */}
+      {sessions.length === 0 && host.sessions.length > 0 && window !== "all" ? (
+        <li className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground">
+          <span className="min-w-0 truncate">
+            {t(window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}
+          </span>
+          <button
+            type="button"
+            className={`shrink-0 rounded px-1 py-0.5 underline underline-offset-2 hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+            onClick={() => setWindow("all")}
+          >
+            {t("session.chatList.windowShowAll")}
+          </button>
+        </li>
+      ) : null}
+    </>
+  );
+}
+
 function DraftRow({
   machineId,
   machineName,

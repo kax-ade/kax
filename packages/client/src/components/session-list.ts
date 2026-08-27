@@ -9,6 +9,7 @@ import type {
   VcsHealth,
 } from "@cadre/protocol";
 import { NO_DIRECTORY_KEY, groupSessionsByMachine, normalizePath, type ProjectGroup } from "./machine-overview.js";
+import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -344,6 +345,55 @@ export function lastActivityAt(
 function time(iso: string): number {
   const parsed = Date.parse(iso);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Narrow and re-order one machine's sessions to the view that machine is set to.
+ *
+ * Two separate jobs on purpose, and only one of them looks at the sort:
+ *
+ * - the **horizon** is always measured on {@link lastActivityAt}, whichever order is chosen, so
+ *   switching between "last response" and "date created" reorders the list and never changes what
+ *   is in it. Filtering on the sort key instead would make the two menus interact -- pick
+ *   "date created" and a long-running session started in March vanishes although somebody answered
+ *   in it this morning, which is exactly the row the horizon exists to keep;
+ * - the **order** re-sorts inside whatever survives.
+ *
+ * `keepSessionId` is the open conversation. It is kept regardless of the horizon, because a session
+ * you are looking at disappearing from the sidebar reads as a bug however correct the filter was;
+ * the horizon is about the rows you are not using.
+ *
+ * Returns a new array. `sessions` is the grouping's own, and the caller renders both.
+ */
+export function applyMachineSessionView(
+  sessions: SessionSummary[],
+  view: MachineSessionView,
+  transcripts: Map<string, SessionEventMsg[]>,
+  liveEventAt: Map<string, string> | undefined,
+  now: number,
+  keepSessionId?: string,
+): SessionSummary[] {
+  const span = machineSessionWindowSpan(view.window);
+  const since = span === undefined ? undefined : now - span;
+  const visible = since === undefined
+    ? sessions.slice()
+    : sessions.filter((session) =>
+      session.sessionId === keepSessionId
+      || time(lastActivityAt(session, transcripts, liveEventAt)) >= since);
+
+  return visible.sort((a, b) => {
+    /*
+      The done-last partition first, unchanged from the grouping sort this re-sorts from. It is not
+      one of the two orders on offer: "finished" is a different claim from "old", and a session
+      somebody declared done should sink under either ordering rather than climb back to the top
+      because it happens to have been created yesterday.
+    */
+    const doneRank = (a.done === true ? 1 : 0) - (b.done === true ? 1 : 0);
+    if (doneRank !== 0) return doneRank;
+    if (view.sort === "created") return time(b.startedAt) - time(a.startedAt);
+    return time(lastActivityAt(b, transcripts, liveEventAt))
+      - time(lastActivityAt(a, transcripts, liveEventAt));
+  });
 }
 
 const TITLE_LIMIT = 64;
