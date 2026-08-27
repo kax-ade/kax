@@ -829,8 +829,13 @@ function TranscriptSeam({ vendor }: TranscriptSeamState) {
       className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground"
     >
       <span>{tr("session.transcript.seamNote")}</span>
+      {/*
+        `w-full`, so the caveat takes a line of its own inside the wrapping row rather than running on
+        from the sentence above it. Two claims separated by a `gap-x-2` read as one sentence with an
+        odd space in it, and the second is a warning - it has to be legible as a separate statement.
+      */}
       {vendor === "claude" ? (
-        <span data-seam-rewind-caveat>{tr("session.transcript.seamRewindCaveat")}</span>
+        <span data-seam-rewind-caveat className="w-full">{tr("session.transcript.seamRewindCaveat")}</span>
       ) : null}
     </div>
   );
