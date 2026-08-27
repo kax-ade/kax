@@ -1680,6 +1680,53 @@ impl SessionManager {
         }
     }
 
+    /// Read the remembered transcript titles into [`crate::state::State::mirror_titles`].
+    ///
+    /// Same contract as [`Self::hydrate_session_meta`] and for the same reason — the set is consulted
+    /// under the state lock, so the table has to have been read before the first summary is built —
+    /// with one difference: there is **no writable flag**. Writes here are per-row upserts rather
+    /// than a whole-table replace, so a read that failed cannot cause a later write to delete the
+    /// rows it could not see. The cost of a failed read is one cold derive, which is what every boot
+    /// did before this table existed.
+    pub async fn hydrate_mirror_titles(&self) {
+        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        let cap = self.inner.deps.mirror_title_cap;
+        match store.load().await {
+            Ok(records) => self.inner.with_state(|state| {
+                state.mirror_titles =
+                    cadre_daemon_support::mirror_title::MirrorTitleSet::from_records(records, cap);
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the remembered conversation titles could not be read ({err}) -- they will \
+                 be derived again from the transcripts"
+            ),
+        }
+    }
+
+    /// Remember a freshly derived title, in memory and on disk.
+    ///
+    /// Split from [`crate::SessionManager::mark_title`] because that one is synchronous — it runs
+    /// under the state lock to mutate the summary and broadcast — and this has to await the store.
+    /// The in-memory set is updated here too, so a session re-registered later in this same run
+    /// (an awakening, a take-over) reads the fresh answer rather than the one boot loaded.
+    ///
+    /// A failed write is logged and dropped: the title is already on the roster and in the set, so
+    /// the only thing lost is the shortcut on the *next* boot.
+    pub async fn remember_mirror_title(&self, session_id: &str, title: &str, size: u64) {
+        let record = cadre_daemon_support::mirror_title::MirrorTitleRecord {
+            session_id: session_id.to_string(),
+            title: title.to_string(),
+            size,
+            updated_at: self.inner.with_state(|state| state.now()),
+        };
+        self.inner.with_state(|state| state.mirror_titles.insert(record.clone()));
+        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        let cap = self.inner.deps.mirror_title_cap;
+        if let Err(err) = store.put(&record, cap).await {
+            eprintln!("[cadre] remembering the title of {session_id} failed ({err})");
+        }
+    }
+
     // ------------------------------------------------------------- take-over
 
     /// How a session that is not writable becomes writable — **two different operations**.

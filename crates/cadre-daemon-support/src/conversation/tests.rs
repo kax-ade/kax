@@ -929,3 +929,131 @@ async fn a_stopped_loop_cannot_be_restarted() {
         "a stopped capture loop started ticking again"
     );
 }
+
+// ── mirror_title ──────────────────────────────────────────────────────────────────────────────
+
+/// A derived title survives the daemon that derived it, which is the whole point of the table.
+///
+/// Asserted through a **second store over the same file** rather than the handle that wrote it,
+/// because "the row is in memory" and "the row is on disk" are two different claims and only the
+/// second one is what a restart inherits.
+#[tokio::test]
+async fn a_derived_title_is_read_back_after_a_restart() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
+
+    let dir = TempDir::new("cadre-mirror-title");
+    let path = dir.join("cadre.db");
+    let record = MirrorTitleRecord {
+        session_id: "s-1".into(),
+        title: "Repair the relay handshake".into(),
+        size: 4_096,
+        updated_at: "2026-08-27T00:00:00.000Z".into(),
+    };
+    MirrorTitleStore::put(&SqliteConversationStore::new(&path), &record, DEFAULT_MIRROR_TITLE_CAP)
+        .await
+        .unwrap();
+
+    let reopened = SqliteConversationStore::new(&path);
+    assert_eq!(MirrorTitleStore::load(&reopened).await.unwrap(), vec![record]);
+}
+
+/// Re-deriving the same session **replaces** its row rather than adding one.
+///
+/// The key is the session, not the derivation: Claude rewrites its `ai-title` as a conversation
+/// grows, so a long-running session is re-derived on every sweep that sees it grow. Appending would
+/// make the table's size a function of how long the daemon has been watching.
+#[tokio::test]
+async fn a_re_derived_title_replaces_the_row_it_supersedes() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
+
+    let (_dir, _path, store) = temp_store();
+    let row = |title: &str, size: u64| MirrorTitleRecord {
+        session_id: "s-1".into(),
+        title: title.into(),
+        size,
+        updated_at: "2026-08-27T00:00:00.000Z".into(),
+    };
+    MirrorTitleStore::put(&store, &row("Opening question", 1_024), DEFAULT_MIRROR_TITLE_CAP)
+        .await
+        .unwrap();
+    MirrorTitleStore::put(&store, &row("What it became about", 9_001), DEFAULT_MIRROR_TITLE_CAP)
+        .await
+        .unwrap();
+
+    let rows = MirrorTitleStore::load(&store).await.unwrap();
+    assert_eq!(rows.len(), 1, "one session, one row");
+    assert_eq!(rows[0].title, "What it became about");
+    assert_eq!(rows[0].size, 9_001, "the size moved with the title it belongs to");
+}
+
+/// The cap is enforced on write, so the table cannot grow without bound.
+///
+/// A row is written for every transcript discovery ever adopts, with no gesture from anybody, and
+/// nothing deletes the row of a transcript that has been removed — so without this the table is a
+/// durable leak. The newest survive: an evicted row costs one re-derivation, and the rows worth
+/// keeping are the ones a client is about to ask for.
+#[tokio::test]
+async fn the_table_is_pruned_to_the_cap_newest_first() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore};
+
+    let (_dir, _path, store) = temp_store();
+    for i in 0..6 {
+        MirrorTitleStore::put(
+            &store,
+            &MirrorTitleRecord {
+                session_id: format!("s-{i}"),
+                title: format!("title {i}"),
+                size: 10,
+                // Ascending, so the highest `i` is the newest and must be the survivor.
+                updated_at: format!("2026-08-27T00:00:0{i}.000Z"),
+            },
+            3,
+        )
+        .await
+        .unwrap();
+    }
+
+    let mut kept: Vec<String> = MirrorTitleStore::load(&store)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["s-3", "s-4", "s-5"], "the three newest survived the cap of 3");
+}
+
+/// A `cadre.db` written before `mirror_title` existed gains the table rather than failing.
+///
+/// The same claim `upgrades_a_database_written_before_session_meta_existed` makes, re-made for this
+/// table, because it is the claim that was got wrong once already (see the comment beside
+/// `live_session`): "a new table needs no MIGRATIONS entry" holds only if `CREATE TABLE IF NOT
+/// EXISTS` really does run against a database that already exists.
+#[tokio::test]
+async fn upgrades_a_database_written_before_mirror_title_existed() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
+
+    let dir = TempDir::new("cadre-mirror-title-upgrade");
+    let path = dir.join("cadre.db");
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE conversation (id TEXT PRIMARY KEY, project_id TEXT, title TEXT, cwd TEXT,
+                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
+            )
+            .unwrap();
+    }
+
+    let store = SqliteConversationStore::new(&path);
+    // Empty rather than `no such table`, which is the failure this fences.
+    assert_eq!(MirrorTitleStore::load(&store).await.unwrap(), Vec::new());
+    let record = MirrorTitleRecord {
+        session_id: "s-1".into(),
+        title: "Still works".into(),
+        size: 1,
+        updated_at: "2026-08-27T00:00:00.000Z".into(),
+    };
+    MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP).await.unwrap();
+    assert_eq!(MirrorTitleStore::load(&store).await.unwrap(), vec![record]);
+}

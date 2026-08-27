@@ -312,6 +312,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // database above, not a file of its own. `done` shipped with a `~/.cadre/done.json` and rename
     // with nothing at all; one class of per-session user data now has one home.
     deps.session_meta_store = Some(Arc::clone(&conversations) as Arc<_>);
+    // The same `cadre.db`, a third facet of it. See `cadre_daemon_support::mirror_title` for why the
+    // derived title is its own table rather than a column on `session_meta`.
+    deps.mirror_title_store = Some(Arc::clone(&conversations) as Arc<_>);
     let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
@@ -344,6 +347,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // ahead of this read would come back un-named and un-filed and stay that way until the daemon
     // restarted. This is the one and only read of the table.
     manager.hydrate_session_meta().await;
+    // Before discovery starts, for `hydrate_session_meta`'s reason: the set is read under the state
+    // lock while the first summaries are built, and a title that arrives after them is a roster that
+    // named every conversation after its folder first.
+    manager.hydrate_mirror_titles().await;
 
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
