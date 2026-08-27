@@ -400,10 +400,17 @@ impl SearchService {
             let Some(entry) = by_id.get(session_id).copied() else { return };
             scanned.insert(session_id.to_owned());
             let Some(ts_ms) = parse_ms(&event.ts) else { return };
-            let normalized = cadre_adapter::types::NormalizedEvent {
-                data: event.event.data.clone().unwrap_or(serde_json::Value::Null),
-                kind: event.event.kind,
-            };
+            // The constructor rather than a struct literal, which is what made this line a merge
+            // hazard: #463 added `occurred_at` to `NormalizedEvent` while this was being written,
+            // and a literal has to name every field, so the two changes compiled apart and not
+            // together. `new` also gives the right answer here — `occurred_at` carries a *vendor
+            // transcript's* own stamp, and this event came off the live replay ring, whose time is
+            // `event.ts`. That is already parsed into `ts_ms` and passed to the matcher below, so
+            // the field would be a second, worse copy of it.
+            let normalized = cadre_adapter::types::NormalizedEvent::new(
+                event.event.kind,
+                event.event.data.clone().unwrap_or(serde_json::Value::Null),
+            );
             let Some(matched) = query.match_event(&normalized, ts_ms) else { return };
             out.hits.push(matched.into_hit(
                 HitOrigin {
