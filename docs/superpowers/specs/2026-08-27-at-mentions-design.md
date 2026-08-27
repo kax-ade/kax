@@ -1,0 +1,260 @@
+# @-mentions between humans in a shared chat
+
+**Status:** design agreed 2026-08-27. Phase 1 implemented on `worktree-at-mentions`; Phase 2 (relay
+durability) deferred to a follow-up issue.
+
+## 1. What this is for
+
+A CADRE chat can have several humans and one agent in it. Today every message a human types goes
+straight to the agent, so there is no way to ask a *colleague* something without also spending an
+agent turn on it — and no way to tell a colleague you need them at all.
+
+This adds one act: **@-mention a person**. A message that mentions somebody is held back from the
+agent, shown to the humans, and badges the mentioned person until they reply. When somebody finally
+addresses the agent, the held human exchange is folded into that turn as clearly-labelled context,
+so the agent learns what was decided without having been interrupted while it was decided.
+
+Mentioning an *agent in another session* is a separate, harder feature and is deliberately not in
+scope. See §11.
+
+## 2. Decisions
+
+Each of these was chosen deliberately over a named alternative; the alternatives are recorded so a
+later reader can tell a decision from an accident.
+
+| # | Decision | Rejected alternative |
+|---|---|---|
+| D1 | A message with a mention is **held**; the first mention-free message flushes every held message into its turn. | An explicit "share with agent" button (one more thing to forget); flushing at end of turn (injects a turn nobody asked for). |
+| D2 | Mentionable = everyone with access to the session: live viewers ∪ share members with `effective != none`, **including people who are offline**. | Only present viewers — you cannot summon somebody who is not already watching, which is the whole point. |
+| D3 | Only **picker-chosen** mentions count. The daemon never parses names out of prose. | Matching bare `@name` text: display names are neither unique nor space-free, and `ops@example.com` would silently withhold a message from the agent. |
+| D4 | The badge clears **only when the mentioned user sends a message**. Opening the chat does not clear it. | Clearing on open, like an unread marker — it loses the "you still owe an answer" signal that makes this worth building. |
+| D5 | A mention carries `{ userId, name, relayUrl?, start, len }`. The name is a **snapshot**; the renderer substitutes the live name over `[start, len)` when the user resolves. | Freezing the name (long chats fill with names nobody recognises); re-scanning the text for the name (breaks on repeats and on literal text). |
+| D6 | Offsets are in **Unicode scalar values (chars)**. | UTF-8 bytes (awkward in TS) or UTF-16 units (awkward in Rust/Go). Chars are first-class in all three: `str::chars`, `Array.from`, `[]rune`. |
+| D7 | Badge counts travel on a dedicated `mention.state` event carrying a per-user map, broadcast on change. | A `pendingMentions` field on `SessionSummary` — it is **broadcast** (§4.1), so a per-viewer field would either leak or be meaningless. |
+| D8 | Phase 1 keeps counters in daemon memory. Phase 2 adds a relay `Mention` table for durability and offline-machine badges. | Deriving badges from the event log at read time: the client attaches per *open panel* (§4.1), so it does not have the events for the sessions a badge is *for*. |
+| D9 | PTY sessions support mentions; the carry is written as a **single line** with escaped newlines. | Refusing mentions in PTY mode (the feature vanishes in a whole binding mode); holding without ever carrying (the agent never learns what was decided). |
+
+## 3. The shape of the feature, end to end
+
+```
+alice types:  "@Bob can you check the staging creds?"   [picker chose Bob]
+  -> session.input { text, mentions: [{userId: u-2, name: "Bob", start: 0, len: 4}] }
+  -> daemon: emit user_message (everyone sees it)
+             push onto held queue
+             pending[u-2] += 1  -> broadcast mention.state
+             DO NOT call agent.send; DO NOT note_operation(Send)
+  -> bob's sidebar: "staging deploy   (1)"
+
+bob types:    "@alice rotated them, it's in 1password"
+  -> held too. pending[u-1] += 1, pending[u-2] -> 0 (bob replied, D4)
+
+alice types:  "ok, deploy to staging"                   [no mentions]
+  -> daemon: drain held queue into a wrapper
+             emit user_message { text, fullText, injected: [human_side_conversation] }
+             agent.send(fullText)
+             pending[u-1] -> 0
+```
+
+What the agent receives as `fullText`:
+
+```
+<human-side-conversation>
+These messages were exchanged between the people in this conversation and were not addressed to
+you. They are context only — act on the message that follows, not on these.
+Alice -> @Bob: can you check the staging creds?
+Bob -> @Alice: rotated them, it's in 1password
+</human-side-conversation>
+ok, deploy to staging
+```
+
+`UserMessageData` already distinguishes "what the human typed" (`text`) from "what the model
+received" (`fullText`) with an `injected` span list describing the difference, and clients already
+render `fullText` behind a disclosure. So the carry needs **no new event shape** — only a new
+`InjectedSpanKind` member.
+
+## 4. Why the state lives where it does
+
+### 4.1 Two facts that constrain everything
+
+Both were verified in the tree rather than assumed, and both killed an earlier draft of this design.
+
+1. **`SessionSummary` is broadcast.** `State::emit` pushes `Outgoing::Broadcast`
+   (`crates/cadre-daemon/src/state.rs:560`) and `emit_lifecycle` uses it. So a per-viewer count
+   cannot ride the session roster.
+2. **The client attaches per open panel.** `attachCounts` in
+   `packages/client/src/store/controller.ts:795` is keyed by mounted `SessionPanel`. A client
+   therefore has the events of the sessions it is *looking at* — never the ones a badge is for.
+
+Together: the badge must be pushed, cannot be derived client-side, and cannot ride the roster.
+
+### 4.2 The three tiers
+
+| tier | holds | why only it can |
+|---|---|---|
+| Session event log (`user_message.mentions`) | the message **content** | source of truth; E2E-encrypted, archived, replayed. Already exists. |
+| Daemon, in memory, per session | the **held queue** and `pending: Map<userId, count>` | only the daemon talks to the adapter, and only it can decide what counts as a reply |
+| *(Phase 2)* Relay `Mention` table | pointer rows `(sessionId, fromUserId, toUserId, seq, createdAt, clearedAt)` — **no text** | survives daemon restart; badges a user for a machine that is currently offline; answers "where am I needed" across machines |
+
+The held queue is rebuilt from the session's replay ring when a mirror is re-materialised — the ring
+is already carried across eviction (`crates/cadre-daemon/src/state.rs:147`). A **full daemon
+restart** loses the ring, and therefore both the queue and the counters; that is the gap Phase 2
+closes. Stated as a known limitation rather than hidden, because the messages themselves survive in
+the transcript and only the *carry* and the *badge* are lost.
+
+## 5. Identity across relays
+
+A `userId` is scoped to a relay: `serverId = deriveServerId({relayUrl, userId})`
+(`packages/client/src/relay/enrolment.ts:162`), and a daemon holds several bindings, each
+`{bindingId, relayUrl, machineId}`. So one session genuinely is reachable through relay A and relay
+B with different user namespaces on each side, and a mention must record the namespace it was minted
+in. The daemon stamps `relayUrl` from the binding the message arrived on; it is absent for a
+daemon-local (unverified, §3a) identity.
+
+Rendering resolves to exactly three states:
+
+| state | condition | rendering | click |
+|---|---|---|---|
+| `linked` | same relay, `userId` resolves | hyperlink, **live** display name | full profile |
+| `departed` | same relay, `userId` gone | muted, snapshot name | profile + "no longer in this relay" |
+| `foreign` | mention's `relayUrl` ≠ this server's | muted, snapshot name | profile + "not in this relay" |
+
+A consequence rather than a special case: **a relay indexes only mentions of its own users** (Phase
+2). It cannot badge a user it has never heard of, so a `foreign` mention gets no row and no badge. It
+remains in the event log and renders as `foreign`.
+
+The archive path always falls back to the snapshot name: an archive is decrypted in a plain browser
+tab with no relay directory to consult, and rewriting history would be wrong anyway.
+
+## 6. Protocol changes (`packages/protocol`)
+
+New module `mentions.ts`, exported from `index.ts`:
+
+```ts
+export const MentionRef = z.object({
+  userId: UserId,
+  /** Display name at the moment of mention. A snapshot: the renderer prefers the live name (§5). */
+  name: DisplayName,
+  /** The relay whose namespace `userId` belongs to. Absent = daemon-local identity. */
+  relayUrl: z.string().min(1).optional(),
+  /** Offset of the `@…` run in `text`, in Unicode scalar values (D6). */
+  start: z.number().int().nonnegative(),
+  len: z.number().int().positive(),
+});
+```
+
+Changed:
+
+- `commands.ts` — `SessionInput` gains `mentions: z.array(MentionRef).default([])`.
+- `events.ts` — `UserMessageData` gains `mentions: z.array(MentionRef).optional()`.
+- `events.ts` — `InjectedSpanKind` gains `"human_side_conversation"`. **Its doc comment must be
+  corrected**: it currently claims `InjectionKind::as_str` in `crates/cadre-adapter` is "the only
+  producer", and this member is produced by the daemon instead.
+- `events.ts` — new `MentionState`:
+
+```ts
+export const MentionState = z.object({
+  type: z.literal("mention.state"),
+  sessionId: SessionId,
+  /**
+   * userId -> outstanding mentions, omitting anyone at zero.
+   *
+   * Emitted whenever the map **changes**, including when it becomes empty — an emptied map is how a
+   * badge is told to clear, so it is the one payload that must not be suppressed. A session never
+   * mentioned in a `mention.state` has no outstanding mentions.
+   */
+  pending: z.record(UserId, z.number().int().positive()),
+});
+```
+
+The Rust types in `crates/cadre-protocol/src/generated.rs` are **regenerated**
+(`pnpm --filter @cadre/protocol generate`), never hand-edited.
+
+### 6.1 Validation the daemon must perform
+
+The `mentions` array is client-supplied and therefore untrusted:
+
+- every `userId` must have access to the session (viewer or share member with `effective != none`);
+  an unknown or unauthorised id is dropped, not refused — a stale roster must not eat somebody's
+  message;
+- spans must lie within `text` and must not overlap; a malformed span drops that mention;
+- if **every** mention is dropped the message is no longer a mention, so it is delivered to the
+  agent normally. This is the important failure direction: a message must never be silently held
+  for a mention the daemon refused to honour.
+
+## 7. Daemon changes (`crates/cadre-daemon`)
+
+The divert is one branch in `SessionManager::input` (`ops.rs:785`), at the point where the code
+today emits `user_message` and then calls `agent.send`:
+
+- **held path** — emit `user_message` carrying `mentions`; push `{seq, fromUserId, fromName, text,
+  mentions}` onto the session's held queue; increment `pending` for each mentionee. Do **not** call
+  `agent.send` and do **not** `note_operation(Send)`, so no turn is started and the session stays
+  idle.
+- **flush path** — drain the queue, build the wrapper, emit `user_message { text, fullText,
+  injected }`, `agent.send(fullText)`.
+- **both paths** clear `pending` for the **sender** and broadcast `mention.state` if the map changed.
+  Clearing belongs to neither path in particular: D4 says a badge clears when the mentioned person
+  *sends a message*, and it does not matter whether that message mentioned somebody back. Putting it
+  on only one path is the bug this bullet exists to prevent — a reply that itself contains an `@`
+  would otherwise leave the replier's own badge stuck for ever.
+
+PTY mode (D9) needs its own handling for a reason R2 makes explicit: in PTY mode the daemon does not
+emit a `user_message` at all, because the vendor transcript is the sole writer. A held message
+**never reaches the CLI**, so the tail will never write it and the daemon must emit it itself. The
+flush writes the wrapper into the terminal as a single line — `¶` for internal newlines — because a
+newline in a CLI prompt submits it.
+
+Ordering rule: the held queue drains in `seq` order, and a flush is atomic with respect to the send.
+
+## 8. Client changes (`packages/client`)
+
+- **Composer** — `@` opens a picker over viewers ∪ share members (D2), showing online/offline.
+  Choosing inserts the literal `@Name` into the text and records a `MentionRef` with its char span.
+  Editing the text re-computes spans; a mention whose span is broken by editing is dropped.
+- **Composer notice** — when a draft contains a mention, the send button says it will not go to the
+  agent. The feature is useless if it is a surprise.
+- **Transcript** — mentions render per §5's three states. Held messages are visually distinguished
+  from turns the agent received, and a "will be shared with the agent on the next message" affordance
+  states what §3 does.
+- **Sidebar badge** — `ChatList`'s `SessionRow` (`components/ChatList.tsx:296`) grows a count from
+  `mention.state[sessionId][myUserId]`. It must be in the row's `aria-label`, not colour alone.
+- **Profile pane** — a non-session editor input, like `previewPane.tsx`. Buddy mode's **I2** says the
+  right group exists iff a non-session editor is open and holds all of them
+  (`workbench/buddyLayout.ts:8`), so the profile lands in the right group with **no new layout code**,
+  and I4 remembers it per session for free. Fed from data the client already holds — share members,
+  presence, workspace role — so it needs **no new relay endpoint**.
+- **i18n** — every new string in both `en` and `zh-CN` catalogs.
+- **Scenarios** — registry entries for: a held mention, a flushed carry, the three identity states,
+  a badge at 1 and at 9+, and the profile pane in the right group.
+
+## 9. Testing
+
+Per repo policy every new behaviour gets a test that **fails without the change** — broken, watched
+go red, restored.
+
+| layer | cases |
+|---|---|
+| `packages/protocol` | `MentionRef` round-trips; `mention.state` parses; an unknown `InjectedSpanKind` still degrades (open enum) |
+| `crates/cadre-daemon` | a mention is not sent to the adapter; the next plain message carries it; `pending` increments, and clears **only** on the mentionee's own message; an unauthorised `userId` is dropped; a message whose mentions are *all* dropped goes to the agent; the queue rebuilds from the ring on re-materialise; PTY flush is one line |
+| `packages/client` | picker lists viewers ∪ members incl. offline; spans survive editing; the three render states; badge count and its `aria-label`; profile opens in the right group |
+| e2e (Playwright) | two-client: alice mentions bob, bob's badge appears, bob replies, badge clears. `test.describe.serial` — it shares session state across cases |
+
+Local suites are ~80s in total, so all of them run rather than a chosen subset.
+
+## 10. Known limitations, stated
+
+- A full daemon restart drops the held queue and the counters (§4.2). Phase 2.
+- The replay ring is trimmed at 4 MB; a mention evicted from it cannot be recovered into the queue.
+- Phase 2 gives the relay "who pinged whom, when, in which session" that it does not have today. Not
+  the text, which stays E2E. It is the same class of metadata as presence and roles, but it *is* new,
+  and it is a deliberate trade rather than an oversight.
+- Held messages are never carried if nobody ever sends a mention-free message. They stay visible to
+  humans; the agent simply never learns of them. This follows from D1 and is correct.
+
+## 11. Out of scope: mentioning an agent in another session
+
+`@`-ing an agent in a *different* session is a genuinely different feature — cross-session routing,
+a reply path back, permission to spawn work in a session the mentioner may not own, and loop
+prevention when two agents mention each other. It needs its own design. Filed as an issue; the
+`MentionRef` shape above is deliberately open enough to grow a `kind: "user" | "agent"` without a
+breaking change.
