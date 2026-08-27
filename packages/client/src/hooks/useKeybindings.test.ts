@@ -2,10 +2,17 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from "./useKeybindings.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
+import { openGlobalSearch } from "../workbench/searchPane.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
   navigateForward: vi.fn(async () => {}),
+}));
+
+// Mocked rather than imported for real: the module pulls in the workbench editor registry, which is
+// the whole reason the hook reaches it through a dynamic `import()` instead of a top-level one.
+vi.mock("../workbench/searchPane.js", () => ({
+  openGlobalSearch: vi.fn(async () => {}),
 }));
 
 describe("eventToCombo", () => {
@@ -87,6 +94,7 @@ describe("useKeybindings", () => {
   beforeEach(() => {
     vi.mocked(navigateBack).mockClear();
     vi.mocked(navigateForward).mockClear();
+    vi.mocked(openGlobalSearch).mockClear();
   });
 
   function press(target: EventTarget, init: KeyboardEventInit): void {
@@ -94,7 +102,7 @@ describe("useKeybindings", () => {
   }
 
   it("fires on the bound combo outside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     press(button, { key: "[", ctrlKey: true });
@@ -111,7 +119,7 @@ describe("useKeybindings", () => {
    * it is used in most - one silent loss of function traded for another.
    */
   it("still fires a modified combo inside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" }));
+    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "ArrowLeft", altKey: true });
@@ -124,7 +132,7 @@ describe("useKeybindings", () => {
 
   it("does not fire while the user is typing", () => {
     // The binding a broken settings pane could leave behind: a bare printable key.
-    renderHook(() => useKeybindings({ navBack: "a", navForward: "b" }));
+    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "a" });
@@ -135,8 +143,23 @@ describe("useKeybindings", () => {
     input.remove();
   });
 
+  it("opens global search on its own binding, and not while typing", async () => {
+    renderHook(() =>
+      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }),
+    );
+    const button = document.body.appendChild(document.createElement("button"));
+
+    press(button, { key: "F", ctrlKey: true, shiftKey: true });
+    // The pane is reached through a dynamic import, so the call lands a microtask later.
+    await vi.waitFor(() => expect(openGlobalSearch).toHaveBeenCalledTimes(1));
+    // Opened empty and idle: the chord asks for the box, not for a fan-out across every machine.
+    expect(vi.mocked(openGlobalSearch).mock.calls[0]?.[0]).toEqual({ query: "", run: false });
+
+    button.remove();
+  });
+
   it("still lets an already-handled keystroke through untouched", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "[", ctrlKey: true });

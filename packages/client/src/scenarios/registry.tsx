@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -1563,6 +1563,8 @@ function WorkbenchBoot({
   markdownScrollLine,
   pressSplitEditor = false,
   chooseFile = false,
+  openSearch = false,
+  searchQuery,
 }: {
   machineId: string;
   openPath?: string;
@@ -1582,6 +1584,10 @@ function WorkbenchBoot({
   pressSplitEditor?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
   chooseFile?: boolean;
+  /** With `pressSplitEditor`, press the previewer's own **Search all chats** and open that pane. */
+  openSearch?: boolean;
+  /** With `openSearch`, put this query in the box and run it before the page is called ready. */
+  searchQuery?: string;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -1812,6 +1818,42 @@ function WorkbenchBoot({
             document.querySelector('[role="dialog"] .cadre-path-label') !== null;
           for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
           if (!listed()) throw new Error("chooseFile: the picker listed nothing to choose from");
+          await nextFrame();
+          await nextFrame();
+        }
+        if (openSearch) {
+          // Our own markup, and pressed rather than opened through `openGlobalSearch`: what this
+          // boot is evidence for is that the *empty split column advertises search*, so reaching
+          // the pane by the API would photograph the panel while proving nothing about the route
+          // a person takes to it.
+          const start = document.querySelector<HTMLButtonElement>("[data-cadre-preview-search]");
+          if (!start) throw new Error("openSearch: the previewer offered no search action");
+          start.click();
+          // The pane registers its editor lazily and then opens it, so several awaits separate the
+          // press from the panel. Polled rather than assumed, as above.
+          const panel = (): boolean => document.querySelector("[data-cadre-search-panel]") !== null;
+          for (let attempts = 0; attempts < 200 && !panel(); attempts += 1) await sleep(25);
+          if (!panel()) throw new Error("openSearch: search was pressed and no panel opened");
+          const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+          await buddyLayoutSettled();
+          if (searchQuery !== undefined) {
+            /*
+              Published as an intent rather than typed into the box, because the box is controlled:
+              assigning `input.value` would move the DOM and leave React's state behind it, so the
+              chips, the completion list and the request would all still be built from "".
+
+              This is the same mailbox `Ctrl+Shift+F` and the scoped action use, and the panel is
+              already mounted here - which is precisely the `onSearchIntent` half of it.
+            */
+            const { requestSearch } = await import("../search/intent.js");
+            requestSearch({ query: searchQuery, run: true });
+            // The fixture answers in a microtask per machine, but React still has to paint them.
+            const answered = (): boolean =>
+              document.querySelector("[data-cadre-search-hit]") !== null
+              || document.querySelector("[data-cadre-search-coverage]") !== null;
+            for (let attempts = 0; attempts < 200 && !answered(); attempts += 1) await sleep(25);
+            if (!answered()) throw new Error("openSearch: the search was run and nothing answered");
+          }
           await nextFrame();
           await nextFrame();
         }
@@ -2124,6 +2166,17 @@ function workbenchScenario(
     pressSplitEditor?: boolean;
     /** With `pressSplitEditor`, go on to press **Choose a file...** and shoot the picker. */
     chooseFile?: boolean;
+    /**
+     * With `pressSplitEditor`, go on to press **Search all chats** and shoot global search.
+     *
+     * Seeds all three machines rather than the usual one, which is the point: search fans out, and
+     * a one-machine roster could show neither a cross-machine answer nor an offline box left alone.
+     */
+    openSearch?: boolean;
+    /** With `openSearch`, run this query and shoot the results. Absent leaves the empty state. */
+    searchQuery?: string;
+    /** With `openSearch`, make the laptop refuse, so the coverage banner is the subject. */
+    searchPartial?: boolean;
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -2170,8 +2223,11 @@ function workbenchScenario(
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
   if (options.chooseFile) answerBrowse(mock);
+  if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
-  seedMachines(store, [MACHINES[0]]);
+  // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
+  // store says is awake, and the offline one has to be present to be visibly *not* asked.
+  seedMachines(store, options.openSearch ? MACHINES : [MACHINES[0]]);
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
@@ -2321,6 +2377,8 @@ function workbenchScenario(
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
             chooseFile={options.chooseFile}
+            openSearch={options.openSearch}
+            searchQuery={options.searchQuery}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -4046,6 +4104,169 @@ function focusRingScenario(theme: Theme, mode: "light" | "dark"): ReactElement {
  * Windows-shaped because `EDITOR_CWD` is - `machine-studio` is a Windows machine, and a picker
  * showing `/home/u` over it would be a picture of the wrong path rules.
  */
+/**
+ * The transcript history the fixture daemon pretends to hold, for global search.
+ *
+ * Spread across two awake machines and four sessions on purpose: the one thing a screenshot of
+ * this feature has to show is that the answer *crosses machines*, and the one thing an e2e test
+ * has to be able to assert is that the offline third machine was never asked. `ranges` are absent
+ * because {@link answerSessionSearch} computes them per query, the way a daemon does.
+ */
+const SEARCH_CORPUS: Omit<SessionSearchHitMsg, "ranges">[] = [
+  {
+    sessionId: "session-editor",
+    machineId: "machine-studio",
+    vendor: "claude",
+    sessionName: "Relay reconnect handshake",
+    cwd: EDITOR_CWD,
+    ts: "2026-06-15T09:04:12.000Z",
+    author: "user",
+    kind: "user_message",
+    has: [],
+    excerpt: "before we deploy the relay, can you check the TURN credential refresh path?",
+    score: 9.5,
+  },
+  {
+    sessionId: "session-editor",
+    machineId: "machine-studio",
+    vendor: "claude",
+    sessionName: "Relay reconnect handshake",
+    cwd: EDITOR_CWD,
+    ts: "2026-06-15T09:06:40.000Z",
+    author: "agent",
+    kind: "assistant_text",
+    has: ["code"],
+    excerpt: "The deploy script rotates the credential first, so the handshake sees the new one: cadre relay deploy --rotate-turn",
+    score: 6.2,
+  },
+  {
+    sessionId: "s-mirror-index",
+    machineId: "machine-studio",
+    vendor: "codex",
+    sessionName: "Mirror index rebuild",
+    cwd: WORKTREE_CWD,
+    ts: "2026-06-14T16:22:01.000Z",
+    author: "tool",
+    kind: "tool_result",
+    has: ["tool", "error"],
+    excerpt: "deploy.sh exited 1: the mirror index is stale, reindex before shipping",
+    score: 4.8,
+  },
+  {
+    sessionId: "s-nightly",
+    machineId: "machine-laptop",
+    vendor: "codex",
+    sessionName: "Nightly build triage",
+    cwd: "C:/work/nightly",
+    ts: "2026-06-15T02:11:55.000Z",
+    author: "user",
+    kind: "user_message",
+    has: [],
+    excerpt: "why did the nightly deploy skip the codex adapter tests?",
+    score: 8.1,
+  },
+  {
+    sessionId: "s-nightly",
+    machineId: "machine-laptop",
+    vendor: "codex",
+    sessionName: "Nightly build triage",
+    cwd: "C:/work/nightly",
+    ts: "2026-06-15T02:13:30.000Z",
+    author: "agent",
+    kind: "assistant_text",
+    has: ["file"],
+    excerpt: "The deploy job filters by changed path, and nothing under crates/cadre-adapter changed.",
+    score: 5.4,
+  },
+  {
+    sessionId: "s-turn-costs",
+    machineId: "machine-laptop",
+    vendor: "claude",
+    sessionName: "TURN egress budget",
+    cwd: "C:/work/nightly",
+    ts: "2026-06-12T11:47:09.000Z",
+    author: "system",
+    kind: "status",
+    has: ["link"],
+    excerpt: "Budget note: a deploy in relay-only mode bills every frame as egress - see DESIGN.md section 12.",
+    score: 3.1,
+  },
+];
+
+/** What each machine claims it read, so the coverage banner has a plausible cost to report. */
+const SEARCH_SCAN: Record<string, { scannedSessions: number; scannedBytes: number }> = {
+  "machine-studio": { scannedSessions: 42, scannedBytes: 5_242_880 },
+  "machine-laptop": { scannedSessions: 11, scannedBytes: 917_504 },
+};
+
+/** One range per term, at its first occurrence. Absent when the excerpt does not carry the term. */
+function searchRanges(excerpt: string, terms: readonly string[]): { start: number; len: number }[] {
+  const haystack = excerpt.toLowerCase();
+  const found: { start: number; len: number }[] = [];
+  for (const term of terms) {
+    const start = haystack.indexOf(term.toLowerCase());
+    if (start >= 0) found.push({ start, len: term.length });
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Answer `session.search` out of SEARCH_CORPUS, so the pane can be photographed and driven with no
+ * daemon and no transcripts on disk.
+ *
+ * **Filtered, not canned.** The reply honours the command's `machineId`, `terms`, `authors` and
+ * `sessionIds`, because a screenshot of `from:me deploy` that answers with an agent's message about
+ * something else is a picture of the feature *not working* - and an e2e test written against a
+ * fixture that ignores its query proves only that the fixture returns rows. Terms AND together, as
+ * the daemon's do: a row survives only if every one of them is in its excerpt.
+ *
+ * With `partial`, the laptop answers with `error` set rather than with hits. That is the coverage
+ * banner's whole reason for existing (`summarizeCoverage`), and a stated refusal is a different
+ * thing from silence - so it is worth a fixture of its own rather than a timeout nobody can wait
+ * out in a screenshot.
+ */
+function answerSessionSearch(mock: MockSessionTransport, options: { partial?: boolean } = {}): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "session.search") return;
+    const machineId = String(command.machineId);
+    const terms = Array.isArray(command.terms) ? (command.terms as string[]) : [];
+    const authors = Array.isArray(command.authors) ? (command.authors as string[]) : undefined;
+    const sessionIds = Array.isArray(command.sessionIds) ? (command.sessionIds as string[]) : undefined;
+    queueMicrotask(() => {
+      if (options.partial && machineId === "machine-laptop") {
+        mock.emit({
+          type: "session.search.result",
+          requestId: command.requestId,
+          machineId,
+          hits: [],
+          scannedSessions: 0,
+          scannedBytes: 0,
+          truncated: false,
+          error: "the scan stopped at its 3s deadline",
+        } as never);
+        return;
+      }
+      const scan = SEARCH_SCAN[machineId] ?? { scannedSessions: 0, scannedBytes: 0 };
+      const hits = SEARCH_CORPUS.filter((row) => row.machineId === machineId)
+        .filter((row) => authors === undefined || authors.includes(row.author))
+        .filter((row) => sessionIds === undefined || sessionIds.includes(row.sessionId))
+        .map((row) => ({ ...row, ranges: searchRanges(row.excerpt, terms) }))
+        .filter((row) => row.ranges.length === terms.length);
+      mock.emit({
+        type: "session.search.result",
+        requestId: command.requestId,
+        machineId,
+        hits,
+        scannedSessions: scan.scannedSessions,
+        scannedBytes: scan.scannedBytes,
+        truncated: false,
+      } as never);
+    });
+  };
+}
+
 function answerBrowse(mock: MockSessionTransport): void {
   const cwd = EDITOR_CWD;
   const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
@@ -8760,6 +8981,62 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         pressSplitEditor: true,
         chooseFile: true,
+      });
+    },
+  },
+  {
+    id: "buddy-search-empty",
+    title: "Buddy - global search, before a query",
+    description:
+      "**Search all chats** pressed in the empty previewer. Search is a non-session editor, so it "
+      + "needs no layout exception at all: `planBuddyLayout` files anything without a `sessionId` "
+      + "under `reference`, and retires the previewer's placeholder the moment a real reference is "
+      + "open - which is why this replaces *Choose a file...* rather than stacking beside it. The "
+      + "cold state has to teach the grammar, so the empty panel is the syntax card.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+        openSearch: true,
+      });
+    },
+  },
+  {
+    id: "buddy-search-results",
+    title: "Buddy - global search across two machines",
+    description:
+      "`from:me deploy` answered by the Studio Workstation and the Travel Laptop at once. The two "
+      + "things to read here are that the cards name *which machine* each conversation is on - a "
+      + "hit from the wrong host is otherwise invisible - and that the offline Lab Box is absent "
+      + "rather than reported as a gap: a machine known to be asleep is not a coverage hole, it is "
+      + "a machine the sidebar already says is off.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+        openSearch: true,
+        searchQuery: "from:me deploy",
+      });
+    },
+  },
+  {
+    id: "buddy-search-partial",
+    title: "Buddy - global search when a machine does not answer",
+    description:
+      "The same query with the laptop refusing. This is the state the whole feature is built "
+      + "around: three hits from one machine look exactly like three hits from every machine, and "
+      + "a user reads a short list as *it is not there* and stops looking. So the banner names the "
+      + "machine that went dark rather than counting it, and says what was actually scanned.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+        openSearch: true,
+        searchQuery: "deploy",
+        searchPartial: true,
       });
     },
   },

@@ -70,7 +70,15 @@ import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
 
 export type { ConnectionState } from "./context.js";
 
-export interface KeyBindings { navBack: string; navForward: string }
+/**
+ * The chords this app owns, as stored.
+ *
+ * Every member is required, so adding one is a change every stored document is behind on - which is
+ * exactly why `loadKeybindings` exists rather than the record being spread out of storage. A missing
+ * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
+ * every keypress against it.
+ */
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -126,7 +134,16 @@ export interface SpawnFailure {
   sessionId: string;
 }
 
-export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
+export const DEFAULT_KEYBINDINGS: KeyBindings = {
+  navBack: "Alt+ArrowLeft",
+  navForward: "Alt+ArrowRight",
+  // Discord's and VS Code's chord for the same idea - search across everything rather than within
+  // what is open. Taken deliberately: a user who reaches for it here means the thing it means there.
+  openSearch: "Ctrl+Shift+F",
+};
+
+/** How many past queries the recent list keeps. Long enough to be useful, short enough to scan. */
+export const RECENT_SEARCH_LIMIT = 10;
 
 /*
  * There is no sidebar-section state here any more. The sidebar held two stacked, independently
@@ -428,6 +445,14 @@ export interface SessionState {
   availableThemes: Theme[];
   dockLayout?: unknown;
   keybindings: KeyBindings;
+  /**
+   * Past global-search queries, newest first and capped at {@link RECENT_SEARCH_LIMIT}.
+   *
+   * Persisted, unlike the results: a query is a sentence the user composed and may want again, and
+   * it is small. The *results* are not stored at all - they would be a claim about machines that
+   * were reachable at some past moment, which is the one thing this feature must never imply.
+   */
+  recentSearches: string[];
   org: OrgTree | undefined;
 
   setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
@@ -590,6 +615,10 @@ export interface SessionState {
   ): void;
 
   setKeybindings(bindings: KeyBindings): void;
+  /** Push a query onto the recent list, newest first, de-duplicated. Empty text is ignored. */
+  rememberSearch(query: string): void;
+  /** Forget every past query. The list is a record of what the user typed, so it must be erasable. */
+  clearRecentSearches(): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
   /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
   setMachineSessionView(machineId: string, view: MachineSessionView): void;
@@ -666,6 +695,8 @@ interface PersistedSettings {
   machineSessionViews: Record<string, MachineSessionView>;
   lastFolders: Record<string, string>;
   drafts: DraftMap;
+  /** Past search queries, newest first. See {@link SessionState.recentSearches}. */
+  recentSearches: string[];
 }
 
 /**
@@ -739,7 +770,45 @@ function defaultSettings(): PersistedSettings {
     machineSessionViews: {},
     lastFolders: {},
     drafts: emptyDrafts(),
+    recentSearches: [],
   };
+}
+
+/**
+ * Validate a stored keybinding record, member by member.
+ *
+ * Not spread, and this is the bug that motivated writing it: {@link KeyBindings} gained a third
+ * member, and every document written before that has only two. A spread would put `undefined` into
+ * a slot typed `string`, and `useKeybindings` compares each keypress against these values - so the
+ * new chord would be dead on precisely the installs that have been running longest, with nothing to
+ * say why. A member that is not a non-empty string falls back to the default for that member alone.
+ */
+function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fallback;
+  const stored = value as Record<string, unknown>;
+  const pick = (key: keyof KeyBindings): string =>
+    typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
+  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch") };
+}
+
+/**
+ * Validate a stored recent-search list.
+ *
+ * Capped on the way *in* as well as on the way out: a document written by a future build with a
+ * longer list must not make this one render a hundred rows, and a hand-edited array of objects must
+ * not reach a component that expects strings.
+ */
+function loadRecentSearches(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const text = entry.trim();
+    if (text.length === 0 || out.includes(text)) continue;
+    out.push(text);
+    if (out.length >= RECENT_SEARCH_LIMIT) break;
+  }
+  return out;
 }
 
 /**
@@ -993,6 +1062,10 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       machineNames: loadLastFolders(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
       lastFolders: loadLastFolders(parsed.lastFolders),
+      // Same rule again, and for these two the *reason* is a member this build added: see
+      // `loadKeybindings` on why a spread leaves an older document one chord short.
+      keybindings: loadKeybindings(persistedFields.keybindings, fallback.keybindings),
+      recentSearches: loadRecentSearches(parsed.recentSearches),
       // `durableDrafts` on the way in as well as on the way out: a build that shipped before the
       // durability rule wrote folderless drafts to this document, and closing one deliberately does
       // not rewrite settings -- nothing durable changed by construction. So without a filter here a
@@ -1354,6 +1427,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     fonts: s.fonts,
     dockLayout: s.dockLayout,
     keybindings: s.keybindings,
+    recentSearches: s.recentSearches,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
     machineNames: s.machineNames,
@@ -1651,6 +1725,7 @@ export function createSessionStore(options: {
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     keybindings: initial.keybindings,
+    recentSearches: initial.recentSearches,
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
@@ -2171,6 +2246,25 @@ export function createSessionStore(options: {
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
+    /*
+     * Newest first, de-duplicated by moving rather than by refusing: re-running a query is the
+     * commonest way of using this list, and a repeat that stayed where it was would sink out of
+     * sight exactly as it proved itself useful.
+     */
+    rememberSearch: (query) => {
+      const text = query.trim();
+      if (text.length === 0) return;
+      const current = get().recentSearches;
+      if (current[0] === text) return;
+      const next = [text, ...current.filter((entry) => entry !== text)].slice(0, RECENT_SEARCH_LIMIT);
+      set({ recentSearches: next });
+      saveSettings(currentSettings(get));
+    },
+    clearRecentSearches: () => {
+      if (get().recentSearches.length === 0) return;
+      set({ recentSearches: [] });
+      saveSettings(currentSettings(get));
+    },
     /**
      * Fold or unfold one machine's session list.
      *

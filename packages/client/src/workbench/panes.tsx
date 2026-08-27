@@ -57,6 +57,7 @@ import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { registerPreviewPane } from "./previewPane.js";
+import { registerSearchPane } from "./searchPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -564,6 +565,9 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     // The file previewer's placeholder pane, on the same schedule and for the same reason: its
     // serializer has to exist before the editor part restores a persisted previewer column.
     const previewReady = registerPreviewPane();
+    // Global search, on the same schedule and for the same reason again: a serializer registered
+    // after the restore has already run drops the search tab of a window that had one open.
+    const searchReady = registerSearchPane();
     const [
       {
         EditorPane,
@@ -1025,6 +1029,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
     const markdownEditor = await markdownReady;
     const previewPane = await previewReady;
+    const searchPane = await searchReady;
     const editorService = await getService(IEditorService);
     const groupsService = await getService(IEditorGroupsService);
     // The editor part restores its persisted layout during `initialize`; opening
@@ -1131,6 +1136,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         for (const registration of registrations) registration.dispose();
         markdownEditor.dispose();
         previewPane.dispose();
+        searchPane.dispose();
         api = undefined;
       },
     };

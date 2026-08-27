@@ -100,9 +100,22 @@ export function useKeybindings(bindings: KeyBindings): void {
       } else if (combo === bindings.navForward) {
         e.preventDefault();
         void navigateForward();
+      } else if (combo === bindings.openSearch) {
+        e.preventDefault();
+        /*
+         * Imported lazily, and the whole hook is the reason: `useKeybindings` runs in jsdom unit
+         * tests that never start a workbench, and a top-level import of `searchPane.js` would pull
+         * `monaco-vscode-views-service-override` into every one of them.
+         *
+         * `run: false` deliberately. The user asked for the search box, not for a fan-out across
+         * every machine using whatever query happened to be left in it.
+         */
+        void import("../workbench/searchPane.js").then(({ openGlobalSearch }) =>
+          openGlobalSearch({ query: "", run: false }),
+        );
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [bindings.navBack, bindings.navForward]);
+  }, [bindings.navBack, bindings.navForward, bindings.openSearch]);
 }
