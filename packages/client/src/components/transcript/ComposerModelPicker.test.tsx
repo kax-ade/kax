@@ -244,7 +244,8 @@ describe("composer model picker", () => {
     // The whole list, not `{ name: "Opus 5" }`: a duplicate arrives labelled with the raw id rather
     // than the advertisement's label, so a query by name would find one of the two and agree.
     const labels = (await screen.findAllByRole("option")).map((o) => o.textContent);
-    expect(labels).toEqual(["Default", "Opus 5", "Sonnet 5"]);
+    // Label **and id** per row (#454). `Default` has none: it is never sent, so there is no id.
+    expect(labels).toEqual(["Default", "Opus 5claude-opus-5", "Sonnet 5claude-sonnet-5"]);
   });
 
   /**
