@@ -2,7 +2,8 @@ import {
   boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import {
-  KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RelayFrame, SignalMessage,
+  KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RegistryMentionState, RelayFrame,
+  SignalMessage,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
 } from "@cadre/protocol";
 import { base64Decode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
@@ -258,6 +259,25 @@ export class RelayTransportClient implements SessionTransport {
       const parsed = Presence.safeParse(raw);
       if (!parsed.success) return;
       for (const handler of this.handlers) handler(parsed.data);
+    });
+    /*
+      The durable @-mention badge (phase 2).
+
+      Addressed to `user:<id>` by the relay, so it arrives for a session this client may not have
+      joined and on a machine that may be offline -- which is the whole reason the relay holds it.
+      Forwarded to the ordinary event handlers because the shape is `mention.state`, the same event a
+      direct daemon connection sends, so the store needs one reducer rather than a relay-only second
+      path.
+
+      `machineId` is dropped on the way through: it exists so the relay can address the right
+      conversation, and this client's store is already scoped to one relay context whose session ids
+      do not collide. Keeping it would put a field on the store's copy that only the wire needs.
+    */
+    socket.on("mention.state", (raw: unknown) => {
+      const parsed = RegistryMentionState.safeParse(raw);
+      if (!parsed.success) return;
+      const { machineId: _machineId, ...state } = parsed.data;
+      for (const handler of this.handlers) handler(state as unknown as DaemonEventMsg);
     });
     socket.on("org", (raw: unknown) => {
       const parsed = OrgEvent.safeParse(raw);

@@ -4546,6 +4546,24 @@ impl RegistryMachineOnline {
     pub const TYPE: &'static str = "registry.machine.online";
 }
 
+/// `#/$defs/RegistryMentionState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RegistryMentionState {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub pending: std::collections::BTreeMap<String, i64>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl RegistryMentionState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "mention.state";
+}
+
 /// `#/$defs/RegistrySession`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -6418,6 +6436,24 @@ impl UplinkKeyGrant {
     pub const TYPE: &'static str = "uplink.key.grant";
 }
 
+/// `#/$defs/UplinkMentionState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UplinkMentionState {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub from: Option<UserId>,
+    pub pending: std::collections::BTreeMap<String, i64>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl UplinkMentionState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "uplink.mention.state";
+}
+
 /// `#/$defs/UplinkMessage`
 ///
 /// Dispatched on `type`. `#[serde(untagged)]` would be the obvious
@@ -6437,6 +6473,8 @@ pub enum UplinkMessage {
     UplinkSessionRemoved(UplinkSessionRemoved),
     /// `type`: `uplink.key.grant`
     UplinkKeyGrant(UplinkKeyGrant),
+    /// `type`: `uplink.mention.state`
+    UplinkMentionState(UplinkMentionState),
 }
 
 impl<'de> serde::Deserialize<'de> for UplinkMessage {
@@ -6467,6 +6505,9 @@ impl<'de> serde::Deserialize<'de> for UplinkMessage {
                 .map_err(D::Error::custom),
             Some("uplink.key.grant") => serde_json::from_value(value)
                 .map(Self::UplinkKeyGrant)
+                .map_err(D::Error::custom),
+            Some("uplink.mention.state") => serde_json::from_value(value)
+                .map(Self::UplinkMentionState)
                 .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "UplinkMessage: unknown `type` {other:?}"

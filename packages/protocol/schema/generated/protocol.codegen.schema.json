@@ -5164,6 +5164,35 @@
       ],
       "additionalProperties": false
     },
+    "RegistryMentionState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "mention.state"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "sessionId",
+        "pending"
+      ],
+      "additionalProperties": false
+    },
     "RegistrySession": {
       "type": "object",
       "properties": {
@@ -7052,6 +7081,34 @@
       ],
       "additionalProperties": false
     },
+    "UplinkMentionState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "uplink.mention.state"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "from": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "pending"
+      ],
+      "additionalProperties": false
+    },
     "UplinkMessage": {
       "anyOf": [
         {
@@ -7068,6 +7125,9 @@
         },
         {
           "$ref": "#/$defs/UplinkKeyGrant"
+        },
+        {
+          "$ref": "#/$defs/UplinkMentionState"
         }
       ]
     },

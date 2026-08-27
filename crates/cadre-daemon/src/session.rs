@@ -328,6 +328,21 @@ impl Session {
         self.pending.remove(user_id).is_some()
     }
 
+    /// Adopt a complete set of counts, dropping anything at zero; `true` if anything changed.
+    ///
+    /// The seed's landing point. Zeroes are filtered here as well as at the relay because an absent
+    /// entry is the single spelling of "nothing outstanding" everywhere in this feature, and a
+    /// counter of zero would render as a badge of nothing while making `pending_mentions` non-empty.
+    pub fn replace_pending_mentions(&mut self, pending: BTreeMap<String, i64>) -> bool {
+        let next: BTreeMap<String, i64> =
+            pending.into_iter().filter(|(user, count)| *count > 0 && !user.is_empty()).collect();
+        if next == self.pending {
+            return false;
+        }
+        self.pending = next;
+        true
+    }
+
     /// The map for a `mention.state`. Cloned rather than borrowed: the caller publishes it after the
     /// state lock is released.
     pub fn pending_mentions(&self) -> BTreeMap<String, i64> {

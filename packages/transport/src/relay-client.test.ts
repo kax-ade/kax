@@ -390,7 +390,7 @@ describe("RelayTransportClient", () => {
   /** And nothing else falls back: a command that is not an attach is still held for its own key. */
   it("does not fall back to the machine key for any other session command", async () => {
     await client.connect();
-    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0" });
+    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0", mentions: [] });
 
     // Nothing went out, and the client asked for grants instead - the pre-existing behaviour.
     await vi.waitFor(() => expect(keysFetches).toBeGreaterThan(1));
@@ -459,7 +459,7 @@ describe("RelayTransportClient", () => {
       expect(events).toHaveLength(0);
       // And nothing the client sends is sealed to the planted key either — it has no key at all.
       uplink.frames.length = 0;
-      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1" });
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1", mentions: [] });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(uplink.frames).toHaveLength(0);
       expect(logged.join(" ")).toContain("not pinned");
@@ -885,7 +885,7 @@ describe("RelayTransportClient", () => {
   describe("oversized text frames", () => {
     const bigInput = (bytes: number): ClientCommandMsg => ({
       type: "session.input", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1",
-      text: "p".repeat(bytes),
+      text: "p".repeat(bytes), mentions: [],
     });
 
     /**

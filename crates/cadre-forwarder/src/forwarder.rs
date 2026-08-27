@@ -46,7 +46,8 @@ use cadre_protocol::generated::{
     RegistrySession,
     RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
     SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
-    UplinkKeyGrant, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
+    RegistryMentionState,
+    UplinkKeyGrant, UplinkMentionState, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
 };
 use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
@@ -821,6 +822,22 @@ impl RelayForwarder {
             // relay viewers and pushes the union back down.
             return;
         }
+        if let DaemonEvent::MentionState(state) = event {
+            // Up to the relay, so the badge survives this daemon and reaches somebody watching a
+            // different machine -- or no machine at all. `pending` is complete for the session, and
+            // an **empty** map is exactly how every badge in it is told to clear, so this is sent
+            // unconditionally rather than gated on the map having entries.
+            self.uplink(&serde_json::json!(UplinkMentionState {
+                session_id: state.session_id.clone(),
+                r#type: UplinkMentionState::TYPE.to_owned(),
+                pending: state.pending.clone(),
+                // Not stated today. The relay stores it for a future inbox line, and an absent one
+                // reads there as "the daemon did not say" rather than as "nobody sent it".
+                from: None,
+            }));
+            // Falls through deliberately, unlike presence: the relay does not merge these, so the
+            // sealed frame below is still what carries the count to a client already in the session.
+        }
         self.send_event(&value, None);
         // **Last, and the order is load-bearing.** Everything above it is what the client that
         // adopts this session needs to have *already* received, and the uplink socket is a queue
@@ -967,6 +984,21 @@ impl RelayForwarder {
                     if revoked.machine_id == self.inner.machine_id {
                         self.note_live_share_change(&revoked.user_id);
                         self.revoke_sharee(&revoked.user_id);
+                    }
+                }
+            }
+            // The relay handing back what it holds, on hello. **A correctness requirement, not a
+            // convenience.** This daemon's mention counters are rebuilt from an in-memory replay
+            // ring, so a restart leaves them empty -- and because the uplink write is a *replace*
+            // over a map that is meant to be complete, the first mention after a restart would
+            // otherwise wipe every other badge the relay had durably stored.
+            //
+            // Scoped to this machine, like every other arm here: a seed naming somebody else's
+            // machine is not ours to apply.
+            "mention.state" => {
+                if let Ok(state) = serde_json::from_value::<RegistryMentionState>(data) {
+                    if state.machine_id == self.inner.machine_id {
+                        self.inner.host.seed_mentions(&state.session_id, state.pending);
                     }
                 }
             }

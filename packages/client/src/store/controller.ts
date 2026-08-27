@@ -2937,7 +2937,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     async listWorkspaceMembers(workspaceId) {
       const server = requireActiveServer();
-      return listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
+      const members = await listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
+      /*
+        Every roster read is also a directory update, and this is the cheapest place to take one.
+
+        `knownUsers` is otherwise fed only by presence, which means somebody who has never been seen
+        attached has no name -- and an **offline** colleague is exactly who @-mentions exist for. So
+        an old message naming them rendered as `departed` purely because nobody had looked them up.
+        Folding the roster in here fixes that for every caller of this method at once, rather than
+        making each one remember to.
+      */
+      store.getState().rememberUsers(
+        members.map((member) => ({ userId: member.userId, name: member.displayName })),
+      );
+      return members;
     },
     async addWorkspaceMember(workspaceId, userId, role) {
       const server = requireActiveServer();

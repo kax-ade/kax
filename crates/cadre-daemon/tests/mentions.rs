@@ -431,6 +431,57 @@ async fn an_observer_cannot_send_a_mention() {
     assert!(mention_states(&h).is_empty(), "a refused write badges nobody");
 }
 
+// ----------------------------------------------------------- the relay's seed (phase 2)
+
+#[tokio::test]
+async fn the_relay_seed_replaces_this_daemons_counters() {
+    // **The correctness linchpin of Phase 2.** These counters are rebuilt from an in-memory replay
+    // ring, so a restart leaves them empty; the uplink write is a *replace* over a map that is meant
+    // to be complete, so an unseeded daemon would wipe every badge the relay had stored the first
+    // time anybody was mentioned. The seed is what makes the map complete again first.
+    let h = shared().await;
+    h.manager.seed_mentions("s-1", [("u-b".to_string(), 3)].into_iter().collect());
+    h.settle().await;
+    assert_eq!(mention_states(&h).last().unwrap().get("u-b"), Some(&3));
+}
+
+#[tokio::test]
+async fn a_seed_that_says_nothing_new_is_silent_on_the_wire() {
+    // A reconnect re-seeds every session, so a daemon that re-broadcast what it already knew would
+    // put the whole fleet's badge state on the wire on every relay hiccup.
+    let h = shared().await;
+    h.manager
+        .handle(
+            input(ALICE, "@Bob ping", "m-1", vec![mention("u-b", "Bob", 0, 4)]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
+    h.settle().await;
+    let before = mention_states(&h).len();
+
+    h.manager.seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
+    h.settle().await;
+    assert_eq!(mention_states(&h).len(), before, "no change, so nothing announced");
+}
+
+#[tokio::test]
+async fn a_seed_for_an_unknown_session_is_ignored() {
+    // A stale relay row naming a conversation this daemon has since dropped would otherwise mint a
+    // counter nothing can ever clear -- there is no session left for its owner to reply in.
+    let h = shared().await;
+    h.manager.seed_mentions("s-gone", [("u-b".to_string(), 2)].into_iter().collect());
+    h.settle().await;
+    assert!(mention_states(&h).is_empty(), "{:?}", mention_states(&h));
+}
+
+#[tokio::test]
+async fn a_seed_drops_a_zero_rather_than_storing_it() {
+    let h = shared().await;
+    h.manager.seed_mentions("s-1", [("u-b".to_string(), 0)].into_iter().collect());
+    h.settle().await;
+    assert!(mention_states(&h).is_empty(), "a zero is an absence, not a badge of nothing");
+}
+
 // ------------------------------------------------------------------ lifecycle
 
 #[tokio::test]

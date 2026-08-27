@@ -908,6 +908,27 @@ impl SessionManager {
     }
 
     /// 3R: set a user's machine-level default role (a relay share role — never `owner`).
+    /// Adopt the relay's durable @-mention counts for one session (Phase 2's seed).
+    ///
+    /// **Replaces rather than merges, and only for a session this daemon actually holds.** Replacing
+    /// is what makes the seed a repair: the counters are rebuilt from an in-memory replay ring, so
+    /// after a restart they are empty *and wrong*, and merging would leave that emptiness in place
+    /// for anyone the relay had forgotten. Scoping to known sessions keeps a stale relay row -- one
+    /// whose conversation this daemon has since dropped -- from minting a counter for a session
+    /// nothing can clear.
+    ///
+    /// A `mention.state` is emitted only when the map actually changed, so a reconnect that tells
+    /// this daemon what it already knew is silent on the wire.
+    pub fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.with_state(|state| {
+            let Some(session) = state.sessions.get_mut(session_id) else { return };
+            if !session.replace_pending_mentions(pending) {
+                return;
+            }
+            state.emit_mention_state(session_id);
+        });
+    }
+
     pub fn set_default_role(&self, user_id: &str, role: Role) {
         self.inner.with_state(|state| {
             // Lifting an explicit revocation starts this user from a clean slate. Nothing refuses a
