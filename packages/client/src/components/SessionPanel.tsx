@@ -295,7 +295,55 @@ export function SessionPanel({
   const project = useSessionState((s) => (session?.projectId ? s.projects.get(session.projectId) : undefined));
   // `?? NO_EVENTS`, not `?? []`: the transcript runtime memoizes conversion on this array's
   // identity, and a fresh literal per render would rebuild the runtime adapter every render.
-  const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? NO_EVENTS;
+  const live = useSessionState((s) => s.transcripts.get(sessionId)) ?? NO_EVENTS;
+  /**
+   * Transcript paged in by `session.history`, held in its own slice. See `SessionHistorySlice`:
+   * its events are keyed by **byte offset** and the live ones by ring position, so the two are
+   * concatenated rather than merged -- history first, because that is what history means.
+   */
+  const older = useSessionState((s) => s.history.get(sessionId)?.events) ?? NO_EVENTS;
+  /*
+    Memoized on the two identities rather than rebuilt per render, for the same reason `NO_EVENTS`
+    exists: the transcript runtime memoizes its conversion on this array's identity, and a fresh
+    literal every render would rebuild the whole conversation every render.
+
+    `live` itself when there is no history, so the overwhelmingly common case allocates nothing at
+    all and behaves exactly as it did before this existed.
+  */
+  const events = useMemo(
+    () => (older.length === 0 ? live : [...older, ...live]),
+    [older, live],
+  );
+  /**
+   * One `session.history` page in flight at a time, per panel.
+   *
+   * The transcript calls `onReachedStart` on **every** scroll event while the reader sits at the
+   * top, which is many per second. Without this each one would be a round trip, and the pages would
+   * arrive out of order against a cursor that had not moved -- so the same stretch of transcript
+   * would be requested repeatedly and the reader would pay for it in latency.
+   *
+   * A ref rather than state: it gates an event handler and nothing renders from it, so a state
+   * write would only be a re-render per scroll.
+   */
+  const fetchingOlder = useRef(false);
+  const loadOlder = useCallback(() => {
+    if (fetchingOlder.current) return;
+    fetchingOlder.current = true;
+    void controller
+      .loadOlderHistory(sessionId)
+      /*
+        Swallowed rather than surfaced, and deliberately so for now: the failures reachable here are
+        a daemon that predates `session.history` (which answers nothing, so this is a timeout) and a
+        machine that cannot find the transcript. Neither is something the reader asked for -- they
+        scrolled -- and a banner on a scroll is worse than a scrollback that simply stops where it
+        used to. The seam marker that will say so properly is Track C's, which needs the same one
+        for a tail-first archive read.
+      */
+      .catch(() => {})
+      .finally(() => {
+        fetchingOlder.current = false;
+      });
+  }, [controller, sessionId]);
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   /**
    * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
@@ -1286,6 +1334,7 @@ export function SessionPanel({
         attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={typedHere}
+        onReachedStart={loadOlder}
       >
         {/*
           The activity line goes *into* the transcript, as its last row, rather than onto the strip

@@ -15,6 +15,37 @@ import type {
 } from "@cadre/protocol";
 import type { TransportInfo } from "@cadre/transport/client";
 
+/**
+ * What `session.history` has fetched for one session, and where the next page starts.
+ *
+ * **A space of its own rather than a prepend into {@link RelayContext.transcripts}**, and that is
+ * the whole reason this exists. A history event's `seq` is a transcript **byte offset**; a live
+ * event's counts up from 0 through the replay ring. The two are not comparable as numbers -- a
+ * record 5,000 bytes into the file carries `seq: 5000`, which `insertBySeq` would file *after*
+ * every live event the client holds. Renumbering was the alternative and is rejected upstream: the
+ * client derives a message id from `seq` (`components/transcript/convert.ts`), so renumbering on
+ * every prepend churns every id, remounts the transcript, and throws away the scroll anchoring that
+ * scroll-up exists to preserve.
+ *
+ * So the two are kept apart and concatenated at the point of use -- history first, because that is
+ * what "history" means -- and each stays internally ordered by its own key.
+ */
+export interface SessionHistorySlice {
+  /** Oldest first. Grows at the **front** as the reader pages further back. */
+  events: SessionEventMsg[];
+  /** Opaque; feed back as `session.history`'s `before`. Absent once the start is reached. */
+  cursor?: string;
+  /** More transcript remains below what is held. */
+  hasMore: boolean;
+  /**
+   * The oldest event held opens mid-conversation, so what precedes it is not loaded.
+   *
+   * Held so a marker has something to read. Nothing renders it yet -- see the design's Track C,
+   * which needs the same marker for a tail-first archive read and is where the two meet.
+   */
+  seam: boolean;
+}
+
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 /**
  * The key a context is pooled under: `"local"`, or a {@link JoinedServer.serverId}.
@@ -145,6 +176,8 @@ export interface RelayContext {
   knownUsers: Map<string, { userId: string; name: string }>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
+  /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
+  history: Map<string, SessionHistorySlice>;
   /**
    * Per session, the newest event timestamp this client is willing to treat as evidence of activity
    * - its record of which of the events it holds are **witnesses**. See `lastActivityAt`.
@@ -310,6 +343,8 @@ export interface ActiveProjection {
   knownUsers: Map<string, { userId: string; name: string }>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
+  /** See {@link SessionHistorySlice} - paged-in history, kept apart from the live stream. */
+  history: Map<string, SessionHistorySlice>;
   /** See {@link RelayContext.liveEventAt}. */
   liveEventAt: Map<string, string>;
 }
@@ -332,6 +367,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     knownUsers: new Map<string, { userId: string; name: string }>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
+    history: new Map<string, SessionHistorySlice>(),
     liveEventAt: new Map<string, string>(),
   };
 }
@@ -362,6 +398,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       knownUsers: new Map<string, { userId: string; name: string }>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),
+    history: new Map<string, SessionHistorySlice>(),
       liveEventAt: new Map<string, string>(),
     };
   }
@@ -385,6 +422,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     knownUsers: context.knownUsers,
     turns: context.turns,
     transcripts: context.transcripts,
+    history: context.history,
     liveEventAt: context.liveEventAt,
   };
 }
