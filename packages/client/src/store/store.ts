@@ -234,6 +234,24 @@ export interface SessionState {
    */
   machineSessionViews: Record<string, MachineSessionView>;
   /**
+   * The last name each machine was seen under, by machine id.
+   *
+   * **A cache of the roster, never a source of truth.** A live roster entry always wins; this is
+   * consulted only when the roster has nothing to say, which is exactly when the alternative is a
+   * raw cuid. `nameFor` falls back to the machine id (#410, deliberately, over the old "Unknown
+   * machine"), and the id really is the more useful answer *of those two* — but a machine this
+   * client has met before has a third and better one, and had simply been throwing it away.
+   *
+   * Off-roster is an ordinary state, not an error: a machine that is offline, moved to another
+   * workspace, or enrolled after this client's last roster fetch. It is also what a removed folder
+   * used to leave behind (see `removeFolder`), which is how this was reported — a sidebar row
+   * reading `cmt9n1b3b0009a1aomsxfr570`.
+   *
+   * Sparse and uncapped for {@link collapsedMachines}'s reason: keys are bounded by machines the
+   * user has actually seen, unlike the `cwd:` keys that forced a cap on {@link selectionMemory}.
+   */
+  machineNames: Record<string, string>;
+  /**
    * The folder each machine's chats were last pointed at, one per machine.
    *
    * Beside {@link drafts} rather than inside one, because it has to survive the event that deletes
@@ -579,6 +597,7 @@ interface PersistedSettings {
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
+  machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
   lastFolders: Record<string, string>;
   drafts: DraftMap;
@@ -651,6 +670,7 @@ function defaultSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
+    machineNames: {},
     machineSessionViews: {},
     lastFolders: {},
     drafts: emptyDrafts(),
@@ -905,6 +925,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      machineNames: loadLastFolders(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
       lastFolders: loadLastFolders(parsed.lastFolders),
       // `durableDrafts` on the way in as well as on the way out: a build that shipped before the
@@ -1270,6 +1291,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     keybindings: s.keybindings,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
+    machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
     lastFolders: s.lastFolders,
     /*
@@ -1495,6 +1517,7 @@ export function createSessionStore(options: {
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
+    machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
     lastFolders: initial.lastFolders,
     drafts: initial.drafts,
@@ -1877,6 +1900,29 @@ export function createSessionStore(options: {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
       });
+      /*
+        Remember what each one is called, so a row for a machine that later drops off the roster
+        still reads as a machine rather than as a cuid. See {@link SettingsState.machineNames}.
+
+        **Only names that say something.** A roster row whose `name` is empty, or is already the id,
+        carries nothing this cache does not already fall back to — storing it would grow the document
+        to record the absence of an answer. A name is never *removed* here either: a machine going
+        offline is precisely when the remembered one earns its keep.
+
+        Written only when something actually changed, because `setMachines` runs on every roster push
+        and `saveSettings` rewrites the whole document.
+      */
+      const known = get().machineNames;
+      let next: Record<string, string> | undefined;
+      for (const machine of machines) {
+        const name = machine.name.trim();
+        if (!name || name === machine.machineId || known[machine.machineId] === name) continue;
+        next ??= { ...known };
+        next[machine.machineId] = name;
+      }
+      if (next === undefined) return;
+      set({ machineNames: next });
+      saveSettings(currentSettings(get));
     },
     setMachineModels: (machineId, models) => {
       for (const [contextId, context] of get().contexts) {

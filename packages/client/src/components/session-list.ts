@@ -213,6 +213,13 @@ export interface ChatListModel {
 
 export interface ChatListInput {
   machines: MachineInfo[];
+  /**
+   * What each machine was last seen called, for the rows the roster does not cover.
+   *
+   * Optional so every existing caller and test keeps working with no remembered names at all — which
+   * is the state this reduces to, the machine id. See `SettingsState.machineNames`.
+   */
+  machineNames?: Record<string, string>;
   sessions: SessionSummary[];
   projects: ProjectInfo[];
   /** Titles, and dating a session the daemon sent no `modifiedAt` for. */
@@ -715,7 +722,7 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
-    machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
+    machines, machineNames = {}, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
     contextKind = "local",
   } = input;
   const groups = groupSessionsByMachine(machines, sessions, projects);
@@ -789,7 +796,18 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * itself by its id, so there is one mechanism instead of two that could disagree.
    */
   const rosterNames = new Map(machines.map((machine) => [machine.machineId, machine.name]));
-  const nameFor = (machineId: string, fallback: string): string => rosterNames.get(machineId) ?? fallback;
+  /*
+    Three tiers now, not two: the roster, then the last name this client saw the machine under, then
+    the id. The middle one is new and the other two are unchanged — a live roster row still wins, and
+    the id is still the floor.
+
+    #410 was right that the id beats "Unknown machine": it is what the permissions dialog is keyed on
+    and it says *which* box. But it was choosing between two answers when a third was available and
+    being discarded. A machine is off the roster for ordinary reasons — offline, moved workspace, a
+    roster fetch predating an enrolment — and in every one of them this client has met it before.
+  */
+  const nameFor = (machineId: string, fallback: string): string =>
+    rosterNames.get(machineId) ?? machineNames[machineId] ?? fallback;
 
   /** sessions of the active entry, per machine, in machine order. */
   const hosts: HostGroup[] = [];
