@@ -55,9 +55,9 @@ export function useOpenNewChat(): (machineId: string) => void {
  *    for.
  * 2. **The only machine**, when there is exactly one. Not a guess: there is nothing to guess
  *    between.
- * 3. **The first machine that could actually run it** -- `known`, `online`, and writable. Ordered
- *    rather than arbitrary because `hosts` arrives in the sidebar's own display order, so this is
- *    "the first one you can see", which is at least an answer a reader can predict.
+ * 3. **The first machine that could actually run it** -- `online` and writable. Ordered rather than
+ *    arbitrary because `hosts` arrives in the sidebar's own display order, so this is "the first one
+ *    you can see", which is at least an answer a reader can predict.
  * 4. **Nothing.** A project listing only machines this caller cannot drive has no honest default,
  *    and picking one would produce a draft that cannot spawn. The caller disables the control and
  *    says why.
@@ -77,17 +77,34 @@ export function newChatTarget(
   writable: (machineId: string) => boolean,
 ): string | undefined {
   /*
-    `pending` is excluded from all four rules. That row is this box *before* it is enrolled -- it has
-    no machine id the relay would accept, only the `PENDING_LOCAL_MACHINE_ID` placeholder -- so a
-    draft aimed at it could not spawn. Its own row carries the enrol button that fixes this, which is
-    the affordance a reader in that state needs rather than a chat.
+    Two kinds of row are excluded from **all four** rules, not just from rule 3.
+
+    - `pending` is this box *before* it is enrolled. It has no machine id the relay would accept,
+      only the `PENDING_LOCAL_MACHINE_ID` placeholder, so a draft aimed at it could not spawn. Its
+      own row carries the enrol button that fixes this, which is what a reader in that state needs.
+    - `!known` is a synthetic row, invented because a session named a machine the roster does not
+      have. `MachineRowMenu` refuses `New chat here` on exactly these, so admitting one here would
+      make the two entry points disagree: the `+` would open a draft on a machine whose own menu
+      says it cannot be started on.
+
+    Filtering both up front rather than testing them in rule 3 is the point. Rules 1 and 2 do not
+    test them at all, so a lone synthetic host would have been handed over by "there is nothing to
+    guess between", and a synthetic host that happened to match `thisMachineId` by rule 1.
   */
-  const usable = hosts.filter((host) => host.pending !== true);
+  const usable = hosts.filter((host) => host.pending !== true && host.known);
   if (thisMachineId !== undefined && usable.some((host) => host.machineId === thisMachineId)) {
     return thisMachineId;
   }
+  /*
+    Permission is deliberately *not* tested here, only in rule 3.
+
+    A lone machine you can only watch is still the one this project runs on, and the per-machine
+    menu offers `New chat here` on it too -- it gates on `known`, never on access. Refusing here
+    while the menu one row below accepts would be the same disagreement the filter above prevents.
+    The draft that opens says what it cannot do, and the daemon refuses the spawn regardless.
+  */
   if (usable.length === 1) return usable[0]?.machineId;
-  return usable.find((host) => host.known && host.online && writable(host.machineId))?.machineId;
+  return usable.find((host) => host.online && writable(host.machineId))?.machineId;
 }
 
 /** {@link newChatTarget} against the live store. `undefined` means the `+` has nothing to aim at. */

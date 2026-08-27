@@ -45,9 +45,17 @@ describe("newChatTarget", () => {
     expect(newChatTarget(hosts, "m-9", anyWritable)).toBe("m-1");
   });
 
-  it("takes the only machine, whatever its state", () => {
-    // Not a guess: there is nothing to guess between. Offline, unknown and unwritable all the same.
-    const hosts = [host({ machineId: "m-1", online: false, known: false })];
+  /*
+    Not a guess: there is nothing to guess between. Offline and unwritable are both fine -- the
+    per-machine menu offers `New chat here` on them too, and refusing here while the menu one row
+    below accepts would be the two entry points disagreeing.
+
+    This case used to include `known: false` and assert the same answer, which was the bug the
+    review caught rather than a property: an unnameable machine is refused by the menu, so it must
+    be refused here. The three cases below pin that.
+  */
+  it("takes the only machine, offline or read-only alike", () => {
+    const hosts = [host({ machineId: "m-1", online: false })];
     expect(newChatTarget(hosts, undefined, noneWritable)).toBe("m-1");
   });
 
@@ -78,6 +86,30 @@ describe("newChatTarget", () => {
   it("never targets the pending row, even as the only one", () => {
     expect(newChatTarget([host({ machineId: "pending-local", pending: true })], undefined, anyWritable))
       .toBeUndefined();
+  });
+
+  /*
+    A synthetic row -- one invented because a session named a machine the roster does not have --
+    must not be a target under *any* rule, because `MachineRowMenu` refuses `New chat here` on
+    exactly those. Both of these were live defects: rules 1 and 2 did not test `known`, so a lone
+    synthetic host was handed over by "there is nothing to guess between", and one that matched
+    `thisMachineId` was handed over by rule 1. Raised in review, 2026-08-28.
+  */
+  it("never targets a machine the roster does not name, even as the only one", () => {
+    expect(newChatTarget([host({ machineId: "m-ghost", known: false })], undefined, anyWritable))
+      .toBeUndefined();
+  });
+
+  it("never targets an unknown machine even when it is this box", () => {
+    const hosts = [host({ machineId: "m-ghost", known: false }), host({ machineId: "m-real" })];
+    expect(newChatTarget(hosts, "m-ghost", anyWritable)).toBe("m-real");
+  });
+
+  it("does not count an unknown row towards being the only machine", () => {
+    const hosts = [host({ machineId: "m-ghost", known: false }), host({ machineId: "m-1", online: false })];
+    // One *nameable* machine, so rule 2 hands it over despite being offline - the synthetic row must
+    // not make this look like two and drop it to rule 3, which would refuse the offline one.
+    expect(newChatTarget(hosts, undefined, anyWritable)).toBe("m-1");
   });
 
   it("does not count the pending row towards being the only machine", () => {

@@ -44,19 +44,64 @@ interface NewChatAction {
 }
 
 let action: NewChatAction | undefined;
+/**
+ * The enablement key, once the workbench half has registered it.
+ *
+ * `undefined` until then, and optional at every use: React may publish before
+ * {@link registerChatsViewActions} has finished its dynamic imports, which is why that function
+ * seeds the key from whatever `action` already holds rather than from `false`.
+ */
 let contextKey: { set(value: boolean): void; reset(): void } | undefined;
+/**
+ * Who published {@link action}, so a departing publisher cannot withdraw somebody else's.
+ *
+ * The slot holds one action and every publisher's cleanup runs eventually, so "clear on unmount"
+ * unconditionally is a lost update waiting to happen: React does not promise that an outgoing tree's
+ * cleanup runs before an incoming one's effect, and it demonstrably does not across roots or under
+ * StrictMode's mount/unmount/mount. A cleanup that fired after the replacement had published would
+ * blank the toolbar button for the rest of the session, with nothing on screen to say why.
+ *
+ * An opaque token rather than a counter: it is only ever compared for identity.
+ */
+let owner: object | undefined;
 
 /**
- * Publish (or withdraw) what the `+` does, from React.
+ * Publish what the `+` does, from React, and get back the way to withdraw it.
  *
  * Called from an effect in the chats view, so it tracks the active project's machines: switch to a
  * project whose only machine is one you cannot drive and the key goes false, which greys the button.
- * `undefined` on unmount -- a command that outlived its component and still held a closure over a
- * dead store would be worse than a missing button.
+ * The returned `release` is the effect's cleanup -- a command that outlived its component and still
+ * held a closure over a dead store would be worse than a missing button -- and it is a no-op once
+ * somebody else has taken the slot.
  */
-export function setNewChatAction(next: NewChatAction | undefined): void {
+export function setNewChatAction(next: NewChatAction): () => void {
+  const token = {};
+  owner = token;
   action = next;
-  contextKey?.set(next?.enabled ?? false);
+  contextKey?.set(next.enabled);
+  return () => {
+    if (owner !== token) return;
+    owner = undefined;
+    action = undefined;
+    contextKey?.set(false);
+  };
+}
+
+/**
+ * Run whatever the `+` currently means, if it means anything.
+ *
+ * The command's whole body, lifted out of the registration so it can be exercised without a
+ * workbench. Guarded rather than trusting the menu item's `precondition`: the command is reachable
+ * from the palette and from any keybinding a user binds to it, and neither consults a `when` clause
+ * -- so "no machine to aim at" has to be a no-op here too, not only a greyed button.
+ */
+export function runNewChatAction(): void {
+  if (action?.enabled === true) action.run();
+}
+
+/** What the `+`'s enablement key would say right now. Exported for the same reason as above. */
+export function isNewChatEnabled(): boolean {
+  return action?.enabled === true;
 }
 
 /**
@@ -82,12 +127,7 @@ export async function registerChatsViewActions(): Promise<{ dispose(): void }> {
   contextKey = contextKeyService.createKey(CHATS_CAN_NEW_CHAT_KEY, action?.enabled ?? false);
 
   const disposables = [
-    CommandsRegistry.registerCommand(CHATS_NEW_CHAT_COMMAND, () => {
-      // Guarded rather than trusted. The command is reachable from the palette and from a keybinding
-      // a user may bind, neither of which consults the menu item's `when` - so "no machine to aim at"
-      // has to be a no-op here too, not only a greyed button.
-      if (action?.enabled === true) action.run();
-    }),
+    CommandsRegistry.registerCommand(CHATS_NEW_CHAT_COMMAND, () => runNewChatAction()),
     MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
       group: "navigation",
       order: 1,

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Plus } from "lucide-react";
 import type { MachineInfo } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
@@ -46,26 +47,36 @@ export function NewChatButton({ hosts }: { hosts: readonly HostGroup[] }) {
   const t = useT();
   const openNewChat = useOpenNewChat();
   const target = useNewChatTarget(hosts);
+  const reasonId = useId();
+  const blocked = target === undefined;
 
   return (
     <button
       type="button"
       aria-label={t("project.projectActions.newChatAnyAria")}
-      title={
-        target === undefined
-          ? t("project.projectActions.newChatNoMachine")
-          : t("project.projectActions.newChatAnyTitle")
-      }
-      disabled={target === undefined}
+      title={blocked ? t("project.projectActions.newChatNoMachine") : t("project.projectActions.newChatAnyTitle")}
+      /*
+        `aria-disabled`, not `disabled`, and for the reason `MachineRowMenu`'s blocked item gives:
+        a natively disabled button leaves the focus order, so the sentence explaining the refusal is
+        reachable only by hovering -- which a keyboard or screen-reader user cannot do. Focusable and
+        inert instead, with the reason named by `aria-describedby`. The click is guarded below, since
+        `aria-disabled` stops nothing on its own.
+      */
+      {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
       className={cn(
         `flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground ${HIT_TARGET_24} ${FOCUS_RING}`,
-        target === undefined ? "opacity-50" : "hover:bg-accent hover:text-foreground",
+        blocked ? "cursor-default opacity-50" : "hover:bg-accent hover:text-foreground",
       )}
       onClick={() => {
         if (target !== undefined) openNewChat(target);
       }}
     >
       <Plus className="h-3.5 w-3.5" aria-hidden />
+      {blocked ? (
+        <span id={reasonId} className="sr-only">
+          {t("project.projectActions.newChatNoMachine")}
+        </span>
+      ) : null}
     </button>
   );
 }

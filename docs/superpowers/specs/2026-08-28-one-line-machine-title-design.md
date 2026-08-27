@@ -89,12 +89,33 @@ is what `e2e/machine-access-icons.spec.ts` already asserts on.
 ┌────────────────────────┐
 │ +  New chat here       │
 ├────────────────────────┤
-│ ↓  Sort by           ▸ │  ● Last response
-│ 📅 Show              ▸ │  ○ Date created
+│ ↓  SORT BY             │
+│    ● Last response     │
+│    ○ Date created      │
+├────────────────────────┤
+│ 📅 SHOW                │
+│    ● Last 7 days       │
+│    ○ Last month        │
+│    ○ All time          │
 ├────────────────────────┤
 │ ⚙  Machine settings    │
 └────────────────────────┘
 ```
+
+**Flat groups, not submenus** — changed during implementation, and it changes §6. Two reasons,
+found in that order:
+
+- A submenu keeps the *current* answer one hover away. That is the thing the second line gave for
+  free, and §6 was written to accept losing it. Flat groups hand it back: opening the menu shows
+  both answers marked, and changing one is a single click rather than two.
+- Radix submenus proved undrivable under jsdom **inside the full sidebar**: the `SubContent`'s items
+  received no React events at all — not `onSelect`, not a plain `onClick` — while the same component
+  worked rendered alone, and the top-level items worked in both. Rather than hide two controls
+  behind a seam that behaves differently under test than the rest of the menu, they are drawn where
+  every other item is.
+
+The cost is height: ten rows rather than five. Acceptable — it is a dropdown, not the row, and
+height on the row is what this whole change bought.
 
 A new `MachineRowMenu.tsx`, modelled on `SessionRowMenu` (`ChatList.tsx:496-567`) and reusing its
 conventions verbatim: `aria-label` interpolating the machine name plus a generic `title`,
@@ -186,23 +207,47 @@ not the same width budget.
 
 ## 6. What this costs
 
-**The current sort and horizon stop being readable at a glance.** That reverses a documented
-decision — `i18n/catalogs/en/session.ts:201-206` argues *"Labels rather than icons because the
+**The current sort and horizon stop being readable without opening the menu.** That softens a
+documented decision — `i18n/catalogs/en/session.ts` argues *"Labels rather than icons because the
 value is the thing worth reading at a glance… a reader scanning the sidebar needs to know the list
-is cut to a week, and a funnel glyph says only that some cut exists."* The argument was sound and
-this design accepts the loss, for two reasons and with one mitigation:
+is cut to a week, and a funnel glyph says only that some cut exists."*
+
+The flat groups of §3 recover most of it: one click shows both answers, marked. What is genuinely
+lost is the *permanent* display — a reader scanning the sidebar no longer sees "Last 7 days"
+without asking. Accepted, for two reasons:
 
 - The cut is default-on (`window: "7d"`, `machineSessionView.ts:35`), so the label was on screen
   for every machine on every visit and carried information on almost none of them.
 - The case it genuinely rescued — the horizon hiding *everything* — is already rescued by a
   different control: `MachineSessions` renders *"No sessions in the last 7 days · Show all"* in the
-  list itself (`ChatList.tsx:322-335`), which is nearer the confusion and fixes it in one click.
-  That row stays.
-- Mitigation: each submenu trigger carries its current value right-aligned, so the answer is one
-  hover away rather than one click and a read.
+  list itself (`ChatList.tsx`), which is nearer the confusion and fixes it in one click. That row
+  stays.
 
 What remains uncovered is the horizon hiding *some* sessions. Accepted: the sidebar is a navigation
 surface, not a report of its own filters.
+
+## 6a. Review findings applied
+
+An independent pass (Codex, `gpt-5.6-sol`) raised five; one rejected, four fixed and each fenced by
+a test that fails without the fix.
+
+- **Rejected** — "the @-mention indicators are removed". A diff-base artefact: `origin/main` had
+  moved four commits past the branch point, so a feature that landed *after* it read as a deletion.
+  The change touches no mention code. Rebased since.
+- **`newChatTarget` could target a synthetic machine.** Rules 1 and 2 did not test `known`, so a
+  lone roster-less host — or one matching `thisMachineId` — became the `+`'s target, while that
+  machine's own menu refuses `New chat here`. Both entry points now filter `known` and `pending` up
+  front. Permission is still *not* tested in rules 1–2, deliberately and for the same
+  don't-disagree reason: the per-machine menu offers a chat on a read-only machine too.
+- **The action registry could lose an update.** Every publisher's cleanup cleared the slot
+  unconditionally, so a chats list unmounting after its replacement had published would blank the
+  toolbar `+` for the session, silently. `setNewChatAction` now returns a release that no-ops once
+  somebody else owns the slot.
+- **The CHATS `+`'s refusal was unreachable.** Native `disabled` takes it out of the focus order,
+  leaving the reason hover-only. Now `aria-disabled` + `aria-describedby` with a guarded click —
+  the rule the menu's blocked item already followed.
+- **A caller could defeat the destructive tint.** `cn` is tailwind-merge, so `className` after `ink`
+  meant any caller-supplied text colour would silently turn the `none` glyph grey. Order reversed.
 
 ## 7. i18n
 

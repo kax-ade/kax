@@ -134,14 +134,17 @@ export function ChatList({
   const openNewChat = useOpenNewChat();
   useEffect(() => {
     if (heading) return;
-    setNewChatAction({
+    /*
+      The returned `release` is the cleanup, and it only fires if this registration still owns the
+      slot -- so a list unmounting *after* its replacement has published cannot blank the button.
+      See `setNewChatAction`.
+    */
+    return setNewChatAction({
       enabled: newChatTargetMachine !== undefined,
       run: () => {
         if (newChatTargetMachine !== undefined) openNewChat(newChatTargetMachine);
       },
     });
-    // Withdrawn on unmount, so a command cannot outlive the tree it closed over.
-    return () => setNewChatAction(undefined);
   }, [heading, newChatTargetMachine, openNewChat]);
 
   return (

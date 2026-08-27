@@ -83,7 +83,11 @@ export function MachinePermissionIcon({ machineId, className }: { machineId: str
       /* `title` as well, because this is icon-only by instruction: a sighted reader who does not
          recognise the glyph otherwise has no way to ask. */
       title={label}
-      className={cn("inline-flex shrink-0", ink, className)}
+      /* `ink` **after** `className`, unlike every other `cn` call in this file's neighbourhood.
+         `cn` is tailwind-merge, so the last text colour wins -- and a caller passing one for layout
+         reasons would silently turn the `none` glyph grey, which is the one state whose colour is
+         carrying a meaning the row no longer says in words. Callers keep every other class. */
+      className={cn("inline-flex shrink-0", className, ink)}
     >
       <Icon className="h-3 w-3" aria-hidden />
     </span>

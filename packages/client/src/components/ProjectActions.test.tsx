@@ -281,15 +281,32 @@ describe("new chat", () => {
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
   });
 
-  it("greys the CHATS row's + when no machine qualifies, and says why", () => {
+  /*
+    Refused *reachably*, the same rule the machine menu's blocked item follows: a natively `disabled`
+    button leaves the focus order, so the sentence explaining the refusal would be reachable only by
+    hovering -- which a keyboard or screen-reader user cannot do. Raised in review, 2026-08-28.
+  */
+  it("refuses the CHATS row's + when no machine qualifies, reachably", async () => {
+    const user = userEvent.setup();
     // No machines at all, which is the honest end of an inferred target: there is nothing to infer.
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [] });
     renderChats(store);
 
     const plus = screen.getByLabelText("new chat") as HTMLButtonElement;
-    expect(plus.disabled).toBe(true);
+    expect(plus.disabled).toBe(false);
+    expect(plus.getAttribute("aria-disabled")).toBe("true");
     expect(plus.title).toBe("Add a machine to this project to start a chat");
+
+    const describedBy = plus.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+      "Add a machine to this project to start a chat",
+    );
+
+    // `aria-disabled` stops nothing on its own, so the click has to be guarded too.
+    await user.click(plus);
+    expect(Object.keys(store.getState().drafts)).toEqual([]);
   });
 });
 
