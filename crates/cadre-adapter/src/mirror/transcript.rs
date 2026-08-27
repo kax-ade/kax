@@ -142,10 +142,22 @@ pub fn human_turn(full: &str, extract: impl Fn(&str) -> HumanInput) -> Vec<Norma
 /// own clock, so nothing downstream has to cope with two spellings of the same instant. An offset
 /// form (`+08:00`) names a real instant and is kept as that instant; the reader's own zone is
 /// applied in the UI, by the UI (#447).
+///
+/// **The leap-second guard is not defensive tidiness; it is the one input that would break the
+/// rule above.** `chrono` accepts `23:59:60` and writes the `60` straight back out, and the wire
+/// does not: `SessionEvent`'s Zod `Timestamp` refuses it (measured), and the browser twin
+/// `vendorTimestamp` refuses it too because `new Date` yields `Invalid Date`. Left in, it would be
+/// the only path in this function that emits a schema-invalid `ts`, *and* the only input on which
+/// the two halves of the mirror disagree — the same archive reading differently in the live tail
+/// and in the page. `subsec_nanos >= 1_000_000_000` is how chrono represents one (measured:
+/// exactly `1_000_000_000` for `…23:59:60.000Z`, against `0` for the second before it).
 #[must_use]
 pub fn vendor_timestamp(rec: &Value) -> Option<String> {
     let raw = rec.get("timestamp").and_then(Value::as_str)?;
     let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    if parsed.timestamp_subsec_nanos() >= 1_000_000_000 {
+        return None;
+    }
     Some(parsed.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
@@ -308,6 +320,28 @@ mod tests {
         ] {
             assert_eq!(vendor_timestamp(&record), None, "{record}");
         }
+    }
+
+    /// **A leap second is the one input chrono accepts that the wire refuses, and it is the one
+    /// input on which the two halves of this function could disagree.** Found by an independent
+    /// review of the first version, and confirmed by measurement rather than accepted:
+    /// `parse_from_rfc3339("2016-12-31T23:59:60.000Z")` succeeds, `to_rfc3339_opts` writes the `60`
+    /// straight back, and `SessionEvent`'s Zod `Timestamp` rejects it (measured: `safeParse` →
+    /// `false`). So without the guard this is the one path that puts a schema-invalid `ts` on the
+    /// wire — and the browser twin already refuses it, because `new Date` returns `Invalid Date`,
+    /// so the same archive would read differently in the mirror and in the page.
+    ///
+    /// Real vendors cannot produce one (neither Node nor Rust's `SystemTime` counts a leap second),
+    /// which is exactly why it needs a test rather than a comment: nothing else would ever hit it.
+    #[test]
+    fn a_leap_second_is_refused_because_the_wire_refuses_it() {
+        assert_eq!(vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60.000Z" })), None);
+        assert_eq!(vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:60Z" })), None);
+        // The ordinary second either side is untouched.
+        assert_eq!(
+            vendor_timestamp(&json!({ "timestamp": "2016-12-31T23:59:59.000Z" })).as_deref(),
+            Some("2016-12-31T23:59:59.000Z"),
+        );
     }
 
     /// One record, one instant, however many events it produced.

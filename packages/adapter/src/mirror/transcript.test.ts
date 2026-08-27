@@ -37,6 +37,15 @@ describe("vendorTimestamp", () => {
       { timestamp: "2026" },
       // No zone at all does not name an instant; whose midnight it is would be a guess.
       { timestamp: "2026-08-20T12:57:01.144" },
+      /*
+       * A leap second, and the reason it is named here rather than lumped in above. It is the one
+       * input where the Rust twin could have disagreed: `chrono` accepts `23:59:60` and writes the
+       * `60` back out, while `new Date` here yields `Invalid Date`, so the same archive would read
+       * differently in the live mirror and in this page. The wire refuses it too — `SessionEvent`'s
+       * Zod `Timestamp` rejects it (measured) — so `None`/`undefined` is the agreed answer and both
+       * suites pin it. Raised by an independent review of the first version.
+       */
+      { timestamp: "2016-12-31T23:59:60.000Z" },
     ]) {
       expect(vendorTimestamp(rec), JSON.stringify(rec)).toBeUndefined();
     }
