@@ -795,6 +795,13 @@ export interface TranscriptSeamState {
    *
    * Only Claude carries the rewind caveat, and `undefined` withholds it rather than guessing: a
    * caveat about a DAG on a vendor whose lines are independent would be a false warning.
+   *
+   * A seam with an **unknown** vendor is close to unreachable rather than ordinary, which is why the
+   * caveat appearing late is not compensated for: `Controller.loadOlderHistory` rejects without a
+   * `machineId`, and that comes off the same `SessionSummary` as the vendor, so no page - and
+   * therefore no seam - can land before the vendor is known. The one path that reverses it is a
+   * machine leaving the pool, and `SessionPanel` answers that with its "no longer available" panel
+   * rather than a transcript whenever the client is connected.
    */
   vendor?: Vendor | undefined;
 }
@@ -856,10 +863,15 @@ function TranscriptSeam({ vendor }: TranscriptSeamState) {
  * At `start === 0` the two coincide, and that is also the moment the scroll listener starts asking for
  * the next page, so the bar appears exactly where the reader will find it.
  *
- * The bar's own height needs no compensation of its own. It appears in the commit that moves `start`,
- * which is one commit *before* the runtime republishes the grown window - but
- * {@link WindowedMessages}' re-anchor measures `scrollHeight` after both have landed, against a
- * `scrollHeight` captured before either, so the delta it restores already contains it.
+ * **The bar's appearance is not scroll-compensated, and saying it is would be false.** It appears when
+ * a `session.history` page lands, not when `start` moves, and the scroll listener's `start === 0`
+ * branch returns *before* capturing an anchor - so nothing in {@link WindowedMessages} measures the
+ * height the transcript gains. That is the existing behaviour of the whole prepend rather than
+ * something this bar introduces: the page arriving underneath it brings a screenful of older
+ * transcript with the same absence of compensation, against which one line of chrome is the small
+ * term. Left as it is deliberately, so that whoever anchors the prepend anchors both at once instead
+ * of compensating a bar inside an uncompensated insertion. The reader is within
+ * {@link WINDOW_LOOKAHEAD_PX} of the top when it happens, which is where the bar belongs.
  */
 function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined }) {
   const { start } = useContext(WindowContext);

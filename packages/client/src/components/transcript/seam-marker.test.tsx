@@ -48,8 +48,10 @@ describe("live transcript seam", () => {
 
     const seam = container.querySelector("[data-transcript-seam]");
     expect(seam).not.toBeNull();
-    // Announced, not merely drawn: a reader who cannot see the bar is told when it appears, which is
-    // exactly when the scrollback has stopped being the whole conversation.
+    // The role is asserted because it is the contract, not because this proves an announcement: no
+    // test here drives a screen reader, and an already-populated live region being *inserted* is
+    // announced inconsistently across them. What is guaranteed is the reading order - the words are
+    // ordinary text inside the `role="log"` viewport, at the place in the record they describe.
     expect(seam?.getAttribute("role")).toBe("status");
     expect(seam?.textContent).toContain("Earlier history is above this line");
   });

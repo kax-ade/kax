@@ -19,7 +19,7 @@ test("a paged live transcript marks its seam, with Claude's rewind caveat", asyn
 
   const seam = page.locator("[data-transcript-seam]");
   await expect(seam).toBeVisible();
-  // Announced as well as drawn: `role="status"`, for the reader who cannot see it.
+  // The role, as the contract - not as proof of an announcement, which no test here can give.
   await expect(seam).toHaveAttribute("role", "status");
   // Claude's DAG is the one that can hand back a superseded draft when the winning sibling is above
   // the window, so the caveat is on this session and not on a Codex one.
