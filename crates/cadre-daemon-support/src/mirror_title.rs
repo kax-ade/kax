@@ -116,16 +116,67 @@ pub enum MirrorTitleStoreError {
 /// state lock, where nothing may await, and a title that cannot be read there is a title that cannot
 /// reach the first roster. Loaded once at boot, exactly as [`crate::session_meta::SessionMetaSet`]
 /// is and for the same reason.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MirrorTitleSet {
     titles: std::collections::HashMap<String, MirrorTitleRecord>,
+    /// Bounds the **process**, where the table's own cap bounds only the file.
+    ///
+    /// The two are not the same leak. `put` prunes on write, so a daemon that boots, reads 8,192
+    /// rows and then discovers ten thousand more transcripts keeps every one of them in this map for
+    /// its whole life: the file stays at the cap while the process grows past it. Long-lived daemons
+    /// are the normal case, so the set carries the bound too. (Raised by an independent review.)
+    cap: usize,
+}
+
+impl Default for MirrorTitleSet {
+    fn default() -> Self {
+        Self::with_cap(DEFAULT_MIRROR_TITLE_CAP)
+    }
 }
 
 impl MirrorTitleSet {
     #[must_use]
-    pub fn from_records(records: Vec<MirrorTitleRecord>) -> Self {
-        Self {
-            titles: records.into_iter().map(|record| (record.session_id.clone(), record)).collect(),
+    pub fn with_cap(cap: usize) -> Self {
+        Self { titles: std::collections::HashMap::new(), cap }
+    }
+
+    /// Hydrate from the table, trimming to `cap` if it holds more.
+    ///
+    /// It can: `put` prunes to whatever cap *it* was handed, so a database written by a build with a
+    /// larger cap — or by an embedder with its own — is read by one with a smaller. Trimming here
+    /// rather than trusting the file keeps the bound a property of this process.
+    #[must_use]
+    pub fn from_records(records: Vec<MirrorTitleRecord>, cap: usize) -> Self {
+        let mut set = Self::with_cap(cap);
+        for record in records {
+            set.titles.insert(record.session_id.clone(), record);
+        }
+        set.evict_to_cap();
+        set
+    }
+
+    /// Drop the oldest-derived rows until the map is within `cap`.
+    ///
+    /// Oldest by `updated_at`, which is the same key the table's own prune uses, so the row a
+    /// restart loses is the row this would have dropped anyway. An evicted entry costs one
+    /// re-derivation on the next sweep that sees the file — never a name a person typed, which lives
+    /// in `session_meta` and is bounded separately.
+    fn evict_to_cap(&mut self) {
+        if self.titles.len() <= self.cap {
+            return;
+        }
+        let mut by_age: Vec<(String, String)> = self
+            .titles
+            .iter()
+            .map(|(id, record)| (record.updated_at.clone(), id.clone()))
+            .collect();
+        // Ascending, so the front is the oldest and `drain` takes exactly the overflow. The id is in
+        // the key so two rows written in the same millisecond still order deterministically rather
+        // than by whatever the map iterated first.
+        by_age.sort();
+        let overflow = self.titles.len() - self.cap;
+        for (_, id) in by_age.drain(..overflow) {
+            self.titles.remove(&id);
         }
     }
 
@@ -147,8 +198,12 @@ impl MirrorTitleSet {
     }
 
     /// Remember a freshly derived title, replacing any earlier one for the same session.
+    ///
+    /// Bounded on the way in, so a daemon that runs for a week over a growing corpus cannot outgrow
+    /// the cap its table is held to.
     pub fn insert(&mut self, record: MirrorTitleRecord) {
         self.titles.insert(record.session_id.clone(), record);
+        self.evict_to_cap();
     }
 
     #[must_use]
@@ -159,5 +214,73 @@ impl MirrorTitleSet {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.titles.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, at: &str) -> MirrorTitleRecord {
+        MirrorTitleRecord {
+            session_id: id.into(),
+            title: format!("title for {id}"),
+            size: 10,
+            updated_at: at.into(),
+        }
+    }
+
+    /// The **process** is bounded, not merely the file.
+    ///
+    /// `put` prunes the table on write, so a daemon that boots at the cap and then discovers
+    /// thousands more transcripts keeps the file at the cap while this map grows past it for the
+    /// life of the process — and daemons are long-lived. Insert is where that has to stop.
+    /// (Raised by an independent review.)
+    #[test]
+    fn insert_evicts_the_oldest_once_the_cap_is_reached() {
+        let mut set = MirrorTitleSet::with_cap(2);
+        set.insert(record("s-old", "2026-08-27T00:00:00.000Z"));
+        set.insert(record("s-mid", "2026-08-27T00:00:01.000Z"));
+        set.insert(record("s-new", "2026-08-27T00:00:02.000Z"));
+
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.title("s-old"), None, "the oldest derivation was the one dropped");
+        assert!(set.title("s-mid").is_some());
+        assert!(set.title("s-new").is_some());
+    }
+
+    /// Re-deriving a session already in the set **replaces** it rather than pushing another in, so a
+    /// long-running conversation cannot evict its neighbours by being re-read on every sweep.
+    #[test]
+    fn re_inserting_the_same_session_does_not_grow_the_set() {
+        let mut set = MirrorTitleSet::with_cap(2);
+        set.insert(record("s-1", "2026-08-27T00:00:00.000Z"));
+        set.insert(record("s-2", "2026-08-27T00:00:01.000Z"));
+        for i in 0..10 {
+            set.insert(MirrorTitleRecord {
+                session_id: "s-1".into(),
+                title: format!("grew {i}"),
+                size: 100 + i,
+                updated_at: format!("2026-08-27T00:00:1{i}.000Z"),
+            });
+        }
+
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.title("s-1"), Some("grew 9"));
+        assert!(set.title("s-2").is_some(), "the neighbour survived ten re-derivations");
+    }
+
+    /// A table written under a larger cap is trimmed by the process that reads it, rather than
+    /// trusted — which is what keeps the bound a property of this daemon.
+    #[test]
+    fn hydration_trims_a_table_bigger_than_the_cap() {
+        let records =
+            (0..5).map(|i| record(&format!("s-{i}"), &format!("2026-08-27T00:00:0{i}.000Z")));
+        let set = MirrorTitleSet::from_records(records.collect(), 3);
+
+        assert_eq!(set.len(), 3);
+        assert_eq!(set.title("s-0"), None);
+        assert_eq!(set.title("s-1"), None);
+        assert!(set.title("s-4").is_some(), "the newest survived");
     }
 }

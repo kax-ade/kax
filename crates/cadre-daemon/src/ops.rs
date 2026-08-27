@@ -1690,10 +1690,11 @@ impl SessionManager {
     /// did before this table existed.
     pub async fn hydrate_mirror_titles(&self) {
         let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        let cap = self.inner.deps.mirror_title_cap;
         match store.load().await {
             Ok(records) => self.inner.with_state(|state| {
                 state.mirror_titles =
-                    cadre_daemon_support::mirror_title::MirrorTitleSet::from_records(records);
+                    cadre_daemon_support::mirror_title::MirrorTitleSet::from_records(records, cap);
             }),
             Err(err) => eprintln!(
                 "[cadre] the remembered conversation titles could not be read ({err}) -- they will \

@@ -946,10 +946,15 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
                 ],
             )?;
             // Pruned here rather than on a timer, because this is the only thing that grows the
-            // table. Oldest-written first: unlike `session_meta`, nothing here is an eviction queue
-            // whose order a restart must reproduce — a wrongly evicted row costs one re-derivation,
-            // not a name somebody typed — so `updated_at` is a good enough key and needs no rowid
-            // bookkeeping. Kept as one statement so the common case (under cap) is a cheap no-op.
+            // table. Oldest-written first, and `updated_at` really is the whole key: the `rowid`
+            // beside it breaks ties **arbitrarily rather than by recency**, because `ON CONFLICT DO
+            // UPDATE` keeps a row's original rowid, so a re-derived old row sorts under a
+            // never-touched newer one written in the same millisecond. That is left as it is on
+            // purpose — unlike `session_meta`, nothing here is an eviction queue whose order a
+            // restart must reproduce, and the whole cost of evicting the wrong row is one
+            // re-derivation on the next sweep, never a name somebody typed. The tie-break is there to
+            // make the statement deterministic, not to rank. (Raised by an independent review.)
+            // Kept as one statement so the common case (under cap) is a cheap no-op.
             db.execute(
                 "DELETE FROM mirror_title WHERE session_id IN (
                      SELECT session_id FROM mirror_title
