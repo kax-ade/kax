@@ -782,6 +782,53 @@ function seedActiveTranscript(
  * go, and the chips arrive a microtask after the paste, so without it the screenshot is of an empty
  * composer taken a frame too early - the same trap `ScenarioTerminal` documents above.
  */
+/**
+ * A session transcript with the first @-mention's card already open.
+ *
+ * The card is a popover, so it does not exist in the DOM until something opens it -- a screenshot of
+ * this scenario without the click would be a picture of the transcript, which another scenario
+ * already takes. Staged the way `ScenarioComposerAttachment` stages its chips, and gated on the same
+ * `data-scenario-loading` sentinel so `markReady` cannot photograph the frame before the card
+ * mounts.
+ *
+ * The trigger is found by `data-turn` + role rather than by its label, because the label is
+ * translated and this file's fixtures are English-only.
+ */
+function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
+  const [opened, setOpened] = useState(false);
+  const clicked = useRef(false);
+
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      if (!clicked.current) {
+        const bubble = document.querySelector("[data-turn='user']");
+        const trigger = bubble?.querySelector<HTMLButtonElement>("button");
+        if (trigger) {
+          clicked.current = true;
+          trigger.click();
+        }
+      }
+      if (document.querySelector("[data-cadre-profile]")) {
+        setOpened(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading hidden />}
+      <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
 function ScenarioComposerAttachment({ sessionId }: { sessionId: string }) {
   const [staged, setStaged] = useState(false);
   const pasted = useRef(false);
@@ -4500,6 +4547,30 @@ export const SCENARIOS: Scenario[] = [
         type: "mention.state", sessionId: "session-quiet", pending: { "user-bea": 3 },
       });
       return renderComponent(store, controller, <ChatList onOpenSession={() => undefined} />);
+    },
+  },
+  {
+    /**
+     * **The card, open on the name that opened it.**
+     *
+     * The shot is the anchoring: five facts beside the mention rather than a column taken over or a
+     * window covered. It replaced an editor pane that only the transcript could open -- every other
+     * surface naming a person (the machine's people list, inside a modal; a 14px presence avatar)
+     * has no editor area to open into.
+     */
+    id: "user-card-open",
+    title: "User card - anchored to the name that opened it",
+    description:
+      "Clicking an @-mention, a speaker heading, a presence avatar or a person in a machine's people "
+      + "list opens this same card, anchored to whatever was clicked.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "You" },
+        { userId: "user-bea", name: "Bea" },
+      ]);
+      return renderComponent(store, controller, <ScenarioOpenUserCard sessionId={sessionId} />);
     },
   },
   {

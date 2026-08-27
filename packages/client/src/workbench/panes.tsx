@@ -57,7 +57,6 @@ import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { registerPreviewPane } from "./previewPane.js";
-import { registerProfilePane } from "./profilePane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -565,10 +564,6 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     // The file previewer's placeholder pane, on the same schedule and for the same reason: its
     // serializer has to exist before the editor part restores a persisted previewer column.
     const previewReady = registerPreviewPane();
-    // And the profile pane, on the same schedule and for the same reason: a reader who left a
-    // colleague's profile open in the right column has a persisted tab whose serializer must exist
-    // before the editor part restores the layout, or it is dropped in silence.
-    const profileReady = registerProfilePane();
     const [
       {
         EditorPane,
@@ -1030,7 +1025,6 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
     const markdownEditor = await markdownReady;
     const previewPane = await previewReady;
-    const profilePane = await profileReady;
     const editorService = await getService(IEditorService);
     const groupsService = await getService(IEditorGroupsService);
     // The editor part restores its persisted layout during `initialize`; opening
@@ -1137,7 +1131,6 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         for (const registration of registrations) registration.dispose();
         markdownEditor.dispose();
         previewPane.dispose();
-        profilePane.dispose();
         api = undefined;
       },
     };
