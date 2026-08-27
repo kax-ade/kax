@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LONG_CONTEXT_FLOOR, longContextIdFor, modelIdentity, splitModifier } from "./modelIdentity.js";
+import { LONG_CONTEXT_FLOOR, longContextIdFor, modelIdentity, nameModel, splitModifier } from "./modelIdentity.js";
 
 /**
  * The `[1m]` rules, tested where they are **authored** rather than where they are rendered.
@@ -94,5 +94,67 @@ describe("splitModifier and modelIdentity", () => {
   it("splits the modifier off and resolves the alias", () => {
     expect(splitModifier("sonnet[1m]")).toEqual({ base: "sonnet", longContext: true });
     expect(modelIdentity("claude", "sonnet[1m]").identity).toBe("claude-sonnet-5");
+  });
+});
+
+/**
+ * **What a picker row is allowed to call a model**, which is a question about evidence rather than
+ * about spelling.
+ *
+ * The fixture below is the one that made this necessary. Measured on 2026-08-25 against the proxy
+ * `ANTHROPIC_BASE_URL` this machine runs on, `GET /v1/models` named **two** claude ids —
+ * `claude-fable-5` and `claude-opus-5` — and *none* of `MODEL_ALIASES`' three targets. So a row
+ * naming `opus` "claude-opus-4-8" would be naming a model that endpoint refuses, which is worse than
+ * naming no model at all.
+ */
+const SERVED = ["claude-fable-5", "claude-opus-5"];
+
+describe("nameModel", () => {
+  /** Rung 1: the advertised string is what a spawn sends, so it is true whatever else is known. */
+  it("names a row by the string that will be sent", () => {
+    expect(nameModel("claude", "opus", undefined)).toEqual({ id: "opus" });
+  });
+
+  /** Rung 4: with nothing to corroborate it, the table says nothing. `claude-opus-4-8` is a guess. */
+  it("never resolves an alias on the table's word alone", () => {
+    expect(nameModel("claude", "opus", undefined).confirmed).toBeUndefined();
+  });
+
+  /** Rung 2: the endpoint's own list, which is the only source that knows what will actually run. */
+  it("confirms an id the endpoint listed", () => {
+    expect(nameModel("claude", "claude-opus-5", SERVED)).toEqual({ id: "claude-opus-5", confirmed: "claude-opus-5" });
+  });
+
+  /** The modifier is not part of the id an endpoint lists, so it is stripped before the lookup. */
+  it("confirms a 1M id through the model it modifies", () => {
+    expect(nameModel("claude", "claude-opus-5[1m]", SERVED)).toEqual({
+      id: "claude-opus-5[1m]",
+      confirmed: "claude-opus-5",
+    });
+  });
+
+  /** Rung 3: the table may *propose* a complete id, and only the endpoint may confirm one. */
+  it("resolves an alias only when the endpoint lists what the table points at", () => {
+    expect(nameModel("claude", "sonnet", ["claude-sonnet-5"])).toEqual({
+      id: "sonnet",
+      confirmed: "claude-sonnet-5",
+    });
+    expect(nameModel("claude", "opus", SERVED)).toEqual({ id: "opus", unlisted: true });
+  });
+
+  /** The disagreement this exists to surface: an advertised id no endpoint list names. */
+  it("reports an advertised id the endpoint did not list", () => {
+    expect(nameModel("claude", "claude-opus-4-8", SERVED)).toEqual({ id: "claude-opus-4-8", unlisted: true });
+  });
+
+  /** `default` never reaches a vendor, so no endpoint can list it and none of this applies to it. */
+  it("leaves default exempt", () => {
+    expect(nameModel("claude", "default", SERVED)).toEqual({ id: "default" });
+    expect(nameModel("claude", "default", [])).toEqual({ id: "default" });
+  });
+
+  /** An endpoint that answered with nothing has still answered: that is a fact, not a silence. */
+  it("treats an empty answer as an answer", () => {
+    expect(nameModel("claude", "claude-opus-5", [])).toEqual({ id: "claude-opus-5", unlisted: true });
   });
 });
