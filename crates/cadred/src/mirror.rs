@@ -82,6 +82,14 @@ impl MirrorManager<Tail> for ManagerMirrors {
         self.0.mark_title(session_id, title);
     }
 
+    async fn remember_title(&self, session_id: &str, title: &str, size: u64) {
+        self.0.remember_mirror_title(session_id, title, size).await;
+    }
+
+    fn derived_size(&self, session_id: &str) -> Option<u64> {
+        self.0.mirror_title_size(session_id)
+    }
+
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>) {
         let factory = mirror.factory;
         self.0.register_deferred_mirror(

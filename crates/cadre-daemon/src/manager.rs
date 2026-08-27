@@ -9,6 +9,7 @@ use std::time::Duration;
 use cadre_archive::{KeyRotationSink, SessionKeyStore};
 use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
@@ -255,6 +256,16 @@ pub struct Deps {
     /// How many sessions the set remembers. See
     /// [`cadre_daemon_support::session_meta::DEFAULT_SESSION_META_CAP`].
     pub session_meta_cap: usize,
+    /// Where derived transcript titles are remembered across restarts. The same
+    /// `SqliteConversationStore` again, a third facet of the one `cadre.db`.
+    ///
+    /// Separate from [`Self::session_meta_store`] because the two hold different kinds of fact — a
+    /// name a person chose against a title a file reported — and `mark_title` reads the first to
+    /// decide whether it may write the second. See [`cadre_daemon_support::mirror_title`].
+    pub mirror_title_store: Option<Arc<dyn MirrorTitleStore>>,
+    /// How many transcripts' titles are remembered. See
+    /// [`cadre_daemon_support::mirror_title::DEFAULT_MIRROR_TITLE_CAP`].
+    pub mirror_title_cap: usize,
 }
 
 /// Where a `session.spawn` `target` points.
@@ -311,6 +322,8 @@ impl Deps {
             process_probe: Arc::new(DefaultProcessProbe::new()),
             session_meta_store: None,
             session_meta_cap: DEFAULT_SESSION_META_CAP,
+            mirror_title_store: None,
+            mirror_title_cap: DEFAULT_MIRROR_TITLE_CAP,
         }
     }
 }
@@ -866,6 +879,16 @@ impl SessionManager {
     #[must_use]
     pub fn list_sessions(&self) -> Vec<String> {
         self.inner.with_state(|state| state.sessions.keys())
+    }
+
+    /// The transcript size a remembered title was derived at, for seeding discovery's own memo.
+    ///
+    /// The *size*, not the title: discovery already gets the title through `apply_session_meta` at
+    /// registration, and what it lacks after a restart is the answer to "have I read this file at
+    /// this length before". See [`cadre_daemon_support::mirror_title`].
+    #[must_use]
+    pub fn mirror_title_size(&self, session_id: &str) -> Option<u64> {
+        self.inner.with_state(|state| state.mirror_titles.derived_size(session_id))
     }
 
     #[must_use]
