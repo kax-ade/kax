@@ -4276,6 +4276,10 @@ function liveTranscriptSeamScenario(mode: "light" | "dark"): ReactElement {
  * The page is stamped **before** the live events for the reason the seam scenario gives: `joinHistory`
  * cuts the overlap by timestamp, so history stamped after the ring's oldest event is discarded and
  * nothing would be prepended at all.
+ *
+ * The reply is **held** until a test releases it -- see {@link HistoryGate}, which also records why a
+ * timer was not good enough. As a screenshot this therefore shows the transcript before any page has
+ * landed, which is the honest picture of a reader who has just reached the top.
  */
 function historyPrependScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller, mock } = createScenarioContext({ themeMode: mode });
@@ -4303,38 +4307,72 @@ function transcriptFiller(n: number): string {
 }
 
 /**
- * Answer `session.history` the way a daemon does, once with a page and thereafter with nothing new.
+ * A handle on the scenario's `session.history` replies, so a test can hold one open.
+ *
+ * Scenario-page only, exactly like `window.__cadreScenario` and `window.__cadreWorkbench`, and here
+ * for a reason a wall-clock delay could not cover. The behaviour under test is what the transcript
+ * does *while a page is in flight*, so the test has to be certain the reply has not landed when it
+ * takes its measurement - and "certain" is not what a timer gives you. The first version of this used
+ * a 400ms `setTimeout` and was green on a developer machine and red on CI, because a scroll event the
+ * page load itself produced asked for history before the test had measured anything, and the reply
+ * arrived first. A held reply turns that race into an ordering the test states.
+ */
+export interface HistoryGate {
+  /** How many `session.history` frames the scenario has seen, whoever asked. */
+  readonly asks: number;
+  /** How many replies are held, undelivered. */
+  readonly pending: number;
+  /** Deliver every held reply, and say how many there were. */
+  release(): number;
+}
+
+declare global {
+  interface Window {
+    __cadreHistoryGate?: HistoryGate;
+  }
+}
+
+/**
+ * Answer `session.history` the way a daemon does - once with a page, thereafter with nothing new -
+ * but only when the test says so.
  *
  * Wrapped around `mock.send` exactly as {@link answerProjectAdd} is, and for the same reason: the
  * client's promise resolves on a reply carrying its own `requestId`, so a mock that only records the
  * command leaves the request hanging until `fsTimeoutMs` and the scenario shows a failure the product
- * does not have.
- *
- * **Answered after a deliberate delay**, because the delay is the point. A `session.history` page is a
- * round trip, and a reply that landed synchronously with the scroll would let a broken implementation
- * pass by accident - the anchor it has to keep across the wait would never be waited on. The number is
- * chosen so a test can act *between* the ask and the answer, which is the only way to pose a reader
- * who scrolled back to the end while a page was in flight.
+ * does not have. What differs is *when*: the reply is queued rather than sent, and
+ * {@link HistoryGate.release} is what sends it. See {@link HistoryGate}.
  *
  * The second and later answers repeat the first reply's `cursor`, `hasMore` and `seam` with no events,
  * which `applyHistoryPage` recognizes as a page with nothing to publish and drops without notifying a
- * single selector. That keeps the scenario's steady state genuinely steady: the reader's own restored
- * scroll offset can put them back inside {@link WINDOW_LOOKAHEAD_PX} of the top, which asks again, and
- * a scenario that answered every ask with fresh events would page forever.
+ * single selector. Two things need that. The reader's own restored scroll offset can put them back
+ * inside {@link WINDOW_LOOKAHEAD_PX} of the top, which asks again, and a scenario that answered every
+ * ask with fresh events would page forever; and a page that comes back empty is one of the four ways a
+ * real fetch fails to prepend anything, which is the case `e2e/history-prepend.spec.ts` uses to prove
+ * an unanswerable page cannot wedge the scroll listener.
  */
 function answerSessionHistory(mock: MockSessionTransport, sessionId: string): void {
   const send = mock.send.bind(mock);
-  let answered = 0;
-  /** Long enough for a test to move the scroll box in between; short enough not to pad a suite. */
-  const roundTripMs = 400;
+  const held: (() => void)[] = [];
+  let asks = 0;
+  if (typeof window !== "undefined") {
+    window.__cadreHistoryGate = {
+      get asks() { return asks; },
+      get pending() { return held.length; },
+      release() {
+        const delivered = held.length;
+        for (const reply of held.splice(0)) reply();
+        return delivered;
+      },
+    };
+  }
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
     if (command.type !== "session.history" || command.sessionId !== sessionId) return;
     const requestId = command.requestId;
     const machineId = command.machineId;
-    const first = answered === 0;
-    answered += 1;
-    setTimeout(() => {
+    const first = asks === 0;
+    asks += 1;
+    held.push(() => {
       mock.emit({
         type: "session.history.result",
         requestId,
@@ -4345,7 +4383,7 @@ function answerSessionHistory(mock: MockSessionTransport, sessionId: string): vo
         hasMore: true,
         seam: true,
       } as never);
-    }, roundTripMs);
+    });
   };
 }
 
