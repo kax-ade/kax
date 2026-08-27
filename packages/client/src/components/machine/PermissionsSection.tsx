@@ -10,6 +10,7 @@ import {
   type MachinePermissions,
 } from "../../relay/permissions.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
+import { UserCard } from "../UserCard.js";
 
 /**
  * Who may use this machine: a grid of workspace roles, and a list of people.
@@ -180,9 +181,20 @@ export function PermissionsSection({
             {permissions.users.map((user) => (
               <li key={user.userId} className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5">
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm" title={user.userId}>
-                    {user.displayName}
-                  </span>
+                  {/* The case that decided the card's shape. This list is inside
+                      `MachineSettingsModal`, so there is no editor area to open a profile into and a
+                      second modal over the first is not a shape worth having. A popover is portalled
+                      out of the dialog's clipping and nests correctly inside its dismissable layer,
+                      so the dialog stays put while the card is open. */}
+                  <UserCard
+                    userId={user.userId}
+                    label={t("session.profile.openCardAria", { name: user.displayName })}
+                    className="block min-w-0 max-w-full"
+                  >
+                    <span className="block truncate text-sm" title={user.userId}>
+                      {user.displayName}
+                    </span>
+                  </UserCard>
                   <span className="block truncate text-[10px] text-muted-foreground">
                     {user.workspaceRole === null
                       ? t("machine.permissions.notAMember")

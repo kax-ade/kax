@@ -4,6 +4,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer, type ActiveWorkspace } from "../../store/context.js";
 import { listUsers, type RelayUserInfo } from "../../relay/shares.js";
 import { Button } from "../ui/button.js";
+import { UserCard } from "../UserCard.js";
 import { describeWorkspaceWriteError } from "./errors.js";
 
 /**
@@ -128,12 +129,18 @@ export function MembersSection({
           {members.map((member) => (
             <li key={member.userId} className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5">
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm" title={member.userId}>
-                  {member.displayName}
-                  {member.userId === server?.userId ? (
-                    <span className="ml-1 text-[10px] text-muted-foreground">you</span>
-                  ) : null}
-                </span>
+                <UserCard
+                  userId={member.userId}
+                  label={`about ${member.displayName}`}
+                  className="block min-w-0 max-w-full"
+                >
+                  <span className="block truncate text-sm" title={member.userId}>
+                    {member.displayName}
+                    {member.userId === server?.userId ? (
+                      <span className="ml-1 text-[10px] text-muted-foreground">you</span>
+                    ) : null}
+                  </span>
+                </UserCard>
                 {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and a
                     column of timestamps to the second is unscannable. */}
                 <span className="block truncate text-[10px] text-muted-foreground" title={member.createdAt}>

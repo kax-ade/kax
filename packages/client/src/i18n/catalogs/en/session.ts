@@ -344,6 +344,11 @@ export const session = {
     draftUnavailable: "You can mention people once the chat has started.",
   },
   profile: {
+    /* The trigger label on every surface that names a person: an @mention, a speaker heading,
+       a presence avatar, a permissions row. Stated rather than derived from the trigger text,
+       because half of them are two initials in a circle -- "BE" says nothing about opening a
+       profile, and only the caller knows whose name it is wrapping. */
+    openCardAria: "about {{name}}",
     status: "Status",
     online: "Online",
     offline: "Offline",

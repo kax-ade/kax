@@ -27,6 +27,7 @@ import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
+import { UserCard } from "../UserCard.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
@@ -450,11 +451,38 @@ const AGENT_SPEAKER_KEY = "session.transcript.agentSpeaker" satisfies MessageKey
  * than a `title` or an `aria-label` on the bubble, because it has to be *read in sequence, before
  * the words*, which is exactly what a text node does and what a label on a container does not.
  */
-function SpeakerName({ name, visible = false }: { name: string; visible?: boolean }) {
+function SpeakerName({
+  name,
+  userId,
+  visible = false,
+}: {
+  name: string;
+  /** Empty for a turn with no attributable author -- a mirrored transcript's, typically. */
+  userId?: string;
+  visible?: boolean;
+}) {
+  const label = <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary" : "sr-only"}>{name}</span>;
+  /*
+    **Only the visible heading opens a card**, and the asymmetry is deliberate rather than an
+    oversight. This name is `sr-only` on most turns -- the reader's own, and every continuation of a
+    run -- so wrapping it unconditionally would put an invisible button into the tab order on every
+    single turn in the transcript, which is a worse accessibility outcome than the one the sr-only
+    name exists to fix. A screen-reader user reaches the same card from the `@mention` in the text,
+    from the presence avatars, and from the machine's people list.
+
+    An unattributed turn gets no card either: there is no id to open one for.
+  */
+  if (!visible || userId === undefined || userId === "") return label;
+  return <SpeakerCard name={name} userId={userId}>{label}</SpeakerCard>;
+}
+
+/** Split out so `SpeakerName` can stay a plain function for the non-card path. */
+function SpeakerCard({ name, userId, children }: { name: string; userId: string; children: ReactNode }) {
+  const tr = useT();
   return (
-    <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary" : "sr-only"}>
-      {name}
-    </span>
+    <UserCard userId={userId} label={tr("session.profile.openCardAria", { name })}>
+      {children}
+    </UserCard>
   );
 }
 
@@ -467,7 +495,7 @@ function SpeakerName({ name, visible = false }: { name: string; visible?: boolea
  */
 function UserMessage() {
   const tr = useT();
-  const { name, mine, grouped } = useUserTurn();
+  const { name, userId, mine, grouped } = useUserTurn();
   return (
     <MessagePrimitive.Root
       className={cn(
@@ -481,7 +509,11 @@ function UserMessage() {
         of the same person's - and `visible` is what expresses it. The name itself is now always
         present for a reader who cannot see the sides; see `SpeakerName`.
       */}
-      <SpeakerName name={humanSpeaker(tr, name, mine)} visible={!mine && !grouped && name.length > 0} />
+      <SpeakerName
+        name={humanSpeaker(tr, name, mine)}
+        userId={userId}
+        visible={!mine && !grouped && name.length > 0}
+      />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
