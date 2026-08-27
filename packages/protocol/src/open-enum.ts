@@ -116,6 +116,8 @@ export const OPEN_ENUM_EXPORTS = [
   "PlanEntryPriority",
   "PlanEntryStatus",
   "ProviderAuthMode",
+  "SearchAuthor",
+  "SearchHas",
   "SessionActivityState",
   "StopReason",
   "ToolCallStatus",

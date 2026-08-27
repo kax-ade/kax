@@ -101,6 +101,10 @@ pub struct UplinkDeps {
     /// arriving over one binding is visible to the next `daemon.info` without a restart.
     pub models: Arc<crate::models::ModelsStore>,
     pub http: Arc<dyn cadre_archive::HttpTransport>,
+    /// Answers `session.search`, shared with [`crate::host::DaemonHost`] so a search over a binding
+    /// enumerates the same history a local one does -- including the mirror index, which neither
+    /// surface could publish for itself (see [`crate::search::MirrorIndex`]).
+    pub search: Arc<crate::search::SearchService>,
     /// Which binding a session started over the **local socket** belongs to (issue #184), shared
     /// with [`crate::host::DaemonHost`] so a daemon that gains its *first* binding at runtime
     /// attributes later local spawns to it instead of to nothing.
@@ -378,6 +382,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.projects),
             self.deps.fs.clone(),
             Arc::clone(&self.deps.models),
+            Arc::clone(&self.deps.search),
         );
         let options = crate::daemon::forwarder_options(
             binding,
@@ -590,6 +595,11 @@ mod tests {
         let session_keys = Arc::clone(&deps.session_key_store);
         let registry = Arc::clone(&deps.registry);
         let manager = SessionManager::new(deps);
+        let search = crate::search::SearchService::new(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            crate::search::MirrorIndex::new(),
+        );
         let shells = Arc::new(
             ShellManager::builder(
                 Arc::new(|_| None),
@@ -602,6 +612,7 @@ mod tests {
             UplinkDeps {
                 manager,
                 registry,
+                search,
                 session_keys,
                 shells,
                 models: Arc::new(crate::models::ModelsStore::new(config_dir.to_path_buf())),
