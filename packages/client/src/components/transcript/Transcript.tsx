@@ -620,9 +620,22 @@ interface Anchor {
    *   its caller (`SessionPanel`'s `fetchingOlder`), which is where a network lock belongs -- it is
    *   the side that knows whether the request settled.
    * - **Re-measured, not remembered.** A `true` anchor is refreshed from the live viewport on every
-   *   scroll event, so however long the page takes it describes where the reader is *now*; and it
-   *   is dropped the moment they are back at the end, because a reader at the end is not keeping a
-   *   place and restoring one would pull them off it.
+   *   scroll event, so however long the page takes it describes where the reader is *now* rather than
+   *   where they were when they reached the top. It is refreshed *before* the exits below, which is
+   *   the half that matters: within {@link WINDOW_LOOKAHEAD_PX} the branch further down re-captures
+   *   anyway, so the only place this rule is observable is a reader who has scrolled **past** the
+   *   lookahead while their page was in flight - and without it they are restored to a place they
+   *   left, by exactly the distance they travelled. `e2e/history-prepend.spec.ts` poses that.
+   * - **Dropped once the reader is back at the end**, whose reach is narrower than it looks and is
+   *   worth stating so nobody re-derives it. It changes no restore: the refresh above has by then
+   *   measured them *at* the end, so the arithmetic preserves that and puts them back there either
+   *   way - and assistant-ui's own stick-to-bottom, which re-pins on any mutation while it believes
+   *   it is at the bottom, would cover it a second time. What the drop is actually for is the
+   *   `ResizeObserver` below, which stands down while **any** anchor is pending: without the drop, a
+   *   page in flight would disable the viewport's follow-the-end-on-resize for the whole round trip
+   *   (up to `fsTimeoutMs` for one that never answers), and that observer exists for a measured
+   *   clipping defect. No test covers the clause on its own, precisely because both of the paths that
+   *   would show it are masked by the library re-pinning.
    *
    * What is left of the failure modes is bounded rather than absent: a `true` anchor whose page
    * never lands survives until the reader returns to the bottom or the pane retargets, and would be
@@ -757,9 +770,10 @@ function WindowedMessages() {
         where they actually are -- and re-measuring is free, because this handler already read every
         metric it needs.
 
-        Dropped outright rather than refreshed once the reader is back at the end. They are not
-        keeping a place any more; restoring one would be the tail-follow's exact opposite, yanking
-        them off the bottom by the height of a page they had stopped waiting for.
+        Dropped outright rather than refreshed once the reader is back at the end. Not for the
+        restore's sake - a refresh taken *at* the end restores to the end - but so that a page in
+        flight does not leave `anchor.current` set, which is what the ResizeObserver below stands
+        down for. See `Anchor.awaited`.
       */
       if (anchor.current?.awaited === true) {
         anchor.current = atBottom.current ? undefined : measure(true);
@@ -831,9 +845,11 @@ function WindowedMessages() {
     const observer = new ResizeObserver(() => {
       // A pending anchor means more transcript has arrived or is arriving and its offset is about to
       // be restored; pinning to the end here would throw away the place that restore exists to keep.
-      // The `atBottom` half already covers an awaited page on its own - such an anchor is only ever
-      // captured away from the end and is dropped the moment the reader returns to it - so this is
-      // one guard for both kinds rather than two rules to keep in step.
+      // One guard for both kinds of anchor rather than two rules to keep in step, and it is *this*
+      // guard that the drop-at-the-end clause in the scroll listener exists to serve: an awaited page
+      // is only ever asked for away from the end, so without the drop a request in flight - up to
+      // `fsTimeoutMs` for one that never answers - would stand this observer down for a reader who
+      // had since returned to the bottom.
       if (!atBottom.current || anchor.current) return;
       viewport.scrollTop = viewport.scrollHeight;
     });
