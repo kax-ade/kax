@@ -32,6 +32,17 @@ import type { ModelOption } from "./useAvailableModels.js";
  * `default` renders nothing. It is CADRE's sentinel, never sent, never suffixed, and its resolution
  * text comes from the machine (#449) — a second line calling it `default` would displace the one
  * line on that row that says something.
+ *
+ * # What this does *not* clean up, stated rather than implied
+ *
+ * The row's third line is still the vendor's own `description`, and on a proxied endpoint that prose
+ * can name a snapshot the endpoint refuses — a live claude describes `opus[1m]` as "Opus 4.8 with 1M
+ * context" against a gateway serving no 4.8. So a row can read "did not list this id" above a
+ * sentence that says "Opus 4.8". An independent review raised it and it is **left**, for two reasons:
+ * the description is the one thing on the `default` row that says anything at all (#449), so
+ * suppressing it by rule would cost the feature it was added for; and the id line is deliberately
+ * placed *above* it, so the checkable fact is what a reader meets first and the prose reads as what
+ * it is — a third party's sentence, at rung 3 of the ordering this module documents.
  */
 export function ModelIdLine({
   vendor,
