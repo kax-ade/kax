@@ -56,6 +56,16 @@ const webPlatform: Platform = {
   async openExternal() {},
 };
 
+/**
+ * Recent, and the same instant for every row.
+ *
+ * The chat list hides sessions outside a horizon measured against the wall clock, so a fixture
+ * pinned to a date in the repo's past is filtered out of every assertion below -- these tests are
+ * about rows, not about the horizon, and the two that *are* about it set their own timestamps.
+ * One shared instant rather than a fresh `Date.now()` per call, so tied rows stay in seed order.
+ */
+const RECENT = new Date(Date.now() - 11 * 60_000).toISOString();
+
 function session(sessionId: string, over: Partial<SessionSummary> = {}): SessionSummary {
   return {
     sessionId,
@@ -64,7 +74,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     cwd: "C:/work/cadre",
     name: "",
     status: "running",
-    startedAt: "2026-06-15T09:00:00.000Z",
+    startedAt: RECENT,
     lastSeq: -1,
     state: "alive" as const,
     ...over,
@@ -273,7 +283,8 @@ describe("chat list rows", () => {
   it("puts title, time and status dot on one line, time before the dot, with no badge", () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date("2026-06-15T09:02:00.000Z"));
+      // Two minutes after the seed, derived rather than written out - see the note on `RECENT`.
+      vi.setSystemTime(new Date(Date.parse(RECENT) + 2 * 60_000));
       const store = createSessionStore();
       seed(store);
       renderSidebar(store);
@@ -337,7 +348,7 @@ describe("chat list rows", () => {
     // positionally, as the row-shape test above does - icon, title, time, dot - with the text checked
     // so a reordering cannot make this assert about the wrong cell.
     const when = [...filed.children][2]!;
-    expect(when.textContent).toBe("Jun 15");
+    expect(when.textContent).toBe("11m ago");
     expect(when.className).not.toContain("line-through");
 
     const live = screen.getByLabelText(/open session Fix the transport race/);
@@ -362,7 +373,9 @@ describe("chat list rows", () => {
     vi.useFakeTimers();
     try {
       // 30s after the seeded session started, so the row opens on the boundary that goes stale.
-      vi.setSystemTime(new Date("2026-06-15T09:00:30.000Z"));
+      // Derived from `RECENT` rather than written out, because the fixtures are now dated relative
+      // to the wall clock: a literal instant would put the whole seed in the clock's future.
+      vi.setSystemTime(new Date(Date.parse(RECENT) + 30_000));
       const store = createSessionStore();
       seed(store);
       renderSidebar(store);
@@ -580,5 +593,95 @@ describe("chat list highlighting", () => {
 
     expect(screen.queryByLabelText(/on a machine this project does not reach/)).toBeNull();
     expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+  });
+});
+
+/**
+ * The horizon, from the machine's second line down into the rows underneath it.
+ *
+ * The hook, the persistence and the filter are covered where they live
+ * (`useMachineSessionView.test.tsx`, `session-list.test.ts`); what is only true here is the wiring
+ * -- that the menu on the header line reaches the list beneath it, and that a machine emptied by
+ * its own default says so instead of looking like a machine with nothing on it.
+ */
+describe("chat list horizon", () => {
+  const OLD = new Date(Date.now() - 25 * 24 * 60 * 60 * 1000).toISOString();
+
+  function seedAges(store: ReturnType<typeof createSessionStore>, sessions: SessionSummary[]): void {
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "session.list.result", sessions });
+  }
+
+  async function chooseHorizon(user: ReturnType<typeof userEvent.setup>, option: string): Promise<void> {
+    await user.click(screen.getByLabelText("how far back Studio's sessions go"));
+    await user.click(await screen.findByRole("option", { name: option }));
+  }
+
+  it("hides a session older than the default week, and shows it again at all time", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedAges(store, [
+      session("s-fresh", { name: "Fix the transport race" }),
+      session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD }),
+    ]);
+    renderSidebar(store);
+
+    expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
+    expect(screen.queryByLabelText(/open session Bump the bundle budget/)).toBeNull();
+
+    await chooseHorizon(user, "All time");
+
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
+    expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
+  });
+
+  /**
+   * A month back still excludes a 25-day-old session's neighbour at 40 days, so this also proves the
+   * middle option is wired to its own span rather than collapsing to one of the other two.
+   */
+  it("reaches further back at last month without reaching all the way", async () => {
+    const user = userEvent.setup();
+    const older = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+    const store = createSessionStore();
+    seedAges(store, [
+      session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD }),
+      session("s-ancient", { name: "Port the shell subsystem", startedAt: older, modifiedAt: older }),
+    ]);
+    renderSidebar(store);
+
+    await chooseHorizon(user, "Last month");
+
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
+    expect(screen.queryByLabelText(/open session Port the shell subsystem/)).toBeNull();
+  });
+
+  /**
+   * Without this line a machine whose work is all older than a week reads as a machine with no
+   * sessions at all -- and the count beside its name is hidden while it is expanded, so nothing else
+   * on screen contradicts that.
+   */
+  it("says why an emptied machine is empty, and widens in one click", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedAges(store, [session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD })]);
+    renderSidebar(store);
+
+    expect(screen.getByText("No sessions in the last 7 days")).toBeDefined();
+
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
+    expect(screen.queryByText("No sessions in the last 7 days")).toBeNull();
+  });
+
+  /** An empty machine is empty; the sentence is about the horizon and would be a non-sequitur. */
+  it("says nothing about the horizon on a machine that has no sessions at all", () => {
+    const store = createSessionStore();
+    seedAges(store, []);
+    renderSidebar(store);
+
+    expect(screen.queryByText("No sessions in the last 7 days")).toBeNull();
   });
 });

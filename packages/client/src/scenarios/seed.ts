@@ -70,6 +70,29 @@ export function dayAt(daysAgo: number, hour: number, minute: number): string {
 }
 
 /**
+ * The `startedAt` every seeded session gets unless it says otherwise.
+ *
+ * Recent, and **shared**. Both halves are load-bearing:
+ *
+ * - *recent*, because the chat list now hides sessions outside a horizon measured against the wall
+ *   clock, and {@link FIXED_NOW} is months in the past -- a fixture pinned to it would be filtered
+ *   out of every scenario and every sidebar test, which reads as the feature being broken rather
+ *   than as it working;
+ * - *shared*, computed once and handed to every caller, because a per-call `minutesAgo` would give
+ *   each seeded session a timestamp a millisecond or two later than the one before it. Ties are what
+ *   `FIXED_NOW` produced, and a stable sort leaves tied rows in seed order; breaking the ties would
+ *   silently reverse the order of every list that relies on it.
+ *
+ * Lazy rather than computed at import, so it dates from the first session a page seeds rather than
+ * from whenever the module happened to be pulled in.
+ */
+let defaultStart: string | undefined;
+function defaultStartedAt(): string {
+  defaultStart ??= minutesAgo(11);
+  return defaultStart;
+}
+
+/**
  * `MachineRow`, not `MachineInfo`: a local daemon also reports `unavailable` - the vendors it cannot
  * launch, with the resolver's own reason - and the terminal notes read it to tell a missing CLI from
  * a missing `node-pty`. A scenario that could not seed it could not pose the case at all.
@@ -162,7 +185,7 @@ export function claudeSession(
     cwd,
     name: id,
     status: "running",
-    startedAt: FIXED_NOW,
+    startedAt: defaultStartedAt(),
     lastSeq: -1,
     state: "alive",
     tracked: true,
