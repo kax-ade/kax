@@ -7488,9 +7488,9 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * A chat title wider than the pane. The row gives way at the title and nowhere else: the
-     * relative time, the status dot and the rename pencil are `shrink-0` and stay pinned to the right
-     * edge, because a control you cannot see is a control you cannot use.
+     * A chat title wider than the pane. The row gives way at the title and nowhere else: the status
+     * dot holds the left edge, and the relative time and the action menu are `shrink-0` and stay
+     * pinned to the right, because a control you cannot see is a control you cannot use.
      *
      * Shot in the workbench rather than in `sidebarFrame()` deliberately - the bug only existed in
      * VS Code's row-direction `.view-pane-content`, and a fixed-width column cannot reproduce it.
@@ -8287,6 +8287,38 @@ export const SCENARIOS: Scenario[] = [
             />
           </div>
         </div>,
+      );
+    },
+  },
+  {
+    /**
+     * The row's own menu, open.
+     *
+     * A scenario rather than only an e2e assertion because the thing worth looking at is a
+     * *composition*: a floating panel over a 280px sidebar, three verbs of very different weight in
+     * it, and one of them dead. Whether that reads - whether `Delete` is legibly unavailable rather
+     * than merely faint, whether the panel hangs off the gutter it was opened from rather than off
+     * the pane - is a pixel question, and pixel questions get a shot.
+     *
+     * Opened on a session re-seeded `state: "dead"`, which is the ordinary resting state of a
+     * conversation somebody will come back to and therefore the one where `Archive` is live. Left
+     * `alive` it would be dimmed too, and the shot would show two disabled items and prove nothing
+     * about either.
+     */
+    id: "sidebar-session-menu",
+    title: "Sidebar - a session's action menu",
+    description:
+      "The row's ... menu open: rename, archive (which is `session.setDone`), and delete drawn "
+      + "disabled because no command backs it yet.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      const summary = store.getState().sessions.get("chat-race");
+      if (summary !== undefined) seedSession(store, { ...summary, state: "dead" }, { active: true });
+      return renderComponent(
+        store,
+        controller,
+        <AutoOpenMenu label="more actions for Fix the transport race">{sidebarFrame()}</AutoOpenMenu>,
       );
     },
   },
