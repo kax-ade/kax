@@ -55,6 +55,27 @@ export const DEFAULT_MODEL_ID = "default";
  * `BUILTIN_MODELS` holds for the same models. They inherit that table's review cadence: when the
  * floor is refreshed for a new generation, these move with it or they start naming the wrong
  * snapshot. Codex and gemini report no aliases at all, so they have no entries.
+ *
+ * # It is a hypothesis now, not an answer
+ *
+ * **Every entry here is wrong on at least one real endpoint**, which is the correction #454 makes.
+ * `GET {ANTHROPIC_BASE_URL}/v1/models` on this machine, measured 2026-08-25, named twenty-two models
+ * of which two were claude's — `claude-fable-5` and `claude-opus-5` — and **none** of the three
+ * targets below. A live spawn agreed: `claude-fable-5` answered, `claude-opus-4-8` and `sonnet` were
+ * both refused as "may not exist or you may not have access". The vendor's own prose was wrong the
+ * same way, describing `opus[1m]` as "Opus 4.8 with 1M context" against an endpoint that serves no
+ * 4.8 at all.
+ *
+ * So this table no longer *names* anything on its own. {@link nameModel} will only spell an alias out
+ * as a complete id when an endpoint's own list contains that id — the table proposes, the endpoint
+ * confirms, and where there is no endpoint list the row is called by the string that will be sent.
+ * That subsumes the narrower fix of scoping the table to profiles with no base URL override: an
+ * endpoint that has answered is better evidence than a guess about which endpoints are proxies.
+ *
+ * It stays because two things still need it, and neither is a naming claim: the fold that collapses
+ * `sonnet`, `sonnet[1m]` and `claude-sonnet-5` into one row ({@link modelIdentity}), and the
+ * documentation of {@link LONG_CONTEXT_FLOOR}, which is what keeps the 1M switch alive on a machine
+ * whose harvest failed.
  */
 export const MODEL_ALIASES: Record<Vendor, Readonly<Record<string, string>>> = {
   claude: {
@@ -177,8 +198,80 @@ export function completeModelId(vendor: Vendor, base: string): string {
 /**
  * The key two advertised ids share when they name the same model: the modifier stripped and the
  * alias resolved. This is what collapses `sonnet`, `sonnet[1m]` and `claude-sonnet-5` into one row.
+ *
+ * **A grouping key, not a name.** It is the one remaining use of {@link MODEL_ALIASES} that survives
+ * being wrong: two strings folded into one row when they were really two models costs a menu entry,
+ * where a row *called* by an id the endpoint refuses costs a turn. What a row is called is
+ * {@link nameModel}'s answer.
  */
 export function modelIdentity(vendor: Vendor, id: string): ModelIdParts & { identity: string } {
   const parts = splitModifier(id);
   return { ...parts, identity: completeModelId(vendor, parts.base) };
+}
+
+/**
+ * What a row may truthfully call one advertised model id, given what an endpoint has said.
+ *
+ * Nothing here is a validity claim in either direction, and it deliberately reads as a report about
+ * a *list* rather than a prediction about a turn: `set_model` answers success for an id no vendor
+ * serves, and an aggregating proxy may route one it never advertised. See
+ * `machine.providers.models.notValidated`, whose wording this follows.
+ */
+export interface ModelNaming {
+  /**
+   * The advertised string — **exactly what a spawn sends**, so it is true whatever else is known and
+   * whatever else is unknown. This is the one field that is always populated.
+   */
+  id: string;
+  /**
+   * A complete id the endpoint's own list contains, when one names this row's model.
+   *
+   * Only ever a string that came back from `GET {base}/v1/models`, which is why it can be shown as
+   * the model's real id rather than as a guess about one.
+   */
+  confirmed?: string;
+  /**
+   * The endpoint answered, and nothing it named matches this row.
+   *
+   * Surfaced rather than hidden. It is the shape of the reported defect — an advertised id that
+   * cannot run — and it is also the ordinary state of an alias, because `/v1/models` lists complete
+   * ids and `opus` is a pointer the CLI resolves elsewhere. Copy must therefore say *"the endpoint
+   * did not list this"* and never *"this will be refused"*.
+   */
+  unlisted?: true;
+}
+
+/**
+ * **The trust ordering, in one function**, so no surface can invent its own.
+ *
+ * Four rungs, most trustworthy first, and each is applied only when the one above it cannot answer:
+ *
+ * 1. **The advertised string.** It is what `modelArgs` sends, so it cannot be wrong about the thing a
+ *    user is choosing. It is always the `id` of the answer, and #409's rule that the wire carries
+ *    what the machine advertised is untouched by anything here.
+ * 2. **The endpoint's own list** — `ProviderProfile.models`, filled by `machine.providers.discover`
+ *    (#453). The only source that knows what will actually run, so it is the only one allowed to add
+ *    a complete id. The modifier is stripped before the lookup, because `[1m]` is a context window
+ *    rather than a model and no endpoint lists it.
+ * 3. **{@link MODEL_ALIASES}, and only as a proposal.** Where the endpoint lists the id the table
+ *    points at, the two agree and the complete id is reported. Where it does not, the table is simply
+ *    not believed — `opus` stays `opus`.
+ * 4. **Nothing.** With no endpoint list at all the row is called by rung 1 alone. That is the whole
+ *    correction: a name that says less is better than one that is confidently wrong.
+ *
+ * `default` is exempt from every rung, as it is from every other rule in this module: it never
+ * reaches a vendor, so no endpoint can list it and `unlisted` about it would be a false accusation.
+ *
+ * `served === undefined` means **nobody has asked**, and an empty array means the endpoint answered
+ * with nothing. They are different facts and are kept apart: the first says a row cannot be checked,
+ * the second says it was checked and did not appear.
+ */
+export function nameModel(vendor: Vendor, id: string, served: readonly string[] | undefined): ModelNaming {
+  if (id === DEFAULT_MODEL_ID) return { id };
+  if (served === undefined) return { id };
+  const { base } = splitModifier(id);
+  if (served.includes(base)) return { id, confirmed: base };
+  const proposed = MODEL_ALIASES[vendor][base];
+  if (proposed !== undefined && served.includes(proposed)) return { id, confirmed: proposed };
+  return { id, unlisted: true };
 }

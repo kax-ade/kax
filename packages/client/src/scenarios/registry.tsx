@@ -865,6 +865,41 @@ function ScenarioOpenModelPicker({ sessionId }: { sessionId: string }) {
 }
 
 /**
+ * The same, for the new-chat card's model menu.
+ *
+ * Its own component rather than a parameter on the one above: the two triggers are found differently
+ * (the composer's has a testid, the card's has only its `aria-label`) and the card has *four* menus
+ * in one row, so "the first closed trigger" would open the folder picker instead.
+ */
+function ScenarioOpenDraftModelPicker({ machineId }: { machineId: string }) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const triggers = [...document.querySelectorAll<HTMLButtonElement>("button[aria-label='model']")];
+      const trigger = triggers[0];
+      if (trigger?.getAttribute("aria-expanded") === "true") {
+        setOpened(true);
+        return;
+      }
+      if (trigger && !trigger.disabled) trigger.click();
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the model menu to open" hidden />}
+      <DraftPanel machineId={machineId} />
+    </>
+  );
+}
+
+/**
  * Renders the pane idle, then announces a running turn one frame later.
  *
  * A `requestAnimationFrame` rather than a bare `useEffect`: the effect runs before the browser has
@@ -4596,6 +4631,59 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **The same menu once the endpoint has been asked** (#454) — the shot the report is about.
+     *
+     * The scenario above is the ordinary machine: every row is its label and the exact string a
+     * spawn will send, and nothing claims more than that. This one is a machine authenticating
+     * through a CADRE profile whose endpoint has answered, and the three states are all on screen
+     * at once: `claude-opus-5[1m]` resolved to the complete id the endpoint listed, `claude-fable-5`
+     * listed as itself, and every CLI alias flagged as absent from that list — which is true, and is
+     * the disagreement the alias table used to paper over by printing `claude-opus-4-8`.
+     *
+     * The ids come from {@link DISCOVERED_MODEL_IDS}, measured against the real gateway rather than
+     * invented: a fixture where the endpoint happened to serve `claude-opus-4-8` would photograph the
+     * table looking right.
+     */
+    id: "session-model-picker-endpoint",
+    title: "Session - the model menu after the endpoint has been asked",
+    description:
+      "A row may be named from the endpoint's own list, and otherwise by the string a spawn sends. "
+      + "The alias table only ever proposes: `opus` is not spelled `claude-opus-4-8` here, because "
+      + "this endpoint does not serve that id and a live spawn refused it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "sonnet" }),
+        { active: true },
+      );
+      return renderComponent(
+        store,
+        // Stubbed on the controller for the reason the providers scenarios stub it: the read is a
+        // daemon command and a scenario has no daemon.
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioOpenModelPicker sessionId={sessionId} />,
+      );
+    },
+  },
+  {
+    /**
      * What the pick above leaves behind in the scrollback, one turn later.
      *
      * Worth a shot of its own because it used to be the loudest thing on the screen: `[status]
@@ -5094,6 +5182,53 @@ export const SCENARIOS: Scenario[] = [
         text: "Have a look at the failing transport test and tell me what you find.",
       });
       return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    /**
+     * **The new-chat card's model menu, opened, with the endpoint's answer in it** (#454).
+     *
+     * The second of the two pickers, and it is here for the reason `LongContextToggle` has shots on
+     * both surfaces: one component draws the id line, and a change that renders correctly in a live
+     * session and wrongly on the card is exactly what a single shot would miss. It also carries the
+     * one thing the composer's menu cannot show — the vendor's own sentence *under* the id, which is
+     * the order these two lines have to be in, because on this endpoint the prose is the half that
+     * was measured wrong.
+     */
+    id: "spawn-draft-model-menu",
+    title: "New chat - the model menu, named from the endpoint",
+    description:
+      "Each row is the vendor's name, the id, and then the vendor's sentence. `Default` keeps its "
+      + "resolution line and gains no id, because it is never sent.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "sonnet",
+        runIn: "worktree.new",
+        text: "Have a look at the failing transport test and tell me what you find.",
+      });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioOpenDraftModelPicker machineId={SIDEBAR_PROJECT.machineId} />,
+      );
     },
   },
   {

@@ -831,8 +831,15 @@ describe("MachineSettingsModal - providers", () => {
       })),
     });
     renderProviders(seed(), controller);
-    // The row is displayed under the complete id...
-    expect(await screen.findByText("claude-sonnet-5")).toBeTruthy();
+    /*
+      The row is displayed under the string the machine advertised (#454): nothing here corroborates
+      `MODEL_ALIASES`' claim that `sonnet` *is* `claude-sonnet-5`, and on this machine's endpoint that
+      table is wrong. The pin below is still the interesting half, and it is now the more obviously
+      useful one — the complete id is a thing the page never claims, so typing it in is new intent by
+      construction.
+    */
+    expect(await screen.findByText("sonnet")).toBeTruthy();
+    expect(screen.queryByText("claude-sonnet-5")).toBeNull();
     await userEvent.type(screen.getByLabelText("add a Claude model id"), "claude-sonnet-5");
     await userEvent.click(screen.getByLabelText("add the Claude model id"));
     // ...and the machine has still never advertised that string, so adding it is a real change.

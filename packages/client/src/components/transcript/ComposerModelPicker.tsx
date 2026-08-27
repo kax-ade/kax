@@ -6,8 +6,10 @@ import { cn } from "../../lib/utils.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { LongContextToggle } from "../LongContextToggle.js";
+import { ModelIdLine } from "../ModelIdLine.js";
 import { splitModifier } from "../modelIdentity.js";
 import { modelIdToSend, modelOptionsFor, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+import { useEndpointModels } from "../useEndpointModels.js";
 
 /**
  * How long one pick suppresses an identical one, when nothing has answered it.
@@ -213,6 +215,16 @@ export function ComposerModelPicker({
   // `writable` and the composer's own note already speak for.
   const disabled = why !== undefined || models.length === 0;
 
+  /*
+    What the endpoint this session's machine authenticates through says it serves (#453, #454).
+
+    Asked here rather than per row so the menu costs one `machine.providers.read` however many
+    models it holds, and gated on `disabled` because a picker nobody can use has nothing to describe
+    — a read-only viewer, a Codex session, a machine with no models. The hook caches per machine, so
+    two panes on one machine still ask once.
+  */
+  const endpoint = useEndpointModels(machineId ?? "", vendor, !disabled);
+
   return (
     <>
       <Select
@@ -249,7 +261,21 @@ export function ComposerModelPicker({
         </SelectTrigger>
         <SelectContent>
           {models.map((option) => (
-            <SelectItem key={option.id} value={option.id}>
+            <SelectItem
+              key={option.id}
+              value={option.id}
+              /*
+                **The id, under the vendor's name for it.** `Opus` alone does not say which Opus, and
+                the table that used to answer that is wrong on a proxied endpoint — see
+                `ModelIdLine`. The trigger is unaffected: a `description` sits outside `ItemText`, so
+                the closed pill stays one short line.
+              */
+              description={
+                vendor === undefined ? undefined : (
+                  <ModelIdLine vendor={vendor} option={option} endpoint={endpoint} />
+                )
+              }
+            >
               {option.label}
             </SelectItem>
           ))}

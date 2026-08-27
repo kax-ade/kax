@@ -428,6 +428,25 @@ export const session = {
     modelVendorWhy: "{{vendor}} cannot change model without restarting the agent.",
     modelUnavailableWhy: "This session cannot be written to from here.",
     /**
+     * The id under a model's name in the menu, on **both** composers — shared for the same reason
+     * the 1M switch's keys below are: one component draws the line, and two copies of these three
+     * sentences would be two places to keep one product decision.
+     *
+     * They are worded as facts about a **list**, never as predictions about a turn. `/v1/models`
+     * names complete ids, so an alias like `opus` is missing from it by construction and is not
+     * thereby broken; and `set_model` answers success for ids no vendor serves, so no copy here may
+     * imply an id has been validated. Compare `machine.providers.models.notValidated`.
+     *
+     * `{{endpoint}}` is the base URL the machine's active profile names, already redacted by the
+     * daemon. `{{sent}}` is the advertised string a spawn carries, which differs from the listed id
+     * whenever the vendor offered a pointer (`sonnet`) for a snapshot (`claude-sonnet-5`).
+     */
+    modelIdListed: "listed by {{endpoint}}",
+    modelIdListedAs: "listed by {{endpoint}}, sent as {{sent}}",
+    modelIdUnlisted: "{{endpoint}} did not list this id",
+    /** Stands in for a profile that stores discovered ids without naming the endpoint they came from. */
+    modelIdEndpoint: "the endpoint",
+    /**
      * The 1M-context switch beside the picker, on **both** composers - the new-chat card reads these
      * keys too, unlike the `model*` ones above, because the control is one component and a second
      * copy of its three sentences would be two places to keep one product decision.
