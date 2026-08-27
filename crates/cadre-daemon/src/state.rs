@@ -1253,10 +1253,18 @@ impl State {
         let alive = state == SessionState::Alive;
         if let Some(summary) = self.summaries.get_mut(session_id) {
             summary.last_seq = event.seq;
-            // `alive` only. A tailed transcript's events are stamped with the clock at the moment the
-            // tailer *reads* the line, so backfilling a week-old file on first attach would date it
-            // "just now". The file's mtime is the honest witness there, and discovery feeds it
-            // through `mark_modified`.
+            // `alive` only. A mirror is `occupied`, never alive: `modified_at` for a conversation
+            // this daemon does not execute comes from the file's mtime, which discovery feeds in
+            // through `mark_modified`, and letting a tail write it would make "last activity"
+            // depend on when a reader happened to attach.
+            //
+            // The rule stands after #455 for a different reason than the one first written here.
+            // It used to say a tail's events are stamped when the tailer *reads* the line, so
+            // backfill would date a week-old file "just now"; that is no longer true — the stamp is
+            // now the vendor's own. What the change does is make this safe on the one tailed path
+            // that *is* alive, a `pty` binding resuming an existing transcript: those replayed lines
+            // carry their real, older instants, and `advance_modified` only ever moves forward, so a
+            // backfill can no longer date the row from the moment it was read.
             if alive {
                 advance_modified(summary, &event.ts);
             }

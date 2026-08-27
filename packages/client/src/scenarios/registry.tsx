@@ -3235,7 +3235,43 @@ interface ArchivedScenarioFixture {
   sessionId: string;
 }
 
-function archivedScenarioFixture(): ArchivedScenarioFixture {
+/**
+ * A three-week-old conversation, in the exact record shape Claude Code writes to
+ * `~/.claude/projects/<slug>/<session>.jsonl` — envelope fields and all, because the point of the
+ * fixture is that the stamp survives the envelope.
+ *
+ * Absolute UTC literals rather than `dayAt`, which is the opposite choice from
+ * `session-time-separators` and for the opposite reason: that fixture wants the `Today`/`Yesterday`
+ * branch, which only exists inside a seven-day band, and this one wants the branch an *old*
+ * conversation actually lands on — the `Intl` absolute date. A literal holds that still between two
+ * captures where `dayAt` would not.
+ *
+ * The first pair sits **~23½ hours** before the second rather than overnight, and that is
+ * load-bearing: the divider is drawn in the *reader's* zone, so a pair a few hours apart across
+ * midnight UTC is the same local day in half the world and the day divider would simply not appear
+ * for those readers. A day apart is a day apart everywhere.
+ *
+ * Three separators are earned, each by a different rule: the calendar day changes; a five-hour
+ * afternoon pause gives the clock time alone; and the ninety-minute `cargo test` splits the run
+ * *after* the tool's own output rather than between the call and its result, which is the boundary
+ * a tool call is forbidden to anchor. Before #455 every event here was stamped
+ * `1970-01-01T00:00:00.000Z`, so no day changed and no gap existed anywhere in the file, and not one
+ * divider was drawn.
+ */
+const OLD_ARCHIVE_JSONL = [
+  { type: "user", uuid: "a1", timestamp: "2026-06-15T09:40:12.101Z", message: { role: "user", content: "Where does the sidebar decide its widths?" } },
+  { type: "assistant", uuid: "a2", parentUuid: "a1", timestamp: "2026-06-15T09:41:03.882Z", message: { role: "assistant", content: [{ type: "text", text: "In `AppShell`, and the chat list is the only region that scrolls." }] } },
+  { type: "user", uuid: "a3", parentUuid: "a2", timestamp: "2026-06-16T09:11:44.007Z", message: { role: "user", content: "Good. Run the suite against it." } },
+  { type: "assistant", uuid: "a4", parentUuid: "a3", timestamp: "2026-06-16T09:12:20.415Z", message: { role: "assistant", content: [{ type: "text", text: "Running it now." }] } },
+  { type: "assistant", uuid: "a5", parentUuid: "a4", timestamp: "2026-06-16T09:12:21.006Z", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "cargo test --workspace" } }] } },
+  { type: "user", uuid: "a6", parentUuid: "a5", timestamp: "2026-06-16T10:47:55.310Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "test result: ok. 2174 passed; 0 failed" }] } },
+  { type: "assistant", uuid: "a7", parentUuid: "a6", timestamp: "2026-06-16T10:48:02.774Z", message: { role: "assistant", content: [{ type: "text", text: "Green - 2,174 passed, nothing failed." }] } },
+  { type: "user", uuid: "a8", parentUuid: "a7", timestamp: "2026-06-16T14:40:09.550Z", message: { role: "user", content: "Back. What was left over?" } },
+  { type: "assistant", uuid: "a9", parentUuid: "a8", timestamp: "2026-06-16T14:40:41.219Z", message: { role: "assistant", content: [{ type: "text", text: "The width fixture still pins `75ch`, which the metrics change made meaningless." }] } },
+  { type: "assistant", uuid: "a10", parentUuid: "a9", timestamp: "2026-06-16T14:41:16.884Z", message: { role: "assistant", content: [{ type: "text", text: "And the chat row's title cell has no `min-w-0`, so a long title pushes the clock off the edge." }] } },
+].map((r) => `${JSON.stringify(r)}\n`).join("");
+
+function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
   const server = {
     ...RELAY_USER,
     usk: RELAY_USER.secretKey,
@@ -3244,11 +3280,11 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
   };
   const sessionId = "session-archived";
   const sessionKey = generateSymmetricKey();
-  const rawJsonl = `${JSON.stringify({
+  const jsonl = rawJsonl ?? `${JSON.stringify({
     type: "assistant",
     message: { content: [{ type: "text", text: "Archived transcript restored from MinIO." }] },
   })}\n`;
-  const deltaBytes = new TextEncoder().encode(rawJsonl);
+  const deltaBytes = new TextEncoder().encode(jsonl);
   const sealedChunk = secretboxSeal(b64(deltaBytes), sessionKey);
   const chunkBytes = b64decode(sealedChunk.ciphertext);
   const sender = generateSigningKeyPair();
@@ -5407,6 +5443,52 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const fixture = archivedScenarioFixture();
+      activateServer(store, fixture.server);
+      store.getState().patchContext(fixture.server.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const archiveFetch: typeof fetch = async (input) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
+          return jsonResponse(fixture.contents);
+        }
+        if (rawUrl === fixture.contents.chunks[0]!.getUrl) {
+          return new Response(arrayBufferOf(fixture.chunkBytes), { status: 200 });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} />,
+      );
+    },
+  },
+  {
+    /**
+     * **Issue #455, end to end and through the real code**: relay manifest, encrypted chunk, the
+     * page's own decryption, the real `normalizeClaudeTranscript`, the real `toSessionEventMsgs`,
+     * and the real converter deciding where a separator goes.
+     *
+     * Nothing here is seeded past the bytes. `OLD_ARCHIVE_JSONL` is a Claude transcript in the shape
+     * the vendor writes one, sealed into the archive the way a real archive is sealed, and every
+     * time on screen was read back out of it. Before this change the whole conversation was stamped
+     * `new Date(0)` — 1970 — so the separators #447 added could not appear on an old session at all,
+     * which is the report this fixes.
+     */
+    id: "archived-session-old",
+    title: "Archived Session - a conversation from months ago",
+    description:
+      "The times come out of the vendor's own transcript, so an old archive reads as what it is. "
+      + "Three separators, three different rules: the calendar day changes and the divider names "
+      + "it; a ninety-minute `cargo test` splits the run after the tool's own output and never "
+      + "between the call and its result; and the afternoon's return after a five-hour pause gets "
+      + "the clock time alone. Every instant is the vendor's, read out of the archived bytes in "
+      + "this page - before #455 all of them said 1970-01-01 and no separator was drawn at all.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const fixture = archivedScenarioFixture(OLD_ARCHIVE_JSONL);
       activateServer(store, fixture.server);
       store.getState().patchContext(fixture.server.serverId, (ctx) => {
         if (ctx.identity) ctx.identity.accessToken = "scenario-token";
