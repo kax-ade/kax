@@ -152,6 +152,15 @@ impl Session {
         self.buffer.iter().cloned().collect()
     }
 
+    /// Buffered events by reference, in seq order — the whole ring, nothing cloned.
+    ///
+    /// The borrowing twin of [`Self::buffered`], for a reader that only wants to *look*: the ring
+    /// holds a thousand events or four megabytes, and a search that copied that per session per
+    /// query would spend more on the copy than on the matching.
+    pub fn buffer_iter(&self) -> impl Iterator<Item = &SessionEvent> {
+        self.buffer.iter().map(|b| &b.event)
+    }
+
     /// Buffered events with `seq >= from_seq`, in seq order.
     pub fn buffered(&self, from_seq: i64) -> Vec<SessionEvent> {
         self.buffer

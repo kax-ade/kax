@@ -480,6 +480,7 @@ dependencies = [
  "async-trait",
  "cadre-claude-sdk",
  "cadre-protocol",
+ "chrono",
  "futures",
  "portable-pty",
  "regex",

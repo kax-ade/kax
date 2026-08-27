@@ -34,7 +34,7 @@ import { EventKind } from "./event-kind.js";
 /**
  * Who produced the matched text, collapsed to the four classes a person filters by.
  *
- * Deliberately **not** {@link EventKind}: there are eighteen kinds and a user asking "what
+ * Deliberately **not** {@link EventKind}: there are fifteen kinds and a user asking "what
  * did I say about the deploy" is choosing between *me* and *the machine*, not between
  * `assistant_text` and `agent_thought_chunk`. The mapping is fixed daemon-side so every
  * machine agrees on it — `user_message` is `user`, `tool_call`/`tool_result` are `tool`,
