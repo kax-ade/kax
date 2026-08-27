@@ -70,10 +70,10 @@ fn classify_line(
             EventKind::Status,
             detailed("compacted", payload.and_then(|p| p.get("message"))),
         )],
-        Some("event_msg") => event_msg(payload, line, opts, &parsed),
-        Some("response_item") => response_item(payload, line, opts, &parsed),
-        Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(&parsed)),
-        None => unclassified_record(SCOPE, line, "undefined", opts, Some(&parsed)),
+        Some("event_msg") => event_msg(payload, line, opts, parsed),
+        Some("response_item") => response_item(payload, line, opts, parsed),
+        Some(kind) => unclassified_record(SCOPE, line, kind, opts, Some(parsed)),
+        None => unclassified_record(SCOPE, line, "undefined", opts, Some(parsed)),
     }
 }
 
