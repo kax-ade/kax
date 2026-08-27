@@ -5,6 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg, SessionState } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
+import { joinHistory } from "./transcript/joinHistory.js";
 import {
   appendToComposer,
   COMPOSER_FOCUS_ATTR,
@@ -307,13 +308,12 @@ export function SessionPanel({
     exists: the transcript runtime memoizes its conversion on this array's identity, and a fresh
     literal every render would rebuild the whole conversation every render.
 
-    `live` itself when there is no history, so the overwhelmingly common case allocates nothing at
-    all and behaves exactly as it did before this existed.
+    `joinHistory` and not a bare spread: the first history page is the newest window of the
+    transcript, which is the same stretch the replay ring already covers, so the overlap has to come
+    off or the reader sees the last few hundred lines twice. See that function for why the cut is by
+    timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
-  const events = useMemo(
-    () => (older.length === 0 ? live : [...older, ...live]),
-    [older, live],
-  );
+  const events = useMemo(() => joinHistory(older, live), [older, live]);
   /**
    * One `session.history` page in flight at a time, per panel.
    *

@@ -217,22 +217,36 @@ pub fn read_window(
     let upper = req.before.unwrap_or(size).min(size);
     let max_bytes = req.max_bytes.clamp(1, HISTORY_MAX_BYTES_MAX);
     let raw_start = upper.saturating_sub(max_bytes).max(floor);
-    let mut buf = vec![0u8; usize::try_from(upper.saturating_sub(raw_start)).unwrap_or(0)];
+    // **One byte before the window, when there is a byte to spare** — `FileTailer::prime`'s trick,
+    // and copying it is what makes the head rule correct rather than merely usually correct.
+    //
+    // The rule below is "discard everything up to the first newline", which is right when the
+    // window opened mid-record and wrong when it opened exactly *on* a record boundary: there the
+    // first line is whole, and discarding it loses a record from every page whose budget happens to
+    // land on a boundary — permanently, since the cursor then names the record after it. Starting
+    // one byte earlier makes the aligned case carry the previous record's newline at index 0, so
+    // "up to the first newline" discards a single byte and the whole record survives.
+    let read_from = if raw_start > floor { raw_start - 1 } else { raw_start };
+    let mut buf = vec![0u8; usize::try_from(upper.saturating_sub(read_from)).unwrap_or(0)];
     if !buf.is_empty() {
-        file.seek(SeekFrom::Start(raw_start)).map_err(|_| HistoryError::Unreadable)?;
+        file.seek(SeekFrom::Start(read_from)).map_err(|_| HistoryError::Unreadable)?;
         file.read_exact(&mut buf).map_err(|_| HistoryError::Unreadable)?;
     }
 
-    let mut lines = split_lines(&buf, raw_start);
-    // Mid-record at the head, and mid-write at the tail.
-    //
-    // `> floor` rather than `> 0`, and the difference is a whole record: `raw_start` is clamped *up*
-    // to the floor when the budget would have reached past it, and the floor is a line boundary by
-    // construction (it is the byte after line 0's newline). Dropping there would eat the rollout's
-    // first real record — which is precisely the record a reader paging to the start is after.
-    if raw_start > floor && !lines.is_empty() {
-        lines.remove(0);
-    }
+    // Where the first *complete* record starts inside `buf`. Zero at the floor, because a read that
+    // began there began on a boundary — `floor` is byte 0 for Claude and the byte after the Codex
+    // `session_meta`'s newline — and dropping there would lose the only record of a one-line
+    // transcript, which is the rule `crate::mirror::title::tail_lines` states.
+    let head = if read_from < raw_start {
+        // No newline at all in the window means it fell entirely inside one enormous record; there
+        // is nothing complete here, and `buf.len()` yields the empty window that says so.
+        buf.iter().position(|byte| *byte == b'\n').map_or(buf.len(), |at| at + 1)
+    } else {
+        0
+    };
+    let mut lines = split_lines(&buf[head..], read_from + head as u64);
+    // And mid-write at the tail: a record the vendor is still appending is not a record. Only when
+    // the window ran to EOF — a window that stops at a cursor stops on a boundary by construction.
     if upper == size && buf.last() != Some(&b'\n') && !lines.is_empty() {
         lines.pop();
     }
@@ -354,6 +368,17 @@ fn resolve_claude(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryE
     // each record at or after where the last one was found, and the records it skips over are
     // exactly the pruned ones. A map from line text to offset would be shorter and wrong — a pruned
     // record's offset would stay in the map and be handed to the next byte-identical line.
+    //
+    // **The residual, and its bound.** The scan matches on line *text*, so if a pruned record is
+    // byte-identical to a surviving one further down, the scan stops at the pruned copy and anchors
+    // the survivor a little early. An independent review found this; the reason it is accepted
+    // rather than fixed is what the bound guarantees. Two byte-identical Claude records carry the
+    // same `uuid`, which is the key `ClaudeThread` builds its graph on, so the input is already
+    // degenerate — and the consequence is a `seq` that is *slightly wrong*, never a `seq` that is
+    // duplicated: `SeqCursor` takes `max(anchor, previous + 1)`, so the numbering stays strictly
+    // increasing whatever the anchor says. Uniqueness is the property the client's message ids rest
+    // on; exactness of the anchor only shifts where a page's ids sit, and both pages of a
+    // degenerate file would shift them the same way, since the scan is deterministic.
     let mut cursor = 0usize;
     let mut offset_of = |line: &str| -> u64 {
         while cursor < lines.len() && lines[cursor].text != line {
@@ -451,6 +476,16 @@ fn iso_of(ms: i64) -> Timestamp {
 ///
 /// Bounded: a "line" longer than this is not a `session_meta` record, and reading an unbounded one
 /// to find that out is the failure mode the check exists to prevent.
+///
+/// **Four times `crate::mirror::first_line`'s 64 KiB, which is deliberate and is what keeps the two
+/// consistent.** An independent review read the ceiling as a new restriction on valid rollouts; it
+/// is the opposite. `locate_codex` reads its `session_meta` through that 64 KiB window, so any file
+/// that reached this module as a Codex target has already passed a *stricter* test than this one,
+/// and a rollout whose line 0 exceeded 64 KiB would never have been adopted as a session at all.
+/// The margin is for the one path that does not go through discovery — `LocateTranscript`, for a
+/// CADRE-spawned session — and 256 KiB is the same budget `locate_claude`'s `HEAD_BUDGET` spends on
+/// the same question. A real `session_meta` payload is `{ id, cwd, originator, source, … }`: bytes,
+/// not kilobytes.
 const FIRST_LINE_BUDGET: usize = 256 * 1024;
 
 fn first_line(file: &mut std::fs::File) -> Result<(String, u64), HistoryError> {
@@ -610,6 +645,58 @@ mod tests {
         assert_eq!(texts(&whole), vec!["first", "second"]);
         assert!(!whole.seam);
         assert!(!whole.has_more);
+    }
+
+    /// **A budget that lands exactly on a record boundary keeps that record.**
+    ///
+    /// Raised by an independent review, and it was right: the head rule is "discard up to the first
+    /// newline", which is correct for a window that opened mid-record and loses a whole record for
+    /// one that opened *on* a boundary — permanently, because the cursor then names the record after
+    /// the one that vanished. Drop the `raw_start - 1` in `read_window` and this goes red on both
+    /// assertions: `m1` disappears from the window and the cursor skips past it.
+    ///
+    /// The fixture makes the alignment exact rather than hoping for it: the budget is the byte
+    /// length of the last two records, so `upper - max_bytes` is precisely where the second begins.
+    #[test]
+    fn a_window_whose_budget_lands_on_a_record_boundary_keeps_that_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lines: Vec<String> = (0..3).map(|i| claude_user(i, &format!("m{i}"))).collect();
+        let path = write(dir.path(), "s.jsonl", &lines);
+        // Every line is written with a trailing newline, so record 1 begins at len(0)+1 and the
+        // window below asks for exactly the bytes from there to EOF.
+        let m1_begins = lines[0].len() as u64 + 1;
+        let exact = lines[1].len() as u64 + 1 + lines[2].len() as u64 + 1;
+
+        let window = read_window(&path, Vendor::Claude, &req(exact)).expect("a window");
+        assert_eq!(
+            texts(&window),
+            vec!["m1", "m2"],
+            "the record the budget landed on is whole, so it belongs to this window"
+        );
+        assert_eq!(window.start, m1_begins, "and the cursor names it rather than skipping it");
+        assert!(window.has_more, "m0 is still below");
+
+        // And the page below reaches m0 with nothing lost between the two.
+        let next = read_window(
+            &path,
+            Vendor::Claude,
+            &HistoryRequest { before: Some(window.start), ..req(HISTORY_MAX_BYTES_DEFAULT) },
+        )
+        .expect("a window");
+        assert_eq!(texts(&next), vec!["m0"]);
+        assert!(!next.has_more);
+    }
+
+    /// A window that fell entirely inside one enormous record has nothing complete in it, and says
+    /// so by advancing rather than by returning a fragment.
+    #[test]
+    fn a_window_with_no_newline_in_it_at_all_is_empty_rather_than_a_fragment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let huge = "x".repeat(8192);
+        let path = write(dir.path(), "s.jsonl", &[claude_user(0, "below"), claude_user(1, &huge)]);
+        let window = read_window(&path, Vendor::Claude, &req(64)).expect("a window");
+        assert!(window.events.is_empty(), "{:?}", window.events.len());
+        assert!(window.has_more);
     }
 
     /// A record the vendor is still writing is not a record.
