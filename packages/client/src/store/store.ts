@@ -2080,6 +2080,24 @@ export function createSessionStore(options: {
         for (const sessionId of droppedSessionIds) {
           ctx.sessions.delete(sessionId);
           ctx.transcripts.delete(sessionId);
+          /*
+            The paged-in history goes with the live stream, and forgetting it is not tidiness.
+            `SessionHistorySlice` carries three things that outlive their session badly: `seam`,
+            which `SessionPanel` reads to draw the "earlier history is above this line" bar, so a
+            machine that leaves and comes back with the same `sessionId` -- which is the ordinary
+            case, the id is the transcript's, not the connection's -- would mark a seam on a
+            transcript no page had been fetched for; `hasMore`, which `Controller.loadOlderHistory`
+            short-circuits on, so a stale `false` makes scroll-up paging resolve without ever asking;
+            and the events themselves, which `joinHistory` concatenates in front of the live ones.
+
+            **It closes the standing leak and not the in-flight one.** A `session.history` reply
+            already on the wire when the machine goes will still reach `applyHistoryPage`, which asks
+            nothing about the roster, and write the slice back. That is general rather than particular
+            to history -- no pending-request map in `controller.ts` is cancelled when a machine leaves
+            the pool; every one of them relies on its own `fsTimeoutMs` deadline -- so cancelling them
+            is a change of its own, with its own review, rather than a line here.
+          */
+          ctx.history.delete(sessionId);
           ctx.liveEventAt.delete(sessionId);
           ctx.presence.delete(sessionId);
           ctx.turns.delete(sessionId);

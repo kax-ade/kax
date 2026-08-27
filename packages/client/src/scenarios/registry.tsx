@@ -4257,6 +4257,118 @@ function liveTranscriptSeamScenario(mode: "light" | "dark"): ReactElement {
 }
 
 /**
+ * One page of older transcript, arriving **because the reader scrolled to the top** rather than
+ * seeded into the store in advance.
+ *
+ * The distinction is the whole reason this exists next to the seam scenario above, which calls
+ * `applyHistoryPage` itself and therefore never poses the moment that matters: the reader is standing
+ * at the top of the scrollback and a screenful of older transcript is inserted *above* them. Whether
+ * the transcript keeps their place across that insertion cannot be shown by a store already holding
+ * the page, and it cannot be shown in jsdom either -- assistant-ui's external store does not pick up
+ * a re-rendered `events` prop under Testing Library, so the head id the re-anchor keys on never
+ * changes there. See `e2e/history-prepend.spec.ts`.
+ *
+ * Every step is the production one: the scroll listener notices the top, `SessionPanel` calls
+ * `Controller.loadOlderHistory`, the command goes out over `MockSessionTransport`, and the answer
+ * comes back as a `session.history.result` frame the real controller folds into the real store.
+ * Only the daemon is fake.
+ *
+ * The page is stamped **before** the live events for the reason the seam scenario gives: `joinHistory`
+ * cuts the overlap by timestamp, so history stamped after the ring's oldest event is discarded and
+ * nothing would be prepended at all.
+ */
+function historyPrependScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller, mock } = createScenarioContext({ themeMode: mode });
+  const sessionId = seedActiveTranscript(store, "session-claude", [
+    ...transcriptSample(),
+    // Padding, and the height is the requirement rather than the words. One of the rules under test
+    // only applies once the reader has scrolled *past* `WINDOW_LOOKAHEAD_PX` (600px), so the live
+    // scrollback has to be deeper than that before any page has arrived - with the standard sample
+    // alone the whole thing is 432px in a 240px box, and there is nowhere far enough to go.
+    ...Array.from({ length: 8 }, (_, i) => (i % 2 === 0
+      ? { kind: "user_message" as const, data: { userId: "gui-scenario", name: "You", text: `And after that? (${i})` } }
+      : { kind: "assistant_text" as const, data: { text: transcriptFiller(i) } })),
+  ]);
+  answerSessionHistory(mock, sessionId);
+  return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+}
+
+/** A paragraph of plausible transcript, used to give a scroll box something to scroll. */
+function transcriptFiller(n: number): string {
+  return `Answering ${n}. The chat list's title cell was the one that gave way, so the timestamp and `
+    + "the status dot stayed pinned to the right edge while the name collapsed to an ellipsis. That is "
+    + "the behaviour the row was designed around, and it is why the row is one line rather than two: a "
+    + "second line would have to be reserved on every row for the few that need it, and an empty "
+    + "reserved line reads as a gap in the list rather than as room for a name.";
+}
+
+/**
+ * Answer `session.history` the way a daemon does, once with a page and thereafter with nothing new.
+ *
+ * Wrapped around `mock.send` exactly as {@link answerProjectAdd} is, and for the same reason: the
+ * client's promise resolves on a reply carrying its own `requestId`, so a mock that only records the
+ * command leaves the request hanging until `fsTimeoutMs` and the scenario shows a failure the product
+ * does not have.
+ *
+ * **Answered after a deliberate delay**, because the delay is the point. A `session.history` page is a
+ * round trip, and a reply that landed synchronously with the scroll would let a broken implementation
+ * pass by accident - the anchor it has to keep across the wait would never be waited on. The number is
+ * chosen so a test can act *between* the ask and the answer, which is the only way to pose a reader
+ * who scrolled back to the end while a page was in flight.
+ *
+ * The second and later answers repeat the first reply's `cursor`, `hasMore` and `seam` with no events,
+ * which `applyHistoryPage` recognizes as a page with nothing to publish and drops without notifying a
+ * single selector. That keeps the scenario's steady state genuinely steady: the reader's own restored
+ * scroll offset can put them back inside {@link WINDOW_LOOKAHEAD_PX} of the top, which asks again, and
+ * a scenario that answered every ask with fresh events would page forever.
+ */
+function answerSessionHistory(mock: MockSessionTransport, sessionId: string): void {
+  const send = mock.send.bind(mock);
+  let answered = 0;
+  /** Long enough for a test to move the scroll box in between; short enough not to pad a suite. */
+  const roundTripMs = 400;
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "session.history" || command.sessionId !== sessionId) return;
+    const requestId = command.requestId;
+    const machineId = command.machineId;
+    const first = answered === 0;
+    answered += 1;
+    setTimeout(() => {
+      mock.emit({
+        type: "session.history.result",
+        requestId,
+        machineId,
+        sessionId,
+        events: first ? historyPage() : [],
+        cursor: "scenario-cursor",
+        hasMore: true,
+        seam: true,
+      } as never);
+    }, roundTripMs);
+  };
+}
+
+/**
+ * The page itself: tall on purpose.
+ *
+ * A prepend the reader could not feel proves nothing, so this is several screens of older
+ * conversation rather than a line or two - the defect it exists to catch pushes the reader down by
+ * exactly this much. `seq` counts transcript **bytes**, which is why the numbers are offsets rather
+ * than positions in the ring.
+ */
+function historyPage(): { seq: number; ts: string; event: { kind: string; data: unknown } }[] {
+  const paragraph = (n: number): string => `Earlier in the same conversation. ${transcriptFiller(n)}`;
+  return Array.from({ length: 8 }, (_, i) => ({
+    seq: 41_200 + i * 700,
+    ts: new Date(Date.parse("2026-06-15T08:50:00.000Z") + i * 1000).toISOString(),
+    event: i % 2 === 0
+      ? { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: `Where did the chat list regress? (${i})` } }
+      : { kind: "assistant_text", data: { text: paragraph(i) } },
+  }));
+}
+
+/**
  * A long archive read tail-first: the end of the conversation, and a seam saying the rest is above
  * it.
  *
@@ -4460,6 +4572,17 @@ export const SCENARIOS: Scenario[] = [
     description: "The same seam under the dark tokens.",
     render() {
       return liveTranscriptSeamScenario("dark");
+    },
+  },
+  {
+    id: "history-prepend",
+    title: "Session - a history page arriving under a reader at the top",
+    description:
+      "A live session whose `session.history` page is fetched by the scroll itself: scroll the "
+      + "transcript to the top and a screenful of older conversation is inserted above the reader. "
+      + "Gates `e2e/history-prepend.spec.ts`, which measures whether their place survives it.",
+    render() {
+      return historyPrependScenario("light");
     },
   },
   {
