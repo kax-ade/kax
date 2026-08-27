@@ -38,10 +38,13 @@ function session(sessionId: string): SessionSummary {
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    state: "running",
     cwd: "C:/work/cadre",
-    createdAt: new Date("2026-08-28T00:00:00Z").toISOString(),
-  } as SessionSummary;
+    name: "",
+    status: "running",
+    startedAt: new Date("2026-08-28T00:00:00Z").toISOString(),
+    lastSeq: -1,
+    state: "alive",
+  };
 }
 
 function host(over: Partial<HostGroup> = {}): HostGroup {

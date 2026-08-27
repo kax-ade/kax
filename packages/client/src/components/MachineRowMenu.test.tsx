@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
-import { createSessionStore, type SessionStore } from "../store/store.js";
+import { createSessionStore } from "../store/store.js";
 import { MachineRowMenu } from "./MachineRowMenu.js";
 
 /*
@@ -11,7 +11,7 @@ import { MachineRowMenu } from "./MachineRowMenu.js";
   business loading in jsdom. `openDraftPane` already defers that behind a dynamic import, so mocking
   it here is about *observing* the call rather than about avoiding a crash.
 */
-const openDraftPane = vi.fn<(machineId: string) => Promise<void>>(async () => {});
+const openDraftPane = vi.fn(async (_machineId: string) => {});
 vi.mock("../workbench/openDraft.js", () => ({
   openDraftPane: (machineId: string) => openDraftPane(machineId),
   closeDraftPane: async () => {},
@@ -39,7 +39,7 @@ const RELAY_USER = {
   relayOnly: true,
 };
 
-function mount(over: { known?: boolean; sessionCount?: number } = {}): SessionStore {
+function mount(over: { known?: boolean; sessionCount?: number } = {}) {
   const store = createSessionStore();
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
