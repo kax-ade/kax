@@ -1236,6 +1236,9 @@
           "$ref": "#/$defs/Presence"
         },
         {
+          "$ref": "#/$defs/MentionState"
+        },
+        {
           "$ref": "#/$defs/Turn"
         },
         {
@@ -2646,7 +2649,8 @@
         "local_command_caveat",
         "local_command_stdout",
         "interrupted",
-        "agents_instructions"
+        "agents_instructions",
+        "human_side_conversation"
       ]
     },
     "InviteCreateRequest": {
@@ -3670,6 +3674,64 @@
           "additionalProperties": true
         }
       ]
+    },
+    "MentionOffset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "MentionRef": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "name": {
+          "$ref": "#/$defs/DisplayName"
+        },
+        "relayUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "$ref": "#/$defs/MentionOffset"
+        },
+        "len": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "start",
+        "len"
+      ],
+      "additionalProperties": true
+    },
+    "MentionState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "mention.state"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "pending"
+      ],
+      "additionalProperties": true
     },
     "ModeRefusalReason": {
       "type": "string",
@@ -5108,6 +5170,35 @@
       ],
       "additionalProperties": true
     },
+    "RegistryMentionState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "mention.state"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "sessionId",
+        "pending"
+      ],
+      "additionalProperties": true
+    },
     "RegistrySession": {
       "type": "object",
       "properties": {
@@ -5608,6 +5699,13 @@
         },
         "clientMsgId": {
           "$ref": "#/$defs/ClientMsgId"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MentionRef"
+          },
+          "default": []
         }
       },
       "required": [
@@ -7206,6 +7304,34 @@
       ],
       "additionalProperties": true
     },
+    "UplinkMentionState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "uplink.mention.state"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "from": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "pending"
+      ],
+      "additionalProperties": true
+    },
     "UplinkMessage": {
       "anyOf": [
         {
@@ -7222,6 +7348,9 @@
         },
         {
           "$ref": "#/$defs/UplinkKeyGrant"
+        },
+        {
+          "$ref": "#/$defs/UplinkMentionState"
         }
       ]
     },
@@ -7344,6 +7473,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/InjectedSpan"
+          }
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MentionRef"
           }
         }
       },

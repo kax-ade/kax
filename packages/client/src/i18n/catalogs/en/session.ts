@@ -230,6 +230,21 @@ export const session = {
      */
     openDoneSessionAria: "open done session {{title}}, {{status}}, active {{when}}",
     statusTitle: "{{status}} session",
+    /**
+     * The @-mention badge, and the sentence a screen reader hears instead of it.
+     *
+     * Two keys rather than one, because the badge is drawn as a bare numeral and a bare numeral in
+     * a row already carrying a timestamp is ambiguous. The row's own label is *replaced* by
+     * `openSessionMentionsAria` when a badge is present, for the same reason the "done" row has its
+     * own sentence: where the count goes in a sentence is the language's business, and a fragment
+     * spliced in would not survive translation.
+     */
+    mentionBadgeTitle_one: "{{count}} unanswered mention",
+    mentionBadgeTitle_other: "{{count}} unanswered mentions",
+    openSessionMentionsAria_one:
+      "open session {{title}}, {{count}} unanswered mention, {{status}}, active {{when}}",
+    openSessionMentionsAria_other:
+      "open session {{title}}, {{count}} unanswered mentions, {{status}}, active {{when}}",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
     /**
@@ -270,6 +285,48 @@ export const session = {
     addingThisMachine: "Adding this machine…",
   },
 
+  /**
+   * @-mentions: the three link states, the held-turn notice, and the profile pane behind a name.
+   *
+   * Top-level rather than under `chatList`, because these are read by the transcript, the composer
+   * and an editor pane — none of which is the sidebar.
+   */
+  mentions: {
+    linkedTitle: "{{name}} - open profile",
+    departedTitle: "{{name}} is no longer in this relay - open profile",
+    /*
+      The sentence a `foreign` mention exists to make sayable. A userId belongs to the relay that
+      minted it and one machine can be bound to several at once, so this state is expected rather
+      than broken - and a grey name with no explanation reads as a bug.
+    */
+    foreignTitle: "{{name}} is not in this relay - open profile",
+    heldNotice: "Waiting for a reply - the agent has not been sent this.",
+    composerNotice: "This goes to the people you named, not to the agent.",
+    pickerAria: "mention somebody",
+    pickerOnline: "online",
+    pickerOffline: "offline",
+    draftUnavailable: "You can mention people once the chat has started.",
+  },
+  profile: {
+    status: "Status",
+    online: "Online",
+    offline: "Offline",
+    access: "Access",
+    owed: "Waiting on them",
+    owedCount_one: "{{count}} chat",
+    owedCount_other: "{{count}} chats",
+    isYou: "This is you.",
+    unknown: "This person is not in this relay, so only the name they were mentioned under is known.",
+    role: {
+      owner: "Owner",
+      collaborator: "Collaborator",
+      observer: "Observer",
+      admin: "Admin",
+      member: "Member",
+      read: "Read",
+      write: "Write",
+    },
+  },
   sessionHeader: {
     nameAria: "session name",
     merge: "Merge",

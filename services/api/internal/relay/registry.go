@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"context"
 	"sync"
 	"time"
@@ -426,6 +427,71 @@ func stripeOf(subject string) uint32 {
 // number of transitions in flight at once on a single node.
 const announceStripeCount = 64
 
+// seedUserMentions tells one freshly connected client what it is owed an answer to.
+//
+// Sent **to this connection only**, not to `user:<id>`: a second tab opening must not re-push
+// badges at the first, which already has them and would count a replayed snapshot as news.
+//
+// One event per session, reusing the same `mention.state` shape the live push uses, so a client has
+// one code path for "here is the state" rather than a snapshot format plus a delta format. Machine
+// principals are skipped -- they are seeded by `seedUplinkMentions` on hello, which carries the
+// whole machine rather than one user's slice of it.
+func (s *Server) seedUserMentions(ctx context.Context, conn *Conn, isUser bool, userID string) {
+	if !isUser {
+		return
+	}
+	rows, err := s.store.MentionsForUser(ctx, userID)
+	if err != nil {
+		s.log.Warn("relay: could not read the mention seed for a client; its badges will be blank "+
+			"until something changes them",
+			"principal", userID, "error", err)
+		return
+	}
+	for _, row := range rows {
+		conn.send(event("mention.state", mentionStateEvent{
+			Type:      "mention.state",
+			MachineID: row.MachineID,
+			SessionID: row.SessionID,
+			// One user's slice. The live push carries the whole session's map, and a client filters
+			// it to itself either way, so a one-entry map is the same shape with the same meaning --
+			// and sending anybody else's count to a client that is not in the session would hand out
+			// metadata this seam has no reason to.
+			Pending: map[string]int{userID: row.Count},
+		}))
+	}
+}
+
+// seedUplinkMentions hands a freshly connected uplink the mention counts the relay holds for it.
+//
+// Sent to **this connection** rather than to `uplink:<machine>`: the room reaches every uplink for
+// the identity, and an old one still draining during a replacement would adopt the seed meant for its
+// successor. One event per session that has anything outstanding; a machine with none sends nothing,
+// which is the common case and costs an empty map read.
+func (s *Server) seedUplinkMentions(ctx context.Context, conn *Conn, machineID string) {
+	bySession, err := s.store.MentionsForMachine(ctx, machineID)
+	if err != nil {
+		s.log.Warn("relay: could not read the mention seed for an uplink; its badges will not "+
+			"survive this daemon's restart until it reconnects",
+			"machine", machineID, "error", err)
+		return
+	}
+	for sessionID, pending := range bySession {
+		if len(pending) == 0 {
+			continue
+		}
+		// **This connection, not the machine room.** `uplink:<machine>` reaches every uplink for
+		// the identity, and during a replacement an *old* one can still be draining -- it would
+		// adopt the new uplink's seed and echo it back. The fence decides who owns the identity
+		// next; it does not serialise handlers already in flight. Raised by an independent review.
+		conn.send(event("mention.state", mentionStateEvent{
+			Type:      "mention.state",
+			MachineID: machineID,
+			SessionID: sessionID,
+			Pending:   pending,
+		}))
+	}
+}
+
 // announceMachineOnline emits `registry.machine.online` for one machine.
 func (s *Server) announceMachineOnline(ctx context.Context, machineID string) {
 	machine, err := s.store.FindMachine(ctx, machineID)
@@ -507,7 +573,184 @@ func (s *Server) onUplink(ctx context.Context, conn *Conn, data []byte) {
 		s.emitPresence(message.SessionID, machineID)
 	case UplinkKeyGrantKind:
 		s.upsertKeyGrant(ctx, machineID, message.Grant)
+	case UplinkMentionStateKind:
+		s.onUplinkMentionState(ctx, machineID, message)
 	}
+}
+
+// onUplinkMentionState persists one session's @-mention counts and tells the people they name.
+//
+// # Recipients are checked, not taken on trust
+//
+// An enrolled machine is not a trusted peer here -- the same posture `UpsertSession` takes when it
+// refuses to let one machine name another's session -- so every id in `pending` is filtered against
+// what that user may actually see of this machine (`entitledRecipients`). Without it a compromised
+// or simply buggy daemon could badge somebody with no access, handing them a machine and session id
+// they are not entitled to and a notification they can never clear. Raised by an independent review.
+//
+// # Why the fan-out is to user rooms and not to the session room
+//
+// A badge exists for a conversation the reader is **not** watching -- that is the whole point of one
+// -- so `session:<id>`, which presence uses, addresses precisely the wrong set: everybody already
+// looking. `user:<id>` is where a client hears about itself, and it is the same address
+// `upsertKeyGrant` uses to reach a grantee who is not in any particular room. The session room is
+// addressed too, so a viewer with the chat open sees the count move without waiting for a reconnect.
+//
+// # Why a nil map is ignored and an empty one is not
+//
+// An empty `pending` is how a session says every badge is cleared, so suppressing it would leave
+// counts standing for ever. A **nil** map means the message carried no `pending` member at all,
+// which is a sender this build does not understand rather than a clear; applying it would wipe state
+// on the strength of a field that was never sent. See `decodeMentionPending`.
+func (s *Server) onUplinkMentionState(ctx context.Context, machineID string, message UplinkMessage) {
+	if message.Pending == nil {
+		s.log.Info("relay: dropping an uplink mention state with no pending map",
+			"machine", machineID, "session", message.SessionID)
+		return
+	}
+	// The same containment presence applies, and for the same reason: `sessionId` is chosen by the
+	// daemon, so without this any enrolled machine could rewrite the badges of another machine's
+	// session.
+	session, err := s.store.FindSession(ctx, message.SessionID)
+	if err != nil || session.MachineID != machineID {
+		return
+	}
+
+	// Who has to be told: everybody in the new map, **plus** everybody who was in the old one. The
+	// second half is what delivers a *clear* -- a user whose count just went to zero is absent from
+	// the new map, so a fan-out computed from it alone would never reach the one person whose badge
+	// needs to disappear.
+	pending := s.entitledRecipients(ctx, machineID, message.Pending)
+
+	told := map[string]struct{}{}
+	before, err := s.store.MentionsForMachine(ctx, machineID)
+	if err != nil {
+		// The write still goes ahead: durability is what this table is for, and losing it to a
+		// transient read would be the worse failure. What is lost is knowing who to tell about a
+		// *clear*, so a badge can stay on screen until the next change or the reader's next
+		// reconnect seed. Said out loud rather than hidden behind a silently empty set. Raised by an
+		// independent review.
+		s.log.Warn("relay: could not read the previous mention state, so a cleared badge may not "+
+			"reach its owner until they reconnect",
+			"machine", machineID, "session", message.SessionID, "error", err)
+	}
+	for userID := range before[message.SessionID] {
+		told[userID] = struct{}{}
+	}
+	for userID := range pending {
+		told[userID] = struct{}{}
+	}
+
+	if err := s.registry.ReplaceSessionMentions(ctx, SessionMentions{
+		MachineID: machineID,
+		SessionID: message.SessionID,
+		Pending:   pending,
+		From:      message.MentionFrom,
+		At:        time.Now(),
+	}); err != nil {
+		// Said rather than swallowed: a badge that silently does not persist is indistinguishable
+		// on every client from one nobody was owed, and it comes back on the next daemon restart as
+		// a question that was never asked.
+		s.log.Warn("relay: could not persist an uplink mention state",
+			"machine", machineID, "session", message.SessionID, "error", err)
+		return
+	}
+
+	// The whole map goes to `session:<id>` and only there, where it is not news: everyone in that
+	// room can read the transcript the mentions are in, so the counts are derivable anyway.
+	s.fanout(event("mention.state", mentionStateEvent{
+		Type:      "mention.state",
+		MachineID: machineID,
+		SessionID: message.SessionID,
+		Pending:   pending,
+	}), "session:"+message.SessionID)
+	// Each user room hears **only its own line**. Sending the whole map here would hand Alice both
+	// Bob's id and Bob's count -- exactly what `seedUserMentions` already refused to do a few
+	// functions up. Raised by an independent review.
+	for userID := range told {
+		s.fanout(event("mention.state", mentionStateEvent{
+			Type:      "mention.state",
+			MachineID: machineID,
+			SessionID: message.SessionID,
+			// An explicit zero for somebody absent from `pending`, rather than an empty map: their
+			// badge has to be *told* to clear, and an empty map addressed at one user is
+			// indistinguishable from "nothing to say about you".
+			Pending: map[string]int{userID: pending[userID]},
+		}), userRoom(userID))
+	}
+}
+
+// entitledRecipients drops anybody who may not see this machine.
+//
+// Mirrors what `permission_routes.go` resolves for the permission grid -- the workspace role through
+// the machine's grid, unioned with an explicit share, a denial winning outright -- because two
+// answers to "what may this user see of this machine" is how one of them ends up wrong.
+//
+// A store failure drops the recipient. Failing **closed** is the direction to lose in here: the cost
+// is a badge that does not appear until the next change, and the alternative is persisting and
+// announcing an entitlement nobody could confirm.
+func (s *Server) entitledRecipients(
+	ctx context.Context, machineID string, pending map[string]int,
+) map[string]int {
+	// Non-nil even when empty: an empty map is a clear, and returning nil would make the caller read
+	// it as "this build has nothing to say about mentions".
+	allowed := map[string]int{}
+	if len(pending) == 0 {
+		return allowed
+	}
+	machine, err := s.store.FindMachine(ctx, machineID)
+	if err != nil {
+		s.log.Warn("relay: could not read a machine while filtering mention recipients",
+			"machine", machineID, "error", err)
+		return allowed
+	}
+	grid, err := s.store.MachineRoleGrid(ctx, machineID)
+	if err != nil {
+		s.log.Warn("relay: could not read a role grid while filtering mention recipients",
+			"machine", machineID, "error", err)
+		return allowed
+	}
+
+	for userID, count := range pending {
+		if userID == "" {
+			continue
+		}
+		if userID == machine.OwnerUserID {
+			allowed[userID] = count
+			continue
+		}
+		effective := PermissionNone
+		if machine.WorkspaceID != "" {
+			role, roleErr := s.store.FindWorkspaceMember(ctx, machine.WorkspaceID, userID)
+			switch {
+			case roleErr == nil:
+				effective = GridPermissionFor(grid, role)
+			case errors.Is(roleErr, ErrNotFound):
+				// Not a member. Still reachable through an explicit share below.
+			default:
+				continue
+			}
+		}
+		grant, grantErr := s.store.FindShare(ctx, machineID, userID)
+		switch {
+		case grantErr == nil && grant == ShareDenied:
+			// A deny is not a zero to be maximised against; it wins outright.
+			effective = PermissionNone
+		case grantErr == nil:
+			effective = MaxPermission(PermissionOfShare(grant), effective)
+		case errors.Is(grantErr, ErrNotFound):
+			// No explicit share; whatever the workspace role gave stands.
+		default:
+			continue
+		}
+		if effective == PermissionNone {
+			s.log.Info("relay: dropping an @-mention for a user with no access to the machine",
+				"machine", machineID, "user", userID)
+			continue
+		}
+		allowed[userID] = count
+	}
+	return allowed
 }
 
 // onUplinkHello is F1's claim, the capability advertisement, and the session seed -- in that order,
@@ -609,5 +852,17 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 	for _, session := range message.Sessions {
 		s.upsertSession(ctx, machineID, session)
 	}
+	// **The @-mention seed, and it is a correctness requirement rather than an optimisation.**
+	//
+	// The daemon's mention map is complete for a session and the relay's write is a *replace*, so a
+	// daemon that has just restarted -- counters empty, because they are rebuilt from an in-memory
+	// replay ring -- would wipe this table the first time anybody else was mentioned. Sending the
+	// durable counts back makes its map complete again before any of its writes are believed.
+	//
+	// After the session seed above, because the daemon needs the conversations to exist before it can
+	// attribute counts to them; and best-effort, because a relay that cannot read this must still
+	// admit the uplink. A failure costs the badges their durability until the next reconnect, which
+	// is Phase 1's behaviour, not a regression below it.
+	s.seedUplinkMentions(ctx, conn, machineID)
 	s.announceMachineOnline(ctx, machineID)
 }

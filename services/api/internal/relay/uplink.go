@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"math"
 	"time"
 )
 
@@ -205,6 +206,7 @@ const (
 	UplinkSessionRemovedKind UplinkKind = "uplink.session.removed"
 	UplinkPresenceKind       UplinkKind = "uplink.presence"
 	UplinkKeyGrantKind       UplinkKind = "uplink.key.grant"
+	UplinkMentionStateKind   UplinkKind = "uplink.mention.state"
 )
 
 // UplinkMessage is the decoded union. One struct with the discriminant checked, like RoomRequest:
@@ -243,6 +245,13 @@ type UplinkMessage struct {
 	Viewers []PresenceViewer
 	// KeyGrant.
 	Grant KeyGrant
+	// MentionState. Pending is complete for the session -- anybody absent is owed nothing -- which
+	// is what makes the relay's write a replace rather than a merge. A **non-nil empty** map is
+	// therefore meaningful and must not be conflated with absent: it is how a session says every
+	// badge is cleared, and dropping it would leave counts standing for ever.
+	Pending map[string]int
+	// MentionFrom is who sent the message that caused the change; "" when not stated.
+	MentionFrom string
 }
 
 // KeyGrant is `packages/protocol/src/relay.ts`'s `KeyGrant`: one symmetric scope key, boxed from a
@@ -430,9 +439,65 @@ func DecodeUplinkMessage(data json.RawMessage) (UplinkMessage, error) {
 			return UplinkMessage{}, err
 		}
 		return UplinkMessage{Kind: UplinkKeyGrantKind, Grant: grant}, nil
+	case UplinkMentionStateKind:
+		sessionID, ok := requiredString(members, "sessionId", 1)
+		if !ok {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		pending, err := decodeMentionPending(members["pending"])
+		if err != nil {
+			return UplinkMessage{}, err
+		}
+		// Strict, like every other optional member in this decoder: absent is fine, present-and-wrong
+		// fails the payload. Being lenient here would be a second contract for one helper -- see
+		// `optionalString`, whose whole docstring is about not reading a malformed member as absent.
+		from, ok := optionalString(members, "from", 1)
+		if !ok {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		message := UplinkMessage{
+			Kind: UplinkMentionStateKind, SessionID: sessionID, Pending: pending,
+		}
+		if from != nil {
+			message.MentionFrom = *from
+		}
+		return message, nil
 	default:
 		return UplinkMessage{}, ErrMalformedPayload
 	}
+}
+
+// decodeMentionPending reads `z.record(z.number().int().positive())`.
+//
+// **Absent and `{}` are different, and both are legal.** An absent member is a message that says
+// nothing about mentions; an empty object says every badge in this session is cleared, which is the
+// one payload that must never be treated as "nothing to do" -- it is how a count reaches zero. So
+// absent yields a nil map and `{}` yields a non-nil empty one, and the dispatch below distinguishes
+// them.
+//
+// A non-positive or fractional count is refused rather than clamped. The writer drops zeroes anyway,
+// so a zero arriving here means the sender and this decoder disagree about the contract, and
+// silently repairing that would hide the disagreement until it mattered.
+func decodeMentionPending(raw json.RawMessage) (map[string]int, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var members map[string]json.Number
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return nil, ErrMalformedPayload
+	}
+	pending := make(map[string]int, len(members))
+	for userID, value := range members {
+		if userID == "" {
+			return nil, ErrMalformedPayload
+		}
+		count, err := value.Int64()
+		if err != nil || count <= 0 || count > math.MaxInt32 {
+			return nil, ErrMalformedPayload
+		}
+		pending[userID] = int(count)
+	}
+	return pending, nil
 }
 
 func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error) {
@@ -731,6 +796,19 @@ type presenceEvent struct {
 	Type      string           `json:"type"`
 	SessionID string           `json:"sessionId"`
 	Viewers   []PresenceViewer `json:"viewers"`
+}
+
+// mentionStateEvent is the badge push: `mention.state`, addressed to the people it names.
+//
+// `machineId` is carried even though the daemon's own event has no need of it, because a client
+// reached through a relay holds sessions from several machines at once and a bare `sessionId` would
+// not say which conversation to badge if two machines ever minted the same id. It is also what lets
+// a client drop a push for a machine it has since lost access to.
+type mentionStateEvent struct {
+	Type      string         `json:"type"`
+	MachineID string         `json:"machineId"`
+	SessionID string         `json:"sessionId"`
+	Pending   map[string]int `json:"pending"`
 }
 
 // machineFencedEvent is F1's terminal reason.

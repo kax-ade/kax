@@ -131,6 +131,18 @@ export interface RelayContext {
    */
   machineAccessStatus: MachineAccessStatus;
   presence: Map<string, PresenceViewer[]>;
+  /**
+   * Outstanding @-mentions per session: `sessionId` -> (`userId` -> count).
+   *
+   * Pushed by the daemon on change (`mention.state`) rather than derived from `transcripts`, and the
+   * reason is that a badge exists for a session the reader is **not** looking at: this client only
+   * has the events of sessions with an open panel (`attachCounts`), which is precisely the set that
+   * needs no badge. An absent session, an absent user, and a zero all mean the same thing --
+   * `pendingFor` is the one place that says so.
+   */
+  mentions: Map<string, Record<string, number>>;
+  /** See {@link SessionState.knownUsers} - everyone this context can put a name to. */
+  knownUsers: Map<string, { userId: string; name: string }>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
   /**
@@ -284,6 +296,18 @@ export interface ActiveProjection {
    */
   relayScoped: boolean;
   presence: Map<string, PresenceViewer[]>;
+  /**
+   * Outstanding @-mentions per session: `sessionId` -> (`userId` -> count).
+   *
+   * Pushed by the daemon on change (`mention.state`) rather than derived from `transcripts`, and the
+   * reason is that a badge exists for a session the reader is **not** looking at: this client only
+   * has the events of sessions with an open panel (`attachCounts`), which is precisely the set that
+   * needs no badge. An absent session, an absent user, and a zero all mean the same thing --
+   * `pendingFor` is the one place that says so.
+   */
+  mentions: Map<string, Record<string, number>>;
+  /** See {@link SessionState.knownUsers} - everyone this context can put a name to. */
+  knownUsers: Map<string, { userId: string; name: string }>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
   /** See {@link RelayContext.liveEventAt}. */
@@ -304,6 +328,8 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     machineAccess: new Map<string, MachinePermission>(),
     machineAccessStatus: "unasked",
     presence: new Map<string, PresenceViewer[]>(),
+    mentions: new Map<string, Record<string, number>>(),
+    knownUsers: new Map<string, { userId: string; name: string }>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
     liveEventAt: new Map<string, string>(),
@@ -332,6 +358,8 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       */
       relayScoped: false,
       presence: new Map<string, PresenceViewer[]>(),
+      mentions: new Map<string, Record<string, number>>(),
+      knownUsers: new Map<string, { userId: string; name: string }>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),
       liveEventAt: new Map<string, string>(),
@@ -353,6 +381,8 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     machineAccessStatus: context.machineAccessStatus,
     relayScoped: context.kind === "relay",
     presence: context.presence,
+    mentions: context.mentions,
+    knownUsers: context.knownUsers,
     turns: context.turns,
     transcripts: context.transcripts,
     liveEventAt: context.liveEventAt,

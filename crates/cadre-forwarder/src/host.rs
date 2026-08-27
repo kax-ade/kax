@@ -131,6 +131,19 @@ pub trait ForwarderHost: Send + Sync {
         let _ = presence;
     }
 
+    /// Phase 2: adopt the relay's durable @-mention counts for one session.
+    ///
+    /// Called from the seed a reconnecting uplink is sent, and **only** from there. The daemon's
+    /// counters are rebuilt from an in-memory replay ring, so a restart leaves them empty; because
+    /// the uplink write replaces a map that is meant to be complete, an unseeded daemon would wipe
+    /// every badge the relay holds the first time anybody was mentioned.
+    ///
+    /// Defaulted to a no-op like the rest of this trait, so a host with no interest in mentions --
+    /// the test doubles among them -- is unchanged.
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        let _ = (session_id, pending);
+    }
+
     /// 3R: a machine-level default role for a shared user.
     fn set_default_role(&self, user_id: &str, role: ShareRole) {
         let _ = (user_id, role);
@@ -282,6 +295,10 @@ impl ForwarderHost for ManagerHost {
 
     fn emit_external_presence(&self, presence: Presence) {
         self.manager.emit_external_presence(presence);
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.manager.seed_mentions(session_id, pending);
     }
 
     fn set_default_role(&self, user_id: &str, role: ShareRole) {

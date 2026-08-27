@@ -230,3 +230,121 @@ fn approx_bytes_charges_the_cap_for_a_payload_past_its_walk_budget() {
     let wide = Value::Array((0..APPROX_NODE_BUDGET + 10).map(|n| json!(n)).collect());
     assert_eq!(approx_bytes(&wide, 4242), 4242);
 }
+
+// ------------------------------------------------------------ mentions: rebuild from the ring
+
+/// A `user_message` as the ring holds one, at `seq`.
+fn buffered_user_message(seq: i64, data: Value) -> Buffered {
+    Buffered {
+        event: SessionEvent {
+            r#type: SessionEvent::TYPE.to_string(),
+            session_id: "s-1".to_string(),
+            seq,
+            ts: T.to_string(),
+            request_id: None,
+            event: SessionEventEvent { kind: EventKind::UserMessage, data: Some(data) },
+        },
+        bytes: 1,
+    }
+}
+
+fn said(user_id: &str, name: &str, text: &str) -> Value {
+    json!({ "userId": user_id, "name": name, "text": text })
+}
+
+fn mentioned(user_id: &str, name: &str, text: &str, to: (&str, &str)) -> Value {
+    json!({
+        "userId": user_id, "name": name, "text": text,
+        "mentions": [{ "userId": to.0, "name": to.1, "start": 0, "len": 4 }],
+    })
+}
+
+/// A carry, i.e. the event that proves the queue was drained at this seq.
+fn flushed(user_id: &str, name: &str, text: &str) -> Value {
+    json!({
+        "userId": user_id, "name": name, "text": text,
+        "fullText": format!("<human-side-conversation>\nx\n</human-side-conversation>\n{text}"),
+        "injected": [{ "kind": "human_side_conversation", "chars": 42 }],
+    })
+}
+
+#[test]
+fn a_re_materialised_session_recovers_its_held_queue_from_the_ring() {
+    // A mirror that comes back must not silently un-ask every outstanding question: to the people
+    // involved, a cleared queue and a cleared badge read exactly like their colleague having
+    // answered.
+    let s = session(SessionOptions {
+        seed: vec![buffered_user_message(0, mentioned("u-a", "Alice", "@Bob ping", ("u-b", "Bob")))],
+        ..SessionOptions::default()
+    });
+    assert_eq!(s.held().len(), 1);
+    assert_eq!(s.pending_mentions().get("u-b"), Some(&1));
+}
+
+#[test]
+fn a_flush_in_the_ring_is_where_the_recovered_queue_starts() {
+    // The rebuild needs no extra field on the wire *because* a flush drains the whole queue: what
+    // is still held is exactly what came after the last one.
+    let s = session(SessionOptions {
+        seed: vec![
+            buffered_user_message(0, mentioned("u-a", "Alice", "@Bob one", ("u-b", "Bob"))),
+            buffered_user_message(1, flushed("u-a", "Alice", "go")),
+            buffered_user_message(2, mentioned("u-a", "Alice", "@Bob two", ("u-b", "Bob"))),
+        ],
+        ..SessionOptions::default()
+    });
+    assert_eq!(s.held().len(), 1, "only the one after the flush");
+    assert_eq!(s.held()[0].seq, 2);
+}
+
+#[test]
+fn a_recovered_badge_is_cleared_by_the_reply_that_followed_it() {
+    // D4 rebuilt: a mention counts only if its recipient has not spoken since.
+    let s = session(SessionOptions {
+        seed: vec![
+            buffered_user_message(0, mentioned("u-a", "Alice", "@Bob ping", ("u-b", "Bob"))),
+            buffered_user_message(1, said("u-b", "Bob", "on it")),
+        ],
+        ..SessionOptions::default()
+    });
+    assert_eq!(s.pending_mentions().get("u-b"), None, "Bob answered before the restart");
+}
+
+#[test]
+fn a_carried_question_is_still_owed_an_answer() {
+    // The badge tracks the *answer*, not the carry: handing a question to the model does not
+    // discharge the person who was asked.
+    let s = session(SessionOptions {
+        seed: vec![
+            buffered_user_message(0, mentioned("u-a", "Alice", "@Bob ping", ("u-b", "Bob"))),
+            buffered_user_message(1, flushed("u-a", "Alice", "go")),
+        ],
+        ..SessionOptions::default()
+    });
+    assert!(s.held().is_empty(), "drained");
+    assert_eq!(s.pending_mentions().get("u-b"), Some(&1), "but still unanswered");
+}
+
+#[test]
+fn a_recovered_message_is_stripped_the_way_the_live_path_strips_it() {
+    // The live hold path stores `strip_mentions(...)`; the *event* carries the raw text, because
+    // that is what the person typed and what every reader renders. Assigning it straight across made
+    // a re-materialised session carry `Alice -> @Bob: @Bob hi` -- the recipient named twice -- so the
+    // same conversation read differently depending on whether a mirror had been recycled. Raised by
+    // an independent review.
+    let s = session(SessionOptions {
+        seed: vec![buffered_user_message(
+            0,
+            mentioned("u-a", "Alice", "@Bob hi", ("u-b", "Bob")),
+        )],
+        ..SessionOptions::default()
+    });
+    assert_eq!(s.held()[0].text, "hi", "the `@Bob` run belongs on the left of the line, once");
+}
+
+#[test]
+fn an_empty_ring_recovers_nothing() {
+    let s = session(SessionOptions::default());
+    assert!(s.held().is_empty());
+    assert!(s.pending_mentions().is_empty());
+}

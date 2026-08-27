@@ -204,6 +204,17 @@ type Store interface {
 	FindProjectMember(ctx context.Context, projectID, userID string) (Role, error)
 	// FindProjectWorkspace reads which workspace a project belongs to.
 	FindProjectWorkspace(ctx context.Context, projectID string) (string, error)
+	// MentionsForUser reads everything one user is owed an answer to, across every machine.
+	//
+	// The read the badge performs on connect, and the one Phase 1 could not do at all: it needs no
+	// session attachment and no live daemon, which is the whole point -- a badge exists for a
+	// conversation the reader is *not* watching, on a machine that may not be running.
+	MentionsForUser(ctx context.Context, userID string) ([]MentionRow, error)
+	// MentionsForMachine reads one machine's mention counts, by session then user.
+	//
+	// Serves the seed a reconnecting uplink is sent, so a daemon that restarted does not believe its
+	// own empty counters and overwrite the durable ones. See ReplaceSessionMentions.
+	MentionsForMachine(ctx context.Context, machineID string) (map[string]map[string]int, error)
 	// FindUserDisplayName reads the name a presence list shows for a user.
 	FindUserDisplayName(ctx context.Context, userID string) (string, error)
 	// FindUser reads the directory row a derived share carries: display name and the first live
@@ -284,6 +295,29 @@ type Store interface {
 // moves the liveness columns out of `Machine`. A client sees a stale `lastSeenAt` on a machine
 // whose only uplink is to the Go relay; it does not see a wrong `online`, which is the field that
 // answers the question anyone is asking.
+// SessionMentions is one session's complete @-mention state, as the daemon computed it.
+type SessionMentions struct {
+	MachineID string
+	SessionID string
+	// Pending maps a user id to how many mentions they have not answered. Complete for the session:
+	// anybody absent is owed nothing.
+	Pending map[string]int
+	// From is who sent the message that caused this change; "" when not stated.
+	From string
+	At   time.Time
+}
+
+// MentionRow is one durable "you are owed an answer" record.
+type MentionRow struct {
+	MachineID string `json:"machineId"`
+	SessionID string `json:"sessionId"`
+	UserID    string `json:"userId"`
+	Count     int    `json:"count"`
+	// From is who last mentioned this user here, or "" when the row predates the field or the
+	// daemon did not say.
+	From string `json:"from,omitempty"`
+}
+
 type RegistryStore interface {
 	// UpsertSession writes one session row, and reports whether it wrote.
 	//
@@ -325,6 +359,20 @@ type RegistryStore interface {
 	// holds an uplink for on a timer: one query per sweep rather than one per machine is the
 	// difference between a fixed cost and a cost that scales with the fleet.
 	ReadMachineFences(ctx context.Context, machineIDs []string) (map[string]MachineFence, error)
+	// ReplaceSessionMentions rewrites one session's @-mention rows to exactly `pending`.
+	//
+	// **Replace, not merge, and that is load bearing.** The daemon's map is complete for the session
+	// -- it omits everybody at zero -- so replacing is what makes a cleared badge actually clear.
+	// The consequence is that a daemon whose counters are empty for the wrong reason (a restart, say)
+	// would wipe this table, which is why `MentionsForMachine` exists and why the uplink is seeded
+	// from it on hello: the daemon's map has to be complete before its writes are believed.
+	//
+	// A count of zero or below writes **no row**: an absent row is the single spelling of "nothing
+	// outstanding", enforced by `Mention_count_check` as well as here.
+	//
+	// `from` and `at` describe the message that caused this change and are stored as-is for a future
+	// inbox view. Empty `from` is allowed and means "not stated".
+	ReplaceSessionMentions(ctx context.Context, input SessionMentions) error
 	// UpsertKeyGrant writes one boxed scope key for one grantee.
 	//
 	// Keyed on the **whole** composite primary key, `keyId` included. A rotation therefore adds a

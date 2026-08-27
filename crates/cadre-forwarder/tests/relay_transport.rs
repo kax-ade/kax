@@ -258,6 +258,7 @@ fn session_input(session_id: &str, text: &str) -> ClientCommand {
         text: text.to_owned(),
         r#type: SessionInput::TYPE.to_owned(),
         user_id: "u-1".to_owned(),
+        mentions: vec![],
     })
 }
 

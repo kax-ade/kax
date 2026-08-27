@@ -1703,6 +1703,7 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
         text: "the first thing the user types".to_owned(),
         r#type: SessionInput::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
+        mentions: vec![],
     }));
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -1866,6 +1867,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
             text: "what the spawning terminal typed".to_owned(),
             r#type: SessionInput::TYPE.to_owned(),
             user_id: OWNER.to_owned(),
+            mentions: vec![],
         }));
     }));
     client.connect().await.expect("the transport connects to the real relay");
@@ -2088,6 +2090,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             text: "what the piped terminal typed".to_owned(),
             r#type: SessionInput::TYPE.to_owned(),
             user_id: OWNER.to_owned(),
+            mentions: vec![],
         }));
         // **The precondition, asserted rather than hoped for.** `send(SessionAttach)` opens the gate
         // synchronously and the `session.input` above was put into it on this same stack, with no
@@ -2615,6 +2618,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         text: "typed at the machine that is not here".to_owned(),
         r#type: SessionInput::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
+        mentions: vec![],
     }));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let delivered = loop {
@@ -2676,6 +2680,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         text: "sent after the machine was removed".to_owned(),
         r#type: SessionInput::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
+        mentions: vec![],
     }));
     // **Handed to nobody at all.** A receive-side check cannot tell "dropped" from "broadcast and
     // refused by the relay", so it would pass against a pool that kept a broadcast fallback for a

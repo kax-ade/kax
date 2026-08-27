@@ -137,6 +137,46 @@ export const UplinkPresence = z.object({
 });
 export type UplinkPresence = z.infer<typeof UplinkPresence>;
 
+// ---- @-mentions (phase 2) ----
+
+/**
+ * One session's outstanding @-mention counts, on their way **up** to the relay.
+ *
+ * `pending` is complete for the session -- anybody absent is owed nothing -- which is what lets the
+ * relay *replace* its rows rather than merge them, and therefore what makes a cleared badge clear.
+ * The cost of that completeness is that a daemon whose counters are empty for the wrong reason would
+ * wipe the durable state, which is why the relay seeds a reconnecting uplink from what it holds
+ * before believing anything it writes. See `docs/superpowers/specs/2026-08-27-at-mentions-design.md`.
+ *
+ * An **empty map is meaningful and must be sent**: it is how every badge in a session is told to
+ * clear. Only an absent `pending` means "this build has nothing to say about mentions".
+ */
+export const UplinkMentionState = z.object({
+  type: z.literal("uplink.mention.state"),
+  sessionId: SessionId,
+  /** `userId` -> unanswered mentions, omitting anyone at zero. Keys are {@link UserId}s. */
+  pending: z.record(z.number().int().positive()),
+  /** Who sent the message that caused this change. Decoration for a future inbox view. */
+  from: UserId.optional(),
+});
+export type UplinkMentionState = z.infer<typeof UplinkMentionState>;
+
+/**
+ * The same counts on their way back **down** -- to the people named, and to a reconnecting daemon.
+ *
+ * `machineId` is carried where the daemon's own `mention.state` has no need of it: a relay-mode
+ * client holds sessions from several machines at once, so a bare `sessionId` would not say which
+ * conversation to badge, and it is also what lets a client drop a push for a machine it has since
+ * lost access to.
+ */
+export const RegistryMentionState = z.object({
+  type: z.literal("mention.state"),
+  machineId: MachineId,
+  sessionId: SessionId,
+  pending: z.record(z.number().int().positive()),
+});
+export type RegistryMentionState = z.infer<typeof RegistryMentionState>;
+
 export const RegistryUserOnline = z.object({ type: z.literal("registry.user.online"), userId: UserId });
 export const RegistryUserOffline = z.object({ type: z.literal("registry.user.offline"), userId: UserId });
 
@@ -1235,5 +1275,8 @@ export type OrgEvent = z.infer<typeof OrgEvent>;
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
+  // Additive: a relay built before mentions existed drops what it cannot parse, and the badges
+  // simply stay Phase 1's -- in-memory and per-daemon -- rather than the uplink being refused.
+  UplinkMentionState,
 ]);
 export type UplinkMessage = z.infer<typeof UplinkMessage>;

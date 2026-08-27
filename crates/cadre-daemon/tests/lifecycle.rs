@@ -31,6 +31,7 @@ fn input(session_id: &str, text: &str) -> ClientCommand {
         user_id: "u-1".to_string(),
         text: text.to_string(),
         client_msg_id: "m-1".to_string(),
+        mentions: vec![],
     })
 }
 

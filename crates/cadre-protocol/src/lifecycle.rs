@@ -534,6 +534,17 @@ impl Lifecycle {
     #[allow(clippy::match_same_arms)]
     fn classify_event(&mut self, kind: EventKind, data: &Value) -> (Trigger, Option<StopReason>) {
         match kind {
+            // **A turn addressed to a colleague is not work.** It carries `mentions`, which means
+            // the daemon logged it and deliberately did not hand it to any agent, so nothing is
+            // executing and nothing will arrive to settle it. Without this arm the session sits at
+            // `running` for ever on the strength of a message the model never received — and on the
+            // `pty` path, where the tail is the only witness a turn was submitted, that stuck state
+            // is indistinguishable from a genuinely busy agent.
+            EventKind::UserMessage
+                if data.get("mentions").and_then(Value::as_array).is_some_and(|m| !m.is_empty()) =>
+            {
+                (Trigger::Ignore, None)
+            }
             // Everything the agent produced. `user_message` is here too, and it earns its place on
             // the `pty` path: the transcript tail is the *only* witness that a typed turn was
             // submitted, so without it a human-driven turn would never start the machine.

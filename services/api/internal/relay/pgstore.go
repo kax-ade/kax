@@ -461,3 +461,69 @@ func (s *PostgresStore) listIDs(ctx context.Context, query, userID, what string)
 	}
 	return ids, nil
 }
+
+// MentionsForUser reads everything one user is owed an answer to, across every machine.
+//
+// No rows is an empty slice and a nil error, not ErrNotFound: "you are owed nothing" is the normal
+// state of this table for most people, and it is emptiness rather than a missing presence.
+//
+// Ordered so a client renders a stable list: a badge count needs no order, but the inbox this feeds
+// next does, and an unordered read would reshuffle it on every reconnect.
+func (s *PostgresStore) MentionsForUser(ctx context.Context, userID string) ([]MentionRow, error) {
+	rows, err := s.reader.query(ctx,
+		`SELECT "machineId", "sessionId", count, COALESCE("lastFromUserId", '')
+		   FROM public."Mention"
+		  WHERE "userId" = $1
+		  ORDER BY "lastAt" DESC NULLS LAST, "sessionId"`,
+		userID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: reading the mentions of user %q: %w", userID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []MentionRow{}
+	for rows.Next() {
+		row := MentionRow{UserID: userID}
+		if err := rows.Scan(&row.MachineID, &row.SessionID, &row.Count, &row.From); err != nil {
+			return nil, fmt.Errorf("relay: reading a mention of user %q: %w", userID, err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: reading the mentions of user %q: %w", userID, err)
+	}
+	return out, nil
+}
+
+// MentionsForMachine reads one machine's mention counts, by session then user.
+//
+// The seed a reconnecting uplink is sent. Empty maps rather than ErrNotFound for the same reason
+// MentionsForUser returns an empty slice: a machine nobody has been mentioned on is the common case.
+func (s *PostgresStore) MentionsForMachine(ctx context.Context, machineID string) (map[string]map[string]int, error) {
+	rows, err := s.reader.query(ctx,
+		`SELECT "sessionId", "userId", count FROM public."Mention" WHERE "machineId" = $1`,
+		machineID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: reading the mentions of machine %q: %w", machineID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := map[string]map[string]int{}
+	for rows.Next() {
+		var sessionID, userID string
+		var count int
+		if err := rows.Scan(&sessionID, &userID, &count); err != nil {
+			return nil, fmt.Errorf("relay: reading a mention of machine %q: %w", machineID, err)
+		}
+		session, ok := out[sessionID]
+		if !ok {
+			session = map[string]int{}
+			out[sessionID] = session
+		}
+		session[userID] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: reading the mentions of machine %q: %w", machineID, err)
+	}
+	return out, nil
+}

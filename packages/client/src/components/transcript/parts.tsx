@@ -1,13 +1,15 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import type {
   DataMessagePartComponent,
   TextMessagePartComponent,
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
+import type { MentionRef } from "@cadre/protocol";
 import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
+import { HeldNotice, MentionedText } from "./MentionedText.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -294,6 +296,17 @@ function sentOf(message: unknown): CadreSentPayload | undefined {
   return typeof sent === "object" && sent !== null ? (sent as CadreSentPayload) : undefined;
 }
 
+/**
+ * The mentions on this turn, as a **string**, for the reason stated above `selectAuthorId`:
+ * `useAuiState` memoizes on selector identity and settles with `Object.is`, so a selector returning
+ * the array itself would report a change on every tick and re-render the whole bubble. Serialising
+ * gives it a primitive to compare, and the caller parses once in a memo.
+ */
+const selectMentionsJson = (state: TurnState): string => {
+  const mentions = (state.message as MessageLike | undefined)?.metadata?.custom?.["mentions"];
+  return Array.isArray(mentions) && mentions.length > 0 ? JSON.stringify(mentions) : "";
+};
+
 const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.fullText ?? "";
 const selectSentInjectedChars = (state: TurnState): number =>
   (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
@@ -354,8 +367,23 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
   const { mine } = useUserTurn();
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
+  const mentionsJson = useAuiState(selectMentionsJson);
   const [expanded, setExpanded] = useState(false);
   const clampable = text.length > PROMPT_PREVIEW_LIMIT;
+  /*
+    Non-empty means this turn was addressed to a colleague and **withheld from the agent**. Parsed
+    from the serialised selector above; the `catch` is not defensive dressing, it is what keeps a
+    payload from a newer daemon from blanking a bubble that would otherwise render fine as prose.
+  */
+  const mentions = useMemo<MentionRef[]>(() => {
+    if (mentionsJson === "") return [];
+    try {
+      return JSON.parse(mentionsJson) as MentionRef[];
+    } catch {
+      return [];
+    }
+  }, [mentionsJson]);
+  const held = mentions.length > 0;
   return (
     <>
     <div
@@ -379,8 +407,24 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
         The trade is that expanding changes how the same text is drawn. That is visible, one click
         away, and honest; a silently mis-parsed preview is none of those.
       */}
-      {clampable && !expanded ? previewOf(text) : <MarkdownContent text={text} />}
+      {/* A held turn is drawn as **linked plain text, never markdown**. Two reasons, and the second
+          is the load-bearing one: the whole content of such a message is typically one sentence
+          addressed to a person, so markdown buys nothing; and a mention has to be an interactive
+          element at a known offset, which a markdown renderer is free to re-wrap, re-order or drop.
+          Handing those offsets to a renderer that may not honour them is how a link ends up over
+          the wrong words. */}
+      {held ? (
+        <MentionedText text={text} mentions={mentions} />
+      ) : clampable && !expanded ? (
+        previewOf(text)
+      ) : (
+        <MarkdownContent text={text} />
+      )}
     </div>
+      {/* The fact that matters is not "this mentions somebody" - the `@` says so - but "the model
+          has not been told this", which is invisible and changes how the rest of the conversation
+          should be read. */}
+      {held ? <HeldNotice /> : null}
       {clampable ? (
         <button
           type="button"

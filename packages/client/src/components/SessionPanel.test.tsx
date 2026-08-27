@@ -243,7 +243,7 @@ describe("SessionPanel", () => {
     fireEvent.change(box, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     // `waitFor`: the composer awaits its (empty) attachment tasks before calling through.
-    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "carry on"));
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "carry on", []));
   });
 
   /**
@@ -1340,7 +1340,7 @@ describe("a transcript of a session running in a terminal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     // `waitFor`: the composer awaits its (empty) attachment tasks before calling through.
-    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "run the tests"));
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "run the tests", []));
     expect(screen.queryByText("run the tests")).toBeNull();
   });
 });

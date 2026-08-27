@@ -132,6 +132,7 @@ pub fn input() -> ClientCommand {
         user_id: "u-1".to_owned(),
         text: "hi".to_owned(),
         client_msg_id: "c-1".to_owned(),
+        mentions: vec![],
     })
 }
 

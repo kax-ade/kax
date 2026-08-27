@@ -157,6 +157,7 @@ fn a_command() -> ClientCommand {
         user_id: "u-1".to_owned(),
         text: "over tls".to_owned(),
         client_msg_id: "c-tls".to_owned(),
+        mentions: vec![],
     })
 }
 

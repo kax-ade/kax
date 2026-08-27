@@ -44,7 +44,18 @@ type FixtureRegistryStore struct {
 	// no stored grid, which reads as `rolelattice.DefaultGrid` -- so this map is empty for almost
 	// every fixture, exactly as the table is empty for almost every machine.
 	grids map[string]map[Role]Permission
+	// mentions is `public."Mention"`, keyed (machine, session) -> user -> count. On the write side
+	// with `shares` and `grids`, and for the same reason: the uplink writes it and the badge reads
+	// it, so two copies would let an uplink test pass while every client kept the old count.
+	mentions map[mentionKey]map[string]int
+	// mentionFrom is the `lastFromUserId` half, keyed the same way. Separate because it is one value
+	// per session rather than per user, and folding it into the count map would make the common read
+	// (a count) carry a field it never looks at.
+	mentionFrom map[mentionKey]string
 }
+
+// mentionKey is `Mention`'s primary key minus the user, which is the map's own key.
+type mentionKey struct{ machineID, sessionID string }
 
 // shareKey is `Share`'s primary key.
 type shareKey struct{ machineID, userID string }
@@ -371,4 +382,78 @@ func (s *FixtureRegistryStore) sharesForUser(userID string) []string {
 // nine.
 func (s *FixtureRegistryStore) ListKeyGrants(_ context.Context, machineID, granteeUserID string) ([]KeyGrant, error) {
 	return s.listKeyGrants(machineID, granteeUserID), nil
+}
+
+// ReplaceSessionMentions rewrites one session's mention rows, dropping anything at zero.
+//
+// Replace rather than merge, and zeroes dropped rather than stored, so the fixture answers exactly
+// as Postgres does -- an absent entry is the one spelling of "nothing outstanding" in both. A
+// fixture that kept a zero would let a stuck-at-zero badge pass the conformance suite.
+func (s *FixtureRegistryStore) ReplaceSessionMentions(_ context.Context, input SessionMentions) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mentions == nil {
+		s.mentions = map[mentionKey]map[string]int{}
+		s.mentionFrom = map[mentionKey]string{}
+	}
+	key := mentionKey{machineID: input.MachineID, sessionID: input.SessionID}
+	stored := map[string]int{}
+	for userID, count := range input.Pending {
+		if count <= 0 || userID == "" {
+			continue
+		}
+		stored[userID] = count
+	}
+	if len(stored) == 0 {
+		delete(s.mentions, key)
+		delete(s.mentionFrom, key)
+		return nil
+	}
+	s.mentions[key] = stored
+	s.mentionFrom[key] = input.From
+	return nil
+}
+
+// mentionsForUser is the read half: everything one user is owed, across machines.
+func (s *FixtureRegistryStore) mentionsForUser(userID string) []MentionRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []MentionRow{}
+	for key, byUser := range s.mentions {
+		count, ok := byUser[userID]
+		if !ok {
+			continue
+		}
+		out = append(out, MentionRow{
+			MachineID: key.machineID, SessionID: key.sessionID, UserID: userID,
+			Count: count, From: s.mentionFrom[key],
+		})
+	}
+	// Sorted, because the map iteration order is not: a fixture that returned rows in a different
+	// order every run would make any test that reads more than one of them flaky.
+	sort.Slice(out, func(a, b int) bool {
+		if out[a].MachineID != out[b].MachineID {
+			return out[a].MachineID < out[b].MachineID
+		}
+		return out[a].SessionID < out[b].SessionID
+	})
+	return out
+}
+
+// mentionsForMachine is the seed a reconnecting uplink is seed, by session then user.
+func (s *FixtureRegistryStore) mentionsForMachine(machineID string) map[string]map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]map[string]int{}
+	for key, byUser := range s.mentions {
+		if key.machineID != machineID {
+			continue
+		}
+		copied := make(map[string]int, len(byUser))
+		for userID, count := range byUser {
+			copied[userID] = count
+		}
+		out[key.sessionID] = copied
+	}
+	return out
 }

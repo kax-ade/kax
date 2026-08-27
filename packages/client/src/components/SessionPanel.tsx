@@ -5,7 +5,15 @@ import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg, SessionState } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
-import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
+import {
+  appendToComposer,
+  COMPOSER_FOCUS_ATTR,
+  TranscriptComposer,
+  TranscriptRuntimeProvider,
+  TranscriptThread,
+} from "./transcript/Transcript.js";
+import { MentionPicker } from "./transcript/MentionPicker.js";
+import { appendMention, resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
@@ -732,15 +740,28 @@ export function SessionPanel({
   const [attachProblem, setAttachProblem] = useState<string | undefined>(undefined);
   // Stable across renders so the runtime adapter (and with it assistant-ui's conversion cache)
   // is not rebuilt on every store update.
+  /**
+   * People named from the `@` picker for the message currently being written.
+   *
+   * Identities only. Where each token *sits* is resolved from the final text at send time
+   * (`mentionDraft.ts`), because assistant-ui owns the textarea and a span recorded now would point
+   * at different words after any edit.
+   *
+   * Cleared on send, so the next message starts with nobody named. A person whose token the writer
+   * deleted simply is not found, which is the edit having the last word.
+   */
+  const [picked, setPicked] = useState<PickedUser[]>([]);
+
   const sendInput = useCallback(
     (text: string) => {
       // A message that went out retires the failure that was holding it back. The adapter clears
       // this too, on the next accepted file, but someone who gave up on the attachment and sent the
       // text by itself never reaches that path and should not be left with the red line.
       setAttachProblem(undefined);
-      controller.sendInput(sessionId, text);
+      controller.sendInput(sessionId, text, resolveDraftMentions(text, picked));
+      setPicked([]);
     },
-    [controller, sessionId],
+    [controller, sessionId, picked],
   );
 
   const attachMachineId = session?.machineId;
@@ -1431,12 +1452,37 @@ export function SessionPanel({
               message to apply it to. `busy` is the same activity read Esc and the `Stop` button use.
             */
             footer={
-              <ComposerModelPicker
-                sessionId={sessionId}
-                writable={writable}
-                busy={turnRunning}
-                vendorName={vendorName}
-              />
+              <>
+                <ComposerModelPicker
+                  sessionId={sessionId}
+                  writable={writable}
+                  busy={turnRunning}
+                  vendorName={vendorName}
+                />
+                {/* Appends the token to the composer and remembers who it names. Gated on the same
+                    `writable` the model picker is: naming somebody in a session you cannot write to
+                    would offer a message that will be refused. */}
+                <MentionPicker
+                  sessionId={sessionId}
+                  disabled={!writable}
+                  onPick={(user) => {
+                    setPicked((current) =>
+                      current.some((entry) => entry.userId === user.userId)
+                        ? current
+                        : [...current, user],
+                    );
+                    /* `appendMention` is given the composer's *current* text so it can decide
+                       whether a separating space is needed, then only the tail is appended -- the
+                       DOM write is additive, and re-writing the whole value would fight the
+                       library for ownership of text the writer is in the middle of. */
+                    const composer = document.querySelector<HTMLTextAreaElement>(
+                      `textarea[${COMPOSER_FOCUS_ATTR}]`,
+                    );
+                    const existing = composer?.value ?? "";
+                    appendToComposer(appendMention(existing, user.name).slice(existing.length));
+                  }}
+                />
+              </>
             }
           />
           </>

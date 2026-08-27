@@ -1363,6 +1363,7 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
                 user_id: "u".to_string(),
                 text: "carry on".to_string(),
                 client_msg_id: "m-1".to_string(),
+                mentions: vec![],
             }),
             &h.ctx,
         )
