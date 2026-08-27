@@ -33,6 +33,9 @@ later reader can tell a decision from an accident.
 | D7 | Badge counts travel on a dedicated `mention.state` event carrying a per-user map, broadcast on change. | A `pendingMentions` field on `SessionSummary` — it is **broadcast** (§4.1), so a per-viewer field would either leak or be meaningless. |
 | D8 | Phase 1 keeps counters in daemon memory. Phase 2 adds a relay `Mention` table for durability and offline-machine badges. | Deriving badges from the event log at read time: the client attaches per *open panel* (§4.1), so it does not have the events for the sessions a badge is *for*. |
 | D9 | PTY sessions support mentions; the carry is written as a **single line** with escaped newlines. | Refusing mentions in PTY mode (the feature vanishes in a whole binding mode); holding without ever carrying (the agent never learns what was decided). |
+| D10 | A span must **spell `@<name>`**, checked against the text. | Trusting the offsets: they are client assertions about the sender's own string, so `text: "deploy now"` with span `[0,6)` would be held and carried to the model as `"now"`. |
+| D11 | Everything interpolated into the wrapper is **defanged** (`<` becomes a look-alike) and names are flattened to one line. | Interpolating raw: `DisplayName` permits newlines and angle brackets, so a name -- or a message anybody can type -- could close the wrapper and leave instructions in the model's context. |
+| D12 | The held queue is capped at 64 and the carry **states** what the cap dropped. | A silent cap: a carry that started in the middle would read to the model as the whole conversation. |
 
 ## 3. The shape of the feature, end to end
 
@@ -241,9 +244,38 @@ go red, restored.
 
 Local suites are ~80s in total, so all of them run rather than a chosen subset.
 
+## 9a. What the independent review changed
+
+Four defects were found by an independent Codex pass over the daemon diff; a fifth was found while
+confirming the fourth. All five have a test that fails without the fix.
+
+1. **Unverified spans (D10).** Offsets were bounds-checked but never compared against the text, so a
+   client could hold and mutilate its own message -- `strip_mentions` would remove whatever the span
+   covered. Now a span must spell `@<name>`, which also makes `name` self-checking.
+2. **The wrapper could be closed from inside (D11).** `DisplayName` is `z.string().min(1)`, so a
+   display name may contain a newline and the closing tag; interpolated raw, its tail sat in the
+   model's context as though CADRE had written it. On the PTY path a newline also submits the prompt.
+3. **...and so could ordinary message text** -- found while confirming (2), and needing no ill intent,
+   since the closing tag is a string a person can simply type. Same fix.
+4. **The cap was silent (D12).** The queue drops its oldest past 64 and said nothing, so a truncated
+   exchange read as a complete one.
+5. **The rebuild disagreed with the live path.** Recovery from the ring assigned the event's raw
+   `text`, while holding stores it stripped -- so a re-materialised session carried
+   `Alice -> @Bob: @Bob hi`, naming the recipient twice.
+
+Two findings were **rejected on inspection** and are recorded rather than dropped: a claimed race
+between two senders flushing the same queue (the drain happens inside the state lock that logged the
+message, so there is no window), and a claimed offset-unit inconsistency in the new Rust (every path
+counts scalar values). The reviewer volunteered both as not-found, and inspection agreed.
+
 ## 10. Known limitations, stated
 
 - A full daemon restart drops the held queue and the counters (§4.2). Phase 2.
+- The held queue is capped at 64 messages. Past that the oldest are dropped **from the carry only** --
+  they remain in the transcript, the ring and the archive -- and the carry says how many went (D12).
+- A mention's display name is client-supplied. It is defanged before it reaches the model (D11) and
+  the *renderer* prefers the live directory name, so a forged name is contained; but the snapshot on
+  the event is what an archive shows. Resolving it against the relay roster is Phase 2 work.
 - The replay ring is trimmed at 4 MB; a mention evicted from it cannot be recovered into the queue.
 - Phase 2 gives the relay "who pinged whom, when, in which session" that it does not have today. Not
   the text, which stays E2E. It is the same class of metadata as presence and roles, but it *is* new,

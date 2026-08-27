@@ -326,6 +326,23 @@ fn a_carried_question_is_still_owed_an_answer() {
 }
 
 #[test]
+fn a_recovered_message_is_stripped_the_way_the_live_path_strips_it() {
+    // The live hold path stores `strip_mentions(...)`; the *event* carries the raw text, because
+    // that is what the person typed and what every reader renders. Assigning it straight across made
+    // a re-materialised session carry `Alice -> @Bob: @Bob hi` -- the recipient named twice -- so the
+    // same conversation read differently depending on whether a mirror had been recycled. Raised by
+    // an independent review.
+    let s = session(SessionOptions {
+        seed: vec![buffered_user_message(
+            0,
+            mentioned("u-a", "Alice", "@Bob hi", ("u-b", "Bob")),
+        )],
+        ..SessionOptions::default()
+    });
+    assert_eq!(s.held()[0].text, "hi", "the `@Bob` run belongs on the left of the line, once");
+}
+
+#[test]
 fn an_empty_ring_recovers_nothing() {
     let s = session(SessionOptions::default());
     assert!(s.held().is_empty());

@@ -107,6 +107,13 @@ pub(crate) struct Session {
     /// `userId` -> mentions this person has not yet answered. Absent means zero; see
     /// [`Session::bump_pending`].
     pending: BTreeMap<String, i64>,
+    /// How many held messages the cap has discarded since the last flush.
+    ///
+    /// Carried into the wrapper so a truncated exchange **says** it is truncated. A carry that
+    /// merely started in the middle would read to the model as the whole conversation, which is a
+    /// worse failure than admitting a gap. Reset by `drain_held`, because the count describes the
+    /// batch being handed over and not the session's history.
+    held_omitted: usize,
 }
 
 /// How many held messages a session keeps.
@@ -153,6 +160,7 @@ impl Session {
             pending_authors: Vec::new(),
             held: Vec::new(),
             pending: BTreeMap::new(),
+            held_omitted: 0,
         };
         for entry in options.seed {
             session.buffer_bytes += entry.bytes;
@@ -203,6 +211,7 @@ impl Session {
             }
             let mentions = data.get("mentions").and_then(Value::as_array);
             let Some(mentions) = mentions.filter(|m| !m.is_empty()) else { continue };
+            let raw = data.get("text").and_then(Value::as_str).unwrap_or_default();
             held.push(HeldMessage {
                 seq,
                 from_name: data
@@ -210,7 +219,15 @@ impl Session {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                text: data.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+                /*
+                  **Stripped here too, or the two paths disagree.** The live hold path stores
+                  `strip_mentions(...)`; the event on the wire carries the raw text, because that is
+                  what the person typed and what every reader renders. Assigning it straight across
+                  made a re-materialised session carry `Alice -> @Bob: @Bob hi` — the recipient named
+                  twice — so the same conversation read differently depending on whether a mirror had
+                  been recycled. Found by an independent review.
+                */
+                text: crate::mentions::strip_mentions(raw, &parse_mentions(mentions)),
                 to_names: mentions
                     .iter()
                     .filter_map(|m| m.get("name").and_then(Value::as_str))
@@ -255,15 +272,19 @@ impl Session {
 
     fn trim_held(&mut self) {
         // Drops the *oldest*, so what survives is the tail of the exchange — the part a turn
-        // starting now is most likely to be about. See [`HELD_LIMIT`].
+        // starting now is most likely to be about. See [`HELD_LIMIT`]. Counted, not silent.
         while self.held.len() > HELD_LIMIT {
             self.held.remove(0);
+            self.held_omitted += 1;
         }
     }
 
-    /// Take everything waiting, leaving the queue empty. Called on the flush path only.
-    pub fn drain_held(&mut self) -> Vec<HeldMessage> {
-        std::mem::take(&mut self.held)
+    /// Take everything waiting, and how many the cap ate, leaving both empty.
+    ///
+    /// One call returning both so a caller cannot drain the queue and forget to ask what was
+    /// dropped — which would put the silence back exactly where this removed it.
+    pub fn drain_held(&mut self) -> (Vec<HeldMessage>, usize) {
+        (std::mem::take(&mut self.held), std::mem::take(&mut self.held_omitted))
     }
 
     #[cfg(test)]
@@ -511,6 +532,17 @@ pub(crate) fn permission_withdrawn_json(data: &PermissionWithdrawnData) -> Value
 /// `over_budget`, i.e. treats an unusual payload as large. Undercounting only loosens the ring's byte
 /// cap and overcounting only shortens scrollback — neither can produce a wrong event.
 #[must_use]
+/// The `mentions` array of a logged `user_message`, as typed refs.
+///
+/// Lenient by design: this reads events **this daemon already accepted and numbered**, so a ref it
+/// cannot parse is a version skew rather than an attack, and dropping one costs a name in a wrapper
+/// instead of a whole recovered queue.
+fn parse_mentions(raw: &[Value]) -> Vec<cadre_protocol::generated::MentionRef> {
+    raw.iter()
+        .filter_map(|value| serde_json::from_value(value.clone()).ok())
+        .collect()
+}
+
 /// Whether this `user_message` payload is the one that flushed a held exchange.
 ///
 /// Read off `injected` rather than by looking for the wrapper text in `fullText`: the marker is the

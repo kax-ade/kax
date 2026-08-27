@@ -921,7 +921,7 @@ impl SessionManager {
                 }
                 // Not held, so this message is the one that flushes. Drained under the same lock
                 // that logged it, so two senders racing cannot both carry the same exchange.
-                let carried = state
+                let (carried, omitted) = state
                     .sessions
                     .get_mut(&session_id)
                     .map(Session::drain_held)
@@ -971,7 +971,7 @@ impl SessionManager {
                     // the carry on purpose: `Session::attributed` matches a parked author against
                     // the **post-strip** text, and `cadre-adapter`'s mirror strips the wrapper back
                     // out — so the plain text is exactly what will come back to be matched.
-                    let to_send = match crate::mentions::carry_line(&carried) {
+                    let to_send = match crate::mentions::carry_line(&carried, omitted) {
                         Some(carry) => format!("{carry}{}", command.text),
                         None => command.text.clone(),
                     };
@@ -994,7 +994,7 @@ impl SessionManager {
                 // exactly the same claim here: the bubble shows the sentence, the disclosure shows
                 // what the model actually received, and `injected` says what the difference was.
                 // Putting the wrapper in `text` would attribute CADRE's preamble to a person.
-                let to_send = match crate::mentions::carry_block(&carried) {
+                let to_send = match crate::mentions::carry_block(&carried, omitted) {
                     Some(carry) => format!("{carry}{}", command.text),
                     None => command.text.clone(),
                 };
