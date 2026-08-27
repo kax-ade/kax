@@ -12,11 +12,13 @@ import {
   ORG_PROJECT_PREFIX,
   PENDING_LOCAL_MACHINE_ID,
   UNTITLED_SESSION,
+  applyMachineSessionView,
   buildChatListModel,
   lastActivityAt,
   relativeTime,
   sessionTitle,
 } from "./session-list.js";
+import type { MachineSessionView } from "../store/machineSessionView.js";
 
 function machine(machineId: string, name: string, online = true): MachineInfo {
   return { machineId, name, online, capabilities: [], lastSeenAt: "2026-06-15T09:00:00.000Z" };
@@ -1326,5 +1328,90 @@ describe("buildChatListModel, the pending local machine", () => {
 
     expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
     expect(model.hosts.map((host) => host.machineId)).toEqual([PENDING_LOCAL_MACHINE_ID]);
+  });
+});
+
+/**
+ * The horizon and the order, which are deliberately independent of each other.
+ *
+ * `now` is a parameter rather than the clock, so every case here is arithmetic on fixed instants and
+ * none of it needs fake timers.
+ */
+describe("applyMachineSessionView", () => {
+  const NOW = Date.parse("2026-08-27T12:00:00.000Z");
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = (daysAgo: number): string => new Date(NOW - daysAgo * DAY).toISOString();
+  const view = (over: Partial<MachineSessionView> = {}): MachineSessionView =>
+    ({ sort: "activity", window: "7d", ...over });
+  const noTranscripts = new Map<string, SessionEventMsg[]>();
+  const ids = (result: SessionSummary[]): string[] => result.map((s) => s.sessionId);
+
+  // `modifiedAt` throughout: it is what `lastActivityAt` reads first, and setting it explicitly is
+  // what makes "created long ago, answered recently" expressible at all.
+  const today = session("s-today", { startedAt: at(1), modifiedAt: at(0) });
+  const lastWeek = session("s-last-week", { startedAt: at(9), modifiedAt: at(9) });
+  const spring = session("s-spring", { startedAt: at(70), modifiedAt: at(70) });
+
+  it("drops everything outside the window and keeps everything inside it", () => {
+    expect(ids(applyMachineSessionView([today, lastWeek, spring], view(), noTranscripts, undefined, NOW)))
+      .toEqual(["s-today"]);
+    expect(ids(applyMachineSessionView([today, lastWeek, spring], view({ window: "1m" }), noTranscripts, undefined, NOW)))
+      .toEqual(["s-today", "s-last-week"]);
+    expect(ids(applyMachineSessionView([today, lastWeek, spring], view({ window: "all" }), noTranscripts, undefined, NOW)))
+      .toEqual(["s-today", "s-last-week", "s-spring"]);
+  });
+
+  /**
+   * The invariant the two menus rest on: switching the order never changes the membership.
+   *
+   * `s-old-live` was started in the spring and answered this morning. Filtering on the *sort* key
+   * would hide it the moment somebody chose "date created", which is precisely the row a horizon on
+   * last response exists to keep.
+   */
+  it("measures the window on last response even when sorting by creation date", () => {
+    // Answered *after* `s-recent` as well as started long before it, so both orders have something
+    // to say and neither can pass by leaving the pair tied.
+    const recent = session("s-recent", { startedAt: at(1), modifiedAt: at(0.5) });
+    const oldLive = session("s-old-live", { startedAt: at(70), modifiedAt: at(0) });
+    const listed = [recent, oldLive, spring];
+    const byActivity = applyMachineSessionView(listed, view(), noTranscripts, undefined, NOW);
+    const byCreated = applyMachineSessionView(listed, view({ sort: "created" }), noTranscripts, undefined, NOW);
+
+    expect(new Set(ids(byActivity))).toEqual(new Set(["s-recent", "s-old-live"]));
+    expect(new Set(ids(byCreated))).toEqual(new Set(["s-recent", "s-old-live"]));
+    // Same membership, different order - which is the whole claim.
+    expect(ids(byActivity)).toEqual(["s-old-live", "s-recent"]);
+    expect(ids(byCreated)).toEqual(["s-recent", "s-old-live"]);
+  });
+
+  it("keeps the open session however far outside the window it is", () => {
+    const kept = applyMachineSessionView([today, spring], view(), noTranscripts, undefined, NOW, "s-spring");
+    expect(ids(kept)).toEqual(["s-today", "s-spring"]);
+    // And only that one: the exemption is the session you are looking at, not a general reprieve.
+    expect(ids(applyMachineSessionView([today, lastWeek, spring], view(), noTranscripts, undefined, NOW, "s-spring")))
+      .toEqual(["s-today", "s-spring"]);
+  });
+
+  /**
+   * A filed session sinks under *either* order.
+   *
+   * "Finished" is a different claim from "old", so a done session created yesterday must not climb
+   * back over a live one created last week just because the sort changed.
+   */
+  it("sinks done sessions below live ones under both orders", () => {
+    const doneYesterday = session("s-done", { startedAt: at(1), modifiedAt: at(1), done: true });
+    const liveOlder = session("s-live", { startedAt: at(5), modifiedAt: at(2) });
+    const listed = [doneYesterday, liveOlder];
+
+    expect(ids(applyMachineSessionView(listed, view(), noTranscripts, undefined, NOW)))
+      .toEqual(["s-live", "s-done"]);
+    expect(ids(applyMachineSessionView(listed, view({ sort: "created" }), noTranscripts, undefined, NOW)))
+      .toEqual(["s-live", "s-done"]);
+  });
+
+  it("leaves the caller's array alone", () => {
+    const listed = [spring, today];
+    applyMachineSessionView(listed, view({ window: "all" }), noTranscripts, undefined, NOW);
+    expect(ids(listed)).toEqual(["s-spring", "s-today"]);
   });
 });

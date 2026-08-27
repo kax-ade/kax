@@ -197,6 +197,27 @@ export const session = {
     collapseAria: "collapse {{machine}}",
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",
+    /**
+     * The two menus on a machine's second line, and the sentence when the second one empties it.
+     *
+     * Labels rather than icons because the *value* is the thing worth reading at a glance -- a
+     * reader scanning the sidebar needs to know the list is cut to a week, and a funnel glyph says
+     * only that some cut exists. The label is the quiet half; the chosen option carries the weight.
+     */
+    sortByAria: "sort {{machine}}'s sessions",
+    sortActivity: "Last response",
+    sortCreated: "Date created",
+    displayAria: "how far back {{machine}}'s sessions go",
+    window7d: "Last 7 days",
+    window1m: "Last month",
+    windowAll: "All time",
+    /**
+     * Stated as a fact about the window rather than about the machine: "no sessions here" would be
+     * a lie the moment somebody widens it, and the widening is the next thing on the line.
+     */
+    windowEmpty7d: "No sessions in the last 7 days",
+    windowEmpty1m: "No sessions in the last month",
+    windowShowAll: "Show all",
     machineSettingsAria: "settings for {{machine}}",
     machineSettingsTitle: "Machine settings",
     sessionNameAria: "session name",
