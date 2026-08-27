@@ -817,8 +817,13 @@ export interface TranscriptSeamState {
  * *inside* the window; honest about the one class that is not. See
  * `crates/cadre-adapter/src/claude_tail/mod.rs`.
  *
- * `role="status"` for the reason it carries on the archive bar: a reader who cannot see this is told
- * when it appears, which is exactly when the scrollback has stopped being the whole conversation.
+ * `role="status"` for the reason it carries on the archive bar, with one honest difference: the
+ * archive bar's *numbers* move as steps land, and here it is the bar's **presence** that is the
+ * change - it appears the moment the scrollback stops being the whole conversation. That is a live
+ * region being inserted rather than one whose text changed, which not every screen reader announces,
+ * so the load-bearing half is that the words are ordinary text inside the `role="log"` viewport and
+ * are therefore read in sequence, at the place in the record they describe. The role is what makes
+ * the *appearance* audible where the AT supports it.
  */
 function TranscriptSeam({ vendor }: TranscriptSeamState) {
   const tr = useT();
@@ -850,6 +855,11 @@ function TranscriptSeam({ vendor }: TranscriptSeamState) {
  * marker, because a reader who scrolls past it reads the messages above the seam as being below it.
  * At `start === 0` the two coincide, and that is also the moment the scroll listener starts asking for
  * the next page, so the bar appears exactly where the reader will find it.
+ *
+ * The bar's own height needs no compensation of its own. It appears in the commit that moves `start`,
+ * which is one commit *before* the runtime republishes the grown window - but
+ * {@link WindowedMessages}' re-anchor measures `scrollHeight` after both have landed, against a
+ * `scrollHeight` captured before either, so the delta it restores already contains it.
  */
 function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined }) {
   const { start } = useContext(WindowContext);
