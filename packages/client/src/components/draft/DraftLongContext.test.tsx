@@ -61,6 +61,9 @@ function setup() {
     spawnTo: vi.fn(),
     addDaemonProject: vi.fn(async () => ({ projectId: "p-1", path: PROJECT.path })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-1" })),
+    // See `DraftPanel.test.tsx`'s stub: the menu asks the endpoint, and nothing is the honest answer
+    // for a machine with no CADRE profile.
+    readMachineProviders: vi.fn(async () => undefined),
   } as unknown as Controller;
   render(
     <AppProvider value={{ store, controller }}>
@@ -204,7 +207,14 @@ describe("the 1M-context switch on a new chat", () => {
     await choose(user, /provider/i, "claude");
     await user.click(screen.getByLabelText(/model/i));
 
-    expect((await screen.findAllByRole("option")).map((option) => option.textContent))
-      .toEqual(["Default", "Opus (1M context)", "Sonnet", "Haiku", "Opus 5 (1M context)"]);
+    // Each row is its label **and the id under it** (#454): the vendor's display name alone does not
+    // say which Opus. `Default` carries none, because it is never sent and no endpoint lists it.
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Default",
+      "Opus (1M context)opus[1m]",
+      "Sonnet" + "sonnet",
+      "Haiku" + "haiku",
+      "Opus 5 (1M context)claude-opus-5[1m]",
+    ]);
   });
 });

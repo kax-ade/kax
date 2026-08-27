@@ -1,6 +1,6 @@
 import type { MachineModel } from "@cadre/protocol";
 import { describe, expect, it } from "vitest";
-import { modelRows } from "./ProvidersSection.js";
+import { modelRows, shownModelId } from "./ProvidersSection.js";
 
 /**
  * How one machine's advertised model strings become the rows a person reads.
@@ -112,5 +112,54 @@ describe("modelRows", () => {
   it("ignores another vendor's rows entirely", () => {
     const mixed = [...ADVERTISED, model({ vendor: "codex", id: "gpt-5.6-sol" })];
     expect(modelRows(mixed, "claude", []).offered.some((row) => row.id === "gpt-5.6-sol")).toBe(false);
+  });
+});
+
+/**
+ * **Which of a row's names may be printed on it** (#454).
+ *
+ * `modelRows` folds by identity, and identity runs through `MODEL_ALIASES` — a table that is wrong on
+ * this machine's endpoint, where `GET {ANTHROPIC_BASE_URL}/v1/models` names `claude-fable-5` and
+ * `claude-opus-5` and none of the three ids that table points at. Folding on a wrong guess costs a
+ * menu row; *printing* one costs a turn, so the two questions were separated.
+ */
+describe("shownModelId", () => {
+  /** A **successful** harvest: aliases and no floor beneath them, so nothing advertises a snapshot. */
+  const HARVESTED: MachineModel[] = [
+    model({ vendor: "claude", id: "default", label: "Default" }),
+    model({ vendor: "claude", id: "opus[1m]", label: "Opus (1M)" }),
+    model({ vendor: "claude", id: "sonnet", label: "Sonnet" }),
+    model({ vendor: "claude", id: "claude-opus-5[1m]", label: "Opus 5 (1M)" }),
+  ];
+  const harvested = modelRows(HARVESTED, "claude", [{ vendor: "claude", outcome: "ok" }]).offered;
+  const row = (id: string) => harvested.find((entry) => entry.id === id)!;
+
+  it("prints the advertised string when nothing corroborates the alias", () => {
+    // The reported defect: this row's *identity* is `claude-opus-4-8`, an id the endpoint refuses.
+    expect(row("claude-opus-4-8").id).toBe("claude-opus-4-8");
+    expect(shownModelId("claude", row("claude-opus-4-8"), {})).toBe("opus[1m]");
+    expect(shownModelId("claude", row("claude-sonnet-5"), {})).toBe("sonnet");
+  });
+
+  it("prints the complete id when the endpoint listed it", () => {
+    expect(shownModelId("claude", row("claude-sonnet-5"), { served: ["claude-sonnet-5"] })).toBe("claude-sonnet-5");
+  });
+
+  it("strips the vendor's own 1M notation without asking anyone", () => {
+    // `[1m]` is a context window in the CLI's spelling, not a mapping somebody guessed, so the row
+    // for an advertised `claude-opus-5[1m]` really is `claude-opus-5` — no endpoint needed.
+    expect(shownModelId("claude", row("claude-opus-5"), {})).toBe("claude-opus-5");
+  });
+
+  it("prints a complete id the machine advertised for itself", () => {
+    // Under a *failed* harvest the floor is merged in, so `claude-sonnet-5` is a string a spawn
+    // sends — rung 1, and it needs no endpoint's permission.
+    const withFloor = modelRows(ADVERTISED, "claude", [{ vendor: "claude", outcome: "timed-out" }]).offered;
+    const sonnet = withFloor.find((entry) => entry.id === "claude-sonnet-5")!;
+    expect(shownModelId("claude", sonnet, {})).toBe("claude-sonnet-5");
+  });
+
+  it("leaves default alone", () => {
+    expect(shownModelId("claude", row("default"), { served: ["claude-opus-5"] })).toBe("default");
   });
 });

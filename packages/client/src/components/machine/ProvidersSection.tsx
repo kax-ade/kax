@@ -13,7 +13,8 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
-import { DEFAULT_MODEL_ID, modelIdentity } from "../modelIdentity.js";
+import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
+import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { cn } from "../../lib/utils.js";
@@ -196,6 +197,40 @@ export function modelRows(
 }
 
 /**
+ * **The id to print on a row**, which is not always the id the row is filed under (#454).
+ *
+ * {@link modelRows} folds by *identity*, and identity runs through `MODEL_ALIASES`. That table is a
+ * hypothesis: measured on 2026-08-25, `GET {ANTHROPIC_BASE_URL}/v1/models` named `claude-fable-5` and
+ * `claude-opus-5` and **none** of the three ids it points at, and a live spawn refused
+ * `claude-opus-4-8` outright. Folding on a wrong guess costs one menu row; printing one costs a turn,
+ * so the two questions are answered separately and this is the printing half.
+ *
+ * Three rungs, in {@link nameModel}'s order:
+ *
+ * 1. **A complete id the machine advertised for itself** wins with no corroboration needed, because
+ *    it is a string a spawn sends. That is the ordinary state of a machine whose harvest failed: the
+ *    floor merges `claude-sonnet-5` in beside `sonnet`, and calling the row by it is rung 1.
+ *    **Stripping `[1m]` counts as advertising it**, and that is not a loophole: the suffix is the
+ *    CLI's own notation for a context window (#408), so `claude-opus-5[1m]` names the model
+ *    `claude-opus-5` by the vendor's spelling rules rather than by a mapping anyone had to guess.
+ *    The alias table is the untrusted part, and it is untouched by this rung.
+ * 2. **Otherwise the endpoint's list decides**, and may spell the alias out.
+ * 3. **Otherwise the advertised string**, which is `sonnet` rather than a snapshot nobody confirmed.
+ *
+ * Note this page does *not* badge the disagreement the way the composer's rows do. The endpoint list
+ * here sits a few lines above in the auth half, with the "Ask the endpoint" report beside it, so the
+ * reader already has the comparison; the composer is where a choice is made with nothing else on
+ * screen, which is why the sentence lives there.
+ */
+export function shownModelId(vendor: Vendor, row: ModelRow, endpoint: EndpointModels): string {
+  if (row.advertisedIds.some((id) => splitModifier(id).base === row.id)) return row.id;
+  const first = row.advertisedIds[0];
+  if (first === undefined) return row.id;
+  const naming = nameModel(vendor, first, endpoint.served);
+  return naming.confirmed ?? naming.id;
+}
+
+/**
  * What to say about the last harvest, or `undefined` when it succeeded and there is nothing to say.
  *
  * **Three silences, three sentences**, which is the whole point of `MachineModelHarvest` and the lie
@@ -335,6 +370,24 @@ export function ProvidersSection({
   }, [read]);
 
   const snapshot = loaded.snapshot;
+
+  /*
+    **Hand every reading to the pickers** (#454), and from one place rather than at each of the four
+    that settle a snapshot.
+
+    The composers name a model from the *active profile's* endpoint list, and that list moves under
+    them here: a profile added, the active one changed, "Ask the endpoint" pressed again. Their cache
+    is keyed by machine and could not tell, so a menu behind this modal would have gone on confirming
+    a complete id from a gateway the next session will not use — worse than stale, because it is a
+    naming claim. (Raised by an independent review, which was right that the first version's
+    "confined to a second line" reasoning missed the difference.)
+
+    A push rather than an invalidation: this page has just read the file, so re-asking the machine
+    would be a slower route to a fact the window already holds.
+  */
+  useEffect(() => {
+    if (snapshot !== undefined) rememberEndpointModels(machineId, snapshot);
+  }, [machineId, snapshot]);
 
   const writeModels = useCallback(
     async (forVendor: Vendor, ids: readonly string[], defaultModel?: string) => {
@@ -516,6 +569,13 @@ export function ProvidersSection({
             vendor={vendor}
             machineName={machineName}
             rows={modelRows(snapshot.models, vendor, snapshot.harvest)}
+            /*
+              The list the *auth* half above stored, reused rather than re-fetched: this page already
+              holds the snapshot, so naming a row from the endpoint costs nothing here. See
+              `shownModelId`, and `useEndpointModels` for the one condition under which a profile's
+              list is allowed to speak for a session at all.
+            */
+            endpoint={endpointModelsOf(snapshot, vendor)}
             /*
               `""` for a machine with no default for this vendor **and** for a daemon too old to
               have the field, which are the same thing as far as this control is concerned: neither
@@ -1320,6 +1380,7 @@ function ModelsGroup({
   vendor,
   machineName,
   rows,
+  endpoint,
   defaultModel,
   notice,
   busy,
@@ -1330,6 +1391,8 @@ function ModelsGroup({
   vendor: Vendor;
   machineName: string;
   rows: ReturnType<typeof modelRows>;
+  /** What the active profile's endpoint listed, or nothing known. See {@link shownModelId}. */
+  endpoint: EndpointModels;
   /** The stored machine default, or `""` for none. See the call site. */
   defaultModel: string;
   notice: ReturnType<typeof harvestNotice>;
@@ -1450,11 +1513,14 @@ function ModelsGroup({
             {rows.offered.map((row) => (
               <li key={row.id} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
-                  {/* The **complete id** is the row's identity; the label sits beside it. What a
-                      spawn sends is still whatever the machine advertised -- see `modelIdentity`. */}
+                  {/* The id beside the label — the complete one where something *corroborates* it,
+                      and otherwise the string a spawn sends. See `shownModelId`: the row's own `id`
+                      is a fold key that runs through a table this endpoint contradicts. */}
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="truncate font-medium">{row.label}</span>
-                    <span className="truncate text-[10px] text-muted-foreground">{row.id}</span>
+                    <span className="truncate text-[10px] text-muted-foreground">
+                      {shownModelId(vendor, row, endpoint)}
+                    </span>
                   </span>
                   {row.description ? (
                     <span className="block truncate text-[10px] text-muted-foreground">{row.description}</span>

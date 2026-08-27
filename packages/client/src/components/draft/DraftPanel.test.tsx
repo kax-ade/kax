@@ -66,6 +66,10 @@ function stubController(over: Partial<Controller> = {}): Controller {
     addDaemonProject: vi.fn(async () => ({ projectId: "p-new", path: "C:/picked" })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
+    // The model menu asks each machine's endpoint what it serves (`useEndpointModels`). Answering
+    // nothing is the ordinary case — a machine on CLI login has no profile to report — and it is
+    // what keeps these cases about drafts rather than about providers.
+    readMachineProviders: vi.fn(async () => undefined),
     ...over,
   } as unknown as Controller;
 }
