@@ -8,6 +8,7 @@ import { ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, Spawn
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
+import { SessionHistoryCmd } from "./history.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
@@ -635,6 +636,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // does not know, so the client's per-request deadline is what reports "this machine cannot
   // search" — which is why the reply carries a coverage report instead of only hits.
   SessionSearchCmd,
+  // Backward paging into history older than the replay ring holds. Additive, and its
+  // older-daemon failure mode is the same silence `session.search` has: the client's deadline
+  // is what reports "this machine cannot page history", and a reader who gets no answer keeps
+  // the dead-end scroll-up they have today rather than seeing a broken one.
+  SessionHistoryCmd,
   RequestCancel,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.
