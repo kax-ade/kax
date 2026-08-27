@@ -63,6 +63,7 @@ export const machine: Catalog["machine"] = {
     registeredEmpty: "这台机器上还没有登记任何文件夹。",
     remove: "移除",
     removeAria: "不再跟踪 {{path}}",
+    checkoutNotRetracted: "文件夹已从本机移除，但工作区仍在列表中保留它。下次移除时会一并清除。",
 
     discoveredHeading: "已发现",
     discoveredLead: "这些文件夹里有正在运行的会话，但还没有任何项目声明它们。",
