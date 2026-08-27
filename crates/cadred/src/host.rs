@@ -155,6 +155,9 @@ pub struct DaemonHost {
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
     search: Option<Arc<crate::search::SearchService>>,
+    /// Answers `session.history` when set. Optional and shared exactly as `search` is, and for the
+    /// same reason -- see [`crate::history`].
+    history: Option<Arc<crate::history::HistoryService>>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -206,6 +209,7 @@ impl DaemonHost {
             default_binding: DefaultBinding::unset(),
             models: None,
             search: None,
+            history: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
         }
     }
@@ -292,6 +296,18 @@ impl DaemonHost {
     #[must_use]
     pub fn with_search(mut self, search: Arc<crate::search::SearchService>) -> Self {
         self.search = Some(search);
+        self
+    }
+
+    /// Answer `session.history`.
+    ///
+    /// Needed for the same reason [`Self::with_search`] is, with the same silent failure when it is
+    /// forgotten: the command falls through to `SessionManager::handle`'s `_ => {}` and the client
+    /// reports a machine that is answering fine as having timed out. The relay chain wires the same
+    /// service in `crate::daemon::binding_host`; both surfaces are needed.
+    #[must_use]
+    pub fn with_history(mut self, history: Arc<crate::history::HistoryService>) -> Self {
+        self.history = Some(history);
         self
     }
 
@@ -541,6 +557,21 @@ impl SessionHost for DaemonHost {
                 tokio::spawn(async move {
                     let result = search.search(&cmd).await;
                     ctx.reply(&DaemonEvent::SessionSearchResult(result));
+                });
+                return;
+            }
+        }
+        // Spawned rather than awaited, like the search branch above and for the same reason: this
+        // reads up to eight megabytes off disk and resolves a thread over it, and holding the read
+        // loop for it would stall every other command on this connection behind a scroll-up.
+        if let Some(history) = &self.history {
+            if let Some(cmd) = crate::history::history_command(&command) {
+                let cmd = cmd.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.history(&cmd).await;
+                    ctx.reply(&DaemonEvent::SessionHistoryResult(result));
                 });
                 return;
             }
