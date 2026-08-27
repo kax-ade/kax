@@ -547,6 +547,50 @@ describe("buildChatListModel with an org tree", () => {
     expect(model.hosts.map((host) => host.name)).toEqual(["m-lab"]);
     expect(model.hosts[0]!.sessions.map((held) => held.sessionId)).toEqual(["s-lab"]);
   });
+
+  /**
+   * A machine this client has met before is called by **name**, even with the roster empty.
+   *
+   * The tier above the id, and the reported defect: a sidebar row reading a raw cuid for a machine
+   * whose name the client had already seen and discarded. Off-roster is ordinary — offline, moved
+   * workspace, a roster fetch predating an enrolment — so the id was standing in for an answer that
+   * existed.
+   */
+  it("names an off-roster machine from the remembered names before falling back to its id", () => {
+    const model = buildChatListModel({
+      machines: [],
+      machineNames: { "m-lab": "r1b's machine" },
+      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/cadre" })],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        ])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.hosts.map((host) => host.name)).toEqual(["r1b's machine"]);
+  });
+
+  /**
+   * And a **live roster entry still wins**, because the cache is a fallback and not a source of
+   * truth: a machine renamed on the relay must not keep reading as whatever this client saw last.
+   */
+  it("prefers the roster's name over a remembered one", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-lab", "Renamed on the relay")],
+      machineNames: { "m-lab": "the old name" },
+      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/cadre" })],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    expect(model.hosts.map((host) => host.name)).toEqual(["Renamed on the relay"]);
+  });
 });
 
 describe("buildChatListModel entries", () => {

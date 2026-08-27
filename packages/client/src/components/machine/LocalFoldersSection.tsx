@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { addFolder } from "../addFolder.js";
+import { removeFolder } from "../removeFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
 import { folderName, normalizePath } from "../machine-overview.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
@@ -220,7 +221,29 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
                   size="sm"
                   disabled={!writable}
                   aria-label={t("machine.folders.removeAria", { path: project.path })}
-                  onClick={() => controller.removeProject(project.projectId)}
+                  /*
+                    **Both records, not just the daemon's.** `project.remove` unregisters the folder
+                    on the machine; the org project keeps a checkout row naming `(machineId, path)`,
+                    and `candidatePaths` reads exactly that — so removing a folder used to leave the
+                    sidebar drawing a host row for a machine with no sessions and no project, named
+                    by its raw id when the machine was outside the roster. The mirror image of the
+                    half-job `orgProject` above was added to fix on the way in.
+
+                    The daemon call is not awaited and the failure is only reported: by the time the
+                    checkout call can fail the folder really is gone from the machine, so undoing the
+                    removal to keep the two in step would be the wrong repair.
+                  */
+                  onClick={() => {
+                    void removeFolder(
+                      {
+                        machineId,
+                        projectId: project.projectId,
+                        path: project.path,
+                        ...(orgProject === undefined ? {} : { orgProject }),
+                      },
+                      controller,
+                    ).catch(() => setNotice(t("machine.folders.checkoutNotRetracted")));
+                  }}
                 >
                   {t("machine.folders.remove")}
                 </Button>

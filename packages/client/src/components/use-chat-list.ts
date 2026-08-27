@@ -15,6 +15,8 @@ import { buildChatListModel, type ChatListModel, type PendingLocalMachine } from
  */
 export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): ChatListModel {
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
+  // What each machine was last called, for rows the roster no longer covers; see `nameFor`.
+  const machineNames = useSessionState((s) => s.machineNames);
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const transcripts = useSessionState((s) => s.transcripts);
@@ -44,6 +46,7 @@ export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): Cha
   return useMemo(
     () => buildChatListModel({
       machines,
+      machineNames,
       sessions,
       projects,
       transcripts,
@@ -54,6 +57,6 @@ export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): Cha
       contextKind,
       ...(pendingLocalMachine === undefined ? {} : { pendingLocalMachine }),
     }),
-    [machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, pendingLocalMachine],
+    [machines, machineNames, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, contextKind, pendingLocalMachine],
   );
 }
