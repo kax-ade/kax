@@ -107,6 +107,21 @@ pub(crate) struct Session {
     /// `userId` -> mentions this person has not yet answered. Absent means zero; see
     /// [`Session::bump_pending`].
     pending: BTreeMap<String, i64>,
+    /// Whether the relay's durable @-mention counts have already been folded in. See
+    /// [`Self::seed_pending_mentions`]; a second fold is refused because it could only undo what this
+    /// daemon has learned since the first.
+    mentions_seeded: bool,
+    /// Users whose @-mention badge **this daemon has watched reach zero**.
+    ///
+    /// The load-bearing half of making the relay's seed safe, and it exists because `pending` cannot
+    /// answer the question on its own: a cleared badge is an *absent* key, which reads identically to
+    /// "this daemon has never heard of that user". Without this set a seed carrying a pre-reply count
+    /// resurrects a badge whose owner has already answered -- and, because the emitted event is what
+    /// the forwarder uplinks, writes that resurrection back to the relay as though it were news.
+    ///
+    /// Bounded by the people in one conversation, and deliberately not pruned within a session's
+    /// life: its whole purpose is to remember an answer for longer than the counter does.
+    mentions_cleared: std::collections::BTreeSet<String>,
     /// How many held messages the cap has discarded since the last flush.
     ///
     /// Carried into the wrapper so a truncated exchange **says** it is truncated. A carry that
@@ -160,6 +175,8 @@ impl Session {
             pending_authors: Vec::new(),
             held: Vec::new(),
             pending: BTreeMap::new(),
+            mentions_seeded: false,
+            mentions_cleared: std::collections::BTreeSet::new(),
             held_omitted: 0,
         };
         for entry in options.seed {
@@ -325,22 +342,57 @@ impl Session {
     /// message, and says nothing about whether that message mentioned somebody back — putting this
     /// on only one path is what would leave a replier's own badge stuck for ever.
     pub fn clear_pending(&mut self, user_id: &str) -> bool {
+        // Recorded whether or not there was a count to remove: "this person has spoken" is the fact
+        // the seed needs, and somebody who replies before any mention reaches this daemon is exactly
+        // the case a relay row could otherwise re-badge.
+        self.mentions_cleared.insert(user_id.to_string());
         self.pending.remove(user_id).is_some()
     }
 
-    /// Adopt a complete set of counts, dropping anything at zero; `true` if anything changed.
+    /// Fold the relay's durable counts in, filling gaps this daemon cannot know about.
     ///
-    /// The seed's landing point. Zeroes are filtered here as well as at the relay because an absent
-    /// entry is the single spelling of "nothing outstanding" everywhere in this feature, and a
-    /// counter of zero would render as a badge of nothing while making `pending_mentions` non-empty.
-    pub fn replace_pending_mentions(&mut self, pending: BTreeMap<String, i64>) -> bool {
-        let next: BTreeMap<String, i64> =
-            pending.into_iter().filter(|(user, count)| *count > 0 && !user.is_empty()).collect();
-        if next == self.pending {
+    /// **A merge, not a replace, and the asymmetry is the point.** After a restart these counters are
+    /// rebuilt from an in-memory replay ring, so they are *incomplete by construction*: a mention
+    /// whose event has been trimmed, or which predates the ring entirely, leaves no trace here. The
+    /// relay's row is the only witness left. So a user this daemon has no counter for takes the
+    /// relay's value.
+    ///
+    /// Where this daemon *does* hold a counter, it wins: the ring is the more recent witness for
+    /// anything it covers.
+    ///
+    /// Replacing outright was the first attempt and is wrong in both directions at once: it discards
+    /// what this daemon has learned since, and — because the uplink write is a replace over a map
+    /// that is meant to be complete — an empty post-restart map would then wipe the relay's rows.
+    /// Raised by an independent review.
+    ///
+    /// **Applied at most once**, and that is what makes it safe -- see [`Self::mentions_seeded`]. A
+    /// later reconnect is ignored outright rather than folded again, because by then this daemon's map
+    /// is the authoritative one and a second fold could only undo what it has since learned.
+    ///
+    /// Returns whether anything changed, so a reconnect stays silent on the wire -- which matters
+    /// because the emitted event is also what the forwarder uplinks.
+    pub fn seed_pending_mentions(&mut self, seed: BTreeMap<String, i64>) -> bool {
+        if self.mentions_seeded {
             return false;
         }
-        self.pending = next;
-        true
+        self.mentions_seeded = true;
+        let mut changed = false;
+        for (user_id, count) in seed {
+            if count <= 0 || user_id.is_empty() {
+                continue;
+            }
+            // Two ways this daemon already knows better than the seed does, and the second is the
+            // one an absence cannot express.
+            if self.pending.contains_key(&user_id) {
+                continue;
+            }
+            if self.mentions_cleared.contains(&user_id) {
+                continue;
+            }
+            self.pending.insert(user_id, count);
+            changed = true;
+        }
+        changed
     }
 
     /// The map for a `mention.state`. Cloned rather than borrowed: the caller publishes it after the

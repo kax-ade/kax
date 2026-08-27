@@ -434,15 +434,43 @@ async fn an_observer_cannot_send_a_mention() {
 // ----------------------------------------------------------- the relay's seed (phase 2)
 
 #[tokio::test]
-async fn the_relay_seed_replaces_this_daemons_counters() {
+async fn the_relay_seed_fills_a_counter_this_daemon_does_not_have() {
     // **The correctness linchpin of Phase 2.** These counters are rebuilt from an in-memory replay
-    // ring, so a restart leaves them empty; the uplink write is a *replace* over a map that is meant
-    // to be complete, so an unseeded daemon would wipe every badge the relay had stored the first
-    // time anybody was mentioned. The seed is what makes the map complete again first.
+    // ring, so a restart leaves them incomplete; the uplink write is a *replace* over a map that is
+    // meant to be complete, so an unseeded daemon would wipe every badge the relay had stored the
+    // first time anybody was mentioned. The seed is what makes the map whole again first.
     let h = shared().await;
     h.manager.seed_mentions("s-1", [("u-b".to_string(), 3)].into_iter().collect());
     h.settle().await;
     assert_eq!(mention_states(&h).last().unwrap().get("u-b"), Some(&3));
+}
+
+#[tokio::test]
+async fn a_seed_never_resurrects_a_badge_this_daemon_has_cleared() {
+    // The other half of the merge, and the direction a replace got wrong. This daemon has watched
+    // the event stream since the relay's row was written, so if it holds a counter it knows better --
+    // here it knows Bob replied. A replacing seed would put his badge back on every reconnect, and
+    // the echo would write the resurrection back to the relay.
+    let h = shared().await;
+    h.manager
+        .handle(
+            input(ALICE, "@Bob ping", "m-1", vec![mention("u-b", "Bob", 0, 4)]),
+            &quiet_ctx("c-a", Some(ALICE)),
+        )
+        .await;
+    h.manager.handle(input(BOB, "on it", "m-2", vec![]), &quiet_ctx("c-b", Some(BOB))).await;
+    h.settle().await;
+    assert_eq!(mention_states(&h).last().unwrap().get("u-b"), None, "Bob replied");
+
+    // The relay still holds the pre-reply count; the seed must not undo the reply.
+    h.manager.seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
+    h.settle().await;
+    assert_eq!(
+        mention_states(&h).last().unwrap().get("u-b"),
+        None,
+        "a stale seed must not resurrect a cleared badge: {:?}",
+        mention_states(&h)
+    );
 }
 
 #[tokio::test]
@@ -462,6 +490,7 @@ async fn a_seed_that_says_nothing_new_is_silent_on_the_wire() {
     h.manager.seed_mentions("s-1", [("u-b".to_string(), 1)].into_iter().collect());
     h.settle().await;
     assert_eq!(mention_states(&h).len(), before, "no change, so nothing announced");
+    assert_eq!(mention_states(&h).last().unwrap().get("u-b"), Some(&1), "and the count stands");
 }
 
 #[tokio::test]

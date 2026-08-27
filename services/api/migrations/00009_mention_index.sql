@@ -88,8 +88,32 @@ ALTER TABLE ONLY public."Mention"
     REFERENCES public."Machine"(id) ON UPDATE CASCADE ON DELETE CASCADE;
 -- +goose StatementEnd
 
+-- +goose StatementBegin
+-- The referenced pair for the composite foreign key below, exactly as migration 00008 added one to
+-- `WorkspaceProject` for `ProjectCheckout`. `Session."id"` is already unique on its own, so this
+-- constrains nothing new; Postgres simply requires a unique constraint on the *columns a foreign key
+-- names*, and this key names both so that a mention row cannot be reparented to another machine.
+CREATE UNIQUE INDEX "Session_id_machineId_key"
+    ON public."Session" USING btree (id, "machineId");
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+-- **Rows must not outlive the conversation they point at.** Without this a removed session left its
+-- mention rows behind, `MentionsForUser` kept seeding them, and the daemon -- which deliberately
+-- ignores a seed for a session it does not hold -- could never clear them: a permanent badge
+-- pointing at a dead chat, with nothing able to reply in it. Raised by an independent review.
+ALTER TABLE ONLY public."Mention"
+    ADD CONSTRAINT "Mention_machineId_sessionId_fkey" FOREIGN KEY ("machineId", "sessionId")
+    REFERENCES public."Session"("machineId", id) ON UPDATE CASCADE ON DELETE CASCADE;
+-- +goose StatementEnd
+
 -- +goose Down
 
 -- +goose StatementBegin
 DROP TABLE IF EXISTS public."Mention";
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+-- After the table, or the index is still referenced by its foreign key.
+DROP INDEX IF EXISTS public."Session_id_machineId_key";
 -- +goose StatementEnd

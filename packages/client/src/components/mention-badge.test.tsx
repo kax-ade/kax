@@ -134,6 +134,18 @@ describe("mention badge", () => {
     expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
   });
 
+  it("drops its badges when the connection goes away, so the reseed is authoritative", () => {
+    // A badge cleared while this client was disconnected is *absent* from the relay's reconnect
+    // seed, not zeroed in it -- so a store that kept the old value would strand it on screen with
+    // nothing able to clear it. Raised by an independent review.
+    const store = seeded({ "u-b": 2 });
+    renderList(store);
+    expect(screen.getByTitle("2 unanswered mentions")).toBeDefined();
+
+    act(() => store.getState().clearMentions());
+    expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
+  });
+
   it("prefers the mention sentence over the done sentence", () => {
     // A filed conversation somebody has just asked you a question in is one you are being asked to
     // reopen, so the question is the more urgent of the two facts.

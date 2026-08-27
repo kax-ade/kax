@@ -1,7 +1,6 @@
 # @-mentions between humans in a shared chat
 
-**Status:** design agreed 2026-08-27. Phase 1 implemented on `worktree-at-mentions`; Phase 2 (relay
-durability) deferred to a follow-up issue.
+**Status:** design agreed 2026-08-27. Phase 1 **and** Phase 2 implemented on `worktree-at-mentions`.
 
 ## 1. What this is for
 
@@ -285,9 +284,68 @@ inside the state lock that logged the message, so there is no window) plus a cla
 inconsistency (every path counts scalar values) -- the reviewer volunteered both as not-found, and
 inspection agreed.
 
+## 9b. Phase 2: the durable index
+
+Counts, **not** the pointer rows issue #467 sketched. Only the daemon can compute one -- clearing is
+"the mentioned person sent a message", a fact about the session's event stream -- so a relay deriving
+its own would be a second computation of one number, and two computations of one number drift. The
+relay is a durable *mirror*.
+
+Two directions, and the down one is a correctness requirement rather than a convenience:
+
+- **Up.** The forwarder uplinks every `mention.state`, including an empty map, which is how a session
+  says all its badges are cleared.
+- **Down.** On `uplink.hello` the relay sends what it holds, to that **connection** (not the machine
+  room, where an old draining uplink would adopt it). Without this a restarted daemon -- counters
+  rebuilt from an in-memory ring, so incomplete -- would wipe the table on its first write, because
+  the write is a replace over a map that is meant to be complete.
+
+The seed **merges, once**, and skips anyone this daemon has watched reach zero. Both guards are
+needed and neither is sufficient alone: a cleared badge is an *absent* key, indistinguishable from
+"never heard of them", so `Session::mentions_cleared` is what records the difference. A plain replace
+resurrected answered questions; a plain merge did too.
+
+### What the Phase 2 review changed
+
+An independent Codex pass over the Go and Rust diff produced ten findings. Fixed:
+
+1. **Recipients were taken on trust.** Every id in `pending` was persisted and addressed, so a
+   compromised or buggy enrolled machine could badge somebody with no access to the machine at all.
+   Now filtered through the same resolution the permission grid uses, failing closed.
+2. **Every recipient was sent everyone else's count.** The whole map went to each `user:` room --
+   contradicting `seedUserMentions` a few functions away, which already sliced per user. The full map
+   now goes to the session room only, where it is derivable from the transcript anyway.
+3. **The uplink seed was broadcast to the machine room**, so an old uplink still draining could adopt
+   its successor's seed and echo it. Now sent to the claimed connection.
+4. **`DELETE`-then-`INSERT` was atomic but not serializable**: two concurrent replaces could commit a
+   union neither writer described. Now `SERIALIZABLE`, like `ClaimMachineFence`.
+5. **Rows could outlive their session** -- a permanent badge pointing at a dead chat, which the daemon
+   deliberately ignores and so can never clear. Now a composite foreign key with `ON DELETE CASCADE`.
+6. **A cleared badge could strand on a client** that stayed up across a reconnect, since the seed
+   carries only sessions still owed something. The client now empties its map on disconnect, making
+   the reseed authoritative rather than additive.
+7. **A read failure hid behind an empty old-recipient set**, silently losing the fan-out that delivers
+   a clear. Now logged as such; the write still proceeds, because durability is what the table is for.
+
+**Rejected on inspection**, recorded rather than dropped:
+
+- *"Machine scope is discarded."* Session ids **are** unique relay-side: `Session`'s primary key is
+  `id` alone and `UpsertSession` refuses one already held by another machine. The room is unambiguous
+  and the client may drop `machineId`.
+- *"Hello does not establish a seed-before-write barrier."* Accepted as real but **not** fixed with a
+  barrier: the merge-once-and-skip-cleared rule above removes the data loss without adding an
+  acknowledgement round trip to the uplink handshake. A daemon that writes before applying its seed
+  can still leave the relay briefly missing a row, which the next change restores.
+
+Still open, and stated rather than fixed: the count is `i64` in Rust, `int32` at the relay and
+`integer` in Postgres. A badge above two billion is a bug elsewhere, and the relay refusing it loudly
+is the behaviour we want; the widths simply do not agree.
+
 ## 10. Known limitations, stated
 
-- A full daemon restart drops the held queue and the counters (§4.2). Phase 2.
+- A full daemon restart drops the **held queue** -- the messages themselves are visible in the
+  transcript, but the carry is lost. The relay holds counts, not text, deliberately (§9b), so nothing
+  can restore it. The **badges** survive.
 - The held queue is capped at 64 messages. Past that the oldest are dropped **from the carry only** --
   they remain in the transcript, the ring and the archive -- and the carry says how many went (D12).
 - A multi-line side-message reads as **one line** in the carry (D11). It is whole in the transcript,

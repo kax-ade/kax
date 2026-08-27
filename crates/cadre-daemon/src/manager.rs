@@ -910,19 +910,24 @@ impl SessionManager {
     /// 3R: set a user's machine-level default role (a relay share role — never `owner`).
     /// Adopt the relay's durable @-mention counts for one session (Phase 2's seed).
     ///
-    /// **Replaces rather than merges, and only for a session this daemon actually holds.** Replacing
-    /// is what makes the seed a repair: the counters are rebuilt from an in-memory replay ring, so
-    /// after a restart they are empty *and wrong*, and merging would leave that emptiness in place
-    /// for anyone the relay had forgotten. Scoping to known sessions keeps a stale relay row -- one
-    /// whose conversation this daemon has since dropped -- from minting a counter for a session
-    /// nothing can clear.
+    /// **Merges rather than replaces, at most once per session**, and only for a session this daemon
+    /// actually holds. See [`crate::session::Session::seed_pending_mentions`]: the relay fills gaps
+    /// the in-memory replay ring cannot cover, this daemon wins where it has a counter, and a second
+    /// seed is refused because a cleared badge is an *absent* key and so cannot be told apart from a
+    /// gap once the daemon has started answering.
     ///
-    /// A `mention.state` is emitted only when the map actually changed, so a reconnect that tells
-    /// this daemon what it already knew is silent on the wire.
+    /// Scoping to known sessions keeps a stale relay row -- one whose conversation this daemon has
+    /// since dropped -- from minting a counter nothing can ever clear, since there is no session left
+    /// for its owner to reply in.
+    ///
+    /// A `mention.state` is emitted only when the map actually changed, so a reconnect that tells this
+    /// daemon what it already knew is silent on the wire — which matters because that event is also
+    /// what the forwarder uplinks, and an echo per reconnect would put the whole fleet's badge state
+    /// back on the wire on every relay hiccup.
     pub fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
         self.inner.with_state(|state| {
             let Some(session) = state.sessions.get_mut(session_id) else { return };
-            if !session.replace_pending_mentions(pending) {
+            if !session.seed_pending_mentions(pending) {
                 return;
             }
             state.emit_mention_state(session_id);

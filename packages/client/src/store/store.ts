@@ -435,6 +435,15 @@ export interface SessionState {
   setUserId(userId: string): void;
   /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
   rememberUsers(users: readonly { userId: string; name: string }[]): void;
+  /**
+   * Forget every @-mention count in the active context.
+   *
+   * Called when the connection drops, so the reconnect's seed is authoritative rather than additive:
+   * a badge cleared while this client was away is *absent* from the seed, not zeroed in it, so
+   * keeping the old value would strand it on screen. Deliberately **not** exposed as a
+   * per-session clear -- there is no caller who knows better than "all of them" here.
+   */
+  clearMentions(): void;
   setName(name: string): void;
   /**
    * Persist a joined server, replacing the row for the same identity if there is one.
@@ -1602,6 +1611,12 @@ export function createSessionStore(options: {
     }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
+    clearMentions: () => {
+      get().patchContext(get().active.contextId, (ctx) => {
+        if (ctx.mentions.size === 0) return UNCHANGED;
+        ctx.mentions.clear();
+      });
+    },
     rememberUsers: (users) => {
       if (users.length === 0) return;
       get().patchContext(get().active.contextId, (ctx) => {

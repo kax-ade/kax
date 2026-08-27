@@ -1173,6 +1173,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
+    /*
+      Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
+      while we were away has no event to arrive on.
+
+      The relay's seed carries only the sessions a user is still owed something in; a session whose
+      count reached zero during the outage is simply absent from it, so a store that kept its old
+      value would show a badge nobody can clear until the next unrelated change. Emptying first makes
+      the seed authoritative rather than additive. Raised by an independent review.
+    */
+    store.getState().clearMentions();
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     /**
      * The terminal state this connection reported dies with it.
