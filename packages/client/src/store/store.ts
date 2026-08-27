@@ -255,6 +255,8 @@ export interface SessionState {
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
+  /** See {@link RelayContext.mentions} - outstanding @-mentions, by session then user. */
+  mentions: Map<string, Record<string, number>>;
   /**
    * `takenFrom` is present only on a forced hand-over, and only until the next `turn` event
    * replaces it — which is right: it describes a *moment*, not a standing condition.
@@ -1376,6 +1378,7 @@ const CONTEXT_MAPS = [
   "worktreeFiles",
   "machines",
   "presence",
+  "mentions",
   "turns",
   "transcripts",
   "liveEventAt",
@@ -2232,6 +2235,21 @@ export function createSessionStore(options: {
         case "presence": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.presence.set(event.sessionId, event.viewers);
+          });
+          break;
+        }
+        case "mention.state": {
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+            /*
+              Last write wins, and an **empty map is stored rather than deleted**.
+
+              The daemon emits this on every change including the change to empty, because an
+              emptied map is how a badge is told to clear -- so suppressing it here as "nothing to
+              say" is exactly the bug the protocol's docstring warns about. Storing `{}` and
+              deleting the key happen to read the same through `pendingFor`, and storing is the one
+              that stays correct if anything ever iterates these keys.
+            */
+            ctx.mentions.set(event.sessionId, event.pending);
           });
           break;
         }

@@ -14,6 +14,7 @@ import { AddThisMachineButton } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
+import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -85,6 +86,15 @@ export function ChatList({
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
   const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  /*
+    The @-mention badges, and *this reader's* own id to filter them by.
+
+    `mention.state` carries a map for everyone in the session rather than an addressed count, because
+    the daemon broadcasts it (see the protocol's `MentionState`); picking your own row out of it is
+    the client's job and this is where it happens.
+  */
+  const mentions = useSessionState((s) => s.mentions);
+  const userId = useSessionState((s) => s.userId);
   /*
     The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
     the session marker is deliberately left alone -- clearing it would delete this project's
@@ -220,6 +230,7 @@ export function ChatList({
                 title={sessionTitle(session, transcripts)}
                 when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
                 active={!draftIsListed && session.sessionId === activeSessionId}
+                mentions={pendingFor(mentions.get(session.sessionId), userId)}
                 onOpenSession={onOpenSession}
               />
             ))}
@@ -298,17 +309,23 @@ function SessionRow({
   title,
   when,
   active,
+  mentions,
   onOpenSession,
 }: {
   session: SessionSummary;
   title: string;
   when: string;
   active: boolean;
+  /** Unanswered @-mentions of *this reader*, already filtered. 0 draws nothing. */
+  mentions: number;
   onOpenSession: (sessionId: string) => void;
 }) {
   const t = useT();
   const controller = useController();
   const [draft, setDraft] = useState<string | undefined>();
+  // `undefined` rather than 0 so there is one test for "is there a badge", used by both the numeral
+  // and the label that replaces the row's sentence.
+  const badge = badgeLabel(mentions);
 
   function commit() {
     const next = draft?.trim();
@@ -373,9 +390,21 @@ function SessionRow({
            is a styling-only cue, so a screen reader reading the row above would have no way to tell
            a filed conversation from a live one. Its own key rather than a fragment spliced into the
            other sentence: where "done" goes in a sentence is the language's business. */
-        aria-label={session.done === true
-          ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
-          : t("session.chatList.openSessionAria", { title, status: session.status, when })}
+        /* A badge is a numeral, and a numeral in a row that already carries a timestamp says
+           nothing on its own to a screen reader. So the count goes *into the sentence* rather than
+           being appended as a fragment - the same rule the "done" row follows, and for the same
+           reason: where a count belongs in a sentence is the language's business.
+
+           Ordered before `done` deliberately. A filed conversation somebody has just asked you a
+           question in is a conversation you are being asked to reopen, so the question is the more
+           urgent of the two facts. */
+        aria-label={badge !== undefined
+          ? t("session.chatList.openSessionMentionsAria", {
+              title, count: mentions, status: session.status, when,
+            })
+          : session.done === true
+            ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
+            : t("session.chatList.openSessionAria", { title, status: session.status, when })}
         className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
@@ -395,6 +424,22 @@ function SessionRow({
         >
           {title}
         </span>
+        {/* Before the timestamp, so the eye reaches "somebody needs you" before "when it last
+            moved". `aria-hidden` because the row's own label already states the count in words;
+            announcing it twice is the same fact twice.
+
+            Not a status dot in a different colour: the dot means "how is the session", and a
+            question waiting for you is a fact about *you*, not about the session. Overloading it
+            would make a healthy session with a question look broken. */}
+        {badge !== undefined ? (
+          <span
+            aria-hidden
+            title={t("session.chatList.mentionBadgeTitle", { count: mentions })}
+            className="shrink-0 rounded-full bg-primary px-1.5 text-[10px] font-medium leading-4 tabular-nums text-primary-foreground"
+          >
+            {badge}
+          </span>
+        ) : null}
         <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
         {/* Decorative now: the row's own label states the status in words, so a second announcement
             of it would be the same fact twice. Colour alone is fine for a *duplicate* cue. */}

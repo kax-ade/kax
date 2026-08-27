@@ -209,6 +209,21 @@ export const session = {
      */
     openDoneSessionAria: "open done session {{title}}, {{status}}, active {{when}}",
     statusTitle: "{{status}} session",
+    /**
+     * The @-mention badge, and the sentence a screen reader hears instead of it.
+     *
+     * Two keys rather than one, because the badge is drawn as a bare numeral and a bare numeral in
+     * a row already carrying a timestamp is ambiguous. The row's own label is *replaced* by
+     * `openSessionMentionsAria` when a badge is present, for the same reason the "done" row has its
+     * own sentence: where the count goes in a sentence is the language's business, and a fragment
+     * spliced in would not survive translation.
+     */
+    mentionBadgeTitle_one: "{{count}} unanswered mention",
+    mentionBadgeTitle_other: "{{count}} unanswered mentions",
+    openSessionMentionsAria_one:
+      "open session {{title}}, {{count}} unanswered mention, {{status}}, active {{when}}",
+    openSessionMentionsAria_other:
+      "open session {{title}}, {{count}} unanswered mentions, {{status}}, active {{when}}",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
     // The badge marking the box the reader is on, in every list that names machines. Short because

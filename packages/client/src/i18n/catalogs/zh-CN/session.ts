@@ -104,6 +104,12 @@ export const session = {
     openSessionAria: "打开会话 {{title}}，{{status}}，活动于 {{when}}",
     openDoneSessionAria: "打开已完成的会话 {{title}}，{{status}}，活动于 {{when}}",
     statusTitle: "{{status}} 会话",
+    mentionBadgeTitle_one: "{{count}} 条未回复的提及",
+    mentionBadgeTitle_other: "{{count}} 条未回复的提及",
+    openSessionMentionsAria_one:
+      "打开会话 {{title}}，{{count}} 条未回复的提及，{{status}}，活动于 {{when}}",
+    openSessionMentionsAria_other:
+      "打开会话 {{title}}，{{count}} 条未回复的提及，{{status}}，活动于 {{when}}",
     renameSessionAria: "重命名会话 {{title}}",
     renameTitle: "重命名",
     thisMachineBadge: "本机",

@@ -8,6 +8,7 @@ import type {
   MachineModelDefault,
   MachineModelVersion,
   MachineProvider,
+  MentionRef,
   MachineProviderVersion,
   OrgCheckoutInfo,
   OrgEvent,
@@ -245,7 +246,14 @@ export interface Controller {
   setSessionDone(sessionId: string, done: boolean): boolean;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
-  sendInput(sessionId: string, text: string): void;
+  /**
+   * `mentions` is what decides whether the agent ever sees this message.
+   *
+   * Optional so the ~30 existing call sites keep meaning what they meant. Only what a picker chose
+   * belongs here: the daemon does not parse `@name` out of `text`, deliberately, so an address like
+   * `ops@example.com` can never silently withhold somebody's message.
+   */
+  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[]): void;
   /**
    * Subscribe to a session's **terminal bytes** (§7.2) and return the unsubscribe.
    *
@@ -862,7 +870,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * exactly this route, not a second one. Two paths into `session.input` would mean two answers to
    * "what happens when it does not go", and this one already has one.
    */
-  function sendInput(sessionId: string, text: string): void {
+  function sendInput(sessionId: string, text: string, mentions: readonly MentionRef[] = []): void {
     const { userId } = store.getState();
     /**
      * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
@@ -877,7 +885,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // `engine.send` has returned.
     rememberSentText(sessionId, clientMsgId, text);
     send(
-      { type: "session.input", sessionId, userId, text, clientMsgId },
+      { type: "session.input", sessionId, userId, text, clientMsgId, mentions: [...mentions] },
       { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );
   }
