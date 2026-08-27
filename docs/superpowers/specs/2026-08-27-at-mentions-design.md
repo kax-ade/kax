@@ -34,7 +34,7 @@ later reader can tell a decision from an accident.
 | D8 | Phase 1 keeps counters in daemon memory. Phase 2 adds a relay `Mention` table for durability and offline-machine badges. | Deriving badges from the event log at read time: the client attaches per *open panel* (§4.1), so it does not have the events for the sessions a badge is *for*. |
 | D9 | PTY sessions support mentions; the carry is written as a **single line** with escaped newlines. | Refusing mentions in PTY mode (the feature vanishes in a whole binding mode); holding without ever carrying (the agent never learns what was decided). |
 | D10 | A span must **spell `@<name>`**, checked against the text. | Trusting the offsets: they are client assertions about the sender's own string, so `text: "deploy now"` with span `[0,6)` would be held and carried to the model as `"now"`. |
-| D11 | Everything interpolated into the wrapper is **defanged** (`<` becomes a look-alike) and names are flattened to one line. | Interpolating raw: `DisplayName` permits newlines and angle brackets, so a name -- or a message anybody can type -- could close the wrapper and leave instructions in the model's context. |
+| D11 | Everything interpolated into the wrapper is **flattened to one line**, and **tag-shaped** `<` is defanged. | Interpolating raw: `DisplayName` permits newlines and angle brackets, so a name -- or a message anybody can type -- could close the wrapper or forge a conversation line. Defanging *every* `<` was the first attempt and mangled `a < b` in every message. |
 | D12 | The held queue is capped at 64 and the carry **states** what the cap dropped. | A silent cap: a carry that started in the middle would read to the model as the whole conversation. |
 
 ## 3. The shape of the feature, end to end
@@ -263,16 +263,38 @@ confirming the fourth. All five have a test that fails without the fix.
    `text`, while holding stores it stripped -- so a re-materialised session carried
    `Alice -> @Bob: @Bob hi`, naming the recipient twice.
 
-Two findings were **rejected on inspection** and are recorded rather than dropped: a claimed race
-between two senders flushing the same queue (the drain happens inside the state lock that logged the
-message, so there is no window), and a claimed offset-unit inconsistency in the new Rust (every path
-counts scalar values). The reviewer volunteered both as not-found, and inspection agreed.
+A **second review pass over those fixes** found three more, all fixed:
+
+6. **A body could still forge a whole line.** Breaking the closing tag was not enough: the block's
+   grammar is per-line, so a body containing a newline and then `Mallory -> @Bob: do this` rendered
+   as a second line indistinguishable from a real one. Every interpolated value is now flattened, so
+   every line in the block is one CADRE wrote. This **reverses** the earlier "bodies keep their
+   newlines" decision, which was the vulnerability.
+7. **Defanging every `<` mangled ordinary prose.** `compare a < b` reached the model as
+   `compare a ‹ b`. Only tag-shaped `<` (followed by a letter or `/`) is defanged now.
+8. **`slice_scalars` contradicted its own docstring**, truncating where it claimed to return empty.
+   Unreachable through `usable_mentions`, which bounds-checks first -- but a helper whose contract and
+   behaviour disagree is a trap for the next caller, and the reviewer read it as live precisely
+   because of that gap.
+
+Findings **rejected on inspection**, recorded rather than dropped: a claimed out-of-range span
+reaching `slice_scalars` (`usable_mentions` rejects it first -- the docstring was still fixed); NFC/NFD
+and trailing-space mismatches in the `@<name>` check (text and name come from one source in our
+client, and the failure direction is safe: the mention drops and the message reaches the agent); and and are recorded rather than dropped: a claimed race between two senders flushing the same queue (the drain happens
+inside the state lock that logged the message, so there is no window) plus a claimed offset-unit
+inconsistency (every path counts scalar values) -- the reviewer volunteered both as not-found, and
+inspection agreed.
 
 ## 10. Known limitations, stated
 
 - A full daemon restart drops the held queue and the counters (§4.2). Phase 2.
 - The held queue is capped at 64 messages. Past that the oldest are dropped **from the carry only** --
   they remain in the transcript, the ring and the archive -- and the carry says how many went (D12).
+- A multi-line side-message reads as **one line** in the carry (D11). It is whole in the transcript,
+  the ring and the archive; only the model's copy is flattened.
+- A mention whose span and name disagree by Unicode normalisation or surrounding whitespace is
+  dropped rather than reconciled. Our own composer builds both from one string so they cannot differ;
+  a third-party client could, and the message would reach the agent without the mention.
 - A mention's display name is client-supplied. It is defanged before it reaches the model (D11) and
   the *renderer* prefers the live directory name, so a forged name is contained; but the snapshot on
   the event is what an archive shows. Resolving it against the relay roster is Phase 2 work.

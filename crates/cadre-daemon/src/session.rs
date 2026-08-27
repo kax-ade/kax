@@ -227,7 +227,18 @@ impl Session {
                   twice — so the same conversation read differently depending on whether a mirror had
                   been recycled. Found by an independent review.
                 */
-                text: crate::mentions::strip_mentions(raw, &parse_mentions(mentions)),
+                /*
+                  Run through `usable_mentions` too, so the two paths cannot disagree about which
+                  refs are real. `|_| true` for authorisation on purpose: this is a *historical*
+                  record, and re-checking a share that has changed since would rewrite what was said
+                  rather than recover it. What is re-checked is the structural part -- bounds, overlap,
+                  and that the span actually spells the name -- which is what a version-skewed event
+                  from an older daemon could get wrong. Raised by an independent review.
+                */
+                text: crate::mentions::strip_mentions(
+                    raw,
+                    &crate::mentions::usable_mentions(raw, &parse_mentions(mentions), |_| true),
+                ),
                 to_names: mentions
                     .iter()
                     .filter_map(|m| m.get("name").and_then(Value::as_str))
