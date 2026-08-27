@@ -177,43 +177,43 @@ test("the machine header's three controls are each a 24px target, and they do no
   }
 });
 
-test("the rename pencil is a 24px target and stays in its corner", async ({ page }) => {
+test("the row's action menu is a 24px target and stays in its corner", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
   const row = page.locator("li:has(button[aria-label^='open session'])").first();
   await expect(row).toBeVisible();
   await row.hover();
-  const pencil = row.locator("button[aria-label^='rename session']");
-  // **Not `toBeVisible`**, which is a layout question: Playwright ignores `opacity`, so a pencil
+  const trigger = row.locator("button[aria-label^='more actions for']");
+  // **Not `toBeVisible`**, which is a layout question: Playwright ignores `opacity`, so a trigger
   // still at `opacity: 0` satisfies it and the hover above would be proving nothing. `opacity: 0`
   // is also still hit-testable, so this assertion is about *seeing* the control - everything below
   // is about its target, which exists either way.
   await expect
-    .poll(async () => pencil.evaluate((element) => getComputedStyle(element).opacity), { timeout: 5_000 })
+    .poll(async () => trigger.evaluate((element) => getComputedStyle(element).opacity), { timeout: 5_000 })
     .toBe("1");
 
-  const box = await hitBox(pencil);
-  expect(box.width, `pencil target is ${box.width}x${box.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
-  expect(box.height, `pencil target is ${box.width}x${box.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
+  const box = await hitBox(trigger);
+  expect(box.width, `menu target is ${box.width}x${box.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
+  expect(box.height, `menu target is ${box.width}x${box.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
   for (const point of corners(box)) {
-    expect(await hits(pencil, point), `pencil: click at (${point.x}, ${point.y})`).toBe(true);
+    expect(await hits(trigger, point), `menu: click at (${point.x}, ${point.y})`).toBe(true);
   }
 
   /**
    * Still `absolute`, still in the row's right-hand gutter.
    *
    * `HIT_TARGET_24` carries `relative`, and handing it to a control that is already `absolute` is a
-   * silent break: Tailwind emits `.relative` after `.absolute`, so the pencil would rejoin the row's
-   * flex flow and push the title along. `ChatList` uses the positioned variant for exactly that
-   * reason, and this is the assertion that notices if someone swaps it back.
+   * silent break: Tailwind emits `.relative` after `.absolute`, so the trigger would rejoin the
+   * row's flex flow and push the title along. `ChatList` uses the positioned variant for exactly
+   * that reason, and this is the assertion that notices if someone swaps it back.
    */
-  expect(await pencil.evaluate((element) => getComputedStyle(element).position)).toBe("absolute");
+  expect(await trigger.evaluate((element) => getComputedStyle(element).position)).toBe("absolute");
   const rowBox = (await row.boundingBox())!;
   // Inside the `pr-7` (28px) the row reserves, so the expanded target sits over reserved space
   // rather than over the title, whose clicks it would otherwise take.
   expect(box.x).toBeGreaterThanOrEqual(rowBox.x + rowBox.width - 28 - EPSILON);
   expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + EPSILON);
-  // Vertically too: the pencil is centred on a 32px row, so its 24px square cannot reach the row
+  // Vertically too: the trigger is centred on a 32px row, so its 24px square cannot reach the row
   // above or below however the row's own height changes.
   expect(box.y).toBeGreaterThanOrEqual(rowBox.y - EPSILON);
   expect(box.y + box.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + EPSILON);
@@ -223,10 +223,10 @@ test("the rename pencil is a 24px target and stays in its corner", async ({ page
    * works where it used to.
    *
    * The row's own button is `w-full` and its `pr-7` is *padding*, so that gutter is part of its hit
-   * area too - the pencil merely sits on top of it. Growing the pencil therefore converts a strip of
-   * "open" into "rename", and the assertion that matters is that the strip stays inside the gutter:
-   * the title, the timestamp and the status dot must all still open the session. Sampled at the
-   * row's midpoint and one pixel left of where the pencil's target begins.
+   * area too - the trigger merely sits on top of it. Growing the trigger therefore converts a strip
+   * of "open" into "more actions", and the assertion that matters is that the strip stays inside the
+   * gutter: the status dot, the title and the timestamp must all still open the session. Sampled at
+   * the row's midpoint and one pixel left of where the trigger's target begins.
    */
   const open = row.locator("button[aria-label^='open session']");
   for (const point of [
