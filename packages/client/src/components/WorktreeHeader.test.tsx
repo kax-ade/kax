@@ -9,6 +9,7 @@ import { WorktreeHeader } from "./WorktreeHeader.js";
 function noopController(): Controller {
   return {
     connect: vi.fn(async () => {}),
+  searchSessions: vi.fn(async () => ({ hits: [], coverage: [], done: true })),
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     connectActive: vi.fn(async () => {}),

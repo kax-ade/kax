@@ -44,6 +44,7 @@ import type { DaemonStatus, LocalDaemon } from "./platform/localDaemon.js";
 function noopController(): Controller {
   return {
     connect: vi.fn(async () => {}),
+    searchSessions: vi.fn(async () => ({ hits: [], coverage: [], done: true })),
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     connectActive: vi.fn(async () => {}),

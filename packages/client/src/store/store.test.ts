@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveServer } from "./context.js";
 import { MAX_DRAFT_TEXT } from "./drafts.js";
-import { createSessionStore } from "./store.js";
+import { createSessionStore, DEFAULT_KEYBINDINGS, RECENT_SEARCH_LIMIT } from "./store.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
 import { lastActivityAt } from "../components/session-list.js";
@@ -1416,9 +1416,81 @@ describe("keybindings slice", () => {
 
   it("defaults nav shortcuts and persists setKeybindings", () => {
     const store = createSessionStore();
-    expect(store.getState().keybindings).toEqual({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" });
-    store.getState().setKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]" });
-    expect(createSessionStore().getState().keybindings).toEqual({ navBack: "Ctrl+[", navForward: "Ctrl+]" });
+    expect(store.getState().keybindings).toEqual({
+      navBack: "Alt+ArrowLeft",
+      navForward: "Alt+ArrowRight",
+      openSearch: "Ctrl+Shift+F",
+    });
+    const rebound = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+P" };
+    store.getState().setKeybindings(rebound);
+    expect(createSessionStore().getState().keybindings).toEqual(rebound);
+  });
+
+  /**
+   * The upgrade path, which is the whole reason `loadKeybindings` exists.
+   *
+   * Every install that predates a binding has the older shape on disk, and a bare spread would give
+   * that member the value `undefined` while its type still says `string` - so the dispatcher would
+   * compare each keystroke against nothing and the new shortcut would be dead on exactly the
+   * machines that have been running longest, with nothing on screen to say why.
+   */
+  it("fills a binding an older install never stored, keeping the ones it did", () => {
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ keybindings: { navBack: "Ctrl+9", navForward: "Ctrl+0" } }),
+    );
+    expect(createSessionStore().getState().keybindings).toEqual({
+      navBack: "Ctrl+9",
+      navForward: "Ctrl+0",
+      openSearch: "Ctrl+Shift+F",
+    });
+  });
+
+  it("ignores a stored binding that is not a usable string", () => {
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ keybindings: { navBack: "", navForward: 7, openSearch: null } }),
+    );
+    expect(createSessionStore().getState().keybindings).toEqual(DEFAULT_KEYBINDINGS);
+  });
+});
+
+describe("recent searches", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("keeps the newest first, without duplicates, and persists", () => {
+    const store = createSessionStore();
+    store.getState().rememberSearch("deploy");
+    store.getState().rememberSearch("from:me relay");
+    store.getState().rememberSearch("deploy");
+    expect(store.getState().recentSearches).toEqual(["deploy", "from:me relay"]);
+    expect(createSessionStore().getState().recentSearches).toEqual(["deploy", "from:me relay"]);
+  });
+
+  it("ignores an empty query and caps the list", () => {
+    const store = createSessionStore();
+    store.getState().rememberSearch("   ");
+    expect(store.getState().recentSearches).toEqual([]);
+    for (let i = 0; i < RECENT_SEARCH_LIMIT + 5; i += 1) store.getState().rememberSearch(`q${i}`);
+    expect(store.getState().recentSearches).toHaveLength(RECENT_SEARCH_LIMIT);
+    expect(store.getState().recentSearches[0]).toBe(`q${RECENT_SEARCH_LIMIT + 4}`);
+  });
+
+  it("drops junk out of a stored list rather than rendering it", () => {
+    localStorage.setItem(
+      "cadre.settings",
+      JSON.stringify({ recentSearches: ["deploy", 7, "", "  deploy  ", null, "relay"] }),
+    );
+    expect(createSessionStore().getState().recentSearches).toEqual(["deploy", "relay"]);
+  });
+
+  it("clears", () => {
+    const store = createSessionStore();
+    store.getState().rememberSearch("deploy");
+    store.getState().clearRecentSearches();
+    expect(store.getState().recentSearches).toEqual([]);
+    expect(createSessionStore().getState().recentSearches).toEqual([]);
   });
 });
 

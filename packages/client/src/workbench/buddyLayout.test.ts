@@ -47,6 +47,15 @@ function placeholder(): BuddyEditor {
   return { key: "preview:empty", placeholder: true };
 }
 
+/**
+ * Global search, as `buddyLayout.workbench.ts`'s `describe()` reports it: a reference with no
+ * resource and, crucially, **not** flagged a placeholder. See the comment there for why both halves
+ * matter - this shape is what the two cases below are about.
+ */
+function search(): BuddyEditor {
+  return { key: "search:global" };
+}
+
 function snapshot(...groups: BuddyEditor[][]): BuddySnapshot {
   return {
     groups: groups.map((editors, index) => ({ key: `g${index}`, editors, activeKey: editors[0]?.key })),
@@ -128,6 +137,27 @@ describe("planBuddyLayout", () => {
     expect(plan.close.map((editor) => editor.key)).toEqual(["preview:empty"]);
     expect(plan.reference.map((editor) => editor.key)).toEqual(["file:/a.ts"]);
     expect(plan.settled).toBe(false);
+  });
+
+  /*
+   * Global search takes the split column with no new rule, and takes it *from* the placeholder.
+   *
+   * Both halves are load-bearing and neither is written anywhere but `describe()`. Were search
+   * flagged a placeholder to keep it out of I4's memory, the rule exercised above would fire on
+   * search itself - opening the pane would plan to close it - and were it given a resource, I4 would
+   * remember `cadre-search:/global` as one of the session's files and try to reopen it as one.
+   */
+  it("lets global search replace the previewer's placeholder in the reference group", () => {
+    const plan = planBuddyLayout(snapshot([session("s-1")], [placeholder(), search()]), "s-1");
+    expect(plan.close.map((editor) => editor.key)).toEqual(["preview:empty"]);
+    expect(plan.reference.map((editor) => editor.key)).toEqual(["search:global"]);
+  });
+
+  it("keeps global search open with no placeholder to retire", () => {
+    const plan = planBuddyLayout(snapshot([session("s-1")], [search()]), "s-1");
+    expect(plan.roles).toEqual(["session", "reference"]);
+    expect(plan.close).toEqual([]);
+    expect(plan.settled).toBe(true);
   });
 
   // The file is in the left group *and* the placeholder is on the right: the placeholder still

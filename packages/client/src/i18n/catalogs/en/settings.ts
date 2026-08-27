@@ -65,6 +65,7 @@ export const settings = {
   keybindings: {
     navBack: "Navigate back",
     navForward: "Navigate forward",
+    openSearch: "Search all chats",
     rejection: "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.",
     listeningAria: "press the keys for {{label}}",
     rebindAria: "rebind {{label}}, currently {{combo}}",
