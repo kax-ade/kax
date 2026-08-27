@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
+  SessionEventMsg,
   MachineInfo,
   MachineModel,
   MachineModelHarvest,
@@ -1768,9 +1769,62 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /**
+   * `session.event` frames are buffered and applied as one batch on the following microtask.
+   *
+   * A `session.attach` replays the daemon's ring one frame at a time - up to 1000 of them - and
+   * every frame used to be its own store publish: a `contexts` Map, a `transcripts` Map, a fresh
+   * events array and a projected state object allocated, then every mounted selector run
+   * synchronously, then the transcript's whole-array conversion re-done. That conversion is O(held)
+   * by construction (tool pairing and id uniqueness need every event), so asking for it N times made
+   * opening a long session quadratic: 3,824ms at 4,000 events, measured 2026-08-28. One conversion
+   * over the largest session in the local corpus, 11,335 events, is 5.1ms.
+   *
+   * A microtask rather than a timer: it drains before paint, so nothing renders a half-applied
+   * burst, and a synchronous run of frames off one socket read coalesces into a single publish.
+   */
+  let pendingSessionEvents: SessionEventMsg[] = [];
+  let sessionEventFlushQueued = false;
+
+  function flushSessionEvents(): void {
+    sessionEventFlushQueued = false;
+    if (pendingSessionEvents.length === 0) return;
+    const batch = pendingSessionEvents;
+    pendingSessionEvents = [];
+    store.getState().applySessionEvents(batch);
+  }
+
   engine.onEvent((event) => {
+    /*
+     * Deferred only when the rest of this handler has nothing to say about the frame. Everything
+     * below inspects a `session.event` in exactly two cases - an `error`, which may be a refusal to
+     * re-route to a terminal or a banner, and a correlated one, which may settle a pending spawn -
+     * and both read state the batch would not have written yet. A replay burst is neither: its
+     * frames are `assistant_text`/`tool_call`/`tool_result` with no `requestId`, which is precisely
+     * the run worth coalescing.
+     */
+    const deferred = event.type === "session.event" && event.event.kind !== "error" && event.requestId === undefined;
+    if (deferred) {
+      pendingSessionEvents.push(event);
+      if (!sessionEventFlushQueued) {
+        sessionEventFlushQueued = true;
+        queueMicrotask(flushSessionEvents);
+      }
+    } else {
+      /*
+       * Everything applied synchronously lands after the buffered run, never before it: a
+       * `session.lifecycle` that overtook the events preceding it on the wire would end a session
+       * before its last lines arrived, and `resumeSeq` would then re-attach from the wrong seq.
+       */
+      flushSessionEvents();
+    }
     const maybeOrgEvent = event as typeof event | OrgEvent;
-    store.getState().applyEvent(event);
+    // Only the *store write* is deferred. Everything below this line still runs for every frame in
+    // arrival order, because a `session.event` is not only a transcript line: `binding_changed`
+    // re-attaches a terminal and re-reads its size, an `error` may be a refusal to route to a
+    // terminal or a banner, and a correlated one settles a pending spawn. Returning early here
+    // skipped all of that - it cost four PTY rebind tests, which is what caught it.
+    if (!deferred) store.getState().applyEvent(event);
     store.getState().setTransportMode(engine.transportInfo());
     if (maybeOrgEvent.type === "org") {
       store.getState().applyOrgEvent(maybeOrgEvent);

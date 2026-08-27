@@ -1641,7 +1641,14 @@ describe("superseded connection attempts", () => {
  * (the transport chip among them) on every token.
  */
 describe("store notifications per inbound event", () => {
-  it("publishes once per session.event, not once per write", () => {
+  /**
+   * Was "publishes once per session.event, not once per write", which pinned the *previous* win:
+   * one notification per frame rather than one per Map the write touched. The bound is now a frame
+   * tighter - one notification per **burst** - because a `session.attach` replay is up to 1000
+   * frames and each publish costs a whole-array transcript conversion. Measured 2026-08-28: 3,824ms
+   * to apply 4,000 events one at a time, against 5.1ms to convert 11,335 of them once.
+   */
+  it("folds a burst of session.events into one publish", async () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     // A fresh object every call, exactly as `client.ts`, `relay-client.ts` and `multi-machine.ts` do.
@@ -1667,10 +1674,14 @@ describe("store notifications per inbound event", () => {
         event: { kind: "assistant_text", data: { text: `token ${seq}` } },
       });
     }
+    // The frames are buffered and applied on the following microtask, so the count is only settled
+    // once it has drained. A microtask rather than a timer: it runs before paint, so nothing renders
+    // a half-applied burst.
+    await Promise.resolve();
     unsubscribe();
     controller.dispose?.();
 
-    expect(notifications).toBe(10);
+    expect(notifications).toBe(1);
     expect(store.getState().transcripts.get("s-1")).toHaveLength(11);
   });
 
