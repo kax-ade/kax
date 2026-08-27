@@ -578,22 +578,32 @@ mod tests {
         );
     }
 
-    /// **A window opening mid-file drops the record it landed inside.**
+    /// **A window opening mid-file drops the record it landed inside — and says so in its cursor.**
     ///
-    /// Half a JSON record either fails to parse or parses to something shorter that is not what the
-    /// file says. Delete the `raw_start > 0` guard's `lines.remove(0)` and the fragment reaches the
-    /// normalizer.
+    /// The dropped fragment is invisible in the events (an unparseable line normalizes to nothing
+    /// with `raw_unknown_lines` off, which it is here), so the assertion that matters is on
+    /// `start`: it must name a **record boundary**, because it is the next page's upper bound. A
+    /// cursor landing mid-record makes the page below it end mid-record too, and the straddled
+    /// record is then a head fragment in one page and a tail fragment in the other — dropped by
+    /// both, and gone from the conversation. Delete the `lines.remove(0)` and this goes red, as
+    /// does `pages_walk_backwards_and_cover_the_whole_history_exactly_once`, which is that loss
+    /// observed end to end.
     #[test]
     fn the_partial_first_line_is_dropped_but_only_when_the_window_started_mid_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let lines = vec![claude_user(0, "first"), claude_user(1, "second")];
         let path = write(dir.path(), "s.jsonl", &lines);
         let size = std::fs::metadata(&path).expect("meta").len();
+        let second_begins = lines[0].len() as u64 + 1;
 
         // A budget that lands inside the first record.
         let mid = read_window(&path, Vendor::Claude, &req(size - 10)).expect("a window");
         assert_eq!(texts(&mid), vec!["second"], "the straddled record goes whole");
         assert!(mid.seam, "and the reader is told history is missing");
+        assert_eq!(
+            mid.start, second_begins,
+            "the cursor names the first whole record, not the byte the budget happened to reach"
+        );
 
         // The same file read from 0 keeps both — a one-line transcript would otherwise vanish.
         let whole = read_window(&path, Vendor::Claude, &req(size * 4)).expect("a window");
