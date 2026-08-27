@@ -4525,6 +4525,59 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **The same menu once the endpoint has been asked** (#454) — the shot the report is about.
+     *
+     * The scenario above is the ordinary machine: every row is its label and the exact string a
+     * spawn will send, and nothing claims more than that. This one is a machine authenticating
+     * through a CADRE profile whose endpoint has answered, and the three states are all on screen
+     * at once: `claude-opus-5[1m]` resolved to the complete id the endpoint listed, `claude-fable-5`
+     * listed as itself, and every CLI alias flagged as absent from that list — which is true, and is
+     * the disagreement the alias table used to paper over by printing `claude-opus-4-8`.
+     *
+     * The ids come from {@link DISCOVERED_MODEL_IDS}, measured against the real gateway rather than
+     * invented: a fixture where the endpoint happened to serve `claude-opus-4-8` would photograph the
+     * table looking right.
+     */
+    id: "session-model-picker-endpoint",
+    title: "Session - the model menu after the endpoint has been asked",
+    description:
+      "A row may be named from the endpoint's own list, and otherwise by the string a spawn sends. "
+      + "The alias table only ever proposes: `opus` is not spelled `claude-opus-4-8` here, because "
+      + "this endpoint does not serve that id and a live spawn refused it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "sonnet" }),
+        { active: true },
+      );
+      return renderComponent(
+        store,
+        // Stubbed on the controller for the reason the providers scenarios stub it: the read is a
+        // daemon command and a scenario has no daemon.
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioOpenModelPicker sessionId={sessionId} />,
+      );
+    },
+  },
+  {
+    /**
      * What the pick above leaves behind in the scrollback, one turn later.
      *
      * Worth a shot of its own because it used to be the loudest thing on the screen: `[status]
