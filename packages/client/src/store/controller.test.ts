@@ -1641,7 +1641,41 @@ describe("superseded connection attempts", () => {
  * (the transport chip among them) on every token.
  */
 describe("store notifications per inbound event", () => {
-  it("publishes once per session.event, not once per write", () => {
+  it("lands a buffered burst when the controller is disposed before the microtask runs", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    engine.transportInfo = () => ({ mode: "direct" });
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+
+    for (let seq = 0; seq < 5; seq += 1) {
+      engine.fire({
+        type: "session.event",
+        sessionId: "s-1",
+        seq,
+        ts: "2026-06-08T10:00:00Z",
+        event: { kind: "assistant_text", data: { text: `token ${seq}` } },
+      });
+    }
+    // Synchronously, before the flush microtask has had a chance to run.
+    controller.dispose?.();
+
+    /*
+     * Dropped rather than flushed, these would be lost for good: `resumeSeq` asks the next attach
+     * for events above the highest seq *held*, so a burst abandoned in the buffer leaves a gap
+     * nothing ever asks for again. The frames arrived on a live connection; the teardown is not a
+     * reason to disbelieve them.
+     */
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(5);
+  });
+
+  /**
+   * Was "publishes once per session.event, not once per write", which pinned the *previous* win:
+   * one notification per frame rather than one per Map the write touched. The bound is now a frame
+   * tighter - one notification per **burst** - because a `session.attach` replay is up to 1000
+   * frames and each publish costs a whole-array transcript conversion. Measured 2026-08-28: 3,824ms
+   * to apply 4,000 events one at a time, against 5.1ms to convert 11,335 of them once.
+   */
+  it("folds a burst of session.events into one publish", async () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     // A fresh object every call, exactly as `client.ts`, `relay-client.ts` and `multi-machine.ts` do.
@@ -1667,10 +1701,14 @@ describe("store notifications per inbound event", () => {
         event: { kind: "assistant_text", data: { text: `token ${seq}` } },
       });
     }
+    // The frames are buffered and applied on the following microtask, so the count is only settled
+    // once it has drained. A microtask rather than a timer: it runs before paint, so nothing renders
+    // a half-applied burst.
+    await Promise.resolve();
     unsubscribe();
     controller.dispose?.();
 
-    expect(notifications).toBe(10);
+    expect(notifications).toBe(1);
     expect(store.getState().transcripts.get("s-1")).toHaveLength(11);
   });
 
