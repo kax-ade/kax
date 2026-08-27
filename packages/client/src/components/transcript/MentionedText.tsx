@@ -11,7 +11,7 @@ import type { MentionRef } from "@cadre/protocol";
 import { useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { openProfilePane } from "../../workbench/openProfile.js";
+import { UserCard } from "../UserCard.js";
 import { segmentMessage, type KnownUser, type MentionContext } from "./mentions.js";
 
 /**
@@ -41,9 +41,9 @@ export function useMentionContext(): MentionContext {
 /**
  * One mention, as a link or as an explanation of why it is not one.
  *
- * Every state is clickable. A reader who cannot tell *why* a name is grey has been told less than
- * one who can click it and read "this person is not in this relay" — and the profile pane is the
- * only surface with room for that sentence.
+ * Every state is clickable. A reader who cannot tell *why* a name is grey has been told less than one
+ * who can click it and read "this person is not in this relay" — and the card is the only surface
+ * with room for that sentence.
  */
 function Mention({
   text,
@@ -56,7 +56,7 @@ function Mention({
   state: "linked" | "departed" | "foreign";
   userId: string;
   /**
-   * The name to show if the profile cannot resolve this id itself.
+   * The name to show if the card cannot resolve this id itself.
    *
    * Carried because the profile otherwise headed an unresolvable person with their raw `userId` while
    * saying underneath that "only the name they were mentioned under is known" -- the heading and the
@@ -66,30 +66,29 @@ function Mention({
   title: string;
 }) {
   return (
-    <button
-      type="button"
+    <UserCard
+      userId={userId}
+      fallbackName={name}
+      // The state sentence does both jobs: it names the person *and* says what clicking does
+      // ("Bea - open profile", "Someone Else is not in this relay - open profile"). Kept as `title`
+      // as well, because a sighted reader hovering a greyed name would otherwise have no way to
+      // learn why it is grey short of clicking it -- which the pre-card link did tell them.
+      label={title}
       title={title}
-      /* `-my-0.5 py-0.5` keeps the inline box from growing the line height: a button inside a
+      /* `-my-0.5 py-0.5` keeps the inline box from growing the line height: a trigger inside a
          paragraph of prose must not re-space the paragraph.
 
          **No horizontal padding**, deliberately. It read as a double space in every rendered
          message -- `@Bea  and  @Dev Ops` -- because the text run following a mention begins with the
          space the writer typed, and the padding added a second one. A link in prose is spaced by the
-         prose; only the vertical box needs correcting. Caught by looking at a screenshot, which no
-         assertion here would have. */
+         prose; only the vertical box needs correcting. */
       className={cn(
         "-my-0.5 rounded py-0.5 font-medium underline decoration-dotted underline-offset-2",
         state === "linked" ? "text-inherit hover:decoration-solid" : "opacity-70 hover:opacity-100",
       )}
-      onClick={(event) => {
-        // The bubble is inside a clickable row in some layouts; a mention click is about the person,
-        // not about the turn.
-        event.stopPropagation();
-        void openProfilePane(userId, name);
-      }}
     >
       {text}
-    </button>
+    </UserCard>
   );
 }
 

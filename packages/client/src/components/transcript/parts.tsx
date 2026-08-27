@@ -247,6 +247,14 @@ const selectGroupedWithPrevious = (state: TurnState): boolean => {
 export interface UserTurn {
   /** Display name, falling back to the author id; empty when the turn carries no attribution. */
   name: string;
+  /**
+   * The author's id, empty when the turn carries none.
+   *
+   * Exposed so a visible speaker heading can open that person's card. Separate from `name` because a
+   * turn can carry one without the other -- a mirrored transcript has a name and no id -- and a card
+   * keyed on a display name would be a card about whoever happens to share it.
+   */
+  userId: string;
   /** The reader's own turn - drawn filled, on the right. */
   mine: boolean;
   /** Continuation of the previous turn by the same person. */
@@ -275,6 +283,7 @@ export function useUserTurn(): UserTurn {
     // invented "Unknown" heading over every turn of a mirrored session would be noise, and worse,
     // would look like a participant.
     name: authorName || authorId,
+    userId: authorId,
     // An unknown viewer means "not mine" - see `viewer.tsx` for why that is the safe direction.
     mine: attributed
       ? viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId

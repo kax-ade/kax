@@ -155,6 +155,7 @@ export const session = {
     draftUnavailable: "会话开始后才能提及他人。",
   },
   profile: {
+    openCardAria: "关于 {{name}}",
     status: "状态",
     online: "在线",
     offline: "离线",

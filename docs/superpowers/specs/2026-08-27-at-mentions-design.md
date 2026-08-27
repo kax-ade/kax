@@ -220,11 +220,29 @@ Ordering rule: the held queue drains in `seq` order, and a flush is atomic with 
   states what §3 does.
 - **Sidebar badge** — `ChatList`'s `SessionRow` (`components/ChatList.tsx:296`) grows a count from
   `mention.state[sessionId][myUserId]`. It must be in the row's `aria-label`, not colour alone.
-- **Profile pane** — a non-session editor input, like `previewPane.tsx`. Buddy mode's **I2** says the
-  right group exists iff a non-session editor is open and holds all of them
-  (`workbench/buddyLayout.ts:8`), so the profile lands in the right group with **no new layout code**,
-  and I4 remembers it per session for free. Fed from data the client already holds — share members,
-  presence, workspace role — so it needs **no new relay endpoint**.
+- **User card** — an anchored popover (`UserCard.tsx`), opened by **click**, fed from data the client
+  already holds (presence, `knownUsers`, mention counts) so it needs **no new relay endpoint**.
+
+  **This replaced an editor pane, and the replacement is the interesting part.** The pane was a
+  non-session editor input that buddy mode's I2 routed into the right column with no layout code —
+  genuinely free, and it worked. What it could not do was serve any *other* caller: a person's name
+  also appears in the machine settings **modal**, in the presence avatars, and in the workspace member
+  list, and none of those has an editor area to open into. The pane's host requirement was invisible
+  while the transcript was its only caller. A modal was the other candidate and is worse in the same
+  place, since machine settings is already one.
+
+  A popover has no host requirement. It is portalled out of the dialog's clipping, Radix's layer
+  system nests it inside that dialog's dismissable layer so the dialog stays put, and it is anchored
+  to what was clicked — which is what "who is this?" wants, and what neither alternative preserves.
+
+  Click rather than hover: a hover card is hostile on touch and fires by accident when scanning a
+  transcript full of mentions. Hover-after-delay can be layered on later; the reverse cannot, because
+  a hover-only affordance has no keyboard or touch story.
+
+  Five callers, one component: an `@`-mention, a speaker heading (**visible ones only** — the heading
+  is `sr-only` on the reader's own turns and on continuations, and wrapping those would put an
+  invisible button in the tab order on every turn), a presence avatar, a machine's people list, and
+  the workspace member list.
 - **i18n** — every new string in both `en` and `zh-CN` catalogs.
 - **Scenarios** — four registry entries, all rendered and inspected:
   `session-mentions-held` (two held turns then the flush), `session-mentions-unresolved` (the three
@@ -246,7 +264,7 @@ go red, restored.
 |---|---|
 | `packages/protocol` | `MentionRef` round-trips; `mention.state` parses; an unknown `InjectedSpanKind` still degrades (open enum) |
 | `crates/cadre-daemon` | a mention is not sent to the adapter; the next plain message carries it; `pending` increments, and clears **only** on the mentionee's own message; an unauthorised `userId` is dropped; a message whose mentions are *all* dropped goes to the agent; the queue rebuilds from the ring on re-materialise; PTY flush is one line |
-| `packages/client` | picker lists viewers ∪ members incl. offline; spans survive editing; the three render states; badge count and its `aria-label`; profile opens in the right group |
+| `packages/client` | picker lists viewers ∪ members incl. offline; spans survive editing; the three render states; badge count and its `aria-label`; the card opens from a plain host **and from inside a dialog**, shows the snapshot name for an unresolvable id, and does not open the row it is nested in |
 | e2e, two clients + the **real `cadred`** (`src/mentions.e2e.test.ts`) | alice mentions bob, bob is badged, the agent receives **nothing**, bob replies and his badge clears, the next plain turn carries both messages, the queue drains. Plus: a mention of somebody unknown still delivers the message. This is the only place the daemon's behaviour and the client's reading of it are checked against each other |
 
 Local suites are ~80s in total, so all of them run rather than a chosen subset.
