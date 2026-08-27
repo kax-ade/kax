@@ -162,10 +162,12 @@ C need to prove they helped.
    allocating a new `contexts` Map, `transcripts` Map, events array and 17-field state
    object, then running every mounted selector synchronously. Batch frames arriving in one
    tick into a single `patchContext`.
-3. **Fix `createMessageMemo`'s Θ(N²).** `convert.ts:1180-1210` has no prefix bail: an append
-   at position N runs `equivalent` N times, and `eventsToMessages` is itself three full
-   passes (`:364`, `:577`, `:675`). At 5,000 events delivered singly that is ~12.5M message
-   conversions. Coalescing (2) removes most of it; a prefix short-circuit removes the rest.
+3. ~~Fix `createMessageMemo`'s Θ(N²) with a prefix short-circuit.~~ **Dropped by measurement,
+   2026-08-28.** The quadratic was never slow calls: one conversion over 11,335 events is
+   5.1ms cold and 7.1ms for a subsequent single append. Coalescing (2) removes the count and
+   with it the whole cost, so a prefix bail would be speculative work on a path that is no
+   longer hot. Revisit only after Track B pages history in and `N` exceeds the 1000-event
+   ring, where 7.1ms per append at ~25 events/second would cost ~18% of a core.
 4. **Narrow the chat-list subscriptions.** `use-chat-list.ts:20` subscribes to the whole
    `transcripts` Map, so the entire chat-list model rebuilds on every event of *every*
    session; `ChatList.tsx:281` is not memoized at all.
@@ -247,6 +249,24 @@ un-coalesced store would make scroll-up slower the further back the reader goes,
 harness to notice. A5 (capping the store array) lands after B, since it depends on refetch.
 
 Each track is its own PR under the repo's merge-when-conflict-free policy.
+
+## Measured outcome of A1-A2
+
+Landed 2026-08-28. Over the store and conversion path, applying a replay burst:
+
+| events | before | after | |
+|---|---|---|---|
+| 1,000 | 243ms | 0.8ms | 296× |
+| 4,000 | 3,558ms | 1.7ms | 2,062× |
+| 11,335 | 41,119ms | 5.0ms | 8,291× |
+
+11,335 events is the largest Claude transcript in the local corpus. This is a microbenchmark of
+the store write plus the transcript conversion, **not** end-to-end app open time — the React
+render and selector cascade are on top of it. It is the cost this change was aimed at, not a
+claim about the whole frame.
+
+The e2e suite was red before and after with the same six failures (app-boot ×4, badge-layer ×2),
+run against an identical binary with only the source differing.
 
 ## Open items
 
