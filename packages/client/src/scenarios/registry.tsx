@@ -862,6 +862,41 @@ function ScenarioOpenModelPicker({ sessionId }: { sessionId: string }) {
 }
 
 /**
+ * The same, for the new-chat card's model menu.
+ *
+ * Its own component rather than a parameter on the one above: the two triggers are found differently
+ * (the composer's has a testid, the card's has only its `aria-label`) and the card has *four* menus
+ * in one row, so "the first closed trigger" would open the folder picker instead.
+ */
+function ScenarioOpenDraftModelPicker({ machineId }: { machineId: string }) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const triggers = [...document.querySelectorAll<HTMLButtonElement>("button[aria-label='model']")];
+      const trigger = triggers[0];
+      if (trigger?.getAttribute("aria-expanded") === "true") {
+        setOpened(true);
+        return;
+      }
+      if (trigger && !trigger.disabled) trigger.click();
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the model menu to open" hidden />}
+      <DraftPanel machineId={machineId} />
+    </>
+  );
+}
+
+/**
  * Renders the pane idle, then announces a running turn one frame later.
  *
  * A `requestAnimationFrame` rather than a bare `useEffect`: the effect runs before the browser has
@@ -5076,6 +5111,53 @@ export const SCENARIOS: Scenario[] = [
         text: "Have a look at the failing transport test and tell me what you find.",
       });
       return renderComponent(store, controller, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    /**
+     * **The new-chat card's model menu, opened, with the endpoint's answer in it** (#454).
+     *
+     * The second of the two pickers, and it is here for the reason `LongContextToggle` has shots on
+     * both surfaces: one component draws the id line, and a change that renders correctly in a live
+     * session and wrongly on the card is exactly what a single shot would miss. It also carries the
+     * one thing the composer's menu cannot show — the vendor's own sentence *under* the id, which is
+     * the order these two lines have to be in, because on this endpoint the prose is the half that
+     * was measured wrong.
+     */
+    id: "spawn-draft-model-menu",
+    title: "New chat - the model menu, named from the endpoint",
+    description:
+      "Each row is the vendor's name, the id, and then the vendor's sentence. `Default` keeps its "
+      + "resolution line and gains no id, because it is never sent.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "sonnet",
+        runIn: "worktree.new",
+        text: "Have a look at the failing transport test and tell me what you find.",
+      });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioOpenDraftModelPicker machineId={SIDEBAR_PROJECT.machineId} />,
+      );
     },
   },
   {

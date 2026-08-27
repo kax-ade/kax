@@ -471,6 +471,22 @@ describe("what the picker calls a model", () => {
   });
 
   /**
+   * A custom id is its own label, so the line would repeat it — "mine — mine", which the Providers
+   * page's default picker already refuses. Suppressed only while there is nothing else to add.
+   */
+  it("does not repeat an id that is already the row's label", async () => {
+    const user = userEvent.setup();
+    setup({
+      machine: {
+        ...MACHINE,
+        models: [{ vendor: "claude", id: "my-proxy-model", label: "my-proxy-model", source: "custom" }],
+      },
+      summary: { model: "my-proxy-model" },
+    });
+    expect(await open(user)).toEqual(["my-proxy-model"]);
+  });
+
+  /**
    * **A stored profile that is not the one in use says nothing about this session.**
    *
    * `cadred::providers::session_env` injects nothing under `cli` or `settings-file`, so the vendor

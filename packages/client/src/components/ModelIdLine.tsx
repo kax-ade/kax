@@ -56,6 +56,13 @@ export function ModelIdLine({
       : naming.confirmed === naming.id
         ? t("session.transcript.modelIdListed", { endpoint: where })
         : t("session.transcript.modelIdListedAs", { endpoint: where, sent: naming.id });
+  /*
+    A custom id is its own label, so a row already reading `claude-next-preview` gets no second line
+    saying `claude-next-preview` — the same rule the Providers page's default picker keeps ("mine —
+    mine" reads as a bug). It applies only when there is nothing else to add: the moment an endpoint
+    has something to say about that id, the line is what says it.
+  */
+  if (note === undefined && shown === option.label) return null;
   return (
     <span className="block truncate text-[10px] text-muted-foreground" data-testid="model-id-line">
       {/* The id itself is never translated and never wrapped in prose: it is the string a reader
