@@ -74,6 +74,7 @@ pub mod codex;
 pub mod codex_app_server;
 pub mod codex_tail;
 pub mod contract;
+pub mod history;
 pub mod mirror;
 pub mod models;
 pub mod path_search;
