@@ -66,6 +66,15 @@ pub enum InjectionKind {
     LocalCommandStdout,
     Interrupted,
     AgentsInstructions,
+    /// The held human exchange CADRE folds into a turn (`cadre-daemon`'s `mentions.rs`).
+    ///
+    /// **The one kind CADRE injects rather than strips**, and it is here because a `pty` binding
+    /// gives it nowhere else to be: the vendor CLI writes the turn to its own transcript, so the
+    /// wrapper comes back through the tail as though the human had typed it. Stripping it here is
+    /// what keeps the chat bubble showing what the person actually wrote — and, because
+    /// `Session::attributed` matches a parked author against the *post-strip* text, it is also what
+    /// keeps a flushed turn attributed to its sender instead of to nobody.
+    HumanSideConversation,
 }
 
 impl InjectionKind {
@@ -81,6 +90,7 @@ impl InjectionKind {
             Self::LocalCommandStdout => "local_command_stdout",
             Self::Interrupted => "interrupted",
             Self::AgentsInstructions => "agents_instructions",
+            Self::HumanSideConversation => "human_side_conversation",
         }
     }
 }
@@ -171,8 +181,22 @@ fn claude_rules() -> &'static [Rule] {
                 kind: InjectionKind::LocalCommandStdout,
                 re: wrapped("local-command-stdout", false),
             },
+            side_conversation_rule(),
         ]
     })
+}
+
+/// CADRE's own wrapper, stripped for both vendors.
+///
+/// Unanchored, unlike Codex's instruction dump: the carry is a *prefix* on the `sdk` path, but on the
+/// `pty` path it is typed into a live prompt that may already hold text, so it can legitimately land
+/// mid-payload. Shared by both rule tables because the daemon injects it without caring which vendor
+/// is behind the binding.
+fn side_conversation_rule() -> Rule {
+    Rule {
+        kind: InjectionKind::HumanSideConversation,
+        re: wrapped("human-side-conversation", false),
+    }
 }
 
 /// Anchored: Codex composes the turn as instructions-then-text, and all 31 observed dumps are the
@@ -180,10 +204,10 @@ fn claude_rules() -> &'static [Rule] {
 fn codex_rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        vec![Rule {
-            kind: InjectionKind::AgentsInstructions,
-            re: wrapped("agents-instructions", true),
-        }]
+        vec![
+            Rule { kind: InjectionKind::AgentsInstructions, re: wrapped("agents-instructions", true) },
+            side_conversation_rule(),
+        ]
     })
 }
 
@@ -457,6 +481,33 @@ mod tests {
 
         let mid = "see <agents-instructions>x</agents-instructions> above";
         assert_eq!(extract_codex_human_input(mid).text, mid);
+    }
+
+    #[test]
+    fn both_vendors_strip_cadres_own_side_conversation_wrapper() {
+        // The `pty` path's whole correctness rests on this. The daemon types the wrapper into the
+        // CLI's prompt, the CLI writes it to its own transcript, and the tail reads it back — so
+        // without this rule the chat bubble shows CADRE's preamble as the human's words, and
+        // `Session::attributed` (which matches a parked author against the *post-strip* text) fails
+        // to find the sender and the turn is drawn as nobody's.
+        let full = "<human-side-conversation>\ncontext\nAlice -> @Bob: hi\n</human-side-conversation>\nok, deploy";
+        let claude = extract_claude_human_input(full);
+        assert_eq!(claude.text, "ok, deploy");
+        assert_eq!(claude.injected[0].kind, InjectionKind::HumanSideConversation);
+
+        let codex = extract_codex_human_input(full);
+        assert_eq!(codex.text, "ok, deploy");
+        assert_eq!(codex.injected[0].kind, InjectionKind::HumanSideConversation);
+    }
+
+    #[test]
+    fn the_single_line_pty_carry_is_stripped_too() {
+        // `carry_line` replaces newlines with `¶` so the CLI prompt is not submitted early, which
+        // means this rule has to match a wrapper with no newlines in it at all.
+        let full = "<human-side-conversation>¶context¶Alice -> @Bob: hi¶</human-side-conversation> ok, deploy";
+        let out = extract_claude_human_input(full);
+        assert_eq!(out.text, "ok, deploy");
+        assert_eq!(out.injected[0].kind, InjectionKind::HumanSideConversation);
     }
 
     #[test]

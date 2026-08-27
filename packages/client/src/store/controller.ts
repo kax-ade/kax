@@ -8,6 +8,7 @@ import type {
   MachineModelDefault,
   MachineModelVersion,
   MachineProvider,
+  MentionRef,
   MachineProviderVersion,
   OrgCheckoutInfo,
   OrgEvent,
@@ -245,7 +246,14 @@ export interface Controller {
   setSessionDone(sessionId: string, done: boolean): boolean;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
-  sendInput(sessionId: string, text: string): void;
+  /**
+   * `mentions` is what decides whether the agent ever sees this message.
+   *
+   * Optional so the ~30 existing call sites keep meaning what they meant. Only what a picker chose
+   * belongs here: the daemon does not parse `@name` out of `text`, deliberately, so an address like
+   * `ops@example.com` can never silently withhold somebody's message.
+   */
+  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[]): void;
   /**
    * Subscribe to a session's **terminal bytes** (§7.2) and return the unsubscribe.
    *
@@ -862,7 +870,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * exactly this route, not a second one. Two paths into `session.input` would mean two answers to
    * "what happens when it does not go", and this one already has one.
    */
-  function sendInput(sessionId: string, text: string): void {
+  function sendInput(sessionId: string, text: string, mentions: readonly MentionRef[] = []): void {
     const { userId } = store.getState();
     /**
      * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
@@ -877,7 +885,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // `engine.send` has returned.
     rememberSentText(sessionId, clientMsgId, text);
     send(
-      { type: "session.input", sessionId, userId, text, clientMsgId },
+      { type: "session.input", sessionId, userId, text, clientMsgId, mentions: [...mentions] },
       { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );
   }
@@ -1165,6 +1173,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
+    /*
+      Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
+      while we were away has no event to arrive on.
+
+      The relay's seed carries only the sessions a user is still owed something in; a session whose
+      count reached zero during the outage is simply absent from it, so a store that kept its old
+      value would show a badge nobody can clear until the next unrelated change. Emptying first makes
+      the seed authoritative rather than additive. Raised by an independent review.
+    */
+    store.getState().clearMentions();
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     /**
      * The terminal state this connection reported dies with it.
@@ -2929,7 +2947,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     async listWorkspaceMembers(workspaceId) {
       const server = requireActiveServer();
-      return listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
+      const members = await listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
+      /*
+        Every roster read is also a directory update, and this is the cheapest place to take one.
+
+        `knownUsers` is otherwise fed only by presence, which means somebody who has never been seen
+        attached has no name -- and an **offline** colleague is exactly who @-mentions exist for. So
+        an old message naming them rendered as `departed` purely because nobody had looked them up.
+        Folding the roster in here fixes that for every caller of this method at once, rather than
+        making each one remember to.
+      */
+      store.getState().rememberUsers(
+        members.map((member) => ({ userId: member.userId, name: member.displayName })),
+      );
+      return members;
     },
     async addWorkspaceMember(workspaceId, userId, role) {
       const server = requireActiveServer();

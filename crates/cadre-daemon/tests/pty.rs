@@ -559,6 +559,7 @@ async fn gates_session_input_through_the_same_lease_in_pty_mode() {
                 user_id: "bob".to_string(),
                 text: "a turn from a GUI".to_string(),
                 client_msg_id: "m-1".to_string(),
+                mentions: vec![],
             }),
             &bob,
         )
@@ -606,6 +607,7 @@ async fn a_pty_send_holds_the_lease_as_the_person_the_role_check_authorised() {
                 user_id: "bob".to_string(),
                 text: "typed by bob".to_string(),
                 client_msg_id: "m-1".to_string(),
+                mentions: vec![],
             }),
             &anon,
         )
@@ -643,6 +645,7 @@ async fn the_asserted_user_id_grants_nothing_a_local_client_hello_does_not() {
             user_id: user.to_string(),
             text: "hi".to_string(),
             client_msg_id: msg.to_string(),
+            mentions: vec![],
         })
     };
     // Alice takes the lease by typing.
@@ -1100,6 +1103,7 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
                 user_id: "alice".to_string(),
                 text: "hello".to_string(),
                 client_msg_id: "m-1".to_string(),
+                mentions: vec![],
             }),
             &h.ctx_for("a", "alice"),
         )

@@ -554,3 +554,70 @@ func (s *PostgresRegistryStore) DeleteShare(ctx context.Context, machineID, user
 	}
 	return affected > 0, nil
 }
+
+// ReplaceSessionMentions rewrites one session's mention rows to exactly `pending`.
+//
+// DELETE-then-INSERT **inside a transaction**, unlike ReplaceMachineRoleGrid's single upsert. The
+// grid can use one statement because its row set is fixed and known (four workspace roles); this row
+// set is whoever happens to be owed an answer, so rows that should now be gone cannot be identified
+// by an upsert and have to be deleted. Serializable is not needed -- the writer is one uplink per
+// machine, and the fence guarantees that -- but atomicity is: a half-applied replace is a badge that
+// says something nobody computed.
+//
+// # Isolation
+//
+// **Serializable**, like `ClaimMachineFence` and for a related reason. Two concurrent replaces for
+// one session both DELETE (matching nothing) and then INSERT *different* primary keys, and the
+// committed result is the union of two maps -- a state neither writer described. The uplink fence
+// makes concurrent writers rare rather than impossible: it decides who owns the identity next, and
+// does not serialise a handler already in flight. A serialization failure surfaces as an error the
+// caller logs; the daemon's next change writes the complete map again.
+//
+// A count of zero or below is dropped rather than written. `Mention_count_check` would refuse it
+// anyway; filtering here means a daemon that sends `{"u-2": 0}` (a shape the protocol permits, since
+// the schema only requires a number) is *understood* as a clear rather than failing the whole write
+// and leaving the previous count standing.
+func (s *PostgresRegistryStore) ReplaceSessionMentions(ctx context.Context, input SessionMentions) error {
+	tx, err := s.writer.begin(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return fmt.Errorf("relay: replacing the mentions of session %q: %w", input.SessionID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM public."Mention" WHERE "machineId" = $1 AND "sessionId" = $2`,
+		input.MachineID, input.SessionID,
+	); err != nil {
+		return fmt.Errorf("relay: clearing the mentions of session %q: %w", input.SessionID, err)
+	}
+
+	for userID, count := range input.Pending {
+		if count <= 0 || userID == "" {
+			continue
+		}
+		// `lastFromUserId` and `lastAt` are nullable, and "" / zero-time mean "the daemon did not
+		// say" rather than "nobody sent it" -- stored as NULL so a reader cannot mistake an empty
+		// string for a user id.
+		var from any
+		if input.From != "" {
+			from = input.From
+		}
+		var at any
+		if !input.At.IsZero() {
+			at = input.At
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO public."Mention"
+			     ("machineId", "sessionId", "userId", count, "lastFromUserId", "lastAt", "updatedAt")
+			 VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)`,
+			input.MachineID, input.SessionID, userID, count, from, at,
+		); err != nil {
+			return fmt.Errorf("relay: writing a mention of session %q: %w", input.SessionID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("relay: committing the mentions of session %q: %w", input.SessionID, err)
+	}
+	return nil
+}

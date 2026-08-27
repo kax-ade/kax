@@ -5,6 +5,7 @@ import {
   FsWriteFileCmd,
 } from "./fs.js";
 import { ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
 import {
@@ -144,6 +145,22 @@ export const SessionInput = z.object({
   userId: UserId,
   text: z.string(),
   clientMsgId: ClientMsgId,
+  /**
+   * The people this message names, and the reason it might not reach the agent at all.
+   *
+   * A non-empty list makes the message **held**: the daemon logs it and badges the people named, but
+   * does not hand it to the agent, because it was addressed to a colleague rather than to the model.
+   * The next message that names nobody carries the held ones into its turn as labelled context. See
+   * `docs/superpowers/specs/2026-08-27-at-mentions-design.md`.
+   *
+   * **Only what a picker chose belongs here.** The daemon never parses `@name` out of `text`, so a
+   * message reading `ping ops@example.com` mentions nobody and goes to the agent like any other.
+   * Matching prose would make display names — which are neither unique nor free of spaces — decide
+   * whether somebody's message was delivered.
+   *
+   * Defaulted, so every client built before this field existed keeps sending exactly what it sent.
+   */
+  mentions: z.array(MentionRef).default([]),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 

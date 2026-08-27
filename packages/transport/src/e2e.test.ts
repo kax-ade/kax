@@ -21,7 +21,8 @@ class FakeSessionHost implements SessionHost {
   emit(event: DaemonEventMsg): void { for (const h of this.handlers) h(event); }
 }
 
-const INPUT: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1" };
+// `mentions: []` because this is compared against the decoded command, and the schema defaults it.
+const INPUT: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [] };
 const EVENT: DaemonEventMsg = { type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-08T10:00:00Z", event: { kind: "assistant_text", data: { text: "ok" } } };
 
 let server: TransportServer | undefined;

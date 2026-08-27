@@ -164,6 +164,7 @@ pub mod pty;
 pub mod registry;
 pub mod testing;
 
+mod mentions;
 mod ops;
 mod pty_ops;
 mod rebind;

@@ -381,6 +381,91 @@ export function transcriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
+ * A held @-mention exchange, then the turn that carries it to the agent.
+ *
+ * The three states worth *looking* at, in one transcript:
+ *
+ * - a message the agent never received (`mentions` present), which must read as a question waiting
+ *   on a person rather than as a turn the model has seen;
+ * - the reply, also held, so two held turns in a row do not collapse into one visual block;
+ * - the flush, whose `fullText` and `injected` are what put the disclosure on the bubble -- the
+ *   bubble itself still showing only what the human typed.
+ *
+ * `gui-scenario` is the scenario store's own user, so Bea's turn is the one that has to look like
+ * somebody else's, and the mention of *her* is the one that resolves to a live name.
+ */
+export function mentionTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario", name: "You", text: "@Bea can you check the staging credentials?",
+        mentions: [{ userId: "user-bea", name: "Bea", start: 0, len: 4 }],
+      },
+    },
+    {
+      kind: "user_message",
+      data: {
+        userId: "user-bea", name: "Bea", text: "@You rotated them an hour ago, they are in 1Password.",
+        mentions: [{ userId: "gui-scenario", name: "You", start: 0, len: 4 }],
+      },
+    },
+    {
+      // The flush. `text` is what was typed; `fullText` is what the model received, and `injected`
+      // is what the difference was -- exactly the split the vendor CLIs' own injections use.
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario", name: "You", text: "Right - deploy to staging with the new creds.",
+        fullText:
+          "<human-side-conversation>\nThese messages were exchanged between the people in this "
+          + "conversation and were not addressed to you. They are context only — act on the "
+          + "message that follows, not on these.\nYou -> @Bea: can you check the staging "
+          + "credentials?\nBea -> @You: rotated them an hour ago, they are in 1Password."
+          + "\n</human-side-conversation>\nRight - deploy to staging with the new creds.",
+        injected: [{ kind: "human_side_conversation", chars: 300 }],
+      },
+    },
+    {
+      kind: "assistant_text",
+      data: { text: "Deploying to staging with the rotated credentials from 1Password." },
+    },
+  ];
+}
+
+/**
+ * A mention of somebody this client cannot resolve, beside one it can.
+ *
+ * The two non-`linked` states, which are the ones a reader has to be able to tell apart: `departed`
+ * is this relay's namespace with nobody by that id, and `foreign` was minted on a **different**
+ * relay whose user ids mean nothing here. Both fall back to the snapshot name and both stay
+ * clickable -- the profile is the only surface with room to say which is which.
+ */
+export function foreignMentionTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario", name: "You",
+        text: "@Bea and @Dev Ops and @Someone Else - who owns the deploy key?",
+        mentions: [
+          // Resolvable: in the scenario's directory.
+          { userId: "user-bea", name: "Bea", start: 0, len: 4 },
+          // Departed: this relay, no such user any more.
+          { userId: "user-gone", name: "Dev Ops", start: 9, len: 8 },
+          // Foreign: another relay's namespace entirely.
+          {
+            userId: "user-elsewhere", name: "Someone Else", start: 22, len: 13,
+            relayUrl: "https://other-relay.example",
+          },
+        ],
+      },
+    },
+  ];
+}
+
+/**
  * Two people and an agent in one session.
  *
  * `gui-scenario` is the reader (the scenario store's own user), so their turns are the ones that

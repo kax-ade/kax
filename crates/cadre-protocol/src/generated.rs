@@ -1034,6 +1034,8 @@ pub enum DaemonEvent {
     SessionLifecycle(SessionLifecycle),
     /// `type`: `presence`
     Presence(Presence),
+    /// `type`: `mention.state`
+    MentionState(MentionState),
     /// `type`: `turn`
     Turn(Turn),
     /// `type`: `pty.snapshot`
@@ -1134,6 +1136,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("presence") => serde_json::from_value(value)
                 .map(Self::Presence)
+                .map_err(D::Error::custom),
+            Some("mention.state") => serde_json::from_value(value)
+                .map(Self::MentionState)
                 .map_err(D::Error::custom),
             Some("turn") => serde_json::from_value(value)
                 .map(Self::Turn)
@@ -2277,6 +2282,8 @@ pub enum InjectedSpanKind {
     Interrupted,
     /// `agents_instructions`
     AgentsInstructions,
+    /// `human_side_conversation`
+    HumanSideConversation,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -2289,7 +2296,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -2301,6 +2308,7 @@ impl InjectedSpanKind {
             Self::LocalCommandStdout => "local_command_stdout",
             Self::Interrupted => "interrupted",
             Self::AgentsInstructions => "agents_instructions",
+            Self::HumanSideConversation => "human_side_conversation",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -2321,6 +2329,7 @@ impl From<String> for InjectedSpanKind {
             "local_command_stdout" => Self::LocalCommandStdout,
             "interrupted" => Self::Interrupted,
             "agents_instructions" => Self::AgentsInstructions,
+            "human_side_conversation" => Self::HumanSideConversation,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -2992,6 +3001,39 @@ pub struct McpServerConfigStdio {
 impl McpServerConfigStdio {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "stdio";
+}
+
+/// `#/$defs/MentionOffset`
+pub type MentionOffset = i64;
+
+/// `#/$defs/MentionRef`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MentionRef {
+    pub len: i64,
+    pub name: DisplayName,
+    #[serde(rename = "relayUrl", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub relay_url: Option<String>,
+    pub start: MentionOffset,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+/// `#/$defs/MentionState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MentionState {
+    pub pending: std::collections::BTreeMap<String, i64>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl MentionState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "mention.state";
 }
 
 /// `#/$defs/ModeRefusalReason`
@@ -4514,6 +4556,24 @@ impl RegistryMachineOnline {
     pub const TYPE: &'static str = "registry.machine.online";
 }
 
+/// `#/$defs/RegistryMentionState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RegistryMentionState {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub pending: std::collections::BTreeMap<String, i64>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl RegistryMentionState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "mention.state";
+}
+
 /// `#/$defs/RegistrySession`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -5167,6 +5227,8 @@ pub type SessionId = String;
 pub struct SessionInput {
     #[serde(rename = "clientMsgId")]
     pub client_msg_id: ClientMsgId,
+    #[serde(default = "default_session_input_mentions")]
+    pub mentions: Vec<MentionRef>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub text: String,
@@ -6667,6 +6729,24 @@ impl UplinkKeyGrant {
     pub const TYPE: &'static str = "uplink.key.grant";
 }
 
+/// `#/$defs/UplinkMentionState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UplinkMentionState {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub from: Option<UserId>,
+    pub pending: std::collections::BTreeMap<String, i64>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl UplinkMentionState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "uplink.mention.state";
+}
+
 /// `#/$defs/UplinkMessage`
 ///
 /// Dispatched on `type`. `#[serde(untagged)]` would be the obvious
@@ -6686,6 +6766,8 @@ pub enum UplinkMessage {
     UplinkSessionRemoved(UplinkSessionRemoved),
     /// `type`: `uplink.key.grant`
     UplinkKeyGrant(UplinkKeyGrant),
+    /// `type`: `uplink.mention.state`
+    UplinkMentionState(UplinkMentionState),
 }
 
 impl<'de> serde::Deserialize<'de> for UplinkMessage {
@@ -6716,6 +6798,9 @@ impl<'de> serde::Deserialize<'de> for UplinkMessage {
                 .map_err(D::Error::custom),
             Some("uplink.key.grant") => serde_json::from_value(value)
                 .map(Self::UplinkKeyGrant)
+                .map_err(D::Error::custom),
+            Some("uplink.mention.state") => serde_json::from_value(value)
+                .map(Self::UplinkMentionState)
                 .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "UplinkMessage: unknown `type` {other:?}"
@@ -6802,6 +6887,8 @@ pub struct UserMessageData {
     pub full_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub injected: Option<Vec<InjectedSpan>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub mentions: Option<Vec<MentionRef>>,
     pub name: DisplayName,
     pub text: String,
     #[serde(rename = "userId")]
@@ -7313,6 +7400,11 @@ fn default_session_attach_from_seq() -> i64 {
     serde_json::from_str("0").expect("artifact default parses as its own field type")
 }
 
+/// `SessionInput.mentions`'s `default` in the artifact: `[]`.
+fn default_session_input_mentions() -> Vec<MentionRef> {
+    serde_json::from_str("[]").expect("artifact default parses as its own field type")
+}
+
 /// `SessionRebind.acceptTier`'s `default` in the artifact: `"T0"`.
 fn default_session_rebind_accept_tier() -> RebindTier {
     serde_json::from_str("\"T0\"").expect("artifact default parses as its own field type")
@@ -7384,6 +7476,7 @@ mod default_selfcheck {
         let _ = super::default_recovery_provision_request_device_wraps();
         let _ = super::default_registry_session_state();
         let _ = super::default_session_attach_from_seq();
+        let _ = super::default_session_input_mentions();
         let _ = super::default_session_rebind_accept_tier();
         let _ = super::default_session_rebind_interrupt();
         let _ = super::default_session_spawn_args();

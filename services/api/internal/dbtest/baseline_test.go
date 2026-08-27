@@ -99,6 +99,10 @@ var addedAfterBaseline = map[string]string{
 	// workspace-role -> machine-permission mapping was hardcoded in `toDaemonShareRole`; this
 	// table is that mapping made per-machine and owner-controlled.
 	"MachineRolePolicy": "migration 00007; per-machine permission for each workspace role",
+	// Migration 00009. The durable @-mention index. Prisma had no equivalent because @-mentions did
+	// not exist there; it holds counts and no message text, the content staying in the end-to-end
+	// encrypted event log.
+	"Mention": "migration 00009; who is owed an answer to an @-mention, and in which conversation",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
@@ -151,6 +155,12 @@ var indexesAddedAfterBaseline = map[string]string{
 	// the primary key, so it constrains nothing new.
 	"WorkspaceProject.WorkspaceProject_id_workspaceId_key": "migration 00008; the referenced pair " +
 		"for ProjectCheckout's composite foreign key",
+	// Same shape as the entry above and for the same reason: `Session."id"` is already the primary
+	// key, so this unique pair constrains nothing new -- it exists only so 00009's composite foreign
+	// key from `Mention` has a unique key to reference, which is what stops a badge outliving the
+	// conversation it points at.
+	"Session.Session_id_machineId_key": "migration 00009; the referenced pair for Mention's " +
+		"composite foreign key",
 }
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
