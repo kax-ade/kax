@@ -2,6 +2,7 @@ import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
+import { MentionRef } from "./mentions.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
 import {
@@ -458,8 +459,15 @@ export type PresenceViewer = z.infer<typeof PresenceViewer>;
 /**
  * What one removed span of a user turn was. The vendors add injected forms faster than this schema
  * ships, so it is an {@link openEnum}: a client that cannot name a kind still parses the event and
- * can say *how much* was injected. The members are `crates/cadre-adapter/src/mirror/human_input.rs`'s
- * `InjectionKind::as_str`, which is the only producer.
+ * can say *how much* was injected.
+ *
+ * **There are two producers, and they inject in opposite directions.**
+ * `crates/cadre-adapter/src/mirror/human_input.rs`'s `InjectionKind::as_str` mints every member
+ * below except the last: those describe material a vendor CLI *added* to a turn behind the human's
+ * back, which the mirror then subtracts to recover what was actually typed. The last one is minted
+ * by `cadre-daemon` instead, and describes material CADRE itself added on purpose. Both end up
+ * meaning the same thing to a reader — "`fullText` has this in it and `text` does not" — which is
+ * why they share an enum rather than getting one each.
  */
 export const InjectedSpanKind = openEnum([
   /** A `<system-reminder>` block the CLI appended to the turn. */
@@ -474,6 +482,16 @@ export const InjectedSpanKind = openEnum([
   "interrupted",
   /** An `AGENTS.md` / `CLAUDE.md` dump folded into the turn. */
   "agents_instructions",
+  /**
+   * Messages the humans exchanged among themselves, carried into this turn as context.
+   *
+   * The one member CADRE produces rather than removes. A message that @-mentions a person is held
+   * back from the agent (`mentions.ts`); when somebody finally addresses the agent, the held
+   * exchange is prefixed to that turn inside a labelled wrapper so the model learns what was decided
+   * without having been interrupted while it was decided. `text` is what this sender typed;
+   * `fullText` is that with the wrapper in front.
+   */
+  "human_side_conversation",
 ]);
 export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
 
@@ -512,6 +530,15 @@ export const UserMessageData = z.object({
   fullText: z.string().optional(),
   /** What `fullText` holds and `text` does not, in source order. Present only with `fullText`. */
   injected: z.array(InjectedSpan).optional(),
+  /**
+   * The people this turn named, if any — and therefore whether the agent received it at all.
+   *
+   * Present and non-empty means the turn was **held**: logged here for the humans, never handed to
+   * the agent. That is not a rendering hint but the difference between a message the model has seen
+   * and one it has not, so a client that ignores this field will confidently misattribute what the
+   * agent knows.
+   */
+  mentions: z.array(MentionRef).optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
@@ -819,6 +846,49 @@ export const Presence = z.object({
   viewers: z.array(PresenceViewer),
 });
 export type PresenceMsg = z.infer<typeof Presence>;
+
+/**
+ * Who is owed an answer in this session, and how many times.
+ *
+ * ## Why this is its own event rather than a field on {@link SessionSummary}
+ *
+ * The badge has to reach a client that is **not** looking at the session — that is the entire point
+ * of a badge — and two facts about the tree rule out the obvious homes for it:
+ *
+ * - `SessionSummary` is **broadcast**. `State::emit` pushes `Outgoing::Broadcast` and
+ *   `emit_lifecycle` uses it, so a `pendingMentions` field on the roster would be a per-viewer
+ *   number on a message every viewer receives — either a leak or a number that is wrong for
+ *   everybody but one reader, depending on who it was computed for.
+ * - A client attaches **per open panel** (`attachCounts` in the client's controller), so it holds
+ *   the events of the sessions it is already showing and never the ones a badge is for. A count
+ *   derived client-side from `user_message.mentions` would therefore be correct only where it is
+ *   useless.
+ *
+ * So the count is pushed, and it is pushed as a map every client filters for its own `userId` rather
+ * than as an addressed message per user. That costs nothing a session member did not already have:
+ * every `@` is in the transcript they can read, so the counts are derivable by anyone attached, and
+ * addressing them individually would buy privacy that does not exist while requiring the daemon to
+ * route by identity rather than broadcast.
+ */
+export const MentionState = z.object({
+  type: z.literal("mention.state"),
+  sessionId: SessionId,
+  /**
+   * `userId` -> outstanding mentions, omitting anyone at zero.
+   *
+   * Emitted whenever the map **changes**, including when it becomes empty. An emptied map is how a
+   * badge is told to clear, so it is the one payload that must never be suppressed as "nothing to
+   * say" — and a session that has never appeared in a `mention.state` has nothing outstanding.
+   *
+   * The keys are {@link UserId}s, stated here rather than as `z.record(UserId, …)`: a two-argument
+   * record emits `propertyNames`, which the Rust generator refuses rather than drop in silence, and
+   * which `HashMap<String, i64>` could not honour if it were kept. Every other record in this
+   * package is single-argument for the same reason — see `binding.ts`'s `env` and `mcpServers`,
+   * whose keys are likewise constrained only in prose.
+   */
+  pending: z.record(z.number().int().positive()),
+});
+export type MentionStateMsg = z.infer<typeof MentionState>;
 
 export const Turn = z.object({
   type: z.literal("turn"),
@@ -1245,6 +1315,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionListResult,
   SessionLifecycle,
   Presence,
+  // Additive, and safe to drop: a client built before mentions existed never renders a badge, and
+  // the held message itself still arrives as an ordinary `user_message` it can read.
+  MentionState,
   Turn,
   // The terminal channel of `pty` mode — its own stream, never `session.event` (I4).
   PtySnapshot,

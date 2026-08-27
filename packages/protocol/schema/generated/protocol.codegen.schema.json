@@ -1233,6 +1233,9 @@
           "$ref": "#/$defs/Presence"
         },
         {
+          "$ref": "#/$defs/MentionState"
+        },
+        {
           "$ref": "#/$defs/Turn"
         },
         {
@@ -2640,7 +2643,8 @@
         "local_command_caveat",
         "local_command_stdout",
         "interrupted",
-        "agents_instructions"
+        "agents_instructions",
+        "human_side_conversation"
       ]
     },
     "InviteCreateRequest": {
@@ -3664,6 +3668,64 @@
           "additionalProperties": false
         }
       ]
+    },
+    "MentionOffset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "MentionRef": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "name": {
+          "$ref": "#/$defs/DisplayName"
+        },
+        "relayUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "$ref": "#/$defs/MentionOffset"
+        },
+        "len": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "start",
+        "len"
+      ],
+      "additionalProperties": false
+    },
+    "MentionState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "mention.state"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "pending"
+      ],
+      "additionalProperties": false
     },
     "ModeRefusalReason": {
       "type": "string",
@@ -5563,6 +5625,13 @@
         },
         "clientMsgId": {
           "$ref": "#/$defs/ClientMsgId"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MentionRef"
+          },
+          "default": []
         }
       },
       "required": [
@@ -7121,6 +7190,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/InjectedSpan"
+          }
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MentionRef"
           }
         }
       },
