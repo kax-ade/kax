@@ -43,9 +43,9 @@ test("a chat title wider than the pane truncates instead of pushing the row's co
 
   // The title is the cell that gave way, so it is genuinely clipped - `truncate` with no width to
   // work against would leave `scrollWidth === clientWidth` and simply overflow instead.
-  // A *direct* child span, not any descendant: the row also holds the vendor icon, the relative
-  // time and the status dot, and `locator("span").first()` would silently start measuring one of
-  // those the day a title gains a wrapper.
+  // A *direct* child span, not any descendant: the row also holds the relative time and the status
+  // dot, and `locator("span").first()` would silently start measuring one of those the day a title
+  // gains a wrapper.
   const title = row.locator("> span").filter({ hasText: "Investigate why the relay" });
   expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 

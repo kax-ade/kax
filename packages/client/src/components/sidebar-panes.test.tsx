@@ -266,7 +266,7 @@ describe("project switcher", () => {
 });
 
 describe("chat list rows", () => {
-  it("groups by host and keeps the vendor icon", () => {
+  it("groups by host, and draws no vendor icon on a session row", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
@@ -274,13 +274,17 @@ describe("chat list rows", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).getByText("Studio")).toBeDefined();
     expect(within(chats).getByText("Laptop")).toBeDefined();
-    expect(within(chats).getByLabelText("codex session")).toBeDefined();
+    // The seed spans both vendors, so either badge surviving would be caught here. They are gone:
+    // the machine heading above a group already names the vendor its sessions run.
+    expect(within(chats).queryByLabelText("codex session")).toBeNull();
+    expect(within(chats).queryByLabelText("claude session")).toBeNull();
   });
 
-  // The row is one line: icon, title, time, status dot - in that order, and nothing else. The
-  // read-only badge that used to sit on a second line is gone; the vendor icon and the class-free
-  // title already say what the row is, and a second line halved how many chats the sidebar shows.
-  it("puts title, time and status dot on one line, time before the dot, with no badge", () => {
+  // The row is one line: title, time, status dot - in that order, and nothing else. The read-only
+  // badge that used to sit on a second line is gone, and so is the vendor icon that used to lead the
+  // title; the machine heading already says whose sessions these are, and a second line halved how
+  // many chats the sidebar shows.
+  it("puts title, time and status dot on one line, time before the dot, with no badge or icon", () => {
     vi.useFakeTimers();
     try {
       // Two minutes after the seed, derived rather than written out - see the note on `RECENT`.
@@ -296,7 +300,7 @@ describe("chat list rows", () => {
       const cells = [...row.children].map(
         (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
       );
-      expect(cells).toEqual(["claude session", "Fix the transport race", "2m ago", "running session"]);
+      expect(cells).toEqual(["Fix the transport race", "2m ago", "running session"]);
       // Both facts the dot and the timestamp carry are also in the row's own accessible name, which
       // an `aria-label` on the button would otherwise have hidden.
       expect(row.getAttribute("aria-label")).toBe("open session Fix the transport race, running, active 2m ago");
@@ -345,9 +349,9 @@ describe("chat list rows", () => {
     expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
     // And the age is not struck through either. Asserted rather than implied: "only the title" is a
     // claim about the other two cells, so a test that reads one of them proves half of it. Taken
-    // positionally, as the row-shape test above does - icon, title, time, dot - with the text checked
+    // positionally, as the row-shape test above does - title, time, dot - with the text checked
     // so a reordering cannot make this assert about the wrong cell.
-    const when = [...filed.children][2]!;
+    const when = [...filed.children][1]!;
     expect(when.textContent).toBe("11m ago");
     expect(when.className).not.toContain("line-through");
 
