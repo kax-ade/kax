@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 import { createSessionStore } from "./store.js";
+import { emptyContext } from "./context.js";
 import { createMessageMemo } from "../components/transcript/convert.js";
 
 /**
@@ -132,6 +133,22 @@ describe("transcript load", () => {
     // Every consumer downstream - ActivityLine, AgentBoard, permissionBarState, the conversion memo
     // - is memoized on this identity and treats a new array as "something changed".
     expect(store.getState().transcripts.get("s-1")).toBe(before);
+  });
+
+  it("writes the batch to the context it names, not to whichever one is active", () => {
+    // The controller captures the scope when it *buffers* a frame, because deferring the write to a
+    // microtask opens a window `switchContext` can land inside. Reading the active scope at flush
+    // time would file a machine's events under whatever the window had moved to - which the
+    // synchronous write this replaces got for free.
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "https://relay.test");
+    store.getState().upsertContext(relay);
+
+    store.getState().applySessionEvents([ev(0), ev(1)], relay.contextId);
+
+    expect(store.getState().contexts.get(relay.contextId)?.transcripts.get("s-1")).toHaveLength(2);
+    // "local" is still active, and must not have been written to.
+    expect(store.getState().transcripts.get("s-1")).toBeUndefined();
   });
 
   it("converts a whole long transcript in one pass, once the burst is folded", () => {

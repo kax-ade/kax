@@ -2,7 +2,6 @@ import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
-  SessionEventMsg,
   MachineInfo,
   MachineModel,
   MachineModelHarvest,
@@ -21,6 +20,7 @@ import type {
   PtyOutputMsg,
   PtySnapshotMsg,
   Role,
+  SessionEventMsg,
   SpawnTargetMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -43,7 +43,7 @@ import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js
 import { t as translate } from "../i18n/index.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
-import { selectActiveServer, type ActiveScope } from "./context.js";
+import { selectActiveServer, type ActiveScope, type ContextId } from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
   createCheckout as createRelayCheckout,
@@ -1177,6 +1177,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * `resumeAttachments` answers with a fresh snapshot (so the size returns), and the next edge says
      * what the terminal is doing; until then the honest answer is "not known".
      */
+    // Same reason as in `dispose`: the next attach asks from the highest seq *held*, so a buffered
+    // batch dropped at the drop would leave a gap nothing asks for again.
+    flushSessionEvents();
     store.getState().clearPtyState();
     forgetPresence();
     // The pool the engine has just let go must stop being fed. `reconcileFanout` is driven by a
@@ -1784,14 +1787,35 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * burst, and a synchronous run of frames off one socket read coalesces into a single publish.
    */
   let pendingSessionEvents: SessionEventMsg[] = [];
+  let pendingSessionContext: ContextId | undefined;
   let sessionEventFlushQueued = false;
 
   function flushSessionEvents(): void {
     sessionEventFlushQueued = false;
     if (pendingSessionEvents.length === 0) return;
     const batch = pendingSessionEvents;
+    const contextId = pendingSessionContext;
     pendingSessionEvents = [];
-    store.getState().applySessionEvents(batch);
+    pendingSessionContext = undefined;
+    store.getState().applySessionEvents(batch, contextId);
+  }
+
+  /**
+   * Buffer one frame, bound to the scope it arrived in.
+   *
+   * The context is captured **here** rather than read at flush time, which the synchronous write it
+   * replaces got for free: a microtask is a window, and `switchContext` inside one would have landed
+   * a machine's events in whatever scope the window had moved to. A run that spans a switch is
+   * flushed at the boundary instead of being merged across it.
+   */
+  function bufferSessionEvent(event: SessionEventMsg): void {
+    const contextId = store.getState().active.contextId;
+    if (pendingSessionEvents.length > 0 && pendingSessionContext !== contextId) flushSessionEvents();
+    pendingSessionContext = contextId;
+    pendingSessionEvents.push(event);
+    if (sessionEventFlushQueued) return;
+    sessionEventFlushQueued = true;
+    queueMicrotask(flushSessionEvents);
   }
 
   engine.onEvent((event) => {
@@ -1805,11 +1829,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      */
     const deferred = event.type === "session.event" && event.event.kind !== "error" && event.requestId === undefined;
     if (deferred) {
-      pendingSessionEvents.push(event);
-      if (!sessionEventFlushQueued) {
-        sessionEventFlushQueued = true;
-        queueMicrotask(flushSessionEvents);
-      }
+      bufferSessionEvent(event);
     } else {
       /*
        * Everything applied synchronously lands after the buffered run, never before it: a
@@ -3028,6 +3048,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // on a controller nobody is using.
       disposed = true;
       connectionExpected = false;
+      // Land what arrived before the teardown rather than dropping it. These frames were received
+      // on a live connection and are already accounted for by `resumeSeq`, so a batch abandoned in
+      // the buffer would leave a gap that the next attach - which asks from the highest seq *held* -
+      // would never ask for again.
+      flushSessionEvents();
       cancelReconnect();
       cancelOrgRetry();
       unsubscribeStatus?.();

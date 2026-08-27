@@ -1641,6 +1641,33 @@ describe("superseded connection attempts", () => {
  * (the transport chip among them) on every token.
  */
 describe("store notifications per inbound event", () => {
+  it("lands a buffered burst when the controller is disposed before the microtask runs", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    engine.transportInfo = () => ({ mode: "direct" });
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+
+    for (let seq = 0; seq < 5; seq += 1) {
+      engine.fire({
+        type: "session.event",
+        sessionId: "s-1",
+        seq,
+        ts: "2026-06-08T10:00:00Z",
+        event: { kind: "assistant_text", data: { text: `token ${seq}` } },
+      });
+    }
+    // Synchronously, before the flush microtask has had a chance to run.
+    controller.dispose?.();
+
+    /*
+     * Dropped rather than flushed, these would be lost for good: `resumeSeq` asks the next attach
+     * for events above the highest seq *held*, so a burst abandoned in the buffer leaves a gap
+     * nothing ever asks for again. The frames arrived on a live connection; the teardown is not a
+     * reason to disbelieve them.
+     */
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(5);
+  });
+
   /**
    * Was "publishes once per session.event, not once per write", which pinned the *previous* win:
    * one notification per frame rather than one per Map the write touched. The bound is now a frame
