@@ -730,6 +730,15 @@ rejected:
       falsified and are corrected there. Whether to admit the report is a decision about §7.2 R3 and
       is **not** made: the case is pinned to the loss and names the inversion.
 
+- **An in-flight reply outlives the machine it was asked of.** A `session.history` page already on
+  the wire when a machine leaves still reaches `applyHistoryPage` and rewrites the slice that
+  `removeMachineSessions` has just cleared. Found by Codex reviewing #481 and **confirmed**, but
+  deliberately not fixed there: it is general rather than particular to history. No pending-request
+  map in `packages/client/src/store/controller.ts` is cancelled on machine removal — every one of
+  them relies on its own deadline instead — so a fix belongs at that layer, as one change, rather
+  than as a special case bolted onto the newest caller. Noted in the code at the `applyHistoryPage`
+  call site. See the windowed-loading design, Track B.
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
