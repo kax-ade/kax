@@ -168,9 +168,17 @@ C need to prove they helped.
    with it the whole cost, so a prefix bail would be speculative work on a path that is no
    longer hot. Revisit only after Track B pages history in and `N` exceeds the 1000-event
    ring, where 7.1ms per append at ~25 events/second would cost ~18% of a core.
-4. **Narrow the chat-list subscriptions.** `use-chat-list.ts:20` subscribes to the whole
-   `transcripts` Map, so the entire chat-list model rebuilds on every event of *every*
-   session; `ChatList.tsx:281` is not memoized at all.
+4. ~~Narrow the chat-list subscriptions.~~ **Dropped by measurement, 2026-08-28.** The premise
+   held — `use-chat-list.ts:20` does subscribe to the whole `transcripts` Map, so the model
+   rebuilds on every event of every session — but the rebuild is **0.58ms at 320 sessions and
+   flat in transcript length** (0.555ms at 200 events/session, 0.581ms at 2,000), because
+   `sessionTitle` breaks on the first `user_message` and `lastActivityAt` reads the last element
+   rather than scanning. At 25 events/second that is ~1.5% of a core.
+
+   So this is O(sessions), not O(session length), and does not belong to this track. What is
+   left is child reconciliation rather than the model build — `store.ts:1765` already says so —
+   and narrowing the subscription would still be the fix for it. Filed as sidebar work, gated on
+   a measurement of the *render*, which the model-build benchmark above does not cover.
 5. **Cap the per-session array** (`store.ts:267`, currently unbounded), which becomes safe
    only once Track B can refetch what was dropped. Sequenced after B lands.
 
