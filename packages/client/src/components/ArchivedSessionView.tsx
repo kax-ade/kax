@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
@@ -6,7 +6,14 @@ import type { ArchiveContentsResponse, SessionEventMsg } from "@cadre/protocol";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
-import { ArchiveReadError, hasOrgUnwrap, orgSecretOpensArchive, readArchive } from "../crypto/archive-reader.js";
+import {
+  ARCHIVE_WINDOW_BYTES,
+  ArchiveReadError,
+  hasOrgUnwrap,
+  orgSecretOpensArchive,
+  readArchive,
+  type ArchiveReadResult,
+} from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
 import { t, useT, type MessageKey } from "../i18n/index.js";
@@ -15,6 +22,13 @@ import { selectActiveServer, type JoinedServer } from "../store/context.js";
 interface Props {
   sessionId: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Plaintext bytes per window step, overriding {@link ARCHIVE_WINDOW_BYTES}.
+   *
+   * Injectable for the same reason `fetchImpl` is: a scenario that had to allocate 8 MB of transcript
+   * to show what a seam looks like would not be a scenario anybody runs. Production passes nothing.
+   */
+  windowBytes?: number;
 }
 
 type ArchiveServer = JoinedServer & {
@@ -26,7 +40,7 @@ type ArchiveFailure = ArchiveReadError["reason"] | "no-server";
 
 type ViewState =
   | { status: "loading" }
-  | { status: "ok"; events: SessionEventMsg[] }
+  | { status: "ok"; window: ArchiveReadResult; events: SessionEventMsg[] }
   | { status: "error"; reason?: ArchiveFailure; message: string };
 
 /**
@@ -48,46 +62,10 @@ const FAILURE_KEYS = {
   "no-unwrap-secret": "session.archivedSessionView.failureNoUnwrapSecret",
   "decrypt-failed": "session.archivedSessionView.failureDecryptFailed",
   "fetch-failed": "session.archivedSessionView.failureFetchFailed",
-  "too-large": "session.archivedSessionView.failureTooLarge",
 } as const satisfies Record<ArchiveFailure, MessageKey>;
 
 function failureMessage(reason: ArchiveFailure): string {
   return t(FAILURE_KEYS[reason]);
-}
-
-/**
- * The one failure whose text is not a constant: a size refusal is only useful if it names **both**
- * numbers - how big this archive is, and how big is too big (#224). `FAILURE_KEYS` above is the
- * fallback for a `too-large` that arrives without them.
- *
- * And it says that nothing was rendered, because nothing was: a truncated transcript is
- * indistinguishable from a short session everywhere in this UI, and Claude's DAG reconstruction
- * makes a prefix worse than incomplete - it can resolve parents differently from the whole file, so
- * it can be wrong about which messages were really sent. Refusing out loud is the honest state.
- */
-function failureText(err: ArchiveReadError): string {
-  if (err.reason !== "too-large" || err.tooLarge === undefined) return failureMessage(err.reason);
-  /*
-   * Neither number is stated as a plain fact, because neither is one.
-   *
-   * `manifest` is the relay's stored `totalBytes`, and the relay never sees a payload byte (#168/
-   * #169) so it cannot have checked it - "reports itself as" is the whole difference between
-   * describing the archive and repeating a server's claim about it.
-   *
-   * `received` counts only the chunks decrypted before the read stopped, so it is a floor on the
-   * real size rather than the size; "at least" keeps that number honest too.
-   *
-   * Two whole keys rather than one sentence with an interpolated clause. "is at least" and "reports
-   * itself as" are verb phrases, and a language whose verb does not sit there cannot be served by
-   * translating them apart from the sentence they govern; the duplicated tail is the cheap half of
-   * that trade.
-   */
-  return t(
-    err.tooLarge.source === "received"
-      ? "session.archivedSessionView.tooLargeReceived"
-      : "session.archivedSessionView.tooLargeManifest",
-    { size: formatBytes(err.tooLarge.bytes), limit: formatBytes(err.tooLarge.limitBytes) },
-  );
 }
 
 /** The arithmetic is untouched - only the unit is a catalog value. */
@@ -100,7 +78,50 @@ function formatBytes(bytes: number): string {
   return `${Number(value.toFixed(1))} ${unit}`;
 }
 
-export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
+/**
+ * Where the transcript's scroll box and its window marker are, without importing either.
+ *
+ * These two attributes are `Transcript.tsx`'s, and reading them from out here is deliberate. The
+ * archive's "the reader has reached the beginning of what is loaded" is one step *past* the
+ * transcript's own windowing: the transcript holds messages back until `start === 0`, and only then
+ * is the top of the scroll box the top of the conversation. `data-holding-back` is present exactly
+ * while it is still holding some back, so its absence is the signal — and reading it costs nothing
+ * where a prop would mean editing a file another track is rewriting this week.
+ */
+const VIEWPORT_ATTR = "data-transcript-viewport";
+const WINDOW_MARKER_ATTR = "data-transcript-window";
+const HOLDING_BACK_ATTR = "data-holding-back";
+
+/**
+ * How close to the top of the loaded history the reader gets before the next window step is
+ * fetched. Larger than the transcript's own 600px lookahead on purpose: this step crosses a network,
+ * so it wants a head start the purely local one does not.
+ */
+const SEAM_LOOKAHEAD_PX = 900;
+
+/** How long a pending scroll anchor waits for its step to render before giving up. */
+const ANCHOR_LEASH_MS = 4000;
+
+/**
+ * The `seq` the **last** event of an archive gets, with earlier events counting down from it.
+ *
+ * Counting backwards is the whole point, and it is not a stylistic choice. `seq` is what every
+ * message id derives from (`convert.ts`, `makeId`), so numbering forwards from zero would renumber
+ * the entire transcript the moment older history is prepended: every id changes, every message
+ * remounts, and the reader's scroll position — the thing they were scrolling up to keep — is
+ * discarded. Numbered from the end, the tail keeps the ids it had and only the newly prepended
+ * events take numbers, which is exactly the property the design's byte-offset ordering key exists
+ * for. (A real transcript byte offset is not reachable here: `NormalizedEvent` does not carry one,
+ * and putting it there is Track B's protocol change. This gives the same monotonic, prepend-stable
+ * ordering with no wire change.)
+ *
+ * Non-negative, because `OUT_OF_BAND_SEQ = -1` already means "not part of the ordered stream"
+ * (`protocol/src/events.ts`). The base is far above any archive this page will hold: the 32 MB
+ * plaintext ceiling cannot yield more than ~16M events even if every record were two bytes.
+ */
+export const ARCHIVE_SEQ_END = 1_000_000_000;
+
+export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes }: Props) {
   /**
    * `useShallow`, and it is the difference between reading an archive once and reading it forever.
    *
@@ -127,6 +148,22 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   // told the *archive* is corrupt; checking against `archive.orgRecoveryPublicKey` instead would
   // be worse, since that is the workspace's current key and this archive may predate a rotation.
   const [contents, setContents] = useState<ArchiveContentsResponse>();
+  /** The pane, so the effects below can find the transcript's scroll box without a ref through it. */
+  const pane = useRef<HTMLDivElement>(null);
+  /**
+   * The window as last read, for the scroll handler.
+   *
+   * A ref beside the state rather than a closure over it: the handler is bound once (see the effect)
+   * and must not be rebound per step, and `loadMore` is the one thing about the window that changes.
+   */
+  const held = useRef<ArchiveReadResult | undefined>(undefined);
+  /** One step in flight at a time; a scroll listener fires far faster than a network round trip. */
+  const stepping = useRef(false);
+  /** Where the reader was when a step was asked for, so the prepended history does not move them. */
+  const anchor = useRef<{ scrollTop: number; scrollHeight: number } | undefined>(undefined);
+  const [extending, setExtending] = useState(false);
+  /** Why the last step did not happen. Never replaces the transcript - see `loadEarlier`. */
+  const [stepProblem, setStepProblem] = useState<string>();
 
   const keyInputs = useMemo(
     () => ({ ...loadLocalKeys(server), ...(orgSecretKeyB64 !== undefined ? { orgSecretKeyB64 } : {}) }),
@@ -138,6 +175,8 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
 
     async function load(): Promise<void> {
       setState({ status: "loading" });
+      held.current = undefined;
+      setStepProblem(undefined);
       if (!server) {
         setState({ status: "error", reason: "no-server", message: failureMessage("no-server") });
         return;
@@ -147,8 +186,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
         const token = server.accessToken ?? await relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, fetchImpl);
         const archiveContents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
         if (!cancelled) setContents(archiveContents);
-        const result = await readArchive(archiveContents, { ...keyInputs, fetchImpl });
-        if (!cancelled) setState({ status: "ok", events: toSessionEventMsgs(sessionId, result.events) });
+        const result = await readArchive(archiveContents, {
+          ...keyInputs,
+          fetchImpl,
+          ...(windowBytes !== undefined ? { windowBytes } : {}),
+        });
+        if (cancelled) return;
+        held.current = result;
+        setState({ status: "ok", window: result, events: toSessionEventMsgs(sessionId, result.events) });
       } catch (err) {
         if (cancelled) return;
         // A non-`ArchiveReadError` is a relay/REST failure, and `relayFailure` has already turned it
@@ -156,7 +201,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
         // through rather than flattening it to a token.
         setState(
           err instanceof ArchiveReadError
-            ? { status: "error", reason: err.reason, message: failureText(err) }
+            ? { status: "error", reason: err.reason, message: failureMessage(err.reason) }
             : { status: "error", message: err instanceof Error ? err.message : String(err) },
         );
       }
@@ -166,7 +211,111 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [server, fetchImpl, keyInputs, sessionId]);
+  }, [server, fetchImpl, keyInputs, sessionId, windowBytes]);
+
+  /**
+   * One step further up the file, prepended into the transcript that is already on screen.
+   *
+   * A failed step is **not** allowed to take the transcript with it. The reader is looking at
+   * history they successfully decrypted; replacing it with "cannot open this archive" because a
+   * presigned URL expired - they live 300 s (`DefaultArchiveURLTTL`) - would throw away the working
+   * half of the pane over the broken half. The problem is reported beside the seam instead.
+   */
+  const loadEarlier = useCallback(async (): Promise<void> => {
+    /*
+     * The window this step was asked of, kept so the answer can be dropped if the pane has moved on.
+     * `load` clears `held` before it re-reads, so an identity check covers both a retarget to another
+     * session and a re-read of this one - and without it a step in flight would land its stale
+     * transcript on top of whatever replaced it.
+     */
+    const asked = held.current;
+    const more = asked?.loadMore;
+    if (more === undefined || stepping.current) return;
+    stepping.current = true;
+    setStepProblem(undefined);
+    setExtending(true);
+    const viewport = pane.current?.querySelector<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (viewport) anchor.current = { scrollTop: viewport.scrollTop, scrollHeight: viewport.scrollHeight };
+    try {
+      const next = await more();
+      if (held.current !== asked) return;
+      held.current = next;
+      setState({ status: "ok", window: next, events: toSessionEventMsgs(sessionId, next.events) });
+    } catch (err) {
+      anchor.current = undefined;
+      if (held.current !== asked) return;
+      setStepProblem(err instanceof ArchiveReadError ? failureMessage(err.reason) : String(err));
+    } finally {
+      stepping.current = false;
+      setExtending(false);
+    }
+  }, [sessionId]);
+
+  /**
+   * Ask for the next step when the reader reaches the top of what is loaded.
+   *
+   * Two conditions, and the second is what keeps this from firing over history that is already in
+   * the page: the transcript does its own windowing, so while its marker still carries
+   * `data-holding-back` the top of the scroll box is not the beginning of the conversation. Only
+   * once it holds nothing back does a scroll to the top mean "there is no more, fetch some".
+   */
+  useEffect(() => {
+    if (state.status !== "ok") return undefined;
+    const viewport = pane.current?.querySelector<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (!viewport) return undefined;
+    const onScroll = () => {
+      if (viewport.scrollTop > SEAM_LOOKAHEAD_PX) return;
+      const marker = pane.current?.querySelector(`[${WINDOW_MARKER_ATTR}]`);
+      if (marker?.hasAttribute(HOLDING_BACK_ATTR)) return;
+      void loadEarlier();
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", onScroll);
+  }, [loadEarlier, state.status]);
+
+  /**
+   * Put the reader back where they were once the prepended history has actually rendered.
+   *
+   * The arithmetic preserves distance from the *bottom*, which is what makes a late restore
+   * harmless: applied to a viewport whose height has not changed it restores the offset to itself.
+   * `[overflow-anchor:none]` on the viewport means the browser will not do this for us - it is
+   * disabled deliberately, because browser anchoring defeats the transcript's own tail-following.
+   *
+   * The observer is the awkward half and it is not optional: `useExternalStoreRuntime` republishes
+   * its adapter from a passive effect *inside* the transcript, so the commit that carries the new
+   * messages never re-renders this component. Waiting for the scroll box to actually get taller is
+   * the only signal available from out here. The timeout is a leash rather than a fallback - a step
+   * whose content never lands should give the anchor up rather than pounce on an unrelated mutation
+   * minutes later.
+   */
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    if (saved === undefined) return undefined;
+    const viewport = pane.current?.querySelector<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (!viewport) {
+      anchor.current = undefined;
+      return undefined;
+    }
+    const restore = (): boolean => {
+      if (viewport.scrollHeight === saved.scrollHeight) return false;
+      anchor.current = undefined;
+      viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
+      return true;
+    };
+    if (restore()) return undefined;
+    const observer = new MutationObserver(() => {
+      if (restore()) observer.disconnect();
+    });
+    observer.observe(viewport, { childList: true, subtree: true, characterData: true });
+    const leash = setTimeout(() => {
+      observer.disconnect();
+      anchor.current = undefined;
+    }, ANCHOR_LEASH_MS);
+    return () => {
+      observer.disconnect();
+      clearTimeout(leash);
+    };
+  }, [state]);
 
   if (state.status === "loading") {
     return (
@@ -208,17 +357,85 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   // adapter demands and renders no composer, so the transcript is genuinely read-only.
   // The identity whose keys opened the archive is also the reader, so their own turns in the
   // replayed conversation still sit on their side of it.
-  return <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={server?.userId} />;
+  return (
+    <div ref={pane} className="flex min-h-0 flex-1 flex-col">
+      {state.window.windowStart > 0 ? (
+        <ArchiveSeam window={state.window} extending={extending} problem={stepProblem} onLoadEarlier={loadEarlier} />
+      ) : null}
+      <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={server?.userId} />
+    </div>
+  );
+}
+
+/**
+ * The seam: **earlier history exists and is not on screen**, said out loud.
+ *
+ * This is the whole difference between what ships here and the truncation issue #224 refused to
+ * render. That refusal was right about its own case - a silently shortened transcript is
+ * indistinguishable from a short conversation, and a partial Claude file can resolve its DAG
+ * differently from the whole one, so it can be wrong about which messages were really sent. A marked
+ * suffix is a different artifact: the reader is told where the record starts, told how much of it
+ * they have, and given the way to ask for more. The alternative on a 67 MB session is not a complete
+ * transcript, it is no transcript at all.
+ *
+ * The Claude caveat is named rather than buried because it is the one residual the marker cannot
+ * remove: a rewind whose surviving version lies above the window can no longer be told from the
+ * draft it replaced, so an edited prompt can appear more than once up here. Exact for every branch
+ * point *inside* the window; honest about the one class that is not.
+ *
+ * `role="status"` so a reader who cannot see the bar is told when it changes - which is exactly when
+ * a step has landed and the numbers moved.
+ */
+function ArchiveSeam({
+  window: held,
+  extending,
+  problem,
+  onLoadEarlier,
+}: {
+  window: ArchiveReadResult;
+  extending: boolean;
+  problem: string | undefined;
+  onLoadEarlier: () => void;
+}) {
+  const tr = useT();
+  return (
+    <div
+      data-archive-seam
+      role="status"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+    >
+      <span>
+        {tr("session.archivedSessionView.seamNote", {
+          size: formatBytes(held.bytesRead),
+          total: formatBytes(held.declaredTotalBytes),
+        })}
+      </span>
+      {held.vendor === "claude" ? <span>{tr("session.archivedSessionView.seamRewindCaveat")}</span> : null}
+      {held.loadMore !== undefined ? (
+        <Button type="button" variant="outline" size="sm" disabled={extending} onClick={onLoadEarlier}>
+          {tr(extending ? "session.archivedSessionView.loadingEarlier" : "session.archivedSessionView.loadEarlier")}
+        </Button>
+      ) : (
+        <span>{tr("session.archivedSessionView.seamAtCapacity")}</span>
+      )}
+      {problem !== undefined ? <span className="text-destructive">{problem}</span> : null}
+    </div>
+  );
 }
 
 /**
  * The archive's normalized events as the wire messages the transcript renderer consumes.
  *
- * **`seq` is the array index and `ts` is the vendor's own instant, and the two are separate
- * questions on purpose.** `seq` is position: the archive is the vendor's file in file order, so the
- * index *is* the order, and it stays the index however the instants inside sort. A rewound or merged
- * transcript really does hold stamps that go backwards (10 of 8,780 sampled real Claude records do),
- * and re-sorting the log by clock to hide that would reorder a conversation nobody reordered.
+ * **`seq` is position and `ts` is the vendor's own instant, and the two are separate questions on
+ * purpose.** `seq` is position: the archive is the vendor's file in file order, so file order *is*
+ * the order, and it stays the order however the instants inside sort. A rewound or merged transcript
+ * really does hold stamps that go backwards (10 of 8,780 sampled real Claude records do), and
+ * re-sorting the log by clock to hide that would reorder a conversation nobody reordered.
+ *
+ * **Position is counted back from {@link ARCHIVE_SEQ_END}, not forward from zero**, and that is what
+ * makes a windowed read possible at all: the reader holds the *end* of the file and prepends older
+ * history as they scroll up, so a forward index would renumber every event already on screen at
+ * every step. See {@link ARCHIVE_SEQ_END} for what that costs - every message id derives from `seq`.
  *
  * `ts` was `new Date(0)` — 1970-01-01, for every event of every archived session — which is issue
  * #455: the times were false, and #447's separators had no calendar-day change and no hour-long gap
@@ -233,10 +450,11 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
  * and the one thing that changes is that records which *do* carry a stamp now use it.
  */
 export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[]): SessionEventMsg[] {
-  return events.map(({ occurredAt, ...event }, seq) => ({
+  const end = ARCHIVE_SEQ_END - events.length;
+  return events.map(({ occurredAt, ...event }, index) => ({
     type: "session.event",
     sessionId,
-    seq,
+    seq: end + index,
     ts: occurredAt ?? new Date(0).toISOString(),
     event,
   }));

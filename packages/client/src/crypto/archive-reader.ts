@@ -7,45 +7,65 @@ import {
   secretboxOpen,
 } from "@cadre/crypto";
 import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
-import type { ArchiveContentsResponse } from "@cadre/protocol";
+import type { ArchiveChunkEntry, ArchiveContentsResponse } from "@cadre/protocol";
 
 /**
- * How much decrypted transcript this page will hold: **32 MB of plaintext** (issue #224).
+ * How much of the transcript the first window holds: **8 MB of plaintext, counted back from the
+ * end of the file**, with {@link ARCHIVE_WINDOW_BYTES} more per step as the reader scrolls up.
+ *
+ * This replaces a refusal. The constant used to be a *ceiling on the whole archive* (32 MB, issue
+ * #224) and the read threw when it was crossed, which made a 67 MB Claude or 308 MB Codex session
+ * impossible to open **at all** — a dead path rather than a slow one. Every long session in the
+ * local corpus was on the wrong side of it.
+ *
+ * Bytes, not records, deliberately: the largest single Claude record measured locally is 1.35 MB,
+ * so a record bound says nothing about memory, which is what is actually being defended. Chunks are
+ * the granularity because a chunk is the smallest thing that can be decrypted — `FLUSH_SIZE_THRESHOLD`
+ * (256 KB) is a *minimum* flush trigger and nothing caps a chunk's size, so "the last k chunks" would
+ * have unbounded cost. The window is chosen by prefix-summing `ArchiveChunkEntry.size`, which is the
+ * exact plaintext length of each chunk (`crates/cadre-archive/src/archiver.rs`, `delta.len()`), so
+ * every chunk's byte offset in the vendor file is known before anything is fetched.
+ *
+ * 8 MB is a quarter of {@link MAX_ARCHIVE_PLAINTEXT_BYTES} and far above the p90 of both corpora
+ * (Claude median 712 KB; Codex p90 2.4 MB), so every session that opens today still opens whole,
+ * with no seam — the window only appears on the long tail that could not be opened at all before.
+ */
+export const ARCHIVE_WINDOW_BYTES = 8 * 1024 * 1024;
+
+/**
+ * How much decrypted transcript this page will hold **in total**, across every step: 32 MB.
  *
  * `readArchive` runs in a browser tab, and its peak is roughly *twice* the plaintext — `parts` and
  * the concatenated copy are both live across {@link concatUint8} — plus the parsed `ClaudeThread`,
  * whose object overhead can be several times the source text again. A tab has on the order of a few
- * hundred MB of workable heap, so the safe plaintext ceiling is well under 100 MB; 32 MB is far
- * above any real session and leaves the doubling room to spare.
+ * hundred MB of workable heap, so the safe plaintext ceiling is well under 100 MB.
  *
- * Bytes, not records, deliberately: a record bound says nothing about one enormous record, and the
- * cost being defended here is memory, which is measured in bytes.
+ * It is no longer a reason to refuse an archive: it is where {@link ArchiveReadResult.loadMore}
+ * stops being offered. A reader who scrolls to the top of 32 MB of a 308 MB session has reached what
+ * a page can hold, and the seam says so rather than the pane going blank.
  *
  * **What this does not bound: one chunk bigger than the ceiling.** By the time any code here can
  * weigh a chunk, `Response.arrayBuffer()` has already materialised the whole body, and
  * {@link secretboxOpen} then holds a plaintext copy of it — so a single 200 MB chunk is resident
- * before the accumulator gets a look in. Bounding that needs a streaming read, which the decision on
- * #224 explicitly deferred (Claude's DAG resolution needs the whole file, so streaming is a redesign
- * rather than a tweak). It is a narrower gap than it sounds: the case this defends against is the
- * honest enormous archive, and that one declares its size, so the manifest check below refuses it
- * before a single byte is fetched. What is left uncovered is a server that both lies about
- * `totalBytes` *and* hands back one oversized chunk — which costs the tab, not the archive's secrecy.
+ * before the accumulator gets a look in. Bounding that needs a byte-range read of the object, which
+ * needs a chunk-range parameter on the relay's contents route; deferred (see the design's open
+ * items). The window makes it rarer rather than impossible: an oversized chunk is only fetched when
+ * it is the *last* one, or when the reader has scrolled back to it.
  */
 export const MAX_ARCHIVE_PLAINTEXT_BYTES = 32 * 1024 * 1024;
 
 /**
- * The ceiling actually used, because `>` against a non-number is silently false: `bytesRead > NaN`
- * and `totalBytes > NaN` are both `false`, so a caller passing `maxBytes: NaN` — a parsed config
- * string, an arithmetic slip — would have disabled every check in this file and nothing would have
- * said so. `Infinity` disables it just as thoroughly while at least being honest about it, and a
- * negative or fractional ceiling is a mistake rather than a policy. Anything that is not a
- * non-negative safe integer falls back to the default: an unusable ceiling means the shipped one,
- * never no ceiling.
+ * A byte bound as actually used, because `>` against a non-number is silently false: `bytes > NaN`
+ * is `false`, so a caller passing `NaN` — a parsed config string, an arithmetic slip — would have
+ * disabled every check in this file and nothing would have said so. `Infinity` disables it just as
+ * thoroughly while at least being honest about it, and a negative or fractional bound is a mistake
+ * rather than a policy. Anything that is not a non-negative safe integer falls back to the shipped
+ * default: an unusable bound means the shipped one, never no bound.
  */
-function ceilingOf(maxBytes: number | undefined): number {
-  if (maxBytes === undefined) return MAX_ARCHIVE_PLAINTEXT_BYTES;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return MAX_ARCHIVE_PLAINTEXT_BYTES;
-  return maxBytes;
+function boundedBytes(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 0) return fallback;
+  return value;
 }
 
 export interface DecryptInputs {
@@ -56,10 +76,15 @@ export interface DecryptInputs {
   /** Reconstructed org recovery secret (b64 ed25519), required if unwrap.kind === "org". */
   orgSecretKeyB64?: string;
   /**
-   * Plaintext ceiling in bytes; defaults to {@link MAX_ARCHIVE_PLAINTEXT_BYTES}. Injectable so a
-   * test can trip the bound with a few dozen bytes instead of allocating 32 MB, and so a host that
-   * knows it has more headroom than a tab can raise it. Anything that is not a non-negative safe
-   * integer is ignored in favour of the default — see `ceilingOf`; `NaN` must not mean "unbounded".
+   * Plaintext bytes per window step; defaults to {@link ARCHIVE_WINDOW_BYTES}. Injectable so a test
+   * can trip the window with a few dozen bytes instead of allocating 8 MB. Clamped to `maxBytes`,
+   * and anything that is not a non-negative safe integer is ignored in favour of the default.
+   */
+  windowBytes?: number;
+  /**
+   * Total plaintext this read will accumulate across every step; defaults to
+   * {@link MAX_ARCHIVE_PLAINTEXT_BYTES}. Same validation as `windowBytes`; `NaN` must not mean
+   * "unbounded".
    */
   maxBytes?: number;
   /** Optional fetch override for tests. */
@@ -68,118 +93,259 @@ export interface DecryptInputs {
 
 export interface ArchiveReadResult {
   events: NormalizedEvent[];
-  rawJsonl: string;
-  bytesRead: number;
-}
-
-export type ArchiveReadFailure = "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret" | "too-large";
-
-/**
- * The two numbers a size refusal is worthless without: how big the archive is, and how big is too
- * big. Carried structurally rather than only in the message so the view can phrase them itself.
- */
-export interface ArchiveTooLarge {
   /**
-   * Plaintext bytes. Exact when `source` is `"manifest"` — that is the archive's own declared
-   * `totalBytes` — and a **lower bound** when it is `"received"`, since the read stops at the chunk
-   * that crossed the line and never learns how much more there was.
+   * The **window**, not the file: the accumulated suffix of the vendor transcript this read holds,
+   * whole lines only. `windowStart` says where in the file it begins.
+   *
+   * Nothing in production consumes this — fork-resume shipped in Rust
+   * (`crates/cadre-archive/src/fork.rs`) — so holding a suffix breaks no caller.
    */
-  bytes: number;
-  /** The ceiling that refused it, i.e. {@link MAX_ARCHIVE_PLAINTEXT_BYTES} unless one was injected. */
-  limitBytes: number;
-  /** Whether `bytes` is the manifest's claim about the archive, or bytes this client actually decrypted. */
-  source: "manifest" | "received";
+  rawJsonl: string;
+  /** Plaintext bytes decrypted and held, including the partial first line trimmed off `rawJsonl`. */
+  bytesRead: number;
+  /**
+   * Where in the vendor transcript the held window begins, in bytes. **0 means the whole file is
+   * held**, and anything else is a seam: earlier history exists and has not been read.
+   *
+   * The ordering key the design names, computed from the manifest's own chunk sizes. A view that
+   * prepends history must number its events so that this offset — not the array index — decides
+   * order, or every id churns on every extend.
+   */
+  windowStart: number;
+  /** What the manifest's chunk sizes add up to: the archive's own claim about its total plaintext. */
+  declaredTotalBytes: number;
+  /** Which normalizer rendered `events`; carried so a view can phrase a vendor-specific caveat. */
+  vendor: ArchiveContentsResponse["archive"]["vendor"];
+  /**
+   * Load one more step of older history and return the **whole** accumulated window, re-normalized.
+   *
+   * Absent exactly when there is nothing more this page will read: either the window already starts
+   * at byte 0, or it has reached {@link MAX_ARCHIVE_PLAINTEXT_BYTES}.
+   *
+   * Re-normalizing the whole suffix rather than normalizing the new part and concatenating is not
+   * waste, it is the correctness condition. A Claude transcript is a DAG: which records are live
+   * depends on siblings that may only now have come into the window, so the resolve has to run again
+   * over everything held. It is idempotent and keeps no incremental thread state to get wrong.
+   *
+   * Calling it twice yields the same window twice rather than advancing twice — each call builds its
+   * own state from the one captured here — so a double-fired scroll handler is harmless.
+   */
+  loadMore?: () => Promise<ArchiveReadResult>;
 }
+
+export type ArchiveReadFailure = "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret";
 
 export class ArchiveReadError extends Error {
   constructor(
     public readonly reason: ArchiveReadFailure,
     message: string,
-    /** Set when, and only when, `reason` is `"too-large"`. */
-    public readonly tooLarge?: ArchiveTooLarge,
   ) {
     super(message);
     this.name = "ArchiveReadError";
   }
 }
 
-export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
-  const maxBytes = ceilingOf(inputs.maxBytes);
-  /*
-   * The declared total is a hint, never the authority. The relay stores `totalBytes` but never sees
-   * a payload byte (#168/#169), so it cannot validate the number either — which is why this check
-   * exists only to refuse *early and for free*, before a key is unwrapped, a chunk downloaded or a
-   * byte decrypted. A manifest that under-reports is caught by the accumulator in the loop below; a
-   * manifest that over-reports costs the reader nothing but a clear refusal.
-   */
-  if (contents.archive.totalBytes > maxBytes) {
-    throw tooLargeError({ bytes: contents.archive.totalBytes, limitBytes: maxBytes, source: "manifest" });
-  }
-  const sessionKeys = unwrapArchiveSessionKeys(contents, inputs);
-  const fetchImpl = inputs.fetchImpl ?? fetch;
-  const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
-  const parts: Uint8Array[] = [];
-  let bytesRead = 0;
+/** Everything a step needs that does not change between steps. */
+interface WindowContext {
+  /** Every chunk of the archive, oldest first: `keyId` then `index`, which is file order. */
+  chunks: ArchiveChunkEntry[];
+  /** Prefix sums of `chunk.size`, so `offsets[i]` is chunk `i`'s byte offset; `offsets[n]` is the total. */
+  offsets: number[];
+  /** Total plaintext across every step, i.e. where `loadMore` stops being offered. */
+  ceiling: number;
+  /** Plaintext per step. */
+  step: number;
+  vendor: ArchiveContentsResponse["archive"]["vendor"];
+  keys: Map<number, string>;
+  fetchImpl: typeof fetch;
+}
 
-  for (const chunk of chunks) {
-    let res: Response;
-    try {
-      res = await fetchImpl(chunk.getUrl);
-    } catch {
-      throw new ArchiveReadError("fetch-failed", `chunk ${chunk.keyId}:${chunk.index} unavailable`);
-    }
-    if (!res.ok) {
-      throw new ArchiveReadError("fetch-failed", `chunk ${chunk.keyId}:${chunk.index} returned ${res.status}`);
-    }
-
-    let deltaBytes: Uint8Array;
-    try {
-      const sessionKey = sessionKeys.get(chunk.keyId);
-      if (sessionKey === undefined) {
-        throw new ArchiveReadError("no-key", `no unwrap material for keyId ${chunk.keyId}`);
-      }
-      const cipherBytes = new Uint8Array(await res.arrayBuffer());
-      const plaintextB64 = secretboxOpen({ nonce: chunk.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
-      if (plaintextB64 === null) {
-        throw new ArchiveReadError("decrypt-failed", `chunk ${chunk.keyId}:${chunk.index} decryption failed`);
-      }
-      deltaBytes = b64decode(plaintextB64);
-    } catch (err) {
-      if (err instanceof ArchiveReadError) throw err;
-      throw new ArchiveReadError("decrypt-failed", `chunk ${chunk.keyId}:${chunk.index} plaintext decode failed`);
-    }
-
-    bytesRead += deltaBytes.byteLength;
-    /*
-     * Inside the loop, and that placement is most of the value. Failing here means the *next* chunk
-     * is never fetched or decrypted and `concatUint8` never commits a second copy of what has
-     * already been read; failing after the loop would peak at twice the whole archive first, which
-     * is exactly the tab-kill this bounds. `deltaBytes` is dropped rather than pushed, so the chunk
-     * that crossed the line is not retained either.
-     */
-    if (bytesRead > maxBytes) {
-      throw tooLargeError({ bytes: bytesRead, limitBytes: maxBytes, source: "received" });
-    }
-    parts.push(deltaBytes);
-  }
-
-  const rawJsonl = bytesToUtf8(concatUint8(parts));
-  return { events: normalizeArchive(contents.archive.vendor, rawJsonl), rawJsonl, bytesRead };
+/** The window as it stands: which chunks are held, and their plaintexts. */
+interface WindowState {
+  /** Index in `chunks` of the oldest chunk held. `chunks.length` means nothing is held yet. */
+  cut: number;
+  /** The held chunks' plaintexts, oldest first. */
+  parts: readonly Uint8Array[];
+  bytes: number;
 }
 
 /**
- * The refusal, and it refuses the **whole** archive: no prefix is returned, ever.
+ * Read the **tail** of an archive, and hand back a way to walk further up it.
  *
- * A truncated transcript is indistinguishable from a short session at every point in the UI, and
- * Claude's DAG reconstruction makes a prefix worse than merely incomplete — a partial file can
- * resolve parents differently from the whole one, so it can be wrong about which messages were
- * really sent. Throwing is what keeps that lie off the screen (issue #224).
+ * The chunk list is sorted into file order and prefix-summed first, so the window is chosen from
+ * declared sizes before a single byte is fetched. Nothing above the window is downloaded, decrypted
+ * or paid for — which is the whole point on a 308 MB session.
  */
-function tooLargeError(detail: ArchiveTooLarge): ArchiveReadError {
-  const seen = detail.source === "manifest"
-    ? `declares ${detail.bytes} plaintext bytes`
-    : `has already yielded ${detail.bytes} plaintext bytes`;
-  return new ArchiveReadError("too-large", `archive ${seen}, over this client's ${detail.limitBytes}-byte ceiling`, detail);
+export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
+  const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
+  const ceiling = boundedBytes(inputs.maxBytes, MAX_ARCHIVE_PLAINTEXT_BYTES);
+  const ctx: WindowContext = {
+    chunks,
+    offsets: chunkOffsets(chunks),
+    ceiling,
+    // A step larger than the total this page will hold is a request that cannot be honoured; taking
+    // the smaller of the two keeps one number in charge of memory.
+    step: Math.min(boundedBytes(inputs.windowBytes, ARCHIVE_WINDOW_BYTES), ceiling),
+    vendor: contents.archive.vendor,
+    // Eagerly, but leniently: see `unwrapArchiveSessionKeys`. Before any fetch, so an archive that
+    // was never shared with this caller says so without downloading anything.
+    keys: unwrapArchiveSessionKeys(contents, inputs),
+    fetchImpl: inputs.fetchImpl ?? fetch,
+  };
+  return loadOlder(ctx, { cut: chunks.length, parts: [], bytes: 0 });
+}
+
+/**
+ * One step upward: fetch older chunks until the step's byte budget is spent, then re-resolve.
+ *
+ * **At least one chunk per call, whatever its size.** A step that could decline every candidate
+ * would leave a reader clicking "load earlier" against a window that never moves, so the budget is
+ * only consulted from the second chunk onwards. That is also what makes a single chunk larger than
+ * the whole ceiling readable rather than a dead end.
+ *
+ * `held` is never mutated — the fresh `parts` array is what makes `loadMore` re-callable.
+ */
+async function loadOlder(ctx: WindowContext, held: WindowState): Promise<ArchiveReadResult> {
+  const parts = [...held.parts];
+  let cut = held.cut;
+  let bytes = held.bytes;
+  let added = 0;
+
+  while (cut > 0) {
+    const chunk = ctx.chunks[cut - 1]!;
+    /*
+     * Weighed from the manifest *before* fetching, which is the only place a size bound can do any
+     * good: `Response.arrayBuffer()` has already materialised the body by the time this code could
+     * measure the real thing. The accumulator below is still the authority on what was actually
+     * held, because the relay never sees a payload byte (#168/#169) and so cannot have checked
+     * `size` either.
+     */
+    if (added > 0 && (added + chunk.size > ctx.step || bytes + chunk.size > ctx.ceiling)) break;
+    const delta = await fetchChunk(ctx, chunk);
+    cut -= 1;
+    parts.unshift(delta);
+    bytes += delta.byteLength;
+    added += delta.byteLength;
+    // Real bytes, not declared ones: a manifest that under-reports still stops here.
+    if (added >= ctx.step || bytes >= ctx.ceiling) break;
+  }
+
+  return windowResult(ctx, { cut, parts, bytes });
+}
+
+/**
+ * The held chunks as one transcript suffix.
+ *
+ * **Stitch, then decode once.** Chunk boundaries are arbitrary byte offsets — mid-line and even
+ * mid-UTF-8-codepoint (`crates/cadre-archive/src/archiver.rs` writes whatever the delta read
+ * returned) — and {@link bytesToUtf8} uses a non-fatal `TextDecoder`, so decoding chunk by chunk
+ * would splice U+FFFD into the text with nothing to say so. `archive-reader.test.ts` pins both
+ * halves of that property.
+ *
+ * **A torn first line is dropped**, and only when the window really started mid-file — `cut > 0` is
+ * the exact test for that, since it says a chunk was left unread above this one where a byte offset
+ * would merely be the manifest's opinion. See {@link tornPrefix} for why the line is *examined*
+ * rather than dropped on sight.
+ */
+function windowResult(ctx: WindowContext, state: WindowState): ArchiveReadResult {
+  const stitched = concatUint8(state.parts);
+  const from = state.cut > 0 ? tornPrefix(stitched) : 0;
+  const rawJsonl = bytesToUtf8(from === 0 ? stitched : stitched.subarray(from));
+  const result: ArchiveReadResult = {
+    events: normalizeArchive(ctx.vendor, rawJsonl),
+    rawJsonl,
+    bytesRead: state.bytes,
+    windowStart: state.cut > 0 ? ctx.offsets[state.cut]! + from : 0,
+    declaredTotalBytes: ctx.offsets[ctx.chunks.length]!,
+    vendor: ctx.vendor,
+  };
+  if (state.cut > 0 && state.bytes < ctx.ceiling) {
+    result.loadMore = () => loadOlder(ctx, state);
+  }
+  return result;
+}
+
+async function fetchChunk(ctx: WindowContext, chunk: ArchiveChunkEntry): Promise<Uint8Array> {
+  let res: Response;
+  try {
+    res = await ctx.fetchImpl(chunk.getUrl);
+  } catch {
+    throw new ArchiveReadError("fetch-failed", `chunk ${chunk.keyId}:${chunk.index} unavailable`);
+  }
+  if (!res.ok) {
+    throw new ArchiveReadError("fetch-failed", `chunk ${chunk.keyId}:${chunk.index} returned ${res.status}`);
+  }
+  try {
+    const sessionKey = ctx.keys.get(chunk.keyId);
+    if (sessionKey === undefined) {
+      throw new ArchiveReadError("no-key", `no unwrap material for keyId ${chunk.keyId}`);
+    }
+    const cipherBytes = new Uint8Array(await res.arrayBuffer());
+    const plaintextB64 = secretboxOpen({ nonce: chunk.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
+    if (plaintextB64 === null) {
+      throw new ArchiveReadError("decrypt-failed", `chunk ${chunk.keyId}:${chunk.index} decryption failed`);
+    }
+    return b64decode(plaintextB64);
+  } catch (err) {
+    if (err instanceof ArchiveReadError) throw err;
+    throw new ArchiveReadError("decrypt-failed", `chunk ${chunk.keyId}:${chunk.index} plaintext decode failed`);
+  }
+}
+
+/**
+ * Every chunk's byte offset in the vendor transcript, plus the total as the last entry.
+ *
+ * `size` is the *plaintext* length the writer confirmed for the chunk, so the running sum is the
+ * file offset — no protocol change was needed to select a window, which is the observation the whole
+ * design rests on.
+ */
+function chunkOffsets(chunks: readonly ArchiveChunkEntry[]): number[] {
+  const offsets: number[] = [0];
+  for (const chunk of chunks) {
+    // A negative or non-finite `size` is a malformed manifest; treating it as 0 keeps the sums
+    // monotonic, which is all the selection needs from them.
+    offsets.push(offsets[offsets.length - 1]! + (Number.isFinite(chunk.size) && chunk.size > 0 ? chunk.size : 0));
+  }
+  return offsets;
+}
+
+/**
+ * How many leading bytes of a mid-file window are the tail of a record that began above it.
+ *
+ * A chunk boundary is an arbitrary byte offset, so a window that starts at one *usually* starts
+ * inside a line — but not always, and the difference matters in both directions. Dropping the first
+ * line unconditionally (which is what the Rust tailer does, correctly, because it seeks to a byte
+ * offset nobody chose) throws away a whole real record every time a chunk happens to begin on a line
+ * boundary; keeping it unconditionally feeds the normalizer half a JSON object, which surfaces as an
+ * `<unparseable>` diagnostic at the head of every windowed archive.
+ *
+ * So the line is examined. Both vendors write JSONL, and the tail of a truncated object is not valid
+ * JSON — a fragment would have to be independently balanced to fool this, which cannot happen to the
+ * suffix of a well-formed object. A false "keep" would cost one dropped record and one diagnostic,
+ * i.e. exactly what not trimming at all costs, so the failure mode degrades to the old behaviour
+ * rather than to something worse.
+ *
+ * The newline scan runs on undecoded bytes, which is safe: `0x0A` cannot occur inside a multi-byte
+ * UTF-8 sequence. A window holding no newline at all is one enormous partial record and yields
+ * nothing — the reader has to step further up rather than be shown a truncated line.
+ */
+function tornPrefix(buf: Uint8Array): number {
+  const end = buf.indexOf(0x0a);
+  if (end < 0) return buf.byteLength;
+  return wholeRecord(bytesToUtf8(buf.subarray(0, end))) ? 0 : end + 1;
+}
+
+function wholeRecord(line: string): boolean {
+  const trimmed = line.trim();
+  // A blank line is not a record and is skipped downstream either way; calling it whole keeps the
+  // offset arithmetic simple and costs nothing.
+  if (trimmed.length === 0) return true;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return typeof parsed === "object" && parsed !== null;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -188,16 +354,25 @@ function tooLargeError(detail: ArchiveTooLarge): ArchiveReadError {
  * `vendor_transcript_path` resolves to, unchanged.
  *
  * For Claude that means `~/.claude/projects/<slug>/<session>.jsonl`, so the normalizer has to be
- * the *transcript* one and it has to see the file whole: those records form a DAG, and a rewound
+ * the *transcript* one and it has to see the window whole: those records form a DAG, and a rewound
  * conversation leaves its abandoned drafts in the file beside the prompt that was really sent. This
  * used to call `normalizeClaude`, the Agent SDK normalizer, which recognises none of that and
  * returns `[]` for every record shape it does not know — dropping the human's turns outright (#197).
  *
- * Codex rollout lines are independent of each other, so that vendor stays line by line.
+ * **A suffix degrades, it does not break.** Records whose parents fall above the window are emitted
+ * as orphans (`packages/adapter/src/claude-tail/thread.ts`), so nothing is lost; what is left is a
+ * rewind whose *winning* sibling is above the window, which can no longer be told from the loser, so
+ * an edited prompt can appear twice. That residual is why a window renders a seam marker — the
+ * objection recorded here previously was to a truncation the UI could not *distinguish* from a short
+ * session, and a marker is exactly that distinction.
+ *
+ * Codex rollout lines are independent of each other, so that vendor stays line by line and a suffix
+ * costs it nothing: `session_meta` is line 0 and is *dropped* by the normalizer anyway, as is the
+ * sticky `turn_context`. (The Rust tailer needs line 0 because `locate_codex` identifies a file by
+ * it; nothing in the page does.)
  *
  * Nothing is stored normalized: the archive is the raw JSONL and only the raw JSONL, so this is a
- * pure read-path decision. Sessions archived while the wrong normalizer was wired up render
- * correctly from here on with no migration.
+ * pure read-path decision.
  */
 function normalizeArchive(vendor: ArchiveContentsResponse["archive"]["vendor"], rawJsonl: string): NormalizedEvent[] {
   if (vendor === "claude") return normalizeClaudeTranscript(rawJsonl);
@@ -254,13 +429,46 @@ export function unwrapArchiveSessionKey(contents: ArchiveContentsResponse, input
   return first[1];
 }
 
+/**
+ * Every epoch key this caller can open — **and only a failure when they can open none**.
+ *
+ * This used to unwrap every entry and let the first failure escape, which was a latent lockout: an
+ * archive that spans a key rotation carries one wrap per epoch, and a grantee added *after* the
+ * rotation holds material for the recent epochs only. One unopenable epoch 0 threw, so they could
+ * not read the tail they were perfectly entitled to. The same shape appears without any rotation at
+ * all: a workspace with org recovery configured carries an owner wrap *and* an org wrap for the same
+ * `keyId`, and the owner's own read threw on the org wrap they hold no secret for.
+ *
+ * So the map is partial by design. `readArchive` fetches only the chunks in its window, and a chunk
+ * whose epoch is missing here fails with `no-key` naming that epoch — which is the honest answer,
+ * where refusing the whole archive was not.
+ *
+ * The reported failure when nothing opens prefers `no-unwrap-secret` over `decrypt-failed`, because
+ * that is the one the org-recovery ceremony can still answer: `ArchivedSessionView` offers the
+ * break-glass button on exactly that reason.
+ */
 export function unwrapArchiveSessionKeys(contents: ArchiveContentsResponse, inputs: DecryptInputs): Map<number, string> {
   if (contents.unwraps.length === 0) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
   const keys = new Map<number, string>();
+  let failure: ArchiveReadError | undefined;
   for (const unwrap of contents.unwraps) {
-    keys.set(unwrap.keyId, unwrapSessionKey(unwrap, inputs));
+    if (keys.has(unwrap.keyId)) continue;
+    try {
+      keys.set(unwrap.keyId, unwrapSessionKey(unwrap, inputs));
+    } catch (err) {
+      if (!(err instanceof ArchiveReadError)) throw err;
+      failure = moreActionable(failure, err);
+    }
   }
+  if (keys.size === 0) throw failure ?? new ArchiveReadError("no-key", "no unwrap material for this caller");
   return keys;
+}
+
+/** Of two unwrap failures, the one a person can still do something about. */
+function moreActionable(current: ArchiveReadError | undefined, next: ArchiveReadError): ArchiveReadError {
+  if (current === undefined) return next;
+  if (current.reason === "no-unwrap-secret") return current;
+  return next.reason === "no-unwrap-secret" ? next : current;
 }
 
 function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], inputs: DecryptInputs): string {
@@ -299,7 +507,7 @@ function bytesToUtf8(buf: Uint8Array): string {
   return new TextDecoder("utf-8").decode(buf);
 }
 
-function concatUint8(parts: Uint8Array[]): Uint8Array {
+function concatUint8(parts: readonly Uint8Array[]): Uint8Array {
   const n = parts.reduce((acc, part) => acc + part.byteLength, 0);
   const out = new Uint8Array(n);
   let off = 0;

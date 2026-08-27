@@ -404,12 +404,13 @@ export const session = {
     failureDecryptFailed:
       "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
     failureFetchFailed: "The archive's encrypted chunks could not be downloaded from the relay.",
-    failureTooLarge:
-      "This archive is larger than this client will open in one page, so none of it has been rendered.",
-    tooLargeReceived:
-      "This archive is at least {{size}}, larger than the {{limit}} this client will open in one page. None of it has been rendered: a partial transcript cannot be told apart from a short conversation.",
-    tooLargeManifest:
-      "This archive reports itself as {{size}}, larger than the {{limit}} this client will open in one page. None of it has been rendered: a partial transcript cannot be told apart from a short conversation.",
+    seamNote:
+      "Earlier history is above this line and is not loaded: this page holds the last {{size}} of {{total}}.",
+    seamRewindCaveat:
+      "A prompt that was edited and re-sent before this point can appear here in more than one version.",
+    seamAtCapacity: "This page will not hold any more of this archive.",
+    loadEarlier: "Load earlier history",
+    loadingEarlier: "Loading earlier history...",
     unitBytes: "bytes",
     unitKb: "KB",
     unitMb: "MB",
