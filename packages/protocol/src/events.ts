@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { EventKind } from "./event-kind.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -13,87 +14,16 @@ import {
   FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
   FsStatResult, FsWriteFileResult,
 } from "./fs.js";
+import { SessionSearchResult } from "./search.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
-export const EventKind = z.enum([
-  "assistant_text",
-  "tool_call",
-  "tool_result",
-  "permission_request",
-  "status",
-  "error",
-  "transcript_line",
-  "user_message",
-  "approval_resolved",
-  /**
-   * A `permission_request` that can no longer be answered — see {@link PermissionWithdrawnData}.
-   *
-   * Its own kind rather than an `approval_resolved` with a synthetic approver, and that is the whole
-   * design decision. `approval_resolved` carries a `userId` and a `name`, and every row of it is
-   * read — by a second viewer, by the audit trail, by the archive, forever — as *a person decided
-   * this*. Manufacturing one for a request nobody answered would write a decision nobody made into
-   * the permanent record, which is a strictly worse defect than the stale prompt it would clear.
-   */
-  "permission_withdrawn",
-  /**
-   * The conversation's binding changed (§4.2). In the *normalized log* rather than only on the
-   * wire, so a rebind survives archival and replay-on-attach: a T1 restart must be visible to
-   * someone reading the conversation later, not just to whoever had a view open at the time.
-   */
-  "binding_changed",
-  /**
-   * The agent's execution plan, in full — see {@link PlanData}. Adopted from ACP v1's `plan`
-   * session update, and the reason it is adopted rather than invented is that CADRE modelled plan
-   * mode **nowhere**: both vendors emit plan updates and both were discarded at the adapter.
-   *
-   * A **replacement**, never a delta: an emitter sends every entry with its current status and a
-   * reader replaces whatever it held. That is ACP's rule and it is the one worth keeping — a plan
-   * delta needs entry identity, which neither vendor supplies reliably.
-   */
-  "plan",
-  /**
-   * A chunk of the agent's own reasoning — see {@link AgentThoughtChunkData}. ACP v1
-   * `agent_thought_chunk`.
-   *
-   * Reasoning was previously **discarded** on the SDK path (`claude/normalize.rs` drops
-   * `thinking` blocks) and **disguised** on the transcript path, where `claude_tail` promotes it to
-   * a `status` with `phase: "thinking"`. A status is an aside about the session; reasoning is
-   * content the model produced, and a renderer that cannot tell them apart cannot offer to hide
-   * one without hiding the other.
-   */
-  "agent_thought_chunk",
-  /**
-   * Context-window and cost reporting — see {@link UsageUpdateData}. ACP v1 `usage_update`.
-   *
-   * Deliberately as poor as ACP v1's, and that is a decision rather than an oversight: v1 carries
-   * `used`/`size` plus an optional cost and has **no input/output/cache breakdown** at all
-   * (`PromptResponse.usage` is unstable-only). Modelling a richer shape here would make the
-   * projection lossy in the one direction D7 cares about, and both vendors' richer numbers can
-   * ride in `_meta` when a consumer needs them.
-   */
-  "usage_update",
-  /**
-   * Where the agent's foreground work is — see {@link StateUpdateData}. **CADRE-native** (§3b of
-   * the ACP-alignment design), taken from ACP v2's `state_update`, which has no v1 equivalent.
-   *
-   * This is the kind that closes bug class 2. Before it, CADRE could not tell *this turn settled*
-   * from *the session is idle*: the only settle signals in the vocabulary were a `status` phase
-   * per vendor (`result`, `turn/completed`) that a reader had to know by name, and a 10-second
-   * transcript-silence timer standing in for the ones that never arrive. A phase is an aside about
-   * the session; a state is a claim about it, and only the second can be asked on attach.
-   *
-   * **One per session, never per turn**, and that is the load-bearing half of the decision. ACP v2
-   * moved the lifecycle off the turn for a measured reason: its v1 `PromptResponse` carried the
-   * `stopReason`, so an agent had to hold the prompt response open until everything settled, which
-   * deadlocked whenever background work outlived the turn (the Claude ACP bridge's #851/#876/#976).
-   * v2's `PromptResponse` now acknowledges *acceptance* only and says so in its own description.
-   * CADRE has a second reason v2 does not: a session has many senders, so "whose turn" is a lease
-   * question ({@link Turn}) and putting a second meaning on the word is how `SessionClass` went
-   * wrong — see {@link SessionState}.
-   */
-  "state_update",
-]);
-export type EventKind = z.infer<typeof EventKind>;
+/**
+ * The event vocabulary now lives in `event-kind.js`, and is re-exported here so that every
+ * importer of this module keeps working. It moved because `search.ts` needs it too, and
+ * `SessionSearchResult` is a member of {@link DaemonEvent} — see that file's header for why
+ * the resulting cycle would have failed at import time rather than at type-check time.
+ */
+export { EventKind };
 
 /**
  * The `seq` of an event that does not belong to the session's ordered stream.
@@ -1274,6 +1204,10 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   FsMkdirResult,
   FsDeleteResult,
   FsRenameResult,
+  // Additive: a client that predates it drops what it cannot parse, and a daemon whose reply
+  // is dropped has already done the work — which is why the client's coverage report treats a
+  // machine that never answers as "did not search" rather than as "found nothing".
+  SessionSearchResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.

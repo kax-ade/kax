@@ -38,6 +38,11 @@ cadre-protocol = { path = "../cadre-protocol" }
 # The `sdk`-mode Claude driver. `src/claude/adapter.rs` is the thin `SpawnOptions` -> `ClaudeOptions`
 # wrapper around it; the control protocol itself is not restated here.
 cadre-claude-sdk = { path = "../cadre-claude-sdk" }
+# `session.search` reads each transcript line's own RFC 3339 timestamp and compares it against the
+# epoch-millisecond bounds the command carries. Hand-parsing a date is how a search silently
+# returns the wrong week, and `chrono` is already in the workspace graph, so this adds no new
+# external build edge.
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

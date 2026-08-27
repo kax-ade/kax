@@ -151,6 +151,10 @@ pub struct DaemonHost {
     /// Answers the `machine.models.*` pair when set. Optional for the same reason `projects` is:
     /// the tests that only exercise `daemon.info` build a host with nothing else attached.
     models: Option<Arc<crate::models::ModelsStore>>,
+    /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
+    /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
+    /// service serves both surfaces.
+    search: Option<Arc<crate::search::SearchService>>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -201,6 +205,7 @@ impl DaemonHost {
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             default_binding: DefaultBinding::unset(),
             models: None,
+            search: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
         }
     }
@@ -275,6 +280,18 @@ impl DaemonHost {
     #[must_use]
     pub fn with_fs(mut self, fs: FsManager) -> Self {
         self.fs = Some(fs);
+        self
+    }
+
+    /// Answer `session.search`.
+    ///
+    /// Without this the command reaches `SessionManager::handle`, whose `match` ends in `_ => {}` —
+    /// so the symptom of forgetting it is not a refusal but a client that reports this machine as
+    /// having timed out. The relay chain wires the same service in `crate::daemon::binding_host`;
+    /// both are needed, because neither surface routes the other's commands.
+    #[must_use]
+    pub fn with_search(mut self, search: Arc<crate::search::SearchService>) -> Self {
+        self.search = Some(search);
         self
     }
 
@@ -509,6 +526,22 @@ impl SessionHost for DaemonHost {
         // counting and reserving. It answers `false` for anything that is not a `shell.*` command.
         if let Some(shells) = &self.shells {
             if shells.handle(&command, ctx) {
+                return;
+            }
+        }
+        // **Spawned rather than awaited**, like every other IO-bound branch on this surface: a
+        // search reads transcripts for as long as its budget allows, and holding the read loop for
+        // it would stall every other command on this connection behind it. Ordering is not a
+        // property a search needs — it changes nothing and answers only its own caller.
+        if let Some(search) = &self.search {
+            if let Some(cmd) = crate::search::search_command(&command) {
+                let cmd = cmd.clone();
+                let search = Arc::clone(search);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = search.search(&cmd).await;
+                    ctx.reply(&DaemonEvent::SessionSearchResult(result));
+                });
                 return;
             }
         }

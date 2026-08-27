@@ -1,0 +1,1048 @@
+//! `session.search`, wired — target enumeration, authorization, and both dispatch surfaces.
+//!
+//! The engine itself is [`cadre_adapter::search`] and knows nothing about a daemon: hand it a list
+//! of transcript files and a compiled query and it scans them. Everything that engine cannot know
+//! lives here, because only a composition root does.
+//!
+//! # Where the targets come from, and why in this order
+//!
+//! Three sources, consulted cheapest-first:
+//!
+//! 1. **The mirror's index** ([`MirrorIndex`]). Discovery already maps transcript path →
+//!    session id → mtime for every human-started session, and it keeps that map fresh for its own
+//!    reasons. Borrowing it is what keeps this design out of quadratic time.
+//! 2. **`LocateTranscript`, for the sessions step 1 missed** — the ones CADRE spawned, which
+//!    discovery deliberately excludes (a spawned transcript's path goes to `claimed_paths`, never
+//!    to `tracked`, so the daemon does not adopt its own conversation as a second session). Each
+//!    call walks a whole vendor root, so the calls are **capped** and the overflow is reported
+//!    rather than dropped silently.
+//! 3. **Live replay rings**, and *only* for sessions with no file from either step above.
+//!
+//! ## Why the rings are last and narrow
+//!
+//! It is tempting to search every live session's ring for freshness. Two facts say not to.
+//!
+//! A ring event's `ts` is **the daemon's clock at the moment it emitted the event**, and for a
+//! *mirrored* session that is the moment the tailer read the line — not when the message was sent
+//! (`cadre_daemon::state`'s `on_emitted`, issue #206). Date-filtering a week-old transcript's
+//! replay would file every message under today. And for a session whose transcript *is* on the
+//! target list, the ring is the same content a second time under a different clock, so the two
+//! copies cannot even be deduplicated: there is no shared key.
+//!
+//! Restricting the rings to sessions with no locatable file removes both problems at once. Such a
+//! session is by construction new — the vendor has not written its file yet — so its ring
+//! timestamps are honest, and there is nothing for it to duplicate. What remains uncovered is the
+//! sub-second gap between a vendor writing a line and its file existing, which is not worth a
+//! wrong date.
+//!
+//! # Authorization is machine-level, and that is not a shortcut
+//!
+//! A reader might expect a per-session check — `State::effective_role(session_id, user_id)` — and
+//! this deliberately does not do that. Two reasons, both structural:
+//!
+//! - `effective_role` **cannot deny a read**. It falls back through the per-session grant to the
+//!   machine default to `Collaborator`, and its most restrictive answer is `Observer`, which reads.
+//!   So a per-session loop would be a filter that filters nothing.
+//! - The key model already decided the audience. `cadre_forwarder`'s `admit_sharee` publishes a
+//!   machine grant **and a session grant for every session the machine owns** to any new machine
+//!   sharee, and `role.grant` publishes no key at all — so there is no principal that holds one
+//!   session's key and not the rest. A reply sealed under the machine key, which is what a reply
+//!   carrying no top-level `sessionId` is, is therefore readable by exactly the set that already
+//!   holds every session key.
+//!
+//! So the gate is [`crate::projects::machine_role_resolver`]: loopback is this machine's owner,
+//! and a relay principal needs a machine-level role. Reused rather than re-derived, so the two
+//! surfaces cannot drift apart on who may read.
+//!
+//! # Both dispatch paths, because a missed one is silent
+//!
+//! `SessionManager::handle` ends in a catch-all `_ => {}`. An unwired command is not an error the
+//! client can see — it is a request that is never answered, which the client reports as the machine
+//! timing out. So `session.search` is routed twice, from [`RelaySearchHost`] on the relay chain and
+//! from `DaemonHost` on the local socket, and both routes call the same [`SearchService`].
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+
+use cadre_adapter::search::{
+    order_targets, search_transcripts_from, HitOrigin, SearchBudget, SearchOutcome, SearchQuery,
+    SearchTarget,
+};
+use cadre_daemon::archive::LocateTranscript;
+use cadre_daemon::manager::SearchRosterEntry;
+use cadre_daemon::SessionManager;
+use cadre_daemon_support::mirror::TrackedTranscript;
+use cadre_forwarder::host::{BoxFuture, ForwarderHost};
+use cadre_forwarder::Caller;
+use cadre_protocol::generated::{ClientCommand, DaemonEvent, SessionSearchCmd, SessionSearchResult};
+use cadre_transport::{EventHandler, Subscription};
+
+use crate::projects::{machine_role_resolver, ProjectRoleResolver};
+
+/// How many `LocateTranscript::locate` calls one search may make.
+///
+/// Each one walks a vendor root, so this is the bound that keeps a machine with a large spawned
+/// history from turning one search into a directory crawl per session. Sessions past the cap are
+/// **reported** — the reply's `truncated` is set — because a silently short target list is a search
+/// that says "no results" about history it never opened.
+const MAX_LOCATE_CALLS: usize = 64;
+
+/* ------------------------------------------------------------------ *
+ * The mirror index cell
+ * ------------------------------------------------------------------ */
+
+/// Everything the mirror currently tracks. Cheap to call: discovery keeps the map, this copies it.
+pub type TranscriptIndex = Arc<dyn Fn() -> Vec<TrackedTranscript> + Send + Sync>;
+
+/// The transcript index, published after the fact.
+///
+/// A cell rather than a constructor argument because of the order `start_daemon` is obliged to run
+/// in: the host is built before the transport server starts before mirror discovery is created, and
+/// discovery must be last because it registers sessions with a manager that has to be able to
+/// answer for them already. So the thing that holds the index does not exist when the thing that
+/// needs it is built, and the alternative to a cell is reordering a startup sequence whose order is
+/// load-bearing.
+///
+/// Modelled on `DefaultBinding` for the same reason and to the same shape. Unset reads as "no
+/// tracked transcripts", which is also the honest answer when the daemon runs `--no-mirror`.
+///
+/// A closure rather than the discovery handle, so this module does not name
+/// `MirrorDiscovery<crate::mirror::Tail>` and its tests can publish a list literal.
+#[derive(Default)]
+pub struct MirrorIndex(RwLock<Option<TranscriptIndex>>);
+
+impl std::fmt::Debug for MirrorIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let published = self.0.read().is_ok_and(|slot| slot.is_some());
+        f.debug_struct("MirrorIndex").field("published", &published).finish()
+    }
+}
+
+impl MirrorIndex {
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Publish the index. Idempotent by overwrite; discovery is created once per process.
+    pub fn set(&self, index: TranscriptIndex) {
+        if let Ok(mut slot) = self.0.write() {
+            *slot = Some(index);
+        }
+    }
+
+    /// The tracked transcripts, or none when no index was ever published.
+    ///
+    /// A poisoned lock also answers "none" rather than panicking: a search is a read-only
+    /// convenience, and taking a daemon down over one is a worse outcome than a search that finds
+    /// less than it could.
+    #[must_use]
+    pub fn transcripts(&self) -> Vec<TrackedTranscript> {
+        let index = self.0.read().ok().and_then(|slot| slot.clone());
+        index.map(|index| index()).unwrap_or_default()
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * The service
+ * ------------------------------------------------------------------ */
+
+/// Answers one `session.search`. Shared by both dispatch surfaces and by every binding.
+///
+/// It holds no machine id: the reply echoes `cmd.machine_id`, exactly as the `fs.*` replies do. That
+/// is what lets one instance serve every relay binding, so `binding_host` needs no per-binding
+/// construction and the local socket answers from the same object.
+pub struct SearchService {
+    manager: SessionManager,
+    locate: Arc<dyn LocateTranscript>,
+    index: Arc<MirrorIndex>,
+    budget: SearchBudget,
+    locate_cap: usize,
+    now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl std::fmt::Debug for SearchService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchService").field("budget", &self.budget).finish_non_exhaustive()
+    }
+}
+
+impl SearchService {
+    #[must_use]
+    pub fn new(
+        manager: SessionManager,
+        locate: Arc<dyn LocateTranscript>,
+        index: Arc<MirrorIndex>,
+    ) -> Arc<Self> {
+        Arc::new(Self::unshared(manager, locate, index))
+    }
+
+    /// The same thing unwrapped, so the tuning methods below can chain before it is shared.
+    #[must_use]
+    pub fn unshared(
+        manager: SessionManager,
+        locate: Arc<dyn LocateTranscript>,
+        index: Arc<MirrorIndex>,
+    ) -> Self {
+        Self {
+            budget: SearchBudget::default(),
+            index,
+            locate,
+            locate_cap: MAX_LOCATE_CALLS,
+            manager,
+            now_ms: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+        }
+    }
+
+    /// Override [`MAX_LOCATE_CALLS`]. For tests: the shipped cap is sixty-four, and a fixture with
+    /// sixty-five sessions in it would prove the same thing far more slowly.
+    #[must_use]
+    pub fn with_locate_cap(mut self, cap: usize) -> Self {
+        self.locate_cap = cap;
+        self
+    }
+
+    /// Override the ceilings and the clock. For tests; production takes the defaults.
+    #[must_use]
+    pub fn with_budget(
+        mut self,
+        budget: SearchBudget,
+        now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        self.budget = budget;
+        self.now_ms = now_ms;
+        self
+    }
+
+    /// Run one search to completion.
+    ///
+    /// The budget's deadline covers the **file sweep** only: it starts inside
+    /// `search_transcripts_from`, so the target walk above it — up to `locate_cap` vendor-root
+    /// lookups — and the ring matching are outside it. Both are bounded by their own counts rather
+    /// than by a clock, which is the honest arrangement for work that has to finish before there is
+    /// a list to time-box, and it is why those two caps exist at all. A caller measuring end-to-end
+    /// latency should expect the lookups on top of the three seconds.
+    pub async fn search(&self, cmd: &SessionSearchCmd) -> SessionSearchResult {
+        let now_ms = (self.now_ms)();
+        let roster = self.manager.search_roster();
+        let (targets, missed) = self.targets(cmd, &roster, &cmd.machine_id).await;
+
+        // The rings *before* the file scan, and handed in as a seed rather than merged afterwards:
+        // `SearchOutcome`'s ranking and its `limit` cap run once, over everything. A merge after the
+        // fact would let the file hits fill a full page and crowd out a message sent a second ago.
+        //
+        // First page only. A ring hit has no position in the scan order, so the cursor cannot say
+        // "past it" — recomputing the rings for page two would hand back the same live messages
+        // again on every page, and the newest-first ranking would put them at the top each time.
+        // Page one carries them; later pages are the file sweep alone.
+        let covered: HashSet<String> = targets.iter().map(|t| t.session_id.clone()).collect();
+        let mut seed = if cmd.cursor.is_none() {
+            self.ring_hits(cmd, &roster, &covered, now_ms)
+        } else {
+            SearchOutcome::default()
+        };
+        seed.truncated |= missed;
+
+        let cmd_owned = cmd.clone();
+        let budget = self.budget;
+        let outcome = tokio::task::spawn_blocking(move || {
+            search_transcripts_from(seed, &targets, &cmd_owned, &budget, now_ms)
+        })
+        .await
+        .unwrap_or_else(|err| {
+            // `truncated`, not a bare default: an empty *complete* answer tells the client there is
+            // nothing in the history to find, which is a lie about a scan that died. There is no
+            // test behind this line — `search_transcripts_from` has no panicking path to induce
+            // without a fault-injection hook the engine does not otherwise need — so it is
+            // defence in depth, and the honest shape is the cheap half of it.
+            eprintln!("[cadre] the search scan panicked: {err}");
+            SearchOutcome { truncated: true, ..SearchOutcome::default() }
+        });
+
+        outcome.into_result(cmd.request_id.clone(), cmd.machine_id.clone())
+    }
+
+    /// Build the ordered target list, and say whether anything was left out of it.
+    async fn targets(
+        &self,
+        cmd: &SessionSearchCmd,
+        roster: &[SearchRosterEntry],
+        machine_id: &str,
+    ) -> (Vec<SearchTarget>, bool) {
+        let by_id: HashMap<&str, &SearchRosterEntry> =
+            roster.iter().map(|entry| (entry.session_id.as_str(), entry)).collect();
+
+        let mut targets = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        // (1) The mirror's index. A tracked transcript whose session is not on the roster yet is
+        // still searched: discovery tracks the file before it registers the session, and "adopted a
+        // moment ago" is not a reason to be unfindable.
+        for tracked in self.index.transcripts() {
+            if !seen.insert(tracked.session_id.clone()) {
+                continue;
+            }
+            let entry = by_id.get(tracked.session_id.as_str()).copied();
+            targets.push(SearchTarget {
+                cwd: entry.map(|e| e.cwd.clone()),
+                machine_id: machine_id.to_owned(),
+                modified_ms: tracked.modified_ms,
+                path: tracked.path,
+                session_id: tracked.session_id,
+                session_name: entry.map(|e| e.name.clone()),
+                vendor: entry.map_or(tracked.vendor, |e| e.vendor),
+            });
+        }
+
+        // (2) Whatever the index missed, resolved one vendor-root walk at a time — hence the cap.
+        //
+        // `in:<session>` is applied *here* rather than left to the engine's own session filter,
+        // because the cap is spent before the engine ever sees the list: without this, a search
+        // naming one session could spend all sixty-four lookups on sessions the caller did not ask
+        // about and then report the one they did as unscanned. Filtering first makes the cap bind
+        // on a browse-everything search, which is what it was for.
+        let wanted: Option<HashSet<&str>> =
+            cmd.session_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
+        let mut locates = 0usize;
+        let mut over_cap = 0usize;
+        for entry in roster {
+            if seen.contains(&entry.session_id) {
+                continue;
+            }
+            if wanted.as_ref().is_some_and(|wanted| !wanted.contains(entry.session_id.as_str())) {
+                continue;
+            }
+            if locates >= self.locate_cap {
+                over_cap += 1;
+                continue;
+            }
+            locates += 1;
+            let Some(path) = self
+                .locate
+                .locate(entry.vendor, &entry.session_id, entry.vendor_session_id.as_deref())
+                .await
+            else {
+                continue;
+            };
+            // The mtime is what orders and date-filters the whole list, so a file whose metadata
+            // cannot be read is admitted with `0` rather than dropped: unordered-but-searched beats
+            // absent, and `SearchQuery::may_contain` only ever *keeps* an implausibly old target.
+            let modified_ms = file_modified_ms(&path);
+            seen.insert(entry.session_id.clone());
+            targets.push(SearchTarget {
+                cwd: Some(entry.cwd.clone()),
+                machine_id: machine_id.to_owned(),
+                modified_ms,
+                path,
+                session_id: entry.session_id.clone(),
+                session_name: Some(entry.name.clone()),
+                vendor: entry.vendor,
+            });
+        }
+
+        if over_cap > 0 {
+            let cap = self.locate_cap;
+            eprintln!(
+                "[cadre] search: {over_cap} sessions past the {cap}-lookup cap were \
+                 not scanned"
+            );
+        }
+        // The cursor is a pair of indices into *this* order, so the caller must sort the same list
+        // the engine walks. See `order_targets`.
+        order_targets(&mut targets);
+        (targets, over_cap > 0)
+    }
+
+    /// Match the replay rings of live sessions that have no file on the target list.
+    ///
+    /// Runs on this task rather than in `spawn_blocking` because it needs the manager, and it is
+    /// bounded by design: `covered` normally holds every live session, so the usual cost is one
+    /// lock acquisition and no matching at all.
+    ///
+    /// The manager's state lock is held for the whole walk, which is worth naming because it is the
+    /// one place a search touches a lock the rest of the daemon contends for. The worst case is a
+    /// machine whose live sessions have no transcript on disk at all — a vendor that has not
+    /// flushed yet — where the cost is every ring's buffered events matched under the lock. Rings
+    /// are capped (`SESSION_RING_CAPACITY` events each) and the hit count is capped again below, so
+    /// the bound is a few thousand cheap substring tests rather than anything unbounded; splitting
+    /// it into a copy-then-match pass would trade that for cloning every buffered event, which is
+    /// the more expensive half of the work.
+    fn ring_hits(
+        &self,
+        cmd: &SessionSearchCmd,
+        roster: &[SearchRosterEntry],
+        covered: &HashSet<String>,
+        now_ms: i64,
+    ) -> SearchOutcome {
+        let query = SearchQuery::compile(cmd, now_ms);
+        let wanted: Option<HashSet<&str>> =
+            cmd.session_ids.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
+        let by_id: HashMap<&str, &SearchRosterEntry> =
+            roster.iter().map(|entry| (entry.session_id.as_str(), entry)).collect();
+
+        // Room to rank with, not the whole page: the seed is ranked against the file hits and cut
+        // to `limit` afterwards, so a handful of pages' worth is enough to make the ordering
+        // meaningful, and the cap stops a machine with many unflushed sessions from building a
+        // multi-megabyte seed the reply would throw away. Reaching it is a truncation and says so.
+        let ring_cap = query.limit().saturating_mul(8);
+
+        let mut out = SearchOutcome::default();
+        let mut scanned: HashSet<String> = HashSet::new();
+        self.manager.for_each_buffered_event(covered, &mut |session_id, event| {
+            if out.hits.len() >= ring_cap {
+                out.truncated = true;
+                return;
+            }
+            if wanted.as_ref().is_some_and(|wanted| !wanted.contains(session_id)) {
+                return;
+            }
+            let Some(entry) = by_id.get(session_id).copied() else { return };
+            scanned.insert(session_id.to_owned());
+            let Some(ts_ms) = parse_ms(&event.ts) else { return };
+            let normalized = cadre_adapter::types::NormalizedEvent {
+                data: event.event.data.clone().unwrap_or(serde_json::Value::Null),
+                kind: event.event.kind,
+            };
+            let Some(matched) = query.match_event(&normalized, ts_ms) else { return };
+            out.hits.push(matched.into_hit(
+                HitOrigin {
+                    cwd: Some(entry.cwd.as_str()),
+                    machine_id: &cmd.machine_id,
+                    session_id,
+                    session_name: Some(entry.name.as_str()),
+                    vendor: entry.vendor,
+                },
+                event.ts.clone(),
+                Some(event.seq),
+            ));
+        });
+        out.scanned_sessions = i64::try_from(scanned.len()).unwrap_or(i64::MAX);
+        out
+    }
+}
+
+/// A transcript's mtime in epoch ms, or `0` when the filesystem will not say.
+fn file_modified_ms(path: &Path) -> i64 {
+    let Ok(meta) = std::fs::metadata(path) else { return 0 };
+    let Ok(modified) = meta.modified() else { return 0 };
+    let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH) else { return 0 };
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// An RFC 3339 instant in epoch ms. `None` for anything unparseable, which drops that one event
+/// rather than filing it under an invented time.
+fn parse_ms(ts: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(ts).ok().map(|dt| dt.timestamp_millis())
+}
+
+/// The command, if this is one. Named like `project_command` so `DaemonHost`'s match reads the same.
+#[must_use]
+pub fn search_command(command: &ClientCommand) -> Option<&SessionSearchCmd> {
+    match command {
+        ClientCommand::SessionSearchCmd(cmd) => Some(cmd),
+        _ => None,
+    }
+}
+
+/// The reply a caller who may not read this machine gets.
+///
+/// Answered, never dropped — the lesson [`crate::projects`] records. A refusal the caller cannot see
+/// is indistinguishable from the daemon-predates-this-command silence the protocol's own header
+/// warns about, and the client would report it as a timeout on a machine that is answering fine.
+#[must_use]
+pub fn search_refusal(cmd: &SessionSearchCmd) -> SessionSearchResult {
+    SessionSearchResult {
+        error: Some("this machine is not shared with you".to_owned()),
+        hits: Vec::new(),
+        machine_id: cmd.machine_id.clone(),
+        next_cursor: None,
+        request_id: cmd.request_id.clone(),
+        scanned_bytes: 0,
+        scanned_sessions: 0,
+        truncated: false,
+        r#type: SessionSearchResult::TYPE.to_owned(),
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * The relay decorator
+ * ------------------------------------------------------------------ */
+
+/// `session.search` over a relay binding: a [`ForwarderHost`] decorator.
+///
+/// The same shape as [`crate::fs::RelayFsHost`], and for the same reason — what a daemon hands its
+/// forwarder is already a composition, and a second optional subsystem inside `cadre-forwarder`
+/// would put this policy in the crate that should know least about it.
+///
+/// No event bridge, unlike [`crate::projects::RelayProjectHost`]: a search answer goes back down the
+/// requesting caller's channel and is broadcast to nobody, so `subscribe_events` passes straight
+/// through. Forwarding rather than answering `Subscription::noop()` is the difference between #177
+/// being fixed and being moved one layer out.
+pub struct RelaySearchHost {
+    inner: Arc<dyn ForwarderHost>,
+    search: Arc<SearchService>,
+    role_for: ProjectRoleResolver,
+}
+
+impl std::fmt::Debug for RelaySearchHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelaySearchHost").finish_non_exhaustive()
+    }
+}
+
+impl RelaySearchHost {
+    /// Wrap a host so its binding also answers `session.search`.
+    #[must_use]
+    pub fn new(
+        inner: Arc<dyn ForwarderHost>,
+        search: Arc<SearchService>,
+        manager: &SessionManager,
+    ) -> Self {
+        Self { inner, role_for: machine_role_resolver(manager), search }
+    }
+}
+
+impl ForwarderHost for RelaySearchHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        self.inner.list_sessions()
+    }
+
+    fn subscribe_events(&self, handler: EventHandler) -> Subscription {
+        self.inner.subscribe_events(handler)
+    }
+
+    fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(cmd) = search_command(&command) else {
+                // Awaited, not spawned, for the reason `RelayFsHost` gives: `ForwarderHost::handle`
+                // is async precisely so one connection's commands stay in arrival order.
+                self.inner.handle(command, caller).await;
+                return;
+            };
+            if (self.role_for)(caller).is_none() {
+                caller.reply(DaemonEvent::SessionSearchResult(search_refusal(cmd)));
+                return;
+            }
+            let result = self.search.search(cmd).await;
+            caller.reply(DaemonEvent::SessionSearchResult(result));
+        })
+    }
+
+    /// The inner host's answer, unchanged: this decorator has no bulk path of its own.
+    fn handles_binary(&self) -> bool {
+        self.inner.handles_binary()
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: cadre_transport::BinaryFrameMessage,
+        caller: &'a Caller,
+    ) -> BoxFuture<'a, ()> {
+        self.inner.handle_binary(frame, caller)
+    }
+
+    fn list_local_presence(&self) -> Vec<cadre_protocol::generated::Presence> {
+        self.inner.list_local_presence()
+    }
+
+    fn advertisement(&self) -> cadre_daemon::registry::AdapterAdvertisement {
+        self.inner.advertisement()
+    }
+
+    fn emit_external_presence(&self, presence: cadre_protocol::generated::Presence) {
+        self.inner.emit_external_presence(presence);
+    }
+
+    fn set_default_role(&self, user_id: &str, role: cadre_protocol::generated::ShareRole) {
+        self.inner.set_default_role(user_id, role);
+    }
+
+    fn set_machine_owner(&self, user_id: &str) {
+        self.inner.set_machine_owner(user_id);
+    }
+
+    fn revoke_default_role(&self, user_id: &str) {
+        self.inner.revoke_default_role(user_id);
+    }
+
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.inner.release_relay_viewer(connection_id, session_id);
+    }
+
+    fn handle_session_fork(&self, event: cadre_protocol::generated::SessionForkEvent) {
+        self.inner.handle_session_fork(event);
+    }
+
+    fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
+        self.inner.handle_session_rotate_key(event);
+    }
+
+    fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
+        self.inner.handle_signal(signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadre_protocol::generated::{BinaryFrameHeader, Role, Vendor};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    fn manager() -> SessionManager {
+        SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )))
+    }
+
+    fn tempdir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cadred-search-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// A one-message Claude transcript, in the shape the transcript normalizer reads.
+    fn claude_transcript(dir: &std::path::Path, text: &str) -> std::path::PathBuf {
+        let path = dir.join("session.jsonl");
+        let line = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-08-20T10:00:00.000Z",
+            "message": { "role": "user", "content": text },
+        });
+        std::fs::write(&path, format!("{line}\n")).expect("fixture");
+        path
+    }
+
+    /// A service whose only history is the one transcript file `path` names.
+    fn service(manager: &SessionManager, path: std::path::PathBuf) -> Arc<SearchService> {
+        let index = MirrorIndex::new();
+        index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1_755_000_000_000,
+                path: path.clone(),
+                session_id: "s-mirrored".to_owned(),
+                vendor: Vendor::Claude,
+            }]
+        }));
+        SearchService::new(manager.clone(), Arc::new(crate::transcripts::VendorTranscripts), index)
+    }
+
+    fn cmd(term: &str) -> SessionSearchCmd {
+        SessionSearchCmd {
+            after: None,
+            authors: None,
+            before: None,
+            cursor: None,
+            has: None,
+            kinds: None,
+            limit: None,
+            machine_id: "m1".to_owned(),
+            request_id: "r1".to_owned(),
+            session_ids: None,
+            terms: vec![term.to_owned()],
+            r#type: SessionSearchCmd::TYPE.to_owned(),
+        }
+    }
+
+    /* -------------------------------------------------------------- *
+     * The relay surface
+     * -------------------------------------------------------------- */
+
+    #[derive(Default)]
+    struct Wire {
+        events: Mutex<Vec<DaemonEvent>>,
+    }
+
+    impl Wire {
+        /// A relay-stamped caller, spelled as `RelayForwarder::caller_for` spells it.
+        fn relay_caller(self: &Arc<Self>, user_id: &str) -> Caller {
+            let wire = Arc::clone(self);
+            Caller::new(
+                cadre_daemon::ReplyContext {
+                    binding_id: Some("b1".to_owned()),
+                    connection_id: format!("relay:m1:{user_id}"),
+                    identity: Some(cadre_protocol::generated::Viewer {
+                        name: user_id.to_owned(),
+                        user_id: user_id.to_owned(),
+                    }),
+                    reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
+                },
+                Arc::new(|_: &BinaryFrameHeader, _: &[u8]| unreachable!("no bulk payload here")),
+            )
+        }
+
+        /// A loopback caller: no relay prefix, no relay-stamped identity, so it is the owner.
+        fn local_caller(self: &Arc<Self>) -> Caller {
+            let wire = Arc::clone(self);
+            Caller::new(
+                cadre_daemon::ReplyContext {
+                    binding_id: None,
+                    connection_id: "local-1".to_owned(),
+                    identity: None,
+                    reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
+                },
+                Arc::new(|_: &BinaryFrameHeader, _: &[u8]| unreachable!("no bulk payload here")),
+            )
+        }
+
+        fn results(&self) -> Vec<SessionSearchResult> {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|event| match event {
+                    DaemonEvent::SessionSearchResult(r) => Some(r.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// **A refusal has to be answered, not dropped.**
+    ///
+    /// The client cannot tell a dropped frame from a daemon that predates `session.search` — the
+    /// protocol header says so — so both look like the machine timing out, and a machine that is
+    /// answering fine gets reported as unreachable. Delete the `caller.reply` in the `is_none`
+    /// branch and this goes red.
+    #[tokio::test]
+    async fn a_relay_caller_with_no_machine_role_is_refused_rather_than_ignored() {
+        let dir = tempdir("refusal");
+        let manager = manager();
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            &manager,
+        );
+
+        let wire = Arc::new(Wire::default());
+        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("stranger"))
+            .await;
+
+        let results = wire.results();
+        assert_eq!(results.len(), 1, "the refusal is a reply, not a silence: {results:?}");
+        assert_eq!(results[0].request_id, "r1", "a refusal must correlate, or it never settles");
+        assert_eq!(results[0].machine_id, "m1");
+        assert!(results[0].error.is_some(), "a refusal says why: {:?}", results[0]);
+        assert!(results[0].hits.is_empty(), "a refused search leaks no history");
+    }
+
+    /// The owner's search reaches history that was never opened — the whole point of the feature.
+    ///
+    /// The transcript belongs to no live session: it comes from the mirror index alone, which is the
+    /// case a client-side search over `store.transcripts` cannot serve at all.
+    #[tokio::test]
+    async fn the_owner_searches_a_transcript_no_session_has_ever_been_attached_to() {
+        let dir = tempdir("owner");
+        let manager = manager();
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            &manager,
+        );
+
+        let wire = Arc::new(Wire::default());
+        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.local_caller()).await;
+
+        let results = wire.results();
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert!(results[0].error.is_none(), "the owner is not refused: {:?}", results[0]);
+        assert_eq!(results[0].hits.len(), 1, "the mirrored transcript matched: {:?}", results[0]);
+        let hit = &results[0].hits[0];
+        assert_eq!(hit.session_id, "s-mirrored");
+        assert_eq!(hit.machine_id, "m1", "the reply echoes the machine the caller addressed");
+        assert!(hit.excerpt.contains("deploy"), "the excerpt is a window on the match: {:?}", hit.excerpt);
+        assert!(!hit.ranges.is_empty(), "the client highlights from ranges, so there must be some");
+    }
+
+    /// A relay caller the machine *is* shared with gets the same answer the owner got — the gate is
+    /// a share check, not an owner check.
+    #[tokio::test]
+    async fn a_machine_sharee_searches_it_too() {
+        let dir = tempdir("sharee");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            &manager,
+        );
+
+        let wire = Arc::new(Wire::default());
+        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("guest"))
+            .await;
+
+        let results = wire.results();
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert!(results[0].error.is_none(), "an observer reads: {:?}", results[0]);
+        assert_eq!(results[0].hits.len(), 1);
+    }
+
+    /// Everything this decorator does not own still reaches the host beneath it.
+    #[tokio::test]
+    async fn every_other_command_passes_through() {
+        let dir = tempdir("passthrough");
+        let manager = manager();
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "hello")),
+            &manager,
+        );
+
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::SessionList(cadre_protocol::generated::SessionList {
+                r#type: cadre_protocol::generated::SessionList::TYPE.to_owned(),
+            }),
+            &wire.local_caller(),
+        )
+        .await;
+
+        assert!(wire.results().is_empty(), "a session.list is not a search result");
+        assert!(
+            !wire.events.lock().unwrap().is_empty(),
+            "the inner host answered session.list, so the passthrough is real"
+        );
+    }
+
+    /* -------------------------------------------------------------- *
+     * The local socket
+     * -------------------------------------------------------------- */
+
+    #[derive(Default)]
+    struct Collector {
+        events: Mutex<Vec<DaemonEvent>>,
+    }
+
+    impl cadre_transport::ReplyChannel for Collector {
+        fn reply(&self, event: &DaemonEvent) {
+            self.events.lock().unwrap().push(event.clone());
+        }
+    }
+
+    /// **The second dispatch path, which fails silently when it is missed.**
+    ///
+    /// `SessionManager::handle` ends in a catch-all `_ => {}`, so a `session.search` that
+    /// `DaemonHost` does not claim is not an error — it is a request nobody ever answers, and the
+    /// desktop client reports its own local daemon as having timed out. Drop the `with_search` call
+    /// or the dispatch branch and this test runs to its deadline and fails.
+    #[tokio::test]
+    async fn the_local_socket_answers_a_search_rather_than_dropping_it() {
+        use cadre_transport::SessionHost;
+
+        let dir = tempdir("local-socket");
+        let manager = manager();
+        let host = crate::host::DaemonHost::new(
+            manager.clone(),
+            None,
+            Arc::new(|| unreachable!("daemon.info is not asked for here")),
+            Arc::new(|| {}),
+        )
+        .with_search(service(&manager, claude_transcript(&dir, "the deploy is wedged")));
+
+        let channel = Arc::new(Collector::default());
+        let ctx = Arc::new(cadre_transport::ReplyContext::new(
+            "c1".to_owned(),
+            true,
+            Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &ctx);
+
+        // The branch spawns, so the reply lands on another task. Polled against a deadline rather
+        // than slept on, so a regression is a named timeout instead of a flake.
+        let reply = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let found = channel.events.lock().unwrap().iter().find_map(|event| match event {
+                    DaemonEvent::SessionSearchResult(r) => Some(r.clone()),
+                    _ => None,
+                });
+                if let Some(found) = found {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the local socket must answer session.search; a dropped command reads as a timeout");
+
+        assert_eq!(reply.request_id, "r1");
+        assert!(reply.error.is_none(), "{reply:?}");
+        assert_eq!(reply.hits.len(), 1, "the same engine answers on both surfaces: {reply:?}");
+    }
+
+    /* -------------------------------------------------------------- *
+     * The replay rings
+     * -------------------------------------------------------------- */
+
+    /// A manager with one live session whose ring holds `text`, and nothing on disk for it.
+    async fn live_manager(text: &str) -> SessionManager {
+        live_manager_with(text, &["s-live"]).await
+    }
+
+    /// The same, with one live session per id in `ids`.
+    async fn live_manager_with(text: &str, ids: &[&'static str]) -> SessionManager {
+        use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
+
+        let adapter = FakeAdapter::new(FakeAdapterOptions {
+            id: "fake".to_owned(),
+            keep_open: true,
+            scripted: vec![cadre_daemon::NormalizedEvent::new(
+                cadre_protocol::generated::EventKind::AssistantText,
+                serde_json::json!({ "text": text }),
+            )],
+            ..FakeAdapterOptions::default()
+        });
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(adapter);
+        let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+        deps.new_id = seq_ids(ids);
+        let manager = SessionManager::new(deps);
+
+        for _ in ids {
+            spawn_one(&manager).await;
+        }
+        // The scripted event travels on the pump task, so let it land in the ring.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        manager
+    }
+
+    /// One `session.spawn` at the `fake` adapter, replies discarded.
+    async fn spawn_one(manager: &SessionManager) {
+        manager
+            .handle(
+                ClientCommand::SessionSpawn(cadre_protocol::generated::SessionSpawn {
+                    args: cadre_protocol::generated::SpawnArgs {
+                        adapter_id: Some("fake".to_owned()),
+                        cols: None,
+                        endpoint: None,
+                        env: None,
+                        extra: std::collections::BTreeMap::new(),
+                        mcp_servers: None,
+                        mode: None,
+                        model: None,
+                        rows: None,
+                    },
+                    conversation_id: None,
+                    cwd: Some("/x".to_owned()),
+                    machine_id: "m1".to_owned(),
+                    request_id: None,
+                    r#type: cadre_protocol::generated::SessionSpawn::TYPE.to_owned(),
+                    target: None,
+                    vendor: Vendor::Claude,
+                }),
+                &cadre_daemon::ReplyContext {
+                    binding_id: None,
+                    connection_id: "c1".to_owned(),
+                    identity: None,
+                    reply: Arc::new(|_| {}),
+                },
+            )
+            .await;
+    }
+
+    /// A service with an empty mirror index: whatever it finds came from a ring.
+    fn ringonly_service(manager: &SessionManager) -> Arc<SearchService> {
+        SearchService::new(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            MirrorIndex::new(),
+        )
+    }
+
+    /// **A ring hit belongs to the first page, and to no other.**
+    ///
+    /// The cursor indexes the *file* sweep — a buffered event has no position in it — so a second
+    /// page that recomputed the rings would hand back the same live message again, and the
+    /// newest-first ranking would put it back at the top every time. Drop the `cmd.cursor.is_none()`
+    /// guard in `search` and the second assertion here goes red.
+    #[tokio::test]
+    async fn a_live_message_is_found_on_the_first_page_and_not_repeated_on_the_next() {
+        let manager = live_manager("the deploy is wedged").await;
+        let service = ringonly_service(&manager);
+
+        let first = service.search(&cmd("deploy")).await;
+        assert_eq!(first.hits.len(), 1, "the ring is searched: {first:?}");
+        assert_eq!(first.hits[0].session_id, "s-live");
+        assert!(first.hits[0].seq.is_some(), "a ring hit knows its position in the stream");
+
+        let mut paged = cmd("deploy");
+        paged.cursor = Some("0:0:0:".to_owned());
+        let second = service.search(&paged).await;
+        assert!(second.hits.is_empty(), "page two is the file sweep alone: {second:?}");
+    }
+
+    /* -------------------------------------------------------------- *
+     * The lookup cap
+     * -------------------------------------------------------------- */
+
+    /// A `LocateTranscript` that hands every session the same fixture and counts who asked.
+    struct CountingLocate {
+        path: std::path::PathBuf,
+        asked: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LocateTranscript for CountingLocate {
+        async fn locate(
+            &self,
+            _vendor: Vendor,
+            session_id: &str,
+            _vendor_session_id: Option<&str>,
+        ) -> Option<std::path::PathBuf> {
+            self.asked.lock().unwrap().push(session_id.to_owned());
+            Some(self.path.clone())
+        }
+    }
+
+    /// **`in:<session>` is applied before the lookup cap, not after it.**
+    ///
+    /// The cap is spent walking vendor roots, and the engine's own session filter runs long after
+    /// the target list is built — so a search naming one session would otherwise spend the whole
+    /// budget on sessions the caller did not ask about and then report the one they *did* ask about
+    /// as unscanned. With the cap at one and two live sessions, dropping the `wanted` guard in
+    /// `targets` makes this return nothing.
+    #[tokio::test]
+    async fn a_named_session_is_looked_up_even_when_it_is_last_past_the_cap() {
+        let dir = tempdir("named-past-cap");
+        let manager = live_manager_with("nothing to match here", &["s-first", "s-second"]).await;
+        let locate = Arc::new(CountingLocate {
+            asked: Mutex::new(Vec::new()),
+            path: claude_transcript(&dir, "the deploy is wedged"),
+        });
+
+        let service = Arc::new(
+            SearchService::unshared(manager.clone(), Arc::clone(&locate) as Arc<dyn LocateTranscript>, MirrorIndex::new())
+                .with_locate_cap(1),
+        );
+
+        let mut only_second = cmd("deploy");
+        only_second.session_ids = Some(vec!["s-second".to_owned()]);
+        let result = service.search(&only_second).await;
+
+        assert_eq!(
+            locate.asked.lock().unwrap().as_slice(),
+            ["s-second"],
+            "the one lookup goes to the session the caller named"
+        );
+        assert_eq!(result.hits.len(), 1, "which means it is searched: {result:?}");
+        assert_eq!(result.hits[0].session_id, "s-second");
+        assert!(!result.truncated, "nothing was left out: {result:?}");
+    }
+
+    /* -------------------------------------------------------------- *
+     * The index cell
+     * -------------------------------------------------------------- */
+
+    /// Unset reads as "no history", which is also the honest answer under `--no-mirror`.
+    #[test]
+    fn an_unpublished_index_is_empty_rather_than_a_panic() {
+        assert!(MirrorIndex::new().transcripts().is_empty());
+    }
+}

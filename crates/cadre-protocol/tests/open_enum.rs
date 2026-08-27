@@ -172,6 +172,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // authored as three, plus `ModelHarvestOutcome` — authored open from the start, because a sixth
     // way for a model harvest to fail is a certainty and an older peer must not choke on it, plus
     // `ProviderAuthMode` — three ways to authenticate a vendor today, and a fourth would otherwise
-    // make a newer daemon's whole `machine.providers.result` unparseable to an older client.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 12);
+    // make a newer daemon's whole `machine.providers.result` unparseable to an older client, plus
+    // `SearchAuthor` and `SearchHas` from `session.search` — the author classes a person filters by
+    // and the payload shapes `has:` names, both of which are lists that grow, and a hit carrying a
+    // member an older client has never heard of must still render as a hit.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 14);
 }

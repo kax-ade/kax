@@ -401,6 +401,30 @@ pub struct MirrorDiscoveryOptions<Tail> {
     pub now_ms: Option<Clock>,
 }
 
+/// One tracked transcript, as a reader outside this module sees it.
+///
+/// The projection exists so `session.search` can enumerate every human-started session's transcript
+/// **without walking the vendor roots again**. `MirrorLocator::locate` walks a root per call, so
+/// resolving the roster one session at a time is quadratic in the number of sessions; discovery has
+/// already paid for this index and keeps it fresh, so the search borrows it.
+///
+/// A projection rather than a borrow of [`Tracked`] because the fields a searcher needs are the
+/// stable four, and handing out the internal struct would make every future field of it part of a
+/// public contract.
+#[derive(Clone, Debug)]
+pub struct TrackedTranscript {
+    pub path: PathBuf,
+    pub session_id: String,
+    /// From the disjoint source root that owns the path, not from the file's contents.
+    pub vendor: Vendor,
+    /// The transcript's own mtime, so a search can order and date-filter targets without a `stat`.
+    pub modified_ms: i64,
+    /// False for an entry dropped from the roster to stay under `max_listed_mirrors`. It is still
+    /// searchable — being too old to *show* is not a reason to be unfindable — and reported so a
+    /// caller that wants roster parity can filter.
+    pub listed: bool,
+}
+
 /// One tracked transcript file.
 #[derive(Clone, Debug)]
 struct Tracked {
@@ -1297,6 +1321,37 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     #[must_use]
     pub fn tracked_len(&self) -> usize {
         self.state.lock().expect("mirror state").tracked.len()
+    }
+
+    /// Every transcript this daemon tracks, as a snapshot.
+    ///
+    /// A snapshot rather than a guard or an iterator: the caller is about to spend seconds reading
+    /// those files, and the mirror's lock must not be held across a scan — the module's own rule is
+    /// that it is never held across an `await`, and this would be worse than an await.
+    ///
+    /// A path whose source root this build cannot name is skipped rather than guessed at. That
+    /// cannot happen while the roots are disjoint and every tracked path came from one of them, but
+    /// guessing a vendor picks the wrong normalizer, and a wrongly-normalized transcript is a
+    /// silently empty search rather than a visible error.
+    #[must_use]
+    pub fn tracked_transcripts(&self) -> Vec<TrackedTranscript> {
+        let entries: Vec<(PathBuf, String, i64, bool)> = {
+            let state = self.state.lock().expect("mirror state");
+            state
+                .tracked
+                .iter()
+                .map(|(path, entry)| {
+                    (path.clone(), entry.session_id.clone(), entry.modified_ms, entry.listed)
+                })
+                .collect()
+        };
+        entries
+            .into_iter()
+            .filter_map(|(path, session_id, modified_ms, listed)| {
+                let vendor = self.source_for(&path)?.vendor;
+                Some(TrackedTranscript { path, session_id, vendor, modified_ms, listed })
+            })
+            .collect()
     }
 }
 

@@ -1672,3 +1672,55 @@ async fn a_refused_path_that_grew_without_its_mtime_moving_is_reconsidered() {
         "a file that grew was not reconsidered -- the memo key is missing size"
     );
 }
+
+/// **new, for `session.search`.**
+///
+/// The search enumerates history from this index rather than walking the vendor roots again, so the
+/// projection has to say two things correctly. **Vendor comes from the owning root**, because it
+/// picks the normalizer, and a Codex rollout handed to the Claude normalizer is not an error but a
+/// silently empty search. And **an un-listed entry is still reported**: `makeRoom` un-lists to keep
+/// the roster short, and being too old to show in a sidebar is not a reason to be unfindable.
+#[tokio::test]
+async fn the_tracked_index_reports_each_transcripts_own_vendor_and_the_un_listed_ones_too() {
+    let claude_root = TempDir::new("cadre-disc-claude");
+    let codex_root = TempDir::new("cadre-disc-codex");
+    write_transcript(&claude_root, "aaa-1", "/x");
+    write_rollout(&codex_root, "bbb-1", "/y");
+
+    let clock = Arc::new(Mutex::new(1000i64));
+    let read = Arc::clone(&clock);
+    let f = build(
+        |adapter| {
+            vec![
+                claude_source(&[claude_root.path()], Arc::clone(&adapter)),
+                codex_source(&[codex_root.path()], adapter),
+            ]
+        },
+        None,
+        // One listed slot for two transcripts, so exactly one of them is un-listed — which is the
+        // case that must still be searchable.
+        MirrorTuning { max_listed_mirrors: Some(1), ..MirrorTuning::default() },
+        Some(Arc::new(move || *read.lock().unwrap())),
+    );
+    f.discovery.scan_once().await;
+
+    let tracked = f.discovery.tracked_transcripts();
+    assert_eq!(tracked.len(), 2, "both transcripts are searchable: {tracked:?}");
+    let vendor_of = |session_id: &str| {
+        tracked.iter().find(|t| t.session_id == session_id).map(|t| t.vendor)
+    };
+    assert_eq!(vendor_of("aaa-1"), Some(Vendor::Claude));
+    assert_eq!(vendor_of("bbb-1"), Some(Vendor::Codex));
+    assert!(
+        tracked.iter().any(|t| !t.listed),
+        "one of the two lost its roster slot, and the index says which: {tracked:?}"
+    );
+    assert!(
+        tracked.iter().all(|t| t.path.is_file()),
+        "a target the engine cannot open is not a target: {tracked:?}"
+    );
+    assert!(
+        tracked.iter().all(|t| t.modified_ms > 0),
+        "the mtime orders and date-filters the scan, so it must be real: {tracked:?}"
+    );
+}
