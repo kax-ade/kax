@@ -529,6 +529,20 @@ export const session = {
     you: "You",
     anotherPerson: "Another person",
     viewportAria: "transcript",
+    /**
+     * The seam at the top of a live transcript. Deliberately **not**
+     * `archivedSessionView.seamNote`: that one names how many bytes of how many the page holds, which
+     * a live read has no total for, and it addresses a reader who has to press a button. Here the
+     * scroll *is* the request, so this says what is above the line and stops.
+     */
+    seamNote: "Earlier history is above this line. Keep scrolling up to load more of it.",
+    /**
+     * The one thing a marker cannot fix, on the one vendor it applies to. Same residual as
+     * `archivedSessionView.seamRewindCaveat` and worded for the same reason, but its own key: these
+     * are two surfaces, and one editorial change to the archive bar should not silently move this.
+     */
+    seamRewindCaveat:
+      "A prompt that was edited and re-sent above this line can appear here in more than one version.",
     announcement: "{{speaker}}: {{words}}",
     composerReadOnly: "This session cannot be written to from here.",
     messageAria: "Message",

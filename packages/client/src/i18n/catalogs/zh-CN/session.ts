@@ -292,6 +292,8 @@ export const session = {
     you: "你",
     anotherPerson: "另一个人",
     viewportAria: "对话记录",
+    seamNote: "此行以上还有更早的记录。继续向上滚动即可加载更多。",
+    seamRewindCaveat: "在此行以上被编辑并重新发送过的提示，可能会在这里出现多个版本。",
     announcement: "{{speaker}}：{{words}}",
     composerReadOnly: "无法从这里向此会话写入。",
     messageAria: "消息",
