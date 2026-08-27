@@ -46,6 +46,7 @@ pub mod conversation;
 pub mod home;
 pub mod liveness;
 pub mod mirror;
+pub mod mirror_title;
 pub mod projects;
 pub mod session_meta;
 

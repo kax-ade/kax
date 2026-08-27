@@ -41,7 +41,7 @@ function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) =>
 
 /** Only the two calls these tests make are real; the rest of the surface is never reached. */
 function stubController(): Controller {
-  return { openSession: vi.fn(), renameSession: vi.fn() } as unknown as Controller;
+  return { openSession: vi.fn(), renameSession: vi.fn(), setSessionDone: vi.fn(() => true) } as unknown as Controller;
 }
 
 const webPlatform: Platform = {
@@ -56,6 +56,16 @@ const webPlatform: Platform = {
   async openExternal() {},
 };
 
+/**
+ * Recent, and the same instant for every row.
+ *
+ * The chat list hides sessions outside a horizon measured against the wall clock, so a fixture
+ * pinned to a date in the repo's past is filtered out of every assertion below -- these tests are
+ * about rows, not about the horizon, and the two that *are* about it set their own timestamps.
+ * One shared instant rather than a fresh `Date.now()` per call, so tied rows stay in seed order.
+ */
+const RECENT = new Date(Date.now() - 11 * 60_000).toISOString();
+
 function session(sessionId: string, over: Partial<SessionSummary> = {}): SessionSummary {
   return {
     sessionId,
@@ -64,7 +74,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     cwd: "C:/work/cadre",
     name: "",
     status: "running",
-    startedAt: "2026-06-15T09:00:00.000Z",
+    startedAt: RECENT,
     lastSeq: -1,
     state: "alive" as const,
     ...over,
@@ -256,7 +266,7 @@ describe("project switcher", () => {
 });
 
 describe("chat list rows", () => {
-  it("groups by host and keeps the vendor icon", () => {
+  it("groups by host, and draws no vendor icon on a session row", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
@@ -264,16 +274,26 @@ describe("chat list rows", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).getByText("Studio")).toBeDefined();
     expect(within(chats).getByText("Laptop")).toBeDefined();
-    expect(within(chats).getByLabelText("codex session")).toBeDefined();
+    // The vendor badge is gone from the rows: repeated down every row of a single-vendor machine it
+    // said the same thing on all of them, and the machine heading above them already says whose
+    // sessions these are. The seed spans two vendors, so this would find one if either survived.
+    expect(within(chats).queryByLabelText("codex session")).toBeNull();
+    expect(within(chats).queryByLabelText("claude session")).toBeNull();
   });
 
-  // The row is one line: icon, title, time, status dot - in that order, and nothing else. The
-  // read-only badge that used to sit on a second line is gone; the vendor icon and the class-free
-  // title already say what the row is, and a second line halved how many chats the sidebar shows.
-  it("puts title, time and status dot on one line, time before the dot, with no badge", () => {
+  // The row is one line: status dot, title, time - in that order, and nothing else. The read-only
+  // badge that used to sit on a second line is gone, and so is the vendor icon that used to lead the
+  // title; the machine heading above the row already says which vendor it runs, and a second line
+  // halved how many chats the sidebar shows.
+  //
+  // The dot **leads** rather than trails. Liveness is what somebody scans a conversation list for,
+  // so it sits at the reader's entry point in a fixed column, and the timestamp - the one cell whose
+  // width changes with its content - is the row's right edge.
+  it("puts the status dot, title and time on one line in that order, with no badge or icon", () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date("2026-06-15T09:02:00.000Z"));
+      // Two minutes after the seed, derived rather than written out - see the note on `RECENT`.
+      vi.setSystemTime(new Date(Date.parse(RECENT) + 2 * 60_000));
       const store = createSessionStore();
       seed(store);
       renderSidebar(store);
@@ -285,7 +305,7 @@ describe("chat list rows", () => {
       const cells = [...row.children].map(
         (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
       );
-      expect(cells).toEqual(["claude session", "Fix the transport race", "2m ago", "running session"]);
+      expect(cells).toEqual(["running session", "Fix the transport race", "2m ago"]);
       // Both facts the dot and the timestamp carry are also in the row's own accessible name, which
       // an `aria-label` on the button would otherwise have hidden.
       expect(row.getAttribute("aria-label")).toBe("open session Fix the transport race, running, active 2m ago");
@@ -334,23 +354,24 @@ describe("chat list rows", () => {
     expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
     // And the age is not struck through either. Asserted rather than implied: "only the title" is a
     // claim about the other two cells, so a test that reads one of them proves half of it. Taken
-    // positionally, as the row-shape test above does - icon, title, time, dot - with the text checked
-    // so a reordering cannot make this assert about the wrong cell.
+    // positionally, as the row-shape test above does - dot, title, time - with the text checked so a
+    // reordering cannot make this assert about the wrong cell.
     const when = [...filed.children][2]!;
-    expect(when.textContent).toBe("Jun 15");
+    expect(when.textContent).toBe("11m ago");
     expect(when.className).not.toContain("line-through");
 
     const live = screen.getByLabelText(/open session Fix the transport race/);
     expect(within(live).getByText("Fix the transport race").className).not.toContain("line-through");
   });
 
-  it("renames a session from the row", async () => {
+  it("renames a session from the row's menu", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
     const { controller } = renderSidebar(store);
 
-    await user.click(screen.getByLabelText("rename session Fix the transport race"));
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    await user.click(await screen.findByLabelText("rename session Fix the transport race"));
     const input = screen.getByLabelText("session name");
     await user.clear(input);
     await user.type(input, "Transport race{Enter}");
@@ -358,11 +379,204 @@ describe("chat list rows", () => {
     expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Transport race");
   });
 
+  /**
+   * The second way in, and the reason the menu is not a toll gate on the commonest edit.
+   *
+   * Asserted through the same commit path as the menu route, because the claim is not "a double
+   * click opens an input" but "a double click renames": an editor that appears and then drops what
+   * you type would satisfy the weaker version.
+   */
+  it("renames a session by double-clicking its title", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    const { controller, onOpenSession } = renderSidebar(store);
+
+    await user.dblClick(screen.getByText("Fix the transport race"));
+    // **Once**, not twice, and asserted here rather than at the end of the test: a double-click is
+    // `click`, `click`, `dblclick`, both clicks bubble to the row, and `stopPropagation` on the last
+    // of the three cannot retract the first two. Without this the row opened the session a second
+    // time - a `session.attach` and a replay of the transcript for a session already on screen.
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).toHaveBeenCalledWith("s-1");
+
+    const input = screen.getByLabelText("session name");
+    await user.clear(input);
+    await user.type(input, "Transport race{Enter}");
+
+    expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Transport race");
+  });
+
+  /**
+   * The whole gesture from the keyboard, because every other test here drives it with a pointer and
+   * would pass with the menu unreachable by Tab, its items unreachable by arrow, or the editor
+   * opening without focus.
+   *
+   * The last assertion is the one worth spelling out: closing the editor unmounts the focused
+   * element, and the browser's answer to that is `document.body` - which drops a keyboard reader out
+   * of the list entirely. Focus has to land back on the row it started from.
+   */
+  it("opens the menu, renames and comes back, all from the keyboard", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    const { controller } = renderSidebar(store);
+
+    const trigger = screen.getByLabelText("more actions for Fix the transport race");
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    // Opening puts the keyboard on the first item, so Rename is already under it.
+    const rename = await screen.findByLabelText("rename session Fix the transport race");
+    expect(document.activeElement).toBe(rename);
+    await user.keyboard("{Enter}");
+
+    const input = screen.getByLabelText("session name");
+    expect(document.activeElement).toBe(input);
+    await user.clear(input);
+    await user.type(input, "Transport race{Enter}");
+    expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Transport race");
+
+    // The name the row shows is the store's, and this controller is a stub that sends nothing back,
+    // so the row is still labelled with the old one - the claim under test is where the focus went.
+    expect(document.activeElement).toBe(screen.getByLabelText(/open session Fix the transport race/));
+  });
+
+  /** And the way out: Escape abandons the edit and hands the keyboard back the same way. */
+  it("abandons a rename on Escape, leaving the name alone and the focus on the row", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    const { controller } = renderSidebar(store);
+
+    await user.dblClick(screen.getByText("Fix the transport race"));
+    await user.type(screen.getByLabelText("session name"), "something else{Escape}");
+
+    expect(controller.renameSession).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText(/open session Fix the transport race/));
+  });
+
+  /**
+   * The editor keeps the row's shape - dot still there, input where the title was - rather than
+   * replacing the `<li>` with a bare full-width field. The list not twitching mid-edit is the point,
+   * and "the row you clicked is the row you are editing" is the reason.
+   */
+  it("edits the name in place, keeping the row's status dot", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    await user.dblClick(screen.getByText("Fix the transport race"));
+    const editing = screen.getByLabelText("session name").parentElement!;
+    expect(within(editing).getByTitle("running session")).toBeDefined();
+    expect(within(editing).queryByLabelText("claude session")).toBeNull();
+  });
+
+  /**
+   * Archive is `session.setDone` (there is no separate archive command), and its label states which
+   * direction the click goes: a resting session offers `Archive`, a filed one offers `Unarchive`.
+   *
+   * `state: "dead"` on the first is the ordinary resting state of a conversation somebody will
+   * resume tomorrow - which is exactly the session a person files - and the test below covers the
+   * other half, where an agent is still executing the turn.
+   */
+  it("archives a session from the row's menu, and offers the way back on a filed one", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        session("s-rest", { projectId: "p-1", name: "Fix the transport race", state: "dead" as const }),
+        session("s-filed", { projectId: "p-1", name: "Bump the bundle budget", done: true }),
+      ],
+    });
+    const { controller } = renderSidebar(store);
+
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    const archive = await screen.findByLabelText("archive session Fix the transport race");
+    expect(archive.textContent).toBe("Archive");
+    await user.click(archive);
+    expect(controller.setSessionDone).toHaveBeenCalledWith("s-rest", true);
+
+    await user.click(screen.getByLabelText("more actions for Bump the bundle budget"));
+    const unarchive = await screen.findByLabelText("unarchive session Bump the bundle budget");
+    expect(unarchive.textContent).toBe("Unarchive");
+    await user.click(unarchive);
+    // Clearing `done` is allowed whatever the session is doing - it is the recovery path when a
+    // filed conversation gets awakened - so this one is live in the fixture and still offered.
+    expect(controller.setSessionDone).toHaveBeenCalledWith("s-filed", false);
+  });
+
+  /**
+   * The menu makes the same prediction the header's Done button makes, from the same
+   * `setDoneReason`: filing something that is actively editing your repo hides work in progress, so
+   * the daemon refuses it and the item says so rather than sending a command known to bounce.
+   */
+  it("blocks archiving a session whose agent is still running, and says why", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    const { controller } = renderSidebar(store);
+
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    const archive = await screen.findByLabelText("archive session Fix the transport race");
+    expect(archive.getAttribute("aria-disabled")).toBe("true");
+    expect(archive.getAttribute("title")).toContain("still running");
+
+    /*
+      Dead, but **reachable** - and refusing to both input devices.
+
+      Radix's own `disabled` would drop the item out of the menu's roving focus *and* give it
+      `pointer-events: none`, which leaves the sentence saying why reachable by neither arrow keys
+      nor a hovering pointer. The two attribute assertions above would pass just the same, which is
+      why the arrow keys are here: a menu opened by pointer starts with nothing highlighted, so two
+      steps down have to arrive at this item rather than skipping over it to Delete.
+    */
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(document.activeElement).toBe(archive);
+    await user.keyboard("{Enter}");
+    expect(controller.setSessionDone).not.toHaveBeenCalled();
+    // And the menu is still up. A dead item that dismisses the menu when pressed looks exactly like
+    // one that did something.
+    expect(screen.getByLabelText("delete session Fix the transport race")).toBeDefined();
+
+    await user.click(archive);
+    expect(controller.setSessionDone).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Delete is drawn and dead: no `session.delete` exists. Present rather than omitted so the menu
+   * answers "can I delete this?" with "not yet" instead of with silence - and `aria-disabled` is the
+   * half of that a screen reader hears, so it is what is asserted.
+   */
+  it("shows delete as disabled, since no command backs it yet", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    await user.click(screen.getByLabelText("more actions for Fix the transport race"));
+    const remove = await screen.findByLabelText("delete session Fix the transport race");
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(remove.getAttribute("title")).toBe("Deleting a session isn't supported yet");
+    // The reason is *described*, not merely titled. These items set `aria-label`, and a label
+    // replaces the children - so a bare `sr-only` sentence inside the item would be swallowed by
+    // the very name it sits under, and a `title` alone is not a dependable announcement.
+    const description = document.getElementById(remove.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toBe("Deleting a session isn't supported yet");
+  });
+
   it("re-dates a row from the clock alone, with nothing in the store changing", () => {
     vi.useFakeTimers();
     try {
       // 30s after the seeded session started, so the row opens on the boundary that goes stale.
-      vi.setSystemTime(new Date("2026-06-15T09:00:30.000Z"));
+      // Derived from `RECENT` rather than written out, because the fixtures are now dated relative
+      // to the wall clock: a literal instant would put the whole seed in the clock's future.
+      vi.setSystemTime(new Date(Date.parse(RECENT) + 30_000));
       const store = createSessionStore();
       seed(store);
       renderSidebar(store);
@@ -580,5 +794,95 @@ describe("chat list highlighting", () => {
 
     expect(screen.queryByLabelText(/on a machine this project does not reach/)).toBeNull();
     expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+  });
+});
+
+/**
+ * The horizon, from the machine's second line down into the rows underneath it.
+ *
+ * The hook, the persistence and the filter are covered where they live
+ * (`useMachineSessionView.test.tsx`, `session-list.test.ts`); what is only true here is the wiring
+ * -- that the menu on the header line reaches the list beneath it, and that a machine emptied by
+ * its own default says so instead of looking like a machine with nothing on it.
+ */
+describe("chat list horizon", () => {
+  const OLD = new Date(Date.now() - 25 * 24 * 60 * 60 * 1000).toISOString();
+
+  function seedAges(store: ReturnType<typeof createSessionStore>, sessions: SessionSummary[]): void {
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "session.list.result", sessions });
+  }
+
+  async function chooseHorizon(user: ReturnType<typeof userEvent.setup>, option: string): Promise<void> {
+    await user.click(screen.getByLabelText("how far back Studio's sessions go"));
+    await user.click(await screen.findByRole("option", { name: option }));
+  }
+
+  it("hides a session older than the default week, and shows it again at all time", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedAges(store, [
+      session("s-fresh", { name: "Fix the transport race" }),
+      session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD }),
+    ]);
+    renderSidebar(store);
+
+    expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
+    expect(screen.queryByLabelText(/open session Bump the bundle budget/)).toBeNull();
+
+    await chooseHorizon(user, "All time");
+
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
+    expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
+  });
+
+  /**
+   * A month back still excludes a 25-day-old session's neighbour at 40 days, so this also proves the
+   * middle option is wired to its own span rather than collapsing to one of the other two.
+   */
+  it("reaches further back at last month without reaching all the way", async () => {
+    const user = userEvent.setup();
+    const older = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+    const store = createSessionStore();
+    seedAges(store, [
+      session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD }),
+      session("s-ancient", { name: "Port the shell subsystem", startedAt: older, modifiedAt: older }),
+    ]);
+    renderSidebar(store);
+
+    await chooseHorizon(user, "Last month");
+
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
+    expect(screen.queryByLabelText(/open session Port the shell subsystem/)).toBeNull();
+  });
+
+  /**
+   * Without this line a machine whose work is all older than a week reads as a machine with no
+   * sessions at all -- and the count beside its name is hidden while it is expanded, so nothing else
+   * on screen contradicts that.
+   */
+  it("says why an emptied machine is empty, and widens in one click", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedAges(store, [session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD })]);
+    renderSidebar(store);
+
+    expect(screen.getByText("No sessions in the last 7 days")).toBeDefined();
+
+    await user.click(screen.getByRole("button", { name: "Show all" }));
+
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
+    expect(screen.queryByText("No sessions in the last 7 days")).toBeNull();
+  });
+
+  /** An empty machine is empty; the sentence is about the horizon and would be a non-sequitur. */
+  it("says nothing about the horizon on a machine that has no sessions at all", () => {
+    const store = createSessionStore();
+    seedAges(store, []);
+    renderSidebar(store);
+
+    expect(screen.queryByText("No sessions in the last 7 days")).toBeNull();
   });
 });

@@ -16,6 +16,8 @@ import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoic
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { LongContextToggle } from "../LongContextToggle.js";
+import { ModelIdLine } from "../ModelIdLine.js";
+import { useEndpointModels } from "../useEndpointModels.js";
 import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 import {
@@ -139,6 +141,15 @@ export function DraftControls({
     row already reflows onto a second line at four controls.
   */
   const offersLongContext = models.some((option) => option.longContextId !== undefined);
+  /*
+    What the endpoint this draft's machine authenticates through says it serves (#453, #454).
+
+    Asked once for the whole menu rather than per row, and gated on the same condition the trigger
+    is: a card with no models listed, or one whose controls are dead mid-send, has nothing to
+    describe. See `ComposerModelPicker` for the same call and `useEndpointModels` for the one
+    condition under which it answers at all.
+  */
+  const endpoint = useEndpointModels(draft.machineId, draft.vendor, !disabled && models.length > 0);
   /*
     The value the trigger reads back, and it names the *draft's* machine rather than the group the
     option was picked from. A path only ever belongs to the machine whose draft holds it: choosing one
@@ -303,12 +314,27 @@ export function DraftControls({
                 `line-clamp-2` with a `title`: a vendor sentence is not length-bounded, and a menu
                 item that grows to five lines pushes the rest of the list off the screen.
               */
+              /*
+                **The id first, then the vendor's sentence about the model.**
+
+                In that order because the id is the fact and the sentence is prose: on a proxied
+                endpoint the vendor's own description was measured *wrong* (it called `opus[1m]`
+                "Opus 4.8 with 1M context" against an endpoint serving no 4.8), so the line a reader
+                should meet first is the one that cannot be. `default` is the exception and
+                `ModelIdLine` renders nothing for it, which leaves that row exactly as #449 left
+                it — the machine's own resolution text, alone.
+              */
               description={
-                model.description === undefined ? undefined : (
-                  <span className="line-clamp-2 text-[10px] text-muted-foreground" title={model.description}>
-                    {model.description}
-                  </span>
-                )
+                <>
+                  {draft.vendor === undefined ? null : (
+                    <ModelIdLine vendor={draft.vendor} option={model} endpoint={endpoint} />
+                  )}
+                  {model.description === undefined ? null : (
+                    <span className="line-clamp-2 text-[10px] text-muted-foreground" title={model.description}>
+                      {model.description}
+                    </span>
+                  )}
+                </>
               }
             >
               {model.label}

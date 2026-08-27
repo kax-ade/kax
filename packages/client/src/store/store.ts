@@ -31,6 +31,12 @@ import {
   type RelayContext,
 } from "./context.js";
 import {
+  DEFAULT_MACHINE_SESSION_VIEW,
+  isDefaultMachineSessionView,
+  loadMachineSessionViews,
+  type MachineSessionView,
+} from "./machineSessionView.js";
+import {
   emptySelectionMemory,
   forgetContext,
   loadSelectionMemory,
@@ -220,6 +226,13 @@ export interface SessionState {
    * {@link selectionMemory}.
    */
   collapsedMachines: Record<string, true>;
+  /**
+   * How each machine's session list is ordered and how far back it reaches, by machine id.
+   *
+   * Sparse in the same way {@link collapsedMachines} is: an absent entry means the default, so the
+   * document does not grow an entry per machine the user has ever expanded.
+   */
+  machineSessionViews: Record<string, MachineSessionView>;
   /**
    * The folder each machine's chats were last pointed at, one per machine.
    *
@@ -520,6 +533,15 @@ export interface SessionState {
 
   setKeybindings(bindings: KeyBindings): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
+  /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
+  setMachineSessionView(machineId: string, view: MachineSessionView): void;
+  /**
+   * Forget every machine's session-list choice.
+   *
+   * For the scenario harness, which shares one origin across every scenario it renders, so a
+   * scenario that narrows a window would otherwise leak it into the next one navigated to.
+   */
+  clearMachineSessionViews(): void;
   /** Merge a patch into one machine's draft, creating it if absent. */
   setDraft(machineId: string, patch: Partial<DraftChat>): void;
   discardDraft(machineId: string): void;
@@ -582,6 +604,7 @@ interface PersistedSettings {
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
+  machineSessionViews: Record<string, MachineSessionView>;
   lastFolders: Record<string, string>;
   drafts: DraftMap;
 }
@@ -653,6 +676,7 @@ function defaultSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
+    machineSessionViews: {},
     lastFolders: {},
     drafts: emptyDrafts(),
   };
@@ -906,6 +930,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
       lastFolders: loadLastFolders(parsed.lastFolders),
       // `durableDrafts` on the way in as well as on the way out: a build that shipped before the
       // durability rule wrote folderless drafts to this document, and closing one deliberately does
@@ -1270,6 +1295,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     keybindings: s.keybindings,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
+    machineSessionViews: s.machineSessionViews,
     lastFolders: s.lastFolders,
     /*
       `persistableDrafts` rather than `durableDrafts`, which is the only asymmetry between this and
@@ -1496,6 +1522,7 @@ export function createSessionStore(options: {
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
+    machineSessionViews: initial.machineSessionViews,
     lastFolders: initial.lastFolders,
     drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
@@ -1987,6 +2014,29 @@ export function createSessionStore(options: {
       set({ collapsedMachines: next });
       saveSettings(currentSettings(get));
     },
+    /**
+     * Point one machine's session list at an order and a horizon.
+     *
+     * A view equal to the default is *deleted* rather than stored, on the same rule as
+     * {@link setMachineCollapsed}: "never chose" and "chose the default back" are one state, and a
+     * document rewritten whole on every write should not accumulate an entry per machine somebody
+     * once opened a menu on.
+     */
+    setMachineSessionView: (machineId, view) => {
+      const current = get().machineSessionViews;
+      const held = current[machineId] ?? DEFAULT_MACHINE_SESSION_VIEW;
+      if (held.sort === view.sort && held.window === view.window) return;
+      const next = { ...current };
+      if (isDefaultMachineSessionView(view)) delete next[machineId];
+      else next[machineId] = view;
+      set({ machineSessionViews: next });
+      saveSettings(currentSettings(get));
+    },
+    clearMachineSessionViews: () => {
+      if (Object.keys(get().machineSessionViews).length === 0) return;
+      set({ machineSessionViews: {} });
+      saveSettings(currentSettings(get));
+    },
     setDraft: (machineId, patch) => {
       /*
         Recorded here rather than at the call sites that pick folders, and that is deliberate: every
@@ -2240,9 +2290,12 @@ export function createSessionStore(options: {
           /**
            * Two conditions, and both are needed.
            *
-           * `alive` excludes what a tailer reads: a mirror's lines are stamped at *read* time, so a
-           * tail that is running now produces events claiming "now" for a conversation nobody has
-           * touched in a week.
+           * `alive` excludes a mirror, whose `modifiedAt` is the file's mtime and whose events are
+           * not this client's business to date the row from. It used to be justified by a mirror's
+           * lines being stamped at *read* time — a tail running now claiming "now" for a
+           * conversation nobody had touched in a week — and #455 removed that: a replayed line now
+           * carries the vendor's own instant. The condition is unchanged and is now *safer*, because
+           * a backfill's stamps are genuinely old and this only ever takes the maximum.
            *
            * `seq > lastSeq` excludes what the roster has already accounted for, which is what makes
            * a **first attach** safe. `cadred` sets `last_seq` and advances `modified_at` in the same

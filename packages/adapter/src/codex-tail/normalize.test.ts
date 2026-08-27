@@ -11,7 +11,10 @@ describe("normalizeCodexRollout", () => {
       type: "event_msg",
       payload: { type: "agent_message", message: "pong", phase: "final_answer", memory_citation: null },
     });
-    expect(normalizeCodexRollout(line)).toEqual([{ kind: "assistant_text", data: { text: "pong" } }]);
+    // The line's own `timestamp` rides out as `occurredAt` (#455).
+    expect(normalizeCodexRollout(line)).toEqual([
+      { kind: "assistant_text", data: { text: "pong" }, occurredAt: "2026-06-08T13:17:48.612Z" },
+    ]);
   });
 
   it("maps an assistant response_item.message (output_text content) to assistant_text", () => {
@@ -25,7 +28,9 @@ describe("normalizeCodexRollout", () => {
         phase: "final_answer",
       },
     });
-    expect(normalizeCodexRollout(line)).toEqual([{ kind: "assistant_text", data: { text: "pong" } }]);
+    expect(normalizeCodexRollout(line)).toEqual([
+      { kind: "assistant_text", data: { text: "pong" }, occurredAt: "2026-06-08T13:17:48.612Z" },
+    ]);
   });
 
   it("joins multiple assistant content parts", () => {
@@ -180,6 +185,7 @@ describe("normalizeCodexRollout", () => {
       {
         kind: "user_message",
         data: { text: "Give a concrete verdict on one design question." },
+        occurredAt: "2026-08-05T21:27:24.198Z",
       },
     ]);
   });
@@ -438,5 +444,20 @@ describe("normalizeCodexRollout", () => {
     // parseArgs catches the JSON error and wraps the raw string under `raw`
     expect(typeof input.raw).toBe("string");
     expect(input.raw).toBe("not valid json {{{");
+  });
+
+  it("leaves an unreadable or missing stamp undated rather than dropping the event (#455)", () => {
+    // Every real rollout line carries one (1,271 of 1,271 sampled), but a stamp this build cannot
+    // parse must degrade to "undated" and never to a `ts` a renderer would read as `NaN`.
+    for (const timestamp of [undefined, null, "", "later", 1_755_000_000_000]) {
+      const line = JSON.stringify({
+        timestamp,
+        type: "event_msg",
+        payload: { type: "agent_message", message: "done" },
+      });
+      expect(normalizeCodexRollout(line), String(timestamp)).toEqual([
+        { kind: "assistant_text", data: { text: "done" } },
+      ]);
+    }
   });
 });

@@ -7,6 +7,7 @@ import {
 import { ProviderAuthMode, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
+import { SessionSearchCmd } from "./search.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
@@ -629,6 +630,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   FsMkdirCmd,
   FsDeleteCmd,
   FsRenameCmd,
+  // Search across a machine's whole conversation history. Additive, and its older-daemon
+  // failure mode is silence rather than a refusal: `SessionManager::handle` drops a command it
+  // does not know, so the client's per-request deadline is what reports "this machine cannot
+  // search" — which is why the reply carries a coverage report instead of only hits.
+  SessionSearchCmd,
   RequestCancel,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.

@@ -195,6 +195,7 @@ pub mod models;
 pub mod paths;
 pub mod projects;
 pub mod providers;
+pub mod search;
 pub mod shell;
 pub mod transcripts;
 

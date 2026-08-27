@@ -197,6 +197,27 @@ export const session = {
     collapseAria: "collapse {{machine}}",
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",
+    /**
+     * The two menus on a machine's second line, and the sentence when the second one empties it.
+     *
+     * Labels rather than icons because the *value* is the thing worth reading at a glance -- a
+     * reader scanning the sidebar needs to know the list is cut to a week, and a funnel glyph says
+     * only that some cut exists. The label is the quiet half; the chosen option carries the weight.
+     */
+    sortByAria: "sort {{machine}}'s sessions",
+    sortActivity: "Last response",
+    sortCreated: "Date created",
+    displayAria: "how far back {{machine}}'s sessions go",
+    window7d: "Last 7 days",
+    window1m: "Last month",
+    windowAll: "All time",
+    /**
+     * Stated as a fact about the window rather than about the machine: "no sessions here" would be
+     * a lie the moment somebody widens it, and the widening is the next thing on the line.
+     */
+    windowEmpty7d: "No sessions in the last 7 days",
+    windowEmpty1m: "No sessions in the last month",
+    windowShowAll: "Show all",
     machineSettingsAria: "settings for {{machine}}",
     machineSettingsTitle: "Machine settings",
     sessionNameAria: "session name",
@@ -226,6 +247,34 @@ export const session = {
       "open session {{title}}, {{count}} unanswered mentions, {{status}}, active {{when}}",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
+    /**
+     * The row's `...` trigger. "More actions" rather than naming any one of them: the list behind it
+     * grows, and a label that promised "rename" would be wrong the moment it did.
+     */
+    sessionMenuAria: "more actions for {{title}}",
+    sessionMenuTitle: "More actions",
+    /**
+     * Filing a conversation away, and taking that back.
+     *
+     * The command underneath is `session.setDone`, which `sessionHeader` calls `Done`. Two words for
+     * one flag is a real cost, paid deliberately: the header's button is a *state* the reader toggles
+     * while looking at the conversation, and this is a verb in a list of verbs, where `Done` reads as
+     * a status rather than as something a click will do.
+     *
+     * Still not the encrypted transcript backup (`/archives/*`), which is a different feature.
+     */
+    archive: "Archive",
+    unarchive: "Unarchive",
+    archiveSessionAria: "archive session {{title}}",
+    unarchiveSessionAria: "unarchive session {{title}}",
+    /**
+     * Drawn and inert: no `session.delete` exists. Offered rather than omitted because a missing item
+     * answers "can I delete this?" with silence, which reads as "look elsewhere" rather than as "not
+     * yet"; the sentence is what makes it the second one.
+     */
+    delete: "Delete",
+    deleteSessionAria: "delete session {{title}}",
+    deleteUnavailable: "Deleting a session isn't supported yet",
     // The badge marking the box the reader is on, in every list that names machines. Short because
     // it sits inside a row beside a name that may already be long.
     thisMachineBadge: "this machine",
@@ -463,6 +512,25 @@ export const session = {
     modelBusyWhy: "Wait for the current turn to finish before changing the model.",
     modelVendorWhy: "{{vendor}} cannot change model without restarting the agent.",
     modelUnavailableWhy: "This session cannot be written to from here.",
+    /**
+     * The id under a model's name in the menu, on **both** composers — shared for the same reason
+     * the 1M switch's keys below are: one component draws the line, and two copies of these three
+     * sentences would be two places to keep one product decision.
+     *
+     * They are worded as facts about a **list**, never as predictions about a turn. `/v1/models`
+     * names complete ids, so an alias like `opus` is missing from it by construction and is not
+     * thereby broken; and `set_model` answers success for ids no vendor serves, so no copy here may
+     * imply an id has been validated. Compare `machine.providers.models.notValidated`.
+     *
+     * `{{endpoint}}` is the base URL the machine's active profile names, already redacted by the
+     * daemon. `{{sent}}` is the advertised string a spawn carries, which differs from the listed id
+     * whenever the vendor offered a pointer (`sonnet`) for a snapshot (`claude-sonnet-5`).
+     */
+    modelIdListed: "listed by {{endpoint}}",
+    modelIdListedAs: "listed by {{endpoint}}, sent as {{sent}}",
+    modelIdUnlisted: "{{endpoint}} did not list this id",
+    /** Stands in for a profile that stores discovered ids without naming the endpoint they came from. */
+    modelIdEndpoint: "the endpoint",
     /**
      * The 1M-context switch beside the picker, on **both** composers - the new-chat card reads these
      * keys too, unlike the `model*` ones above, because the control is one component and a second

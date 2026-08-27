@@ -299,6 +299,14 @@ export class MultiMachineTransport implements SessionTransport {
       case "fs.mkdir":
       case "fs.delete":
       case "fs.rename":
+      // The one `session.*` command addressed by machine rather than by session, and it has to be
+      // named here for exactly that reason: the `default:` arm below routes on `command.sessionId`,
+      // which a search does not carry. Falling through to it looked up `sessionMachine.get(
+      // undefined)`, missed, and reported the command unsent on a pool where the machine was
+      // reachable — and failed this package's `tsc` build, because the field is absent from the
+      // type as well as from the value. `sessionIds` is a filter applied *inside* one machine's
+      // history, never the address of the request; the daemon answers for its own transcripts only.
+      case "session.search":
         return route(this.clients.get(command.machineId), command);
       case "project.list":
       case "project.remove":

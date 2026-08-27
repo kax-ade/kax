@@ -212,6 +212,7 @@ pub struct HarnessOptions {
     /// Where `session.rename` and `session.setDone` are persisted. `None` keeps both in memory only,
     /// which is the default because most suites here never touch them.
     pub session_meta_store: Option<Arc<dyn cadre_daemon_support::session_meta::SessionMetaStore>>,
+    pub mirror_title_store: Option<Arc<dyn cadre_daemon_support::mirror_title::MirrorTitleStore>>,
     /// How many sessions the metadata set keeps. `None` is the shipped cap.
     pub session_meta_cap: Option<usize>,
 }
@@ -234,6 +235,7 @@ impl Default for HarnessOptions {
             max_live_mirrors: 8,
             can_set_model: false,
             session_meta_store: None,
+            mirror_title_store: None,
             session_meta_cap: None,
         }
     }
@@ -271,6 +273,7 @@ impl Harness {
         deps.liveness = options.liveness.clone();
         deps.max_live_mirrors = options.max_live_mirrors;
         deps.session_meta_store = options.session_meta_store.clone();
+        deps.mirror_title_store = options.mirror_title_store.clone();
         if let Some(cap) = options.session_meta_cap {
             deps.session_meta_cap = cap;
         }

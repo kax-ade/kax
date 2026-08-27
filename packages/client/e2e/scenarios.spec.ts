@@ -101,24 +101,32 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
 
-  // One line, in order: vendor icon, title, time, status dot - and no badge of any kind.
+  // One line, in order: status dot, title, time - and no badge and no vendor icon. The dot leads the
+  // row now, so liveness sits at the reader's entry point in a fixed column rather than trailing a
+  // timestamp whose width moves; the vendor badge is gone entirely, because the machine heading
+  // above the row already says which vendor its sessions run.
   const first = rows.first();
-  await expect(first.locator("> *")).toHaveCount(4);
+  await expect(first.locator("> *")).toHaveCount(3);
   const box = await first.boundingBox();
   expect(box!.height).toBeLessThan(36);
-  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
-  const dot = first.locator("> *").nth(3);
+  const dot = first.locator("> *").nth(0);
   const dotBox = (await dot.boundingBox())!;
-  expect(timeBox.x).toBeLessThan(dotBox.x);
+  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
+  expect(dotBox.x).toBeLessThan(timeBox.x);
+  // The dot leads the *title* too, which is the claim worth pinning: "first child" alone would still
+  // hold if the row's flow direction were reversed under it.
+  const titleBox = (await first.locator("> *").nth(1).boundingBox())!;
+  expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(titleBox.x);
   // The dot is decorative now, with the status stated in words in the row's own accessible name:
   // an `aria-label` on the button **replaces** its children, so labelling the dot did not expose it.
   await expect(dot).toHaveAttribute("title", "running session");
   await expect(first).toHaveAttribute("aria-label", /running/);
   await expect(chats.getByLabel("read-only")).toHaveCount(0);
 
-  // Neither the time nor the dot is pushed out of the row: a `time.x < dot.x` check alone passes
+  // Neither the dot nor the time is pushed out of the row: a `dot.x < time.x` check alone passes
   // just as happily when both have overflowed off the end of a narrow sidebar.
-  expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(box!.x + box!.width);
+  expect(dotBox.x).toBeGreaterThanOrEqual(box!.x);
+  expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(box!.x + box!.width);
   expect(timeBox.y).toBeGreaterThanOrEqual(box!.y);
   expect(timeBox.y + timeBox.height).toBeLessThanOrEqual(box!.y + box!.height);
 

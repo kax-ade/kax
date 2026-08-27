@@ -79,6 +79,7 @@ pub mod models;
 pub mod path_search;
 pub mod pty;
 pub mod queue;
+pub mod search;
 pub mod testing;
 pub mod types;
 pub mod version;

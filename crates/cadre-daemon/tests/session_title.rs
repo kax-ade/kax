@@ -196,3 +196,117 @@ async fn a_title_for_an_unknown_session_is_ignored() {
     h.manager.mark_title("s-nobody", "Replace SSH key on remote host");
     assert!(h.out.events().is_empty(), "{:?}", h.out.events().len());
 }
+
+// ── surviving a restart ───────────────────────────────────────────────────────────────────────
+
+/// **The folder never appears.** Issue #436's tail: a title derived by one daemon is on the roster
+/// the *instant* the next one registers the transcript, not a sweep later.
+///
+/// This is the case a user actually reports. The chain above already ends at the right answer, but
+/// it gets there behind the roster — discovery lists a row, then reads the file, then broadcasts.
+/// Every client that connects in that window sees a project whose every row reads the same word, and
+/// on a machine with 481 sessions that window is the whole of a cold boot. A remembered title
+/// collapses it: `apply_session_meta` finds the stored answer while the summary is still being built.
+///
+/// Asserted **before anything else runs** on the second daemon — no title pass, no sweep, no
+/// `mark_title` — because "it is right eventually" is the behaviour that was already there and is
+/// not what this fixes. The first store is dropped before the second opens, so what is under test is
+/// the file rather than a shared connection.
+#[tokio::test]
+async fn a_remembered_title_is_on_the_first_roster_after_a_restart() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::MirrorTitleStore;
+
+    let dir = std::env::temp_dir()
+        .join(format!("cadre-title-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    // Daemon one: discover the transcript and derive its title, exactly as the sweep does.
+    {
+        let store = Arc::new(SqliteConversationStore::new(&path));
+        let h = Harness::build(HarnessOptions {
+            mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_mirror_titles().await;
+        discovered(&h, "s-mirror");
+        assert_eq!(summary_of(&h, "s-mirror").name, "cadre", "the folder, to begin with");
+
+        h.manager.mark_title("s-mirror", "Repair the relay handshake");
+        h.manager.remember_mirror_title("s-mirror", "Repair the relay handshake", 4_096).await;
+        assert_eq!(summary_of(&h, "s-mirror").name, "Repair the relay handshake");
+    }
+
+    // Daemon two: a fresh manager over a freshly opened database, the same transcript rediscovered.
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    let next = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_mirror_titles().await;
+    discovered(&next, "s-mirror");
+
+    let summary = summary_of(&next, "s-mirror");
+    assert_eq!(
+        summary.name, "Repair the relay handshake",
+        "the very first summary carried the remembered title, not the folder"
+    );
+    assert_eq!(summary.title.as_deref(), Some("Repair the relay handshake"));
+
+    // And the memo came back with it, so the next sweep does not re-read a file it already knows.
+    assert_eq!(next.manager.mirror_title_size("s-mirror"), Some(4_096));
+}
+
+/// A name a **person** typed still beats a remembered title, in that order and after a restart.
+///
+/// The stored title is seeded into `summary.title`, which is tier 2 — so this is really a claim
+/// about where the seeding happens: put it any later than `apply_session_meta`'s own read of
+/// `session_meta` and it would overwrite the rename instead of losing to it.
+#[tokio::test]
+async fn a_rename_still_beats_a_remembered_title() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::MirrorTitleStore;
+    use cadre_daemon_support::session_meta::SessionMetaStore;
+
+    let dir = std::env::temp_dir()
+        .join(format!("cadre-title-rename-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    {
+        let store = Arc::new(SqliteConversationStore::new(&path));
+        let h = Harness::build(HarnessOptions {
+            mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+            session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_session_meta().await;
+        h.manager.hydrate_mirror_titles().await;
+        discovered(&h, "s-mirror");
+        h.manager.mark_title("s-mirror", "What the file says");
+        h.manager.remember_mirror_title("s-mirror", "What the file says", 4_096).await;
+        h.manager.handle(rename("s-mirror", "What I call it"), &quiet_ctx("c-a", Some(ALICE))).await;
+        assert_eq!(summary_of(&h, "s-mirror").name, "What I call it");
+    }
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    let next = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_session_meta().await;
+    next.manager.hydrate_mirror_titles().await;
+    discovered(&next, "s-mirror");
+
+    let summary = summary_of(&next, "s-mirror");
+    assert_eq!(summary.name, "What I call it", "the person's name outranks the file's");
+    assert_eq!(
+        summary.title.as_deref(),
+        Some("What the file says"),
+        "and the title is still kept underneath it, so clearing the name falls back to it"
+    );
+}

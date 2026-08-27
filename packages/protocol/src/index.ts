@@ -20,6 +20,7 @@ export * from "./commands.js";
 export * from "./events.js";
 export * from "./vcs.js";
 export * from "./fs.js";
+export * from "./search.js";
 export * from "./paths.js";
 export * from "./relay.js";
 export * from "./signaling.js";

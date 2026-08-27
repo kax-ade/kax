@@ -214,6 +214,36 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "fs.roots")).toBe(false);
   });
 
+  /**
+   * `session.search` is addressed by **machine**, not by session, and it is the one `session.*`
+   * command that is.
+   *
+   * It fell to the `default:` arm, which reads `command.sessionId` to look up an owning machine —
+   * a field a search does not have. `sessionMachine.get(undefined)` misses, so the command was
+   * dropped and the caller told `false`, on a pool where every machine is reachable. The same
+   * mismatch failed the package's `tsc` build, so this is the runtime half of that.
+   *
+   * `sessionIds` is the filter *inside* one machine's history, never the address of the request.
+   */
+  it("routes session.search to the addressed machine, not by session", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a");
+    await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0;
+    clients.get("b")!.sent.length = 0;
+
+    const sent = transport.send({
+      type: "session.search",
+      requestId: "r-search",
+      machineId: "b",
+      terms: ["deploy"],
+    });
+
+    expect(sent).toBe(true);
+    expect(clients.get("b")!.sent.some((c) => c.type === "session.search")).toBe(true);
+    expect(clients.get("a")!.sent.some((c) => c.type === "session.search")).toBe(false);
+  });
+
   it("tags events by source machine and uses that route for session commands", async () => {
     const { transport, clients } = makeTransport();
     const events: DaemonEventMsg[] = [];

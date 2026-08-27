@@ -672,6 +672,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveSession(undefined);
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
+  // Persisted to the shared origin like the sections below, and narrower than most: a scenario that
+  // pointed one machine at "all time" would otherwise leave the next scenario's default unproven.
+  state.clearMachineSessionViews();
   state.setKeybindings(DEFAULT_KEYBINDINGS);
   // Project scope is persisted to the same origin every scenario shares, so a scenario that picks
   // one would otherwise leak into the next one navigated to in the same test. Reset to the
@@ -860,6 +863,41 @@ function ScenarioOpenModelPicker({ sessionId }: { sessionId: string }) {
     <>
       {opened ? null : <span data-scenario-loading="the model menu to open" hidden />}
       <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
+/**
+ * The same, for the new-chat card's model menu.
+ *
+ * Its own component rather than a parameter on the one above: the two triggers are found differently
+ * (the composer's has a testid, the card's has only its `aria-label`) and the card has *four* menus
+ * in one row, so "the first closed trigger" would open the folder picker instead.
+ */
+function ScenarioOpenDraftModelPicker({ machineId }: { machineId: string }) {
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const triggers = [...document.querySelectorAll<HTMLButtonElement>("button[aria-label='model']")];
+      const trigger = triggers[0];
+      if (trigger?.getAttribute("aria-expanded") === "true") {
+        setOpened(true);
+        return;
+      }
+      if (trigger && !trigger.disabled) trigger.click();
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the model menu to open" hidden />}
+      <DraftPanel machineId={machineId} />
     </>
   );
 }
@@ -2477,6 +2515,74 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
 }
 
 /**
+ * Two machines against the same horizon: one the default trims, one it empties.
+ *
+ * The default window is the feature's whole argument -- a machine driven for months is unreadable
+ * long before its list is complete -- so what is worth photographing is not the menus but their
+ * effect: Studio shows four of its eleven sessions, and the Travel Laptop, whose work is all older
+ * than a week, shows the sentence saying so rather than reading as a machine nobody has used.
+ *
+ * The ages straddle both boundaries deliberately. Studio's middle tier at 10 days is inside "last
+ * month" and outside "last 7 days", so widening one step is a visible change rather than a jump
+ * straight to everything.
+ */
+function seedSessionHorizon(store: StoreApi<SessionState>): void {
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+
+  const DAY = 24 * 60;
+  const rows: [string, string, number][] = [
+    ["horizon-race", "Fix the transport race", 6],
+    ["horizon-frames", "Trim the archive manifest", 90],
+    ["horizon-budget", "Bump the bundle budget", 5 * DAY],
+    ["horizon-ingest", "Sketch the ingest endpoint", 6 * DAY + 400],
+    // Inside a month, outside a week: the rows the middle option is for.
+    ["horizon-shell", "Port the shell subsystem", 9 * DAY],
+    ["horizon-turn", "Rewrite the turn splitter", 11 * DAY],
+    ["horizon-keys", "Rotate the relay signing keys", 24 * DAY],
+    // Older than every window but "all time".
+    ["horizon-oauth", "Chase the oauth redirect loop", 47 * DAY],
+    ["horizon-schema", "Regenerate the Rust protocol types", 63 * DAY],
+    ["horizon-turn-2", "Split the rollout reader", 88 * DAY],
+    ["horizon-first", "Stand the daemon up", 121 * DAY],
+  ];
+  rows.forEach(([id, name, age], index) => {
+    seedSession(store, claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-studio",
+      projectId: "project-cadre",
+      name,
+      title: name,
+      startedAt: minutesAgo(age + 40),
+      modifiedAt: minutesAgo(age),
+      status: age > DAY ? "ended" : "running",
+      state: age > DAY ? "dead" : "alive",
+      tracked: false,
+      lastSeq: 8 + index,
+    }));
+  });
+
+  // Every one of these is months old, so the default empties the machine outright.
+  const laptop: [string, string, number][] = [
+    ["horizon-smoke", "Port the CLI smoke test", 33 * DAY],
+    ["horizon-sandbox", "Teach the sandbox about UNC paths", 58 * DAY],
+  ];
+  laptop.forEach(([id, name, age]) => {
+    seedSession(store, claudeSession(id, "C:/work/cadre", {
+      machineId: "machine-laptop",
+      vendor: "codex",
+      name,
+      title: name,
+      startedAt: minutesAgo(age + 40),
+      modifiedAt: minutesAgo(age),
+      status: "ended",
+      state: "dead",
+      tracked: false,
+      lastSeq: 4,
+    }));
+  });
+}
+
+/**
  * A relay workspace whose one project is checked out on both machines, plus a second workspace the
  * window is not scoped to.
  *
@@ -3238,7 +3344,43 @@ interface ArchivedScenarioFixture {
   sessionId: string;
 }
 
-function archivedScenarioFixture(): ArchivedScenarioFixture {
+/**
+ * A three-week-old conversation, in the exact record shape Claude Code writes to
+ * `~/.claude/projects/<slug>/<session>.jsonl` — envelope fields and all, because the point of the
+ * fixture is that the stamp survives the envelope.
+ *
+ * Absolute UTC literals rather than `dayAt`, which is the opposite choice from
+ * `session-time-separators` and for the opposite reason: that fixture wants the `Today`/`Yesterday`
+ * branch, which only exists inside a seven-day band, and this one wants the branch an *old*
+ * conversation actually lands on — the `Intl` absolute date. A literal holds that still between two
+ * captures where `dayAt` would not.
+ *
+ * The first pair sits **~23½ hours** before the second rather than overnight, and that is
+ * load-bearing: the divider is drawn in the *reader's* zone, so a pair a few hours apart across
+ * midnight UTC is the same local day in half the world and the day divider would simply not appear
+ * for those readers. A day apart is a day apart everywhere.
+ *
+ * Three separators are earned, each by a different rule: the calendar day changes; a five-hour
+ * afternoon pause gives the clock time alone; and the ninety-minute `cargo test` splits the run
+ * *after* the tool's own output rather than between the call and its result, which is the boundary
+ * a tool call is forbidden to anchor. Before #455 every event here was stamped
+ * `1970-01-01T00:00:00.000Z`, so no day changed and no gap existed anywhere in the file, and not one
+ * divider was drawn.
+ */
+const OLD_ARCHIVE_JSONL = [
+  { type: "user", uuid: "a1", timestamp: "2026-06-15T09:40:12.101Z", message: { role: "user", content: "Where does the sidebar decide its widths?" } },
+  { type: "assistant", uuid: "a2", parentUuid: "a1", timestamp: "2026-06-15T09:41:03.882Z", message: { role: "assistant", content: [{ type: "text", text: "In `AppShell`, and the chat list is the only region that scrolls." }] } },
+  { type: "user", uuid: "a3", parentUuid: "a2", timestamp: "2026-06-16T09:11:44.007Z", message: { role: "user", content: "Good. Run the suite against it." } },
+  { type: "assistant", uuid: "a4", parentUuid: "a3", timestamp: "2026-06-16T09:12:20.415Z", message: { role: "assistant", content: [{ type: "text", text: "Running it now." }] } },
+  { type: "assistant", uuid: "a5", parentUuid: "a4", timestamp: "2026-06-16T09:12:21.006Z", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "cargo test --workspace" } }] } },
+  { type: "user", uuid: "a6", parentUuid: "a5", timestamp: "2026-06-16T10:47:55.310Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "test result: ok. 2174 passed; 0 failed" }] } },
+  { type: "assistant", uuid: "a7", parentUuid: "a6", timestamp: "2026-06-16T10:48:02.774Z", message: { role: "assistant", content: [{ type: "text", text: "Green - 2,174 passed, nothing failed." }] } },
+  { type: "user", uuid: "a8", parentUuid: "a7", timestamp: "2026-06-16T14:40:09.550Z", message: { role: "user", content: "Back. What was left over?" } },
+  { type: "assistant", uuid: "a9", parentUuid: "a8", timestamp: "2026-06-16T14:40:41.219Z", message: { role: "assistant", content: [{ type: "text", text: "The width fixture still pins `75ch`, which the metrics change made meaningless." }] } },
+  { type: "assistant", uuid: "a10", parentUuid: "a9", timestamp: "2026-06-16T14:41:16.884Z", message: { role: "assistant", content: [{ type: "text", text: "And the chat row's title cell has no `min-w-0`, so a long title pushes the clock off the edge." }] } },
+].map((r) => `${JSON.stringify(r)}\n`).join("");
+
+function archivedScenarioFixture(rawJsonl?: string): ArchivedScenarioFixture {
   const server = {
     ...RELAY_USER,
     usk: RELAY_USER.secretKey,
@@ -3247,11 +3389,11 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
   };
   const sessionId = "session-archived";
   const sessionKey = generateSymmetricKey();
-  const rawJsonl = `${JSON.stringify({
+  const jsonl = rawJsonl ?? `${JSON.stringify({
     type: "assistant",
     message: { content: [{ type: "text", text: "Archived transcript restored from MinIO." }] },
   })}\n`;
-  const deltaBytes = new TextEncoder().encode(rawJsonl);
+  const deltaBytes = new TextEncoder().encode(jsonl);
   const sealedChunk = secretboxSeal(b64(deltaBytes), sessionKey);
   const chunkBytes = b64decode(sealedChunk.ciphertext);
   const sender = generateSigningKeyPair();
@@ -4643,6 +4785,59 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * **The same menu once the endpoint has been asked** (#454) — the shot the report is about.
+     *
+     * The scenario above is the ordinary machine: every row is its label and the exact string a
+     * spawn will send, and nothing claims more than that. This one is a machine authenticating
+     * through a CADRE profile whose endpoint has answered, and the three states are all on screen
+     * at once: `claude-opus-5[1m]` resolved to the complete id the endpoint listed, `claude-fable-5`
+     * listed as itself, and every CLI alias flagged as absent from that list — which is true, and is
+     * the disagreement the alias table used to paper over by printing `claude-opus-4-8`.
+     *
+     * The ids come from {@link DISCOVERED_MODEL_IDS}, measured against the real gateway rather than
+     * invented: a fixture where the endpoint happened to serve `claude-opus-4-8` would photograph the
+     * table looking right.
+     */
+    id: "session-model-picker-endpoint",
+    title: "Session - the model menu after the endpoint has been asked",
+    description:
+      "A row may be named from the endpoint's own list, and otherwise by the string a spawn sends. "
+      + "The alias table only ever proposes: `opus` is not spelled `claude-opus-4-8` here, because "
+      + "this endpoint does not serve that id and a live spawn refused it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "sonnet" }),
+        { active: true },
+      );
+      return renderComponent(
+        store,
+        // Stubbed on the controller for the reason the providers scenarios stub it: the read is a
+        // daemon command and a scenario has no daemon.
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioOpenModelPicker sessionId={sessionId} />,
+      );
+    },
+  },
+  {
+    /**
      * What the pick above leaves behind in the scrollback, one turn later.
      *
      * Worth a shot of its own because it used to be the loudest thing on the screen: `[status]
@@ -5144,6 +5339,53 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * **The new-chat card's model menu, opened, with the endpoint's answer in it** (#454).
+     *
+     * The second of the two pickers, and it is here for the reason `LongContextToggle` has shots on
+     * both surfaces: one component draws the id line, and a change that renders correctly in a live
+     * session and wrongly on the card is exactly what a single shot would miss. It also carries the
+     * one thing the composer's menu cannot show — the vendor's own sentence *under* the id, which is
+     * the order these two lines have to be in, because on this endpoint the prose is the half that
+     * was measured wrong.
+     */
+    id: "spawn-draft-model-menu",
+    title: "New chat - the model menu, named from the endpoint",
+    description:
+      "Each row is the vendor's name, the id, and then the vendor's sentence. `Default` keeps its "
+      + "resolution line and gains no id, because it is never sent.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{ ...MACHINES[0], models: MACHINE_MODELS_HARVESTED }]);
+      seedDraft(store, {
+        path: SIDEBAR_PROJECT.path,
+        vendor: "claude",
+        model: "sonnet",
+        runIn: "worktree.new",
+        text: "Have a look at the failing transport test and tell me what you find.",
+      });
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachineProviders: async () => ({
+            providers: MACHINE_PROVIDERS_CLAUDE_PROFILE.map((entry) =>
+              entry.vendor === "claude"
+                ? { ...entry, profiles: entry.profiles.map((p) => ({ ...p, models: DISCOVERED_MODEL_IDS })) }
+                : entry,
+            ),
+            models: MACHINE_MODELS_HARVESTED,
+            harvest: MACHINE_HARVEST_FAILED,
+            modelVersions: MACHINE_MODEL_VERSIONS,
+            providerVersions: MACHINE_PROVIDER_VERSIONS,
+            modelDefaults: MACHINE_MODEL_DEFAULTS,
+          }),
+        },
+        <ScenarioOpenDraftModelPicker machineId={SIDEBAR_PROJECT.machineId} />,
+      );
+    },
+  },
+  {
     id: "spawn-draft-1m-custom",
     title: "New chat - a custom id that is already the 1M variant",
     description:
@@ -5525,6 +5767,52 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const fixture = archivedScenarioFixture();
+      activateServer(store, fixture.server);
+      store.getState().patchContext(fixture.server.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const archiveFetch: typeof fetch = async (input) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
+          return jsonResponse(fixture.contents);
+        }
+        if (rawUrl === fixture.contents.chunks[0]!.getUrl) {
+          return new Response(arrayBufferOf(fixture.chunkBytes), { status: 200 });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} />,
+      );
+    },
+  },
+  {
+    /**
+     * **Issue #455, end to end and through the real code**: relay manifest, encrypted chunk, the
+     * page's own decryption, the real `normalizeClaudeTranscript`, the real `toSessionEventMsgs`,
+     * and the real converter deciding where a separator goes.
+     *
+     * Nothing here is seeded past the bytes. `OLD_ARCHIVE_JSONL` is a Claude transcript in the shape
+     * the vendor writes one, sealed into the archive the way a real archive is sealed, and every
+     * time on screen was read back out of it. Before this change the whole conversation was stamped
+     * `new Date(0)` — 1970 — so the separators #447 added could not appear on an old session at all,
+     * which is the report this fixes.
+     */
+    id: "archived-session-old",
+    title: "Archived Session - a conversation from months ago",
+    description:
+      "The times come out of the vendor's own transcript, so an old archive reads as what it is. "
+      + "Three separators, three different rules: the calendar day changes and the divider names "
+      + "it; a ninety-minute `cargo test` splits the run after the tool's own output and never "
+      + "between the call and its result; and the afternoon's return after a five-hour pause gets "
+      + "the clock time alone. Every instant is the vendor's, read out of the archived bytes in "
+      + "this page - before #455 all of them said 1970-01-01 and no separator was drawn at all.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const fixture = archivedScenarioFixture(OLD_ARCHIVE_JSONL);
       activateServer(store, fixture.server);
       store.getState().patchContext(fixture.server.serverId, (ctx) => {
         if (ctx.identity) ctx.identity.accessToken = "scenario-token";
@@ -7400,9 +7688,9 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * A chat title wider than the pane. The row gives way at the title and nowhere else: the
-     * relative time, the status dot and the rename pencil are `shrink-0` and stay pinned to the right
-     * edge, because a control you cannot see is a control you cannot use.
+     * A chat title wider than the pane. The row gives way at the title and nowhere else: the status
+     * dot holds the left edge, and the relative time and the action menu are `shrink-0` and stay
+     * pinned to the right, because a control you cannot see is a control you cannot use.
      *
      * Shot in the workbench rather than in `sidebarFrame()` deliberately - the bug only existed in
      * VS Code's row-direction `.view-pane-content`, and a fixed-width column cannot reproduce it.
@@ -8103,6 +8391,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "sidebar-session-horizon",
+    title: "Sidebar - Sort And Horizon",
+    description:
+      "The two menus on a machine's header line, and what they are for: Studio's eleven sessions cut "
+      + "to the four answered in the last week, and a laptop the same cut empties saying so - with "
+      + "one click back to all of it - rather than reading as a machine nobody has used.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSessionHorizon(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
     id: "sidebar-title-tiers",
     title: "Sidebar - Where A Title Comes From",
     description:
@@ -8186,6 +8487,38 @@ export const SCENARIOS: Scenario[] = [
             />
           </div>
         </div>,
+      );
+    },
+  },
+  {
+    /**
+     * The row's own menu, open.
+     *
+     * A scenario rather than only an e2e assertion because the thing worth looking at is a
+     * *composition*: a floating panel over a 280px sidebar, three verbs of very different weight in
+     * it, and one of them dead. Whether that reads - whether `Delete` is legibly unavailable rather
+     * than merely faint, whether the panel hangs off the gutter it was opened from rather than off
+     * the pane - is a pixel question, and pixel questions get a shot.
+     *
+     * Opened on a session re-seeded `state: "dead"`, which is the ordinary resting state of a
+     * conversation somebody will come back to and therefore the one where `Archive` is live. Left
+     * `alive` it would be dimmed too, and the shot would show two disabled items and prove nothing
+     * about either.
+     */
+    id: "sidebar-session-menu",
+    title: "Sidebar - a session's action menu",
+    description:
+      "The row's ... menu open: rename, archive (which is `session.setDone`), and delete drawn "
+      + "disabled because no command backs it yet.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      const summary = store.getState().sessions.get("chat-race");
+      if (summary !== undefined) seedSession(store, { ...summary, state: "dead" }, { active: true });
+      return renderComponent(
+        store,
+        controller,
+        <AutoOpenMenu label="more actions for Fix the transport race">{sidebarFrame()}</AutoOpenMenu>,
       );
     },
   },

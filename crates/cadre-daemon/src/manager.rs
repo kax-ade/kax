@@ -9,14 +9,17 @@ use std::time::Duration;
 use cadre_archive::{KeyRotationSink, SessionKeyStore};
 use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionLifecycleChange,
-    SessionListResult, SessionState, SessionStatus, SessionSummary, SpawnTarget, Viewer,
+    ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionEvent,
+    SessionLifecycleChange, SessionListResult, SessionState, SessionStatus, SessionSummary,
+    SpawnTarget, Vendor, Viewer,
 };
 
 use crate::adapter::ApprovalScope;
+use crate::session::Session;
 use crate::archive::{ArchiveEnvironment, ForkRestorer, LocateTranscript};
 use crate::contact_channel::{ApprovalContext, ContactChannel};
 use crate::durability::VendorTranscriptPath;
@@ -28,6 +31,24 @@ use crate::state::{
 };
 
 pub use crate::state::OUT_OF_BAND_SEQ;
+
+/// One row of [`SessionManager::search_roster`].
+///
+/// Not a [`SessionSummary`]: a summary is what a *client* renders and carries two dozen fields a
+/// search has no use for, while the one field a search cannot do without — the vendor's own id for
+/// the conversation — is absent from it. Naming the five fields wanted keeps that asymmetry visible
+/// instead of implying the summary would have done.
+#[derive(Clone, Debug)]
+pub struct SearchRosterEntry {
+    pub session_id: String,
+    pub vendor: Vendor,
+    pub name: String,
+    pub cwd: String,
+    /// The id the vendor names the transcript file after, when it is known and differs from
+    /// `session_id`. `None` means "ask the vendor's own layout", which is what `LocateTranscript`
+    /// does with it.
+    pub vendor_session_id: Option<String>,
+}
 
 /// Cancels a scheduled callback. Must be idempotent: a lease is re-armed on every keystroke and the
 /// previous cancel is fired without checking whether the timer already ran.
@@ -235,6 +256,16 @@ pub struct Deps {
     /// How many sessions the set remembers. See
     /// [`cadre_daemon_support::session_meta::DEFAULT_SESSION_META_CAP`].
     pub session_meta_cap: usize,
+    /// Where derived transcript titles are remembered across restarts. The same
+    /// `SqliteConversationStore` again, a third facet of the one `cadre.db`.
+    ///
+    /// Separate from [`Self::session_meta_store`] because the two hold different kinds of fact — a
+    /// name a person chose against a title a file reported — and `mark_title` reads the first to
+    /// decide whether it may write the second. See [`cadre_daemon_support::mirror_title`].
+    pub mirror_title_store: Option<Arc<dyn MirrorTitleStore>>,
+    /// How many transcripts' titles are remembered. See
+    /// [`cadre_daemon_support::mirror_title::DEFAULT_MIRROR_TITLE_CAP`].
+    pub mirror_title_cap: usize,
 }
 
 /// Where a `session.spawn` `target` points.
@@ -291,6 +322,8 @@ impl Deps {
             process_probe: Arc::new(DefaultProcessProbe::new()),
             session_meta_store: None,
             session_meta_cap: DEFAULT_SESSION_META_CAP,
+            mirror_title_store: None,
+            mirror_title_cap: DEFAULT_MIRROR_TITLE_CAP,
         }
     }
 }
@@ -848,6 +881,16 @@ impl SessionManager {
         self.inner.with_state(|state| state.sessions.keys())
     }
 
+    /// The transcript size a remembered title was derived at, for seeding discovery's own memo.
+    ///
+    /// The *size*, not the title: discovery already gets the title through `apply_session_meta` at
+    /// registration, and what it lacks after a restart is the answer to "have I read this file at
+    /// this length before". See [`cadre_daemon_support::mirror_title`].
+    #[must_use]
+    pub fn mirror_title_size(&self, session_id: &str) -> Option<u64> {
+        self.inner.with_state(|state| state.mirror_titles.derived_size(session_id))
+    }
+
     #[must_use]
     pub fn list_session_summaries(&self) -> Vec<SessionSummary> {
         self.inner.with_state(State::publishable_all)
@@ -862,6 +905,77 @@ impl SessionManager {
                 .filter(|s| state.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id))
                 .collect()
         })
+    }
+
+    /// Every session this machine knows, paired with the id its **vendor** files the transcript
+    /// under — the roster a search needs before it can look for anything on disk.
+    ///
+    /// One pass rather than `list_session_summaries()` plus a per-session question, because the
+    /// second half of each entry is not derivable from a summary. The stem of a transcript file is
+    /// the vendor's id, and for Codex that is a runtime thread id unrelated to the CADRE session id
+    /// (see `ops.rs`'s `resume_id`); asking per session would mean one `with_state` per row, and a
+    /// roster read under N locks can observe N different rosters.
+    ///
+    /// The resolution order is `ops::resume_id`'s, deliberately: a mirrored session's id as
+    /// recorded, then the conversation record, then the live agent. The last is the only source for
+    /// a vendor that mints its id after start, and the first two are the only sources once the agent
+    /// is gone.
+    #[must_use]
+    pub fn search_roster(&self) -> Vec<SearchRosterEntry> {
+        self.inner.with_state(|state| {
+            state
+                .publishable_all()
+                .into_iter()
+                .map(|summary| {
+                    let id = summary.session_id.clone();
+                    let vendor_session_id = state
+                        .mirror_resume_ids
+                        .get(&id)
+                        .cloned()
+                        .or_else(|| {
+                            state.conversation_of.get(&id).and_then(|c| c.native_session_id.clone())
+                        })
+                        .or_else(|| state.sessions.get(&id).and_then(Session::vendor_session_id));
+                    SearchRosterEntry {
+                        cwd: summary.cwd,
+                        name: summary.name,
+                        session_id: id,
+                        vendor: summary.vendor,
+                        vendor_session_id,
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// Show `visit` every buffered event of every live session **not** named in `skip`.
+    ///
+    /// A callback rather than a getter, and a `skip` set rather than a filter applied afterwards,
+    /// because of what a replay ring costs to copy: a thousand events or four megabytes per
+    /// session, whichever comes first. Handing the rings out would copy all of that per search;
+    /// folding over them copies only what the visitor keeps.
+    ///
+    /// `skip` is how the one caller keeps this cheap in practice. A search reaches for the rings
+    /// only for sessions whose transcript file it could not find, which is normally none of
+    /// them — so the usual cost of this call is the lock and nothing else.
+    ///
+    /// `visit` runs with the state lock held, so it must not block and must not re-enter the
+    /// manager. Matching text is fine; awaiting anything is not.
+    pub fn for_each_buffered_event(
+        &self,
+        skip: &std::collections::HashSet<String>,
+        visit: &mut dyn FnMut(&str, &SessionEvent),
+    ) {
+        self.inner.with_state(|state| {
+            for session in state.sessions.values() {
+                if skip.contains(&session.session_id) {
+                    continue;
+                }
+                for buffered in session.buffer_iter() {
+                    visit(&session.session_id, buffered);
+                }
+            }
+        });
     }
 
     /// What is executing this conversation right now. See [`State::state_of`].

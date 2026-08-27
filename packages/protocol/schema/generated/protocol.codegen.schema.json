@@ -1116,6 +1116,9 @@
           "$ref": "#/$defs/FsRenameCmd"
         },
         {
+          "$ref": "#/$defs/SessionSearchCmd"
+        },
+        {
           "$ref": "#/$defs/RequestCancel"
         },
         {
@@ -1309,6 +1312,9 @@
         },
         {
           "$ref": "#/$defs/FsRenameResult"
+        },
+        {
+          "$ref": "#/$defs/SessionSearchResult"
         },
         {
           "$ref": "#/$defs/DaemonProtocolMismatch"
@@ -5490,6 +5496,45 @@
         }
       ]
     },
+    "SearchAuthor": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "user",
+        "agent",
+        "tool",
+        "system"
+      ]
+    },
+    "SearchHas": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "code",
+        "file",
+        "link",
+        "tool",
+        "error"
+      ]
+    },
+    "SearchRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "len": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "len"
+      ],
+      "additionalProperties": false
+    },
     "SessionActivityState": {
       "type": "string",
       "minLength": 1,
@@ -5930,6 +5975,184 @@
         "sessionId",
         "archiveId",
         "newKeyId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionSearchCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.search"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "terms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          }
+        },
+        "authors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchAuthor"
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventKind"
+          }
+        },
+        "has": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchHas"
+          }
+        },
+        "after": {
+          "type": "integer"
+        },
+        "before": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "requestId",
+        "terms"
+      ],
+      "additionalProperties": false
+    },
+    "SessionSearchHit": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "ts": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "author": {
+          "$ref": "#/$defs/SearchAuthor"
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind"
+        },
+        "has": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchHas"
+          }
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchRange"
+          }
+        },
+        "score": {
+          "type": "number"
+        },
+        "sessionName": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "machineId",
+        "vendor",
+        "ts",
+        "author",
+        "kind",
+        "has",
+        "excerpt",
+        "ranges",
+        "score"
+      ],
+      "additionalProperties": false
+    },
+    "SessionSearchResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.search.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "hits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionSearchHit"
+          }
+        },
+        "scannedSessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scannedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "machineId",
+        "hits",
+        "scannedSessions",
+        "scannedBytes",
+        "truncated"
       ],
       "additionalProperties": false
     },

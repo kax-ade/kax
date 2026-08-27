@@ -312,6 +312,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // database above, not a file of its own. `done` shipped with a `~/.cadre/done.json` and rename
     // with nothing at all; one class of per-session user data now has one home.
     deps.session_meta_store = Some(Arc::clone(&conversations) as Arc<_>);
+    // The same `cadre.db`, a third facet of it. See `cadre_daemon_support::mirror_title` for why the
+    // derived title is its own table rather than a column on `session_meta`.
+    deps.mirror_title_store = Some(Arc::clone(&conversations) as Arc<_>);
     let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
@@ -344,6 +347,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // ahead of this read would come back un-named and un-filed and stay that way until the daemon
     // restarted. This is the one and only read of the table.
     manager.hydrate_session_meta().await;
+    // Before discovery starts, for `hydrate_session_meta`'s reason: the set is read under the state
+    // lock while the first summaries are built, and a title that arrives after them is a roster that
+    // named every conversation after its folder first.
+    manager.hydrate_mirror_titles().await;
 
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
@@ -365,6 +372,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // a machine that described its models differently on two channels is the defect
     // `AdapterRegistry::advertisement` exists to prevent, one field over.
     let models = Arc::new(crate::models::ModelsStore::new(state_dir.clone()));
+
+    // The transcript index and the one service that reads it, built **before** both surfaces so
+    // they share it. The cell is empty until mirror discovery exists — which is after the server is
+    // serving, several steps below — and that is precisely why it is a cell. See
+    // [`crate::search::MirrorIndex`].
+    let mirror_index = crate::search::MirrorIndex::new();
+    let search = crate::search::SearchService::new(
+        manager.clone(),
+        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::clone(&mirror_index),
+    );
 
     let uplinks = options.relay.then(|| {
         Arc::new(crate::bindings::BindingUplinks::new(
@@ -396,6 +414,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // One client, one trust policy, shared by every binding: two would resolve the
                 // platform trust store twice and could disagree about it.
                 http: Arc::new(crate::http::DaemonHttpTransport::new()),
+                // The same service the local socket answers with, so a search over a binding
+                // enumerates the same history -- and, once discovery fills the cell, the same
+                // mirror index. A second service would compile, and would silently answer from a
+                // cell nothing ever published.
+                search: Arc::clone(&search),
                 default_binding: default_binding.clone(),
             },
         ))
@@ -500,6 +523,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // Two managers would compile and would silently disagree about which writes are in flight.
         .with_fs(fs.clone())
         .with_shells(Arc::clone(&shells))
+        // The same service the relay chain gets, for the reason `fs` above is cloned rather than
+        // rebuilt: one instance means one mirror index and one set of ceilings.
+        .with_search(Arc::clone(&search))
         // The same binding mirror discovery below attributes a *discovered* session to, and for
         // the same reason: a session no uplink owns is a session no relay ever hears about (#184).
         // The **cell**, not a value: a daemon that gains its first binding at runtime has to start
@@ -566,6 +592,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             mirror_config.tuning(),
         );
         discovery.start().await;
+        // **Here rather than at construction**, because this is the first line at which the index
+        // exists: the host was built two steps up and the uplinks one step down, and both already
+        // hold the cell. A search issued before this point simply finds no mirrored sessions.
+        {
+            let discovery = Arc::clone(&discovery);
+            mirror_index.set(Arc::new(move || discovery.tracked_transcripts()));
+        }
         Some(discovery)
     } else {
         None
@@ -798,6 +831,10 @@ pub(crate) fn advertisement_with_custom(
     advertisement
 }
 
+// One argument per subsystem the relay chain wraps, deliberately: a params struct here would
+// only move the same list somewhere a caller can forget to fill in, and `UplinkDeps` — which is
+// that struct — is already the one place that assembles them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn binding_host(
     binding_id: &str,
     manager: &SessionManager,
@@ -806,6 +843,7 @@ pub(crate) fn binding_host(
     projects: Arc<ProjectManager>,
     fs: cadre_fs::FsManager,
     models: Arc<crate::models::ModelsStore>,
+    search: Arc<crate::search::SearchService>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
@@ -832,6 +870,10 @@ pub(crate) fn binding_host(
     // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
     // which is what `cadre-forwarder`'s live relay test was written against.
     let host = crate::fs::RelayFsHost::new(Arc::new(host), fs);
+    // `RelaySearchHost` for `session.search`, which the same catch-all would otherwise swallow —
+    // and a swallowed search is worse than a refused one, because the client cannot tell "this
+    // machine has no history" from "this machine never answered". See [`crate::search`].
+    let host = crate::search::RelaySearchHost::new(Arc::new(host), search, manager);
     // And `RelayModelsHost` for the `machine.models.*` pair. Without it they would reach
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
     // machine's models would see nothing at all but its own deadline, which is exactly how
@@ -1031,6 +1073,7 @@ mod tests {
             test_projects(),
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
+            test_search(&manager),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1084,6 +1127,7 @@ mod tests {
             test_projects(),
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
+            test_search(&manager),
         );
 
         assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
@@ -1099,6 +1143,17 @@ mod tests {
         assert_eq!(manager.machine_role_for("u-other"), None);
     }
     /// A bare shell manager, for the layers that need one and are not what a test is about.
+    /// A search service with no mirror index published — every target then comes from the roster
+    /// through `LocateTranscript`, which is what these tests want: none of them has a transcript on
+    /// disk, and the point here is the chain, not the scan.
+    fn test_search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
+        crate::search::SearchService::new(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts),
+            crate::search::MirrorIndex::new(),
+        )
+    }
+
     fn test_shells() -> Arc<ShellManager> {
         Arc::new(
             ShellManager::builder(
@@ -1133,6 +1188,7 @@ mod tests {
             test_projects(),
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
+            test_search(&manager),
         );
 
         let heard = Arc::new(std::sync::Mutex::new(Vec::<cadre_protocol::generated::DaemonEvent>::new()));

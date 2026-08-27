@@ -262,4 +262,38 @@ describe("ArchivedSessionView", () => {
       },
     ]);
   });
+
+  // Issue #455: every event of every archived session used to be dated 1970-01-01, so the times
+  // were false and #447's separators had nothing to trigger on anywhere in the transcript.
+  it("dates an archived event from the vendor's own stamp, and keeps it off the event body", () => {
+    const [msg] = toSessionEventMsgs("s-1", [
+      { kind: "assistant_text", data: { text: "hello" }, occurredAt: "2026-05-19T08:14:02.500Z" },
+    ]);
+    expect(msg.ts).toBe("2026-05-19T08:14:02.500Z");
+    // `occurredAt` is how the stamp travelled, not part of the log: it must not ride into
+    // `event.data`'s sibling position where a renderer would meet an unexpected key.
+    expect(msg.event).toEqual({ kind: "assistant_text", data: { text: "hello" } });
+  });
+
+  // An archive is the vendor's file copied verbatim, so a stamp is either in the bytes or nowhere.
+  // The epoch stays the answer for the second case, which is what leaves an archive written before
+  // this change rendering exactly as it did.
+  it("keeps the epoch for a record the vendor never stamped", () => {
+    const [msg] = toSessionEventMsgs("s-1", [{ kind: "status", data: { phase: "rewound" } }]);
+    expect(msg.ts).toBe("1970-01-01T00:00:00.000Z");
+  });
+
+  // `seq` is position and `ts` is time, and a transcript can disagree about their order: a rewound
+  // or merged file holds stamps that go backwards. Re-sorting by clock would reorder a conversation
+  // nobody reordered, so the index wins.
+  it("numbers a backwards-stamped archive in file order, not clock order", () => {
+    const msgs = toSessionEventMsgs("s-1", [
+      { kind: "assistant_text", data: { text: "first" }, occurredAt: "2026-05-19T10:00:00.000Z" },
+      { kind: "assistant_text", data: { text: "second" }, occurredAt: "2026-05-19T09:00:00.000Z" },
+    ]);
+    expect(msgs.map((m) => [m.seq, m.ts])).toEqual([
+      [0, "2026-05-19T10:00:00.000Z"],
+      [1, "2026-05-19T09:00:00.000Z"],
+    ]);
+  });
 });

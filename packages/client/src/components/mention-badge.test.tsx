@@ -44,6 +44,16 @@ const project: ProjectInfo = {
   health: "ok",
 };
 
+/**
+ * Dated **relative to now**, not to a fixed instant.
+ *
+ * A machine's session list is time-windowed (default `7d`, `machineSessionView.ts`), so a fixture
+ * pinned to a calendar date silently ages out of every row assertion in this file -- which is what a
+ * hardcoded June date did the moment it was more than a week old. The badge is what these cases are
+ * about; whether the row survives the horizon is `useMachineSessionView`'s own test.
+ */
+const JUST_NOW = new Date(Date.now() - 60_000).toISOString();
+
 function session(sessionId: string, over: Partial<SessionSummary> = {}): SessionSummary {
   return {
     sessionId,
@@ -52,7 +62,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     cwd: "C:/work/cadre",
     name: "Fix the transport race",
     status: "running",
-    startedAt: "2026-06-15T09:00:00.000Z",
+    startedAt: JUST_NOW,
     lastSeq: -1,
     state: "alive" as const,
     ...over,
@@ -64,7 +74,7 @@ function seeded(pending?: Record<string, number>) {
   const store = createSessionStore();
   store.getState().setUserId("u-b");
   store.getState().setMachines([
-    { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: JUST_NOW },
   ]);
   store.getState().applyEvent({ type: "project.list.result", projects: [project] });
   store.getState().applyEvent({
@@ -152,7 +162,7 @@ describe("mention badge", () => {
     const store = createSessionStore();
     store.getState().setUserId("u-b");
     store.getState().setMachines([
-      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: JUST_NOW },
     ]);
     store.getState().applyEvent({ type: "project.list.result", projects: [project] });
     store.getState().applyEvent({

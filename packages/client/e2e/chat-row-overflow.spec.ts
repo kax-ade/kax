@@ -43,21 +43,21 @@ test("a chat title wider than the pane truncates instead of pushing the row's co
 
   // The title is the cell that gave way, so it is genuinely clipped - `truncate` with no width to
   // work against would leave `scrollWidth === clientWidth` and simply overflow instead.
-  // A *direct* child span, not any descendant: the row also holds the vendor icon, the relative
-  // time and the status dot, and `locator("span").first()` would silently start measuring one of
-  // those the day a title gains a wrapper.
+  // A *direct* child span, not any descendant: the row also holds the status dot and the relative
+  // time, and `locator("span").first()` would silently start measuring one of those the day a title
+  // gains a wrapper.
   const title = row.locator("> span").filter({ hasText: "Investigate why the relay" });
   expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
-  // The rename pencil is what the user reaches for and what was pushed off the end. It appears on
-  // hover, so hover the row before measuring it.
+  // The row's `...` menu is what the user reaches for and what was pushed off the end. It appears
+  // on hover, so hover the row before measuring it.
   await row.hover();
-  const pencil = page.getByRole("button", { name: /^rename session Investigate why the relay/ });
+  const menu = page.getByRole("button", { name: /^more actions for Investigate why the relay/ });
   // `boundingBox()` does not wait for anything, so the wait is stated here rather than left to the
   // hover having already landed.
-  await expect(pencil).toBeVisible();
-  const pencilBox = await pencil.boundingBox();
-  expect(pencilBox).not.toBeNull();
-  if (pencilBox === null) return;
-  expect(pencilBox.x + pencilBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
+  await expect(menu).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  expect(menuBox).not.toBeNull();
+  if (menuBox === null) return;
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
 });

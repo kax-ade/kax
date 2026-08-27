@@ -464,6 +464,15 @@ pub(crate) struct State {
     /// already on does.
     pub session_meta: cadre_daemon_support::session_meta::SessionMetaSet,
 
+    /// What each mirrored transcript was last derived to be about, read once at boot.
+    ///
+    /// A set rather than a store handle for [`Self::session_meta`]'s reason exactly: it is consulted
+    /// in [`Self::apply_session_meta`], which runs under the state lock where nothing may await. That
+    /// is also what it is *for* — a title that cannot be read there is a title that cannot reach the
+    /// first roster, and a roster published without one names every conversation after its folder.
+    /// See [`cadre_daemon_support::mirror_title`].
+    pub mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet,
+
     /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
     /// The state mutex orders the mutations; it cannot order the `store.save` each of them starts
@@ -545,6 +554,7 @@ impl State {
             session_meta: cadre_daemon_support::session_meta::SessionMetaSet::with_cap(
                 deps_meta_cap,
             ),
+            mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
@@ -863,6 +873,21 @@ impl State {
     /// the guess standing, which is why the record's `name` is an `Option` rather than an empty
     /// string.
     pub fn apply_session_meta(&mut self, summary: &mut SessionSummary) {
+        // **The stored title, before the chain below reads it.** `discovered_summary` cannot know it
+        // (it is a free function, and deriving one costs a transcript read the boot deliberately does
+        // not pay), so until this existed the `None` branch below had nothing to promote and every
+        // freshly discovered row went out named after its folder — 323 of them reading the same word
+        // in the report that opened #436. A daemon that has seen this transcript before already knows
+        // the answer; this is where it remembers.
+        //
+        // Only when the caller brought none. A summary that already carries a title got it from
+        // `mark_title`, which is this sweep's *fresh* read of a file that may have grown since the
+        // stored answer was written.
+        if summary.title.is_none() {
+            if let Some(title) = self.mirror_titles.title(&summary.session_id) {
+                summary.title = Some(title.to_owned());
+            }
+        }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
         match record.and_then(|record| record.name.clone()) {
@@ -1270,8 +1295,18 @@ impl State {
         if session.epoch != epoch {
             return;
         }
+        // `now` stays the *observation* time, and the two readings are deliberately not merged.
+        // `from_agent` ages the pending-author ledger, which is a fact about this daemon's own
+        // clock — feeding it a stamp from a week-old transcript line would expire (or refuse to
+        // expire) parked identities against a time that has nothing to do with when they were
+        // parked.
         let data = session.from_agent(event.kind, event.data, &now);
-        let emitted = session.emit_event(event.kind, data, &now);
+        // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
+        // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
+        // the fallback and not the rule, because it is right for a live adapter (arrival *is*
+        // occurrence there) and false for every line of a conversation read off disk.
+        let ts = event.occurred_at.as_deref().unwrap_or(now.as_str());
+        let emitted = session.emit_event(event.kind, data, ts);
         self.on_emitted(session_id, emitted);
     }
 
@@ -1304,10 +1339,18 @@ impl State {
         let alive = state == SessionState::Alive;
         if let Some(summary) = self.summaries.get_mut(session_id) {
             summary.last_seq = event.seq;
-            // `alive` only. A tailed transcript's events are stamped with the clock at the moment the
-            // tailer *reads* the line, so backfilling a week-old file on first attach would date it
-            // "just now". The file's mtime is the honest witness there, and discovery feeds it
-            // through `mark_modified`.
+            // `alive` only. A mirror is `occupied`, never alive: `modified_at` for a conversation
+            // this daemon does not execute comes from the file's mtime, which discovery feeds in
+            // through `mark_modified`, and letting a tail write it would make "last activity"
+            // depend on when a reader happened to attach.
+            //
+            // The rule stands after #455 for a different reason than the one first written here.
+            // It used to say a tail's events are stamped when the tailer *reads* the line, so
+            // backfill would date a week-old file "just now"; that is no longer true — the stamp is
+            // now the vendor's own. What the change does is make this safe on the one tailed path
+            // that *is* alive, a `pty` binding resuming an existing transcript: those replayed lines
+            // carry their real, older instants, and `advance_modified` only ever moves forward, so a
+            // backfill can no longer date the row from the moment it was read.
             if alive {
                 advance_modified(summary, &event.ts);
             }

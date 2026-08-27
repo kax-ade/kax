@@ -1,6 +1,13 @@
 import { normalizeClaude } from "../claude/normalize.js";
 import { extractClaudeHumanInput } from "../mirror/human-input.js";
-import { humanTurn, reportUnknown, unclassifiedRecord, type TranscriptNormalizeOptions } from "../mirror/transcript.js";
+import {
+  humanTurn,
+  reportUnknown,
+  stamped,
+  unclassifiedRecord,
+  vendorTimestamp,
+  type TranscriptNormalizeOptions,
+} from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
 
 export type { TranscriptNormalizeOptions };
@@ -72,6 +79,18 @@ export function normalizeClaudeTranscriptRecord(
   rec: Record<string, any>,
   line: string,
   opts: TranscriptNormalizeOptions = {},
+): NormalizedEvent[] {
+  // **Issue #455**, and stamped here rather than inside each arm on purpose: the record's own
+  // `timestamp` is a property of the *record*, so one read covers every arm — including `result`,
+  // which delegates to the SDK normalizer, and the raw fallback under `rawUnknownLines`. A per-arm
+  // copy would be several chances for one of them to leave a week-old line undated.
+  return stamped(classifyRecord(rec, line, opts), vendorTimestamp(rec));
+}
+
+function classifyRecord(
+  rec: Record<string, any>,
+  line: string,
+  opts: TranscriptNormalizeOptions,
 ): NormalizedEvent[] {
   switch (rec.type) {
     case "assistant":

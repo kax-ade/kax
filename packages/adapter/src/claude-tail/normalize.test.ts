@@ -105,7 +105,16 @@ describe("normalizeClaudeTranscriptLine", () => {
             gitBranch: "feat/transcript-archival-t1",
           }),
         ),
-      ).toEqual([{ kind: "user_message", data: { text: "also modify the CLAUDE.md first" } }]);
+        // The record's own `timestamp` rides out as `occurredAt` (#455). Asserted on this fixture
+        // in particular because it is a verbatim real record: it proves the stamp survives the
+        // whole envelope a real transcript wraps a turn in, not just a hand-made two-key object.
+      ).toEqual([
+        {
+          kind: "user_message",
+          data: { text: "also modify the CLAUDE.md first" },
+          occurredAt: "2026-08-06T10:37:46.354Z",
+        },
+      ]);
     });
 
     it("maps a text-block user record to user_message", () => {
@@ -437,6 +446,39 @@ describe("normalizeClaudeTranscriptLine", () => {
         ),
       ).toEqual([]);
       expect(seen).toEqual([]);
+    });
+  });
+
+  describe("when the record happened (#455)", () => {
+    it("gives every event of one record that record's single instant", () => {
+      // An assistant record holding text beside a tool call is one thing the vendor timed once;
+      // letting the blocks disagree would invent an ordering the file does not record.
+      const events = normalizeClaudeTranscriptLine(
+        line({
+          type: "assistant",
+          timestamp: "2026-08-20T12:57:01.144Z",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: "on it" },
+              { type: "tool_use", id: "t1", name: "Bash", input: { cmd: "ls" } },
+            ],
+          },
+        }),
+      );
+      expect(events).toHaveLength(2);
+      expect(events.map((e) => e.occurredAt)).toEqual(["2026-08-20T12:57:01.144Z", "2026-08-20T12:57:01.144Z"]);
+    });
+
+    it("leaves an unreadable or missing stamp undated rather than dropping the event", () => {
+      // The seven metadata types carry no `timestamp` at all, and a stamp this build cannot parse
+      // must degrade the same way — never to a `ts` a renderer would read as `NaN`.
+      for (const timestamp of [undefined, null, "", "last tuesday", 1_755_000_000_000]) {
+        const events = normalizeClaudeTranscriptLine(
+          line({ type: "user", timestamp, message: { role: "user", content: "hello" } }),
+        );
+        expect(events, String(timestamp)).toEqual([{ kind: "user_message", data: { text: "hello" } }]);
+      }
     });
   });
 

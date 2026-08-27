@@ -328,6 +328,24 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
     /// name on every screen until something else happens to it.
     fn mark_title(&self, session_id: &str, title: &str);
+    /// Remember this title across restarts, at the size it was derived from.
+    ///
+    /// Separate from [`Self::mark_title`] because that one is synchronous — it mutates the summary
+    /// under the manager's state lock and broadcasts — and this awaits a database. Both are called
+    /// for one derivation: the first puts the title on today's roster, the second puts it on the
+    /// next boot's. See [`crate::mirror_title`].
+    ///
+    /// **Defaulted to remembering nothing**, which is the honest behaviour for an embedder with no
+    /// store and keeps every in-memory test manager valid. The cost of not implementing it is a cold
+    /// derive per boot, which is what happened before the table existed.
+    async fn remember_title(&self, _session_id: &str, _title: &str, _size: u64) {}
+    /// The size a remembered title was derived at, or `None` if this session has none.
+    ///
+    /// Read once per entry to seed [`Tracked::titled_size`], which is what lets a restart inherit
+    /// the memo instead of re-deriving every transcript on the machine.
+    fn derived_size(&self, _session_id: &str) -> Option<u64> {
+        None
+    }
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
@@ -399,6 +417,30 @@ pub struct MirrorDiscoveryOptions<Tail> {
     pub binding_id: Option<String>,
     pub tuning: MirrorTuning,
     pub now_ms: Option<Clock>,
+}
+
+/// One tracked transcript, as a reader outside this module sees it.
+///
+/// The projection exists so `session.search` can enumerate every human-started session's transcript
+/// **without walking the vendor roots again**. `MirrorLocator::locate` walks a root per call, so
+/// resolving the roster one session at a time is quadratic in the number of sessions; discovery has
+/// already paid for this index and keeps it fresh, so the search borrows it.
+///
+/// A projection rather than a borrow of [`Tracked`] because the fields a searcher needs are the
+/// stable four, and handing out the internal struct would make every future field of it part of a
+/// public contract.
+#[derive(Clone, Debug)]
+pub struct TrackedTranscript {
+    pub path: PathBuf,
+    pub session_id: String,
+    /// From the disjoint source root that owns the path, not from the file's contents.
+    pub vendor: Vendor,
+    /// The transcript's own mtime, so a search can order and date-filter targets without a `stat`.
+    pub modified_ms: i64,
+    /// False for an entry dropped from the roster to stay under `max_listed_mirrors`. It is still
+    /// searchable — being too old to *show* is not a reason to be unfindable — and reported so a
+    /// caller that wants roster parity can filter.
+    pub listed: bool,
 }
 
 /// One tracked transcript file.
@@ -589,7 +631,17 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             return;
         };
         let mut want: Vec<(PathBuf, String, u64, i64)> = {
-            let state = self.state.lock().expect("mirror state");
+            let mut state = self.state.lock().expect("mirror state");
+            // **Inherit the memo before consulting it.** `titled_size` is in-memory and a restart
+            // rebuilds `tracked` from a filesystem walk, so without this every boot re-derives every
+            // transcript — the exact work `crate::mirror_title` was added to stop paying twice.
+            // Backfilled here rather than where the entry is created because this is the only reader
+            // of the field, so one lookup per entry per boot covers it and nothing else has to know.
+            for entry in state.tracked.values_mut() {
+                if entry.titled_size.is_none() {
+                    entry.titled_size = self.opts.manager.derived_size(&entry.session_id);
+                }
+            }
             state
                 .tracked
                 .iter()
@@ -620,6 +672,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             }
             if let Some(title) = title {
                 self.opts.manager.mark_title(&session_id, &title);
+                // Today's roster, then the next boot's. `size` is the one read *before* the file was
+                // opened, so a transcript appended to during the read is re-derived next sweep rather
+                // than remembered at a length it never had — the same rule `titled_size` above keeps.
+                self.opts.manager.remember_title(&session_id, &title, size).await;
             }
         }
     }
@@ -1297,6 +1353,37 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     #[must_use]
     pub fn tracked_len(&self) -> usize {
         self.state.lock().expect("mirror state").tracked.len()
+    }
+
+    /// Every transcript this daemon tracks, as a snapshot.
+    ///
+    /// A snapshot rather than a guard or an iterator: the caller is about to spend seconds reading
+    /// those files, and the mirror's lock must not be held across a scan — the module's own rule is
+    /// that it is never held across an `await`, and this would be worse than an await.
+    ///
+    /// A path whose source root this build cannot name is skipped rather than guessed at. That
+    /// cannot happen while the roots are disjoint and every tracked path came from one of them, but
+    /// guessing a vendor picks the wrong normalizer, and a wrongly-normalized transcript is a
+    /// silently empty search rather than a visible error.
+    #[must_use]
+    pub fn tracked_transcripts(&self) -> Vec<TrackedTranscript> {
+        let entries: Vec<(PathBuf, String, i64, bool)> = {
+            let state = self.state.lock().expect("mirror state");
+            state
+                .tracked
+                .iter()
+                .map(|(path, entry)| {
+                    (path.clone(), entry.session_id.clone(), entry.modified_ms, entry.listed)
+                })
+                .collect()
+        };
+        entries
+            .into_iter()
+            .filter_map(|(path, session_id, modified_ms, listed)| {
+                let vendor = self.source_for(&path)?.vendor;
+                Some(TrackedTranscript { path, session_id, vendor, modified_ms, listed })
+            })
+            .collect()
     }
 }
 
