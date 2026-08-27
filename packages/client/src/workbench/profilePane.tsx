@@ -41,7 +41,7 @@ export function profileResource(userId: string): string {
 }
 
 export interface ProfilePaneApi extends Disposable {
-  open(userId: string): Promise<void>;
+  open(userId: string, name?: string): Promise<void>;
 }
 
 const INERT: ProfilePaneApi = { open: async () => {}, dispose() {} };
@@ -58,9 +58,16 @@ export function registerProfilePane(): Promise<ProfilePaneApi> {
     class ProfileInput extends SimpleEditorInput {
       static readonly ID = PROFILE_TYPE_ID;
 
-      constructor(readonly userId: string) {
+      /**
+       * `fallbackName` is the snapshot the mention carried, used when this relay cannot resolve
+       * `userId`.
+       *
+       * **Not part of the identity**, which is why `matches` ignores it: the same person opened from
+       * two messages written either side of a rename is one tab, not two.
+       */
+      constructor(readonly userId: string, readonly fallbackName?: string) {
         super(URI.parse(profileResource(userId)));
-        this.setName(userId);
+        this.setName(fallbackName ?? userId);
       }
 
       get typeId(): string {
@@ -111,7 +118,11 @@ export function registerProfilePane(): Promise<ProfilePaneApi> {
         const host = this.host;
         if (host === undefined) return;
         portals.get(this)?.dispose();
-        portals.set(this, addPortal(host, <UserProfile userId={(input as ProfileInput).userId} />));
+        const typed = input as ProfileInput;
+        portals.set(this, addPortal(
+          host,
+          <UserProfile userId={typed.userId} fallbackName={typed.fallbackName} />,
+        ));
       }
 
       override layout(dimension: { width: number; height: number }): void {
@@ -138,7 +149,8 @@ export function registerProfilePane(): Promise<ProfilePaneApi> {
             return true;
           }
           serialize(input: unknown): string {
-            return JSON.stringify({ v: 1, userId: (input as ProfileInput).userId });
+            const typed = input as ProfileInput;
+            return JSON.stringify({ v: 1, userId: typed.userId, name: typed.fallbackName });
           }
           deserialize(_instantiationService: unknown, raw: string) {
             let parsed: unknown;
@@ -150,22 +162,25 @@ export function registerProfilePane(): Promise<ProfilePaneApi> {
             // Anything this build cannot read *exactly* is declined, which drops this one tab and
             // restores the rest — the rollback contract `sessionEditorInput.ts` spells out.
             if (typeof parsed !== "object" || parsed === null) return undefined;
-            const state = parsed as { v?: unknown; userId?: unknown };
+            const state = parsed as { v?: unknown; userId?: unknown; name?: unknown };
             if (state.v !== 1) return undefined;
             if (typeof state.userId !== "string" || state.userId === "") return undefined;
-            return new ProfileInput(state.userId);
+            // The name is a decoration, so a payload without one still restores: a tab written by a
+            // build predating it must not be dropped over a missing fallback.
+            const name = typeof state.name === "string" && state.name !== "" ? state.name : undefined;
+            return new ProfileInput(state.userId, name);
           }
         } as unknown as Parameters<typeof registerEditorSerializer>[1],
       ),
     ];
 
     return {
-      async open(userId: string) {
+      async open(userId: string, name?: string) {
         const { getService, IEditorService } = await import("@codingame/monaco-vscode-api");
         const editorService = await getService(IEditorService);
         // No group named: `directBuddyOpens` routes a reference into the right column and makes it
         // if it does not exist. That is the whole reason a profile is an editor.
-        await editorService.openEditor(new ProfileInput(userId) as never, { pinned: true } as never);
+        await editorService.openEditor(new ProfileInput(userId, name) as never, { pinned: true } as never);
       },
       dispose() {
         for (const entry of registrations) entry.dispose();

@@ -57,6 +57,7 @@ import { PermissionsSection } from "../components/machine/PermissionsSection.js"
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { UserProfile } from "../components/UserProfile.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
@@ -107,6 +108,8 @@ import {
   agentActivityTranscript,
   agentThinkingTranscript,
   type SeedTranscriptEvent,
+  mentionTranscriptSample,
+  foreignMentionTranscriptSample,
 } from "./seed.js";
 
 declare global {
@@ -4262,6 +4265,121 @@ export const SCENARIOS: Scenario[] = [
       activateServer(store);
       store.getState().setTransportMode({ mode: "p2p", relayOnly: true });
       return renderApp(store, controller);
+    },
+  },
+  {
+    /**
+     * **@-mentions: a held exchange, and the turn that carries it.**
+     *
+     * The shot to look at is the *difference* between the first two bubbles and the third. The first
+     * two were never sent to the agent -- each carries a `mentions` list, each renders its `@name` as
+     * a link, and each says so underneath -- while the third is an ordinary turn whose disclosure
+     * holds the wrapper the model actually received. If the held turns look like every other turn,
+     * this feature is lying about what the agent knows.
+     */
+    id: "session-mentions-held",
+    title: "Session - an @-mention held back from the agent",
+    description:
+      "Two messages addressed to a colleague rather than to the model, then the message that "
+      + "flushes them. The held turns carry the 'waiting for a reply' note; the flushing turn shows "
+      + "only what was typed, with the full input the model received behind its disclosure.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      // Bea has to be nameable, or her mention renders as `departed` and the shot shows the wrong
+      // state. Presence is the directory's own feed, so seeding it is what a live session does.
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "You" },
+        { userId: "user-bea", name: "Bea" },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The two states a reader has to be able to tell apart from a resolvable one: a colleague who
+     * has left this relay, and a mention minted on a **different** relay whose user ids mean nothing
+     * here. Both fall back to the name recorded at the time and both stay clickable.
+     */
+    id: "session-mentions-unresolved",
+    title: "Session - @-mentions this relay cannot resolve",
+    description:
+      "Three mentions in one message: one that resolves to a live name, one whose user has left "
+      + "this relay, and one minted on another relay entirely. The last two are muted rather than "
+      + "hidden - a name with no explanation reads as a bug, so the profile behind it is what says "
+      + "which of the two it is.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", foreignMentionTranscriptSample());
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "You" },
+        { userId: "user-bea", name: "Bea" },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The badge, which is the whole point of the feature.** A count on a chat row for a
+     * conversation the reader is *not* looking at. Two rows so the cap is visible beside a plain
+     * count: one owed a single answer, one past nine.
+     *
+     * Drawn from `mention.state`, filtered to this reader -- so a badge appearing on the wrong row,
+     * or on every row, is a filter that is not being applied.
+     */
+    id: "chats-mention-badges",
+    title: "Chats - unanswered @-mentions",
+    description:
+      "The sidebar with two chats the reader owes an answer in: one at 1, one past the cap at 9+. "
+      + "Before the timestamp, so the eye reaches 'somebody needs you' before 'when it last moved', "
+      + "and stated in the row's own label rather than in the numeral alone.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      seedSession(store, claudeSession("session-staging", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Staging deploy",
+      }));
+      seedSession(store, claudeSession("session-transport", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Transport reconnect race",
+      }));
+      seedSession(store, claudeSession("session-quiet", "C:/work/cadre", {
+        machineId: "machine-studio", name: "Nobody is waiting on this one",
+      }));
+      // One at the cap boundary and one below it, plus a session with somebody *else* owed an
+      // answer -- which must draw nothing here, because the map is broadcast for the whole session.
+      store.getState().applyEvent({
+        type: "mention.state", sessionId: "session-staging", pending: { "gui-scenario": 1 },
+      });
+      store.getState().applyEvent({
+        type: "mention.state", sessionId: "session-transport", pending: { "gui-scenario": 42 },
+      });
+      store.getState().applyEvent({
+        type: "mention.state", sessionId: "session-quiet", pending: { "user-bea": 3 },
+      });
+      return renderComponent(store, controller, <ChatList onOpenSession={() => undefined} />);
+    },
+  },
+  {
+    /**
+     * The profile behind a mention, for a person this relay knows nothing about.
+     *
+     * The sentence in the middle is the reason this pane exists: a `userId` belongs to the relay
+     * that minted it, so an unresolvable one is the *expected* outcome for a mention made elsewhere
+     * rather than an error, and rendering a blank profile would read as a failure.
+     */
+    id: "user-profile-foreign",
+    title: "Profile - somebody from another relay",
+    description:
+      "What clicking an @-mention opens when the id was minted on a different relay: the name it "
+      + "was mentioned under, the id, and a plain statement that this person is not in this relay.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      return renderComponent(
+        store,
+        controller,
+        <UserProfile userId="user-elsewhere" fallbackName="Someone Else" />,
+      );
     },
   },
   {

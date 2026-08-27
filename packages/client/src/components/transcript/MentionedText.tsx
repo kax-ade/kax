@@ -49,28 +49,43 @@ function Mention({
   text,
   state,
   userId,
+  name,
   title,
 }: {
   text: string;
   state: "linked" | "departed" | "foreign";
   userId: string;
+  /**
+   * The name to show if the profile cannot resolve this id itself.
+   *
+   * Carried because the profile otherwise headed an unresolvable person with their raw `userId` while
+   * saying underneath that "only the name they were mentioned under is known" -- the heading and the
+   * sentence contradicting each other, when the snapshot name is the one thing that *is* known.
+   */
+  name: string;
   title: string;
 }) {
   return (
     <button
       type="button"
       title={title}
-      // `-my-0.5 py-0.5` keeps the inline box from growing the line height: a button inside a
-      // paragraph of prose must not re-space the paragraph.
+      /* `-my-0.5 py-0.5` keeps the inline box from growing the line height: a button inside a
+         paragraph of prose must not re-space the paragraph.
+
+         **No horizontal padding**, deliberately. It read as a double space in every rendered
+         message -- `@Bea  and  @Dev Ops` -- because the text run following a mention begins with the
+         space the writer typed, and the padding added a second one. A link in prose is spaced by the
+         prose; only the vertical box needs correcting. Caught by looking at a screenshot, which no
+         assertion here would have. */
       className={cn(
-        "-my-0.5 rounded px-0.5 py-0.5 font-medium underline decoration-dotted underline-offset-2",
+        "-my-0.5 rounded py-0.5 font-medium underline decoration-dotted underline-offset-2",
         state === "linked" ? "text-inherit hover:decoration-solid" : "opacity-70 hover:opacity-100",
       )}
       onClick={(event) => {
         // The bubble is inside a clickable row in some layouts; a mention click is about the person,
         // not about the turn.
         event.stopPropagation();
-        void openProfilePane(userId);
+        void openProfilePane(userId, name);
       }}
     >
       {text}
@@ -102,6 +117,7 @@ export function MentionedText({
             text={segment.text}
             state={segment.resolution.state}
             userId={segment.resolution.userId}
+            name={segment.resolution.display}
             title={
               segment.resolution.state === "foreign"
                 ? t("session.mentions.foreignTitle", { name: segment.resolution.display })

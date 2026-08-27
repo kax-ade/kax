@@ -22,7 +22,21 @@ function roleLabel(t: ReturnType<typeof useT>, effective: string | undefined): s
   return t(`session.profile.role.${effective}` as never);
 }
 
-export function UserProfile({ userId }: { userId: string }) {
+export function UserProfile({
+  userId,
+  fallbackName,
+}: {
+  userId: string;
+  /**
+   * The name the mention was written under, when this relay cannot resolve `userId` itself.
+   *
+   * Without it this pane headed a foreign user with their raw id while stating underneath that "only
+   * the name they were mentioned under is known" -- so the one fact it claimed to have was the one
+   * thing it did not show. Ranked *below* both live sources, since a resolvable user's current name
+   * beats any snapshot.
+   */
+  fallbackName?: string;
+}) {
   const t = useT();
   const presence = useSessionState((s) => s.presence);
   const knownUsers = useSessionState((s) => s.knownUsers);
@@ -53,6 +67,9 @@ export function UserProfile({ userId }: { userId: string }) {
   }, [mentions, userId]);
 
   const role = roleLabel(t, found?.effective);
+  // The heading only. A snapshot says nothing about status or access, so it deliberately does not
+  // become a `found` -- the "not in this relay" panel still has to appear beneath it.
+  const heading = found?.name ?? fallbackName ?? userId;
 
   return (
     <div className="mx-auto flex max-w-md flex-col gap-4 p-6" data-cadre-profile={userId}>
@@ -61,10 +78,10 @@ export function UserProfile({ userId }: { userId: string }) {
           aria-hidden
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium"
         >
-          {(found?.name ?? userId).slice(0, 2).toUpperCase()}
+          {heading.slice(0, 2).toUpperCase()}
         </span>
         <div className="min-w-0">
-          <h1 className="truncate text-base font-medium">{found?.name ?? userId}</h1>
+          <h1 className="truncate text-base font-medium">{heading}</h1>
           {/* The id, always, and not only as a fallback. Two people can share a display name, and
               this pane is reached by clicking a name in a message — so the id is what tells the
               reader which of them they are looking at. */}

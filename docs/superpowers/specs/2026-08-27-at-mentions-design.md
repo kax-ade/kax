@@ -226,8 +226,16 @@ Ordering rule: the held queue drains in `seq` order, and a flush is atomic with 
   and I4 remembers it per session for free. Fed from data the client already holds — share members,
   presence, workspace role — so it needs **no new relay endpoint**.
 - **i18n** — every new string in both `en` and `zh-CN` catalogs.
-- **Scenarios** — registry entries for: a held mention, a flushed carry, the three identity states,
-  a badge at 1 and at 9+, and the profile pane in the right group.
+- **Scenarios** — four registry entries, all rendered and inspected:
+  `session-mentions-held` (two held turns then the flush), `session-mentions-unresolved` (the three
+  identity states side by side), `chats-mention-badges` (1, 9+, and a row where somebody *else* was
+  mentioned, which must draw nothing), `user-profile-foreign`.
+
+  **Looking at them found two defects no assertion had.** A mention rendered with a double space
+  after it, because the link's horizontal padding sat next to the space the writer typed; and the
+  profile headed an unresolvable person with their raw `userId` while stating underneath that "only
+  the name they were mentioned under is known" — the one fact it claimed to have was the one thing it
+  did not show. The snapshot name is now carried to the pane.
 
 ## 9. Testing
 
@@ -239,7 +247,7 @@ go red, restored.
 | `packages/protocol` | `MentionRef` round-trips; `mention.state` parses; an unknown `InjectedSpanKind` still degrades (open enum) |
 | `crates/cadre-daemon` | a mention is not sent to the adapter; the next plain message carries it; `pending` increments, and clears **only** on the mentionee's own message; an unauthorised `userId` is dropped; a message whose mentions are *all* dropped goes to the agent; the queue rebuilds from the ring on re-materialise; PTY flush is one line |
 | `packages/client` | picker lists viewers ∪ members incl. offline; spans survive editing; the three render states; badge count and its `aria-label`; profile opens in the right group |
-| e2e (Playwright) | two-client: alice mentions bob, bob's badge appears, bob replies, badge clears. `test.describe.serial` — it shares session state across cases |
+| e2e, two clients + the **real `cadred`** (`src/mentions.e2e.test.ts`) | alice mentions bob, bob is badged, the agent receives **nothing**, bob replies and his badge clears, the next plain turn carries both messages, the queue drains. Plus: a mention of somebody unknown still delivers the message. This is the only place the daemon's behaviour and the client's reading of it are checked against each other |
 
 Local suites are ~80s in total, so all of them run rather than a chosen subset.
 

@@ -18,11 +18,11 @@ import { reportWorkbenchProblem } from "./problems.js";
  * Failures are **reported rather than swallowed**, unlike `closeDraftPane`'s. The reader clicked a
  * name and expected a tab; if none appears, nothing else on screen would say why.
  */
-export async function openProfilePane(userId: string): Promise<void> {
+export async function openProfilePane(userId: string, name?: string): Promise<void> {
   try {
     const { registerProfilePane } = await import("./profilePane.js");
     const api = await registerProfilePane();
-    await api.open(userId);
+    await api.open(userId, name);
   } catch (error) {
     reportWorkbenchProblem("Could not open the profile", error);
   }
