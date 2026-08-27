@@ -11,7 +11,8 @@ use cadre_protocol::binding::{
     reserved_spawn_arg_refusal,
 };
 use cadre_protocol::generated::{
-    BindingSpec, EventKind, McpServerConfig, PermissionDecision, PermissionDecisionScope,
+    BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
+    PermissionDecisionScope,
     PermissionWithdrawalCause, RebindTarget, Role, SessionActivityState, SessionInput,
     SessionInterrupt, SessionLifecycleChange, SessionMode, SessionSpawn, SessionState,
     SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
@@ -799,7 +800,12 @@ impl SessionManager {
                 /// `true` only when the daemon both logged a `user_message` for this send **and**
                 /// that log entry is what started the lifecycle — see the `Err` arm below, which
                 /// is the whole reason the flag is carried instead of recomputed.
-                Deliver(Arc<dyn crate::adapter::AgentSession>, bool),
+                ///
+                /// The third field is **what to send**, which is no longer `command.text`: a
+                /// message that flushes a held exchange carries it in front. Passed rather
+                /// than recomputed after the lock, because the queue was drained *inside* it
+                /// and recomputing would find it empty.
+                Deliver(Arc<dyn crate::adapter::AgentSession>, bool, String),
             }
             // Read before the lock, because the bridge map is a different lock and the two are never
             // held together. See `crate::pty::bridge`'s header.
@@ -850,6 +856,82 @@ impl SessionManager {
                     state.reply_error(ctx, &session_id, "observer role is read-only", Some(&msg_id));
                     return Next::Done;
                 }
+                // ------------------------------------------------------------ mentions
+                //
+                // **Before the `pty` branch, deliberately.** A held message must not reach the
+                // agent at all, and in `pty` mode "reaching the agent" is a byte write to a live
+                // terminal — so a check placed after that branch would have typed the message into
+                // the CLI and then decided not to send it.
+                //
+                // Authorisation is by `may_be_mentioned` rather than `effective_role`: these ids
+                // come off the wire, and a default of `Collaborator` for an id nobody has heard of
+                // would let any string mint a badge. Unusable mentions are **dropped, never
+                // refused** — see `mentions::usable_mentions`. If that empties the list the message
+                // is no longer a mention and falls through to the ordinary paths below, which is the
+                // failure direction that matters: a message held for a mention the daemon refused to
+                // honour is one nobody ever receives.
+                let usable = crate::mentions::usable_mentions(
+                    &command.text,
+                    &command.mentions,
+                    |user_id| state.may_be_mentioned(&session_id, user_id),
+                );
+                if crate::mentions::is_held(&usable) {
+                    // Logged for the humans, and **`mentions` on the event is what tells every
+                    // reader the agent never saw this turn.** In `pty` mode this is also the one
+                    // place a `user_message` is emitted by the daemon rather than by the tail (§7.2
+                    // R2): the message is never typed into the CLI, so the CLI never writes it to
+                    // its transcript and the tail has nothing to normalize. R2 forbids echoing a
+                    // turn the tail will also write; there is no such turn here.
+                    let seq = state.emit_session_event(
+                        &session_id,
+                        EventKind::UserMessage,
+                        json!({
+                            "userId": who.user_id,
+                            "name": who.name,
+                            "text": command.text,
+                            "mentions": usable,
+                        }),
+                    );
+                    if let Some(session) = state.sessions.get_mut(&session_id) {
+                        if let Some(seq) = seq {
+                            session.hold(crate::mentions::HeldMessage {
+                                seq,
+                                from_name: who.name.clone(),
+                                // Stripped: the recipients are named on the left of the carried
+                                // line, so the `@...` runs would say them a second time -- and a
+                                // second form of address inside the body works against the very
+                                // thing the wrapper is establishing.
+                                text: crate::mentions::strip_mentions(&command.text, &usable),
+                                to_names: usable.iter().map(|m| m.name.clone()).collect(),
+                            });
+                        }
+                        // Both halves of D4 in one place: the people named now owe an answer, and
+                        // the sender no longer does, whether or not this message named anybody back.
+                        let bumped = session
+                            .bump_pending(usable.iter().map(|m| m.user_id.clone()), &who.user_id);
+                        let cleared = session.clear_pending(&who.user_id);
+                        if bumped || cleared {
+                            state.emit_mention_state(&session_id);
+                        }
+                    }
+                    // No `agent.send`, and no `Operation::Send` fed to the lifecycle: nothing is
+                    // executing, so a session that was idle stays idle rather than showing a turn
+                    // that will never settle.
+                    return Next::Done;
+                }
+                // Not held, so this message is the one that flushes. Drained under the same lock
+                // that logged it, so two senders racing cannot both carry the same exchange.
+                let carried = state
+                    .sessions
+                    .get_mut(&session_id)
+                    .map(Session::drain_held)
+                    .unwrap_or_default();
+                if let Some(session) = state.sessions.get_mut(&session_id) {
+                    if session.clear_pending(&who.user_id) {
+                        state.emit_mention_state(&session_id);
+                    }
+                }
+
                 if has_terminal {
                     // In `pty` mode `send()` is a byte write to the terminal, so it goes through the
                     // same lease every keystroke does (§7.2 R3). Deliberately *not* extended to `sdk`
@@ -883,9 +965,19 @@ impl SessionManager {
                     if let Some(session) = state.sessions.get_mut(&session_id) {
                         session.expect_user_message(&who.user_id, &who.name, &command.text, &now);
                     }
+                    // **The carry goes in front of the keystrokes, on one line.** A PTY write is
+                    // typing and a newline submits the prompt, so `carry_line` re-marks internal
+                    // newlines as `¶` (see `mentions.rs`). What the human typed is parked *without*
+                    // the carry on purpose: `Session::attributed` matches a parked author against
+                    // the **post-strip** text, and `cadre-adapter`'s mirror strips the wrapper back
+                    // out — so the plain text is exactly what will come back to be matched.
+                    let to_send = match crate::mentions::carry_line(&carried) {
+                        Some(carry) => format!("{carry}{}", command.text),
+                        None => command.text.clone(),
+                    };
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
                     // session's stream to correct and must stay addressed to the sender.
-                    return Next::Deliver(agent, false);
+                    return Next::Deliver(agent, false, to_send);
                 }
                 // **Read before the `user_message`, because the `user_message` is what changes
                 // it.** A refusal is only this session's news when *this* send is the turn the
@@ -897,11 +989,27 @@ impl SessionManager {
                     .sessions
                     .get(&session_id)
                     .is_some_and(|s| *s.lifecycle.state() == SessionActivityState::Idle);
-                state.emit_session_event(
-                    &session_id,
-                    EventKind::UserMessage,
-                    json!({ "userId": who.user_id, "name": who.name, "text": command.text }),
-                );
+                // **`text` stays what the person typed; the carry rides in `fullText`.** That split
+                // already exists on `UserMessageData` for the vendor CLIs' own injections, and it is
+                // exactly the same claim here: the bubble shows the sentence, the disclosure shows
+                // what the model actually received, and `injected` says what the difference was.
+                // Putting the wrapper in `text` would attribute CADRE's preamble to a person.
+                let to_send = match crate::mentions::carry_block(&carried) {
+                    Some(carry) => format!("{carry}{}", command.text),
+                    None => command.text.clone(),
+                };
+                let mut data = json!({
+                    "userId": who.user_id, "name": who.name, "text": command.text,
+                });
+                if to_send != command.text {
+                    data["fullText"] = json!(to_send);
+                    data["injected"] = json!([{
+                        "kind": InjectedSpanKind::HumanSideConversation.as_str(),
+                        // Scalar values, matching what the mirror reports for every other span.
+                        "chars": to_send.chars().count() - command.text.chars().count(),
+                    }]);
+                }
+                state.emit_session_event(&session_id, EventKind::UserMessage, data);
                 // The lease is advisory in `sdk` mode and is *not* claimed here — only re-armed for
                 // the person who already holds it, so a turn does not lapse mid-conversation.
                 let held = state
@@ -913,11 +1021,11 @@ impl SessionManager {
                     state.arm_turn(&session_id, holder, &connection_id);
                     state.emit_turn(&session_id, None);
                 }
-                Next::Deliver(agent, started_the_turn)
+                Next::Deliver(agent, started_the_turn, to_send)
             });
             match next {
                 Next::Done => {}
-                Next::Deliver(agent, started_the_turn) => {
+                Next::Deliver(agent, started_the_turn, to_send) => {
                     // **Issue #187 is the `let _` this replaces.** One `Result` stands between a
                     // keystroke and the agent, and discarding it made every refusal an adapter can
                     // raise into a message that simply evaporates: the session stays `running`, the
@@ -933,7 +1041,7 @@ impl SessionManager {
                     // two, also logged** — see the `Err` arm: those refuse before anything is
                     // written, while this one refuses after a `user_message` is already in the
                     // numbered stream.
-                    match agent.send(&command.text).await {
+                    match agent.send(&to_send).await {
                         // **The lifecycle's only input that is evidence without output**, and on a
                         // `pty` binding the only evidence a turn was submitted at all — the vendor
                         // transcript is the sole witness there and may never be written. Fed here

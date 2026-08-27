@@ -17,7 +17,8 @@ use std::time::Duration;
 use cadre_protocol::binding::redact_endpoint;
 use cadre_protocol::generated::{
     ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
-    DaemonEvent, EventKind, McpServerConfig, PermissionWithdrawalCause, PermissionWithdrawnData,
+    DaemonEvent, EventKind, McpServerConfig, MentionState, PermissionWithdrawalCause,
+    PermissionWithdrawnData,
     Presence, PresenceViewer, Role, SessionEvent, SessionEventEvent, SessionLifecycle,
     SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
     SessionStatus, SessionSummary, StateUpdateData, Turn, Vendor, Viewer,
@@ -953,6 +954,52 @@ impl State {
             .unwrap_or(Role::Collaborator)
     }
 
+    /// Whether this id names somebody who may be @-mentioned in this session.
+    ///
+    /// **Not `effective_role`.** That answers "what may this person do here" and defaults to
+    /// `Collaborator` for an id it has never heard of, which is right for a write arriving over an
+    /// authenticated socket and exactly wrong here: the ids in a `mentions` array are typed by a
+    /// client, so defaulting to yes would let any string become a badge nobody can clear.
+    ///
+    /// The three ways to be known are the three places the daemon learns about people: attached
+    /// connections (presence), the relay's share snapshot (`default_roles`, synced by the
+    /// forwarder), and this session's own role grants. The share snapshot is what makes an **offline**
+    /// colleague mentionable, which is the case the feature exists for — you @ somebody precisely
+    /// because they are not watching.
+    ///
+    /// A revoked user is refused. An `Observer` is **allowed**: they cannot reply in-channel yet, so
+    /// their badge stands until they take the keyboard, and that is the prompt to do so rather than a
+    /// stuck counter.
+    pub fn may_be_mentioned(&self, session_id: &str, user_id: &str) -> bool {
+        if matches!(self.default_roles.get(user_id), Some(None)) {
+            return false;
+        }
+        if self.default_roles.contains_key(user_id) {
+            return true;
+        }
+        if self.roles.get(session_id).is_some_and(|m| m.contains_key(user_id)) {
+            return true;
+        }
+        self.connections
+            .values()
+            .any(|conn| conn.sessions.contains(session_id) && conn.identity.user_id == user_id)
+    }
+
+    /// Publish this session's badge counters. No-op when the session is gone.
+    ///
+    /// Broadcast, not replied: see `MentionState`'s docstring in the protocol for why a per-viewer
+    /// count on a broadcast roster was the wrong shape and why a map every client filters is the
+    /// right one.
+    pub fn emit_mention_state(&mut self, session_id: &str) {
+        let Some(session) = self.sessions.get(session_id) else { return };
+        let pending = session.pending_mentions();
+        self.emit(DaemonEvent::MentionState(MentionState {
+            r#type: MentionState::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            pending,
+        }));
+    }
+
     pub fn set_role(&mut self, session_id: &str, user_id: &str, role: Role) {
         self.roles
             .entry(session_id.to_string())
@@ -1229,11 +1276,25 @@ impl State {
     }
 
     /// Emit a manager-authored event into a session's numbered stream.
-    pub fn emit_session_event(&mut self, session_id: &str, kind: EventKind, data: Value) {
+    /// Returns the `seq` the event was numbered with, or `None` if the session was gone.
+    ///
+    /// The return value is new and almost every caller ignores it. Its one consumer is the held
+    /// message queue (`mentions.rs`), which has to record *where* a held `user_message` sits in the
+    /// stream — that seq is what orders the carry and what lets the queue be recomputed from the
+    /// replay ring after a mirror is re-materialised. Reading `Session::last_seq()` afterwards would
+    /// have worked today and would be wrong the moment anything else emits between the two calls.
+    pub fn emit_session_event(
+        &mut self,
+        session_id: &str,
+        kind: EventKind,
+        data: Value,
+    ) -> Option<i64> {
         let now = self.now();
-        let Some(session) = self.sessions.get_mut(session_id) else { return };
+        let session = self.sessions.get_mut(session_id)?;
         let emitted = session.emit_event(kind, data, &now);
+        let seq = emitted.seq;
         self.on_emitted(session_id, emitted);
+        Some(seq)
     }
 
     /// What the TypeScript's `emit` closure in `register` does: keep the summary in step with the

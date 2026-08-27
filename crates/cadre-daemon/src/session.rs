@@ -15,16 +15,18 @@
 //! update `lastSeq` and the ledgers) publishes it. Same order of operations, no re-entrancy, and no
 //! `Arc` cycle between a session and the manager that owns it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use cadre_protocol::generated::{
-    ApprovalResolvedData, EventKind, PermissionWithdrawnData, SessionEvent, SessionEventEvent,
+    ApprovalResolvedData, EventKind, InjectedSpanKind, PermissionWithdrawnData, SessionEvent,
+    SessionEventEvent,
 };
 use cadre_protocol::lifecycle::Lifecycle;
 use serde_json::{json, Map, Value};
 
 use crate::adapter::AgentSession;
+use crate::mentions::HeldMessage;
 
 /// Max retained `session.event`s for replay-on-attach (count, not bytes).
 pub(crate) const DEFAULT_BUFFER_LIMIT: usize = 1000;
@@ -100,7 +102,22 @@ pub(crate) struct Session {
     buffer_limit: usize,
     buffer_bytes_limit: usize,
     pending_authors: Vec<PendingAuthor>,
+    /// Messages addressed to a colleague, waiting for somebody to address the agent (`mentions.rs`).
+    held: Vec<HeldMessage>,
+    /// `userId` -> mentions this person has not yet answered. Absent means zero; see
+    /// [`Session::bump_pending`].
+    pending: BTreeMap<String, i64>,
 }
+
+/// How many held messages a session keeps.
+///
+/// A queue only drains when somebody addresses the agent, and nothing obliges anybody to — a room
+/// full of people talking to each other and never to the model is a perfectly ordinary way to use
+/// this feature, and an uncapped queue would grow for as long as they kept it up. The oldest are
+/// dropped from the *carry*, not from the conversation: they remain in the replay ring, the
+/// transcript and the archive, so the humans lose nothing and the model loses only the head of a
+/// side-conversation long enough that its head is no longer the point.
+const HELD_LIMIT: usize = 64;
 
 /// Options a resumed session needs: a mirror re-materialised after eviction, or a T1 rebind.
 #[derive(Default)]
@@ -134,13 +151,155 @@ impl Session {
             buffer_limit: options.buffer_limit.unwrap_or(DEFAULT_BUFFER_LIMIT),
             buffer_bytes_limit: options.buffer_bytes_limit.unwrap_or(DEFAULT_BUFFER_BYTES_LIMIT),
             pending_authors: Vec::new(),
+            held: Vec::new(),
+            pending: BTreeMap::new(),
         };
         for entry in options.seed {
             session.buffer_bytes += entry.bytes;
             session.buffer.push_back(entry);
         }
         session.trim_buffer();
+        // **After the ring is seeded, and from the ring.** A re-materialised mirror inherits the
+        // conversation, and a message somebody is still waiting on an answer to is part of the
+        // conversation — a queue reset to empty here would silently un-ask every outstanding
+        // question and clear every badge, which reads to the people involved as their colleague
+        // having answered.
+        session.rebuild_mentions_from_ring();
         session
+    }
+
+    /// Recover the held queue and the badge counters from the replay ring.
+    ///
+    /// **Needs no extra field on the wire**, because a flush drains the *whole* queue: a held
+    /// message is therefore exactly a `user_message` carrying `mentions` whose seq is greater than
+    /// that of the last flush — and a flush is identifiable as a `user_message` carrying an injected
+    /// span of kind `human_side_conversation`. Recording consumed seqs on the event was considered
+    /// and dropped as a second source of truth for a fact the log already implies.
+    ///
+    /// A badge is cleared by its owner sending anything (design D4), so the counters are rebuilt the
+    /// same way: a mention counts only if its author has not spoken since.
+    ///
+    /// Best-effort by construction. The ring is trimmed at [`DEFAULT_BUFFER_BYTES_LIMIT`], so a
+    /// mention old enough to have been evicted cannot be recovered — the design says so, and Phase
+    /// 2's relay index is what closes it.
+    fn rebuild_mentions_from_ring(&mut self) {
+        let mut flushed_through = i64::MIN;
+        let mut held: Vec<HeldMessage> = Vec::new();
+        // seq of each user's most recent message of any kind, held or not.
+        let mut last_spoke: BTreeMap<String, i64> = BTreeMap::new();
+
+        for entry in &self.buffer {
+            if entry.event.event.kind != EventKind::UserMessage {
+                continue;
+            }
+            let Some(data) = entry.event.event.data.as_ref() else { continue };
+            let seq = entry.event.seq;
+
+            if let Some(user_id) = data.get("userId").and_then(Value::as_str) {
+                last_spoke.insert(user_id.to_string(), seq);
+            }
+            if carried_a_side_conversation(data) {
+                flushed_through = flushed_through.max(seq);
+            }
+            let mentions = data.get("mentions").and_then(Value::as_array);
+            let Some(mentions) = mentions.filter(|m| !m.is_empty()) else { continue };
+            held.push(HeldMessage {
+                seq,
+                from_name: data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                text: data.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+                to_names: mentions
+                    .iter()
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect(),
+            });
+        }
+
+        // Counters first, from every mention in the ring rather than only the un-flushed ones: a
+        // question that has been carried to the agent is still a question its recipient has not
+        // answered, and the badge tracks the answer, not the carry.
+        let mut pending: BTreeMap<String, i64> = BTreeMap::new();
+        for entry in &self.buffer {
+            if entry.event.event.kind != EventKind::UserMessage {
+                continue;
+            }
+            let Some(data) = entry.event.event.data.as_ref() else { continue };
+            let Some(mentions) = data.get("mentions").and_then(Value::as_array) else { continue };
+            for mention in mentions {
+                let Some(user_id) = mention.get("userId").and_then(Value::as_str) else { continue };
+                if last_spoke.get(user_id).is_some_and(|spoke| *spoke > entry.event.seq) {
+                    continue;
+                }
+                *pending.entry(user_id.to_string()).or_insert(0) += 1;
+            }
+        }
+
+        held.retain(|message| message.seq > flushed_through);
+        held.sort_by_key(|message| message.seq);
+        self.held = held;
+        self.trim_held();
+        self.pending = pending;
+    }
+
+    // --------------------------------------------------------------------------- mentions
+
+    /// Park a message that was addressed to a colleague. See `mentions.rs`.
+    pub fn hold(&mut self, message: HeldMessage) {
+        self.held.push(message);
+        self.trim_held();
+    }
+
+    fn trim_held(&mut self) {
+        // Drops the *oldest*, so what survives is the tail of the exchange — the part a turn
+        // starting now is most likely to be about. See [`HELD_LIMIT`].
+        while self.held.len() > HELD_LIMIT {
+            self.held.remove(0);
+        }
+    }
+
+    /// Take everything waiting, leaving the queue empty. Called on the flush path only.
+    pub fn drain_held(&mut self) -> Vec<HeldMessage> {
+        std::mem::take(&mut self.held)
+    }
+
+    #[cfg(test)]
+    pub fn held(&self) -> &[HeldMessage] {
+        &self.held
+    }
+
+    /// Add one outstanding mention for each named person; `true` if anything changed.
+    ///
+    /// The sender is skipped: mentioning yourself is a way of writing a note, not of asking yourself
+    /// for help, and a badge you can never clear by replying (you just did) would be permanent.
+    pub fn bump_pending(&mut self, user_ids: impl IntoIterator<Item = String>, sender: &str) -> bool {
+        let mut changed = false;
+        for user_id in user_ids {
+            if user_id == sender {
+                continue;
+            }
+            *self.pending.entry(user_id).or_insert(0) += 1;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Forget what this person was owed, because they have just spoken; `true` if anything changed.
+    ///
+    /// Called on **both** the held and the flush path. D4 clears a badge when its owner sends a
+    /// message, and says nothing about whether that message mentioned somebody back — putting this
+    /// on only one path is what would leave a replier's own badge stuck for ever.
+    pub fn clear_pending(&mut self, user_id: &str) -> bool {
+        self.pending.remove(user_id).is_some()
+    }
+
+    /// The map for a `mention.state`. Cloned rather than borrowed: the caller publishes it after the
+    /// state lock is released.
+    pub fn pending_mentions(&self) -> BTreeMap<String, i64> {
+        self.pending.clone()
     }
 
     /// The replay ring, for handing to the session that replaces this one across a rebind.
@@ -352,6 +511,22 @@ pub(crate) fn permission_withdrawn_json(data: &PermissionWithdrawnData) -> Value
 /// `over_budget`, i.e. treats an unusual payload as large. Undercounting only loosens the ring's byte
 /// cap and overcounting only shortens scrollback — neither can produce a wrong event.
 #[must_use]
+/// Whether this `user_message` payload is the one that flushed a held exchange.
+///
+/// Read off `injected` rather than by looking for the wrapper text in `fullText`: the marker is the
+/// structured claim, and matching prose would break the moment the wrapper's wording is reworded —
+/// which is a thing wording invites.
+fn carried_a_side_conversation(data: &Value) -> bool {
+    data.get("injected")
+        .and_then(Value::as_array)
+        .is_some_and(|spans| {
+            spans.iter().any(|span| {
+                span.get("kind").and_then(Value::as_str)
+                    == Some(InjectedSpanKind::HumanSideConversation.as_str())
+            })
+        })
+}
+
 pub fn approx_bytes(value: &Value, over_budget: usize) -> usize {
     let mut state = WalkState { nodes: 0, over: false };
     let total = walk(value, 0, &mut state);
