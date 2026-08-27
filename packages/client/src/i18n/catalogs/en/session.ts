@@ -232,6 +232,34 @@ export const session = {
     statusTitle: "{{status}} session",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
+    /**
+     * The row's `...` trigger. "More actions" rather than naming any one of them: the list behind it
+     * grows, and a label that promised "rename" would be wrong the moment it did.
+     */
+    sessionMenuAria: "more actions for {{title}}",
+    sessionMenuTitle: "More actions",
+    /**
+     * Filing a conversation away, and taking that back.
+     *
+     * The command underneath is `session.setDone`, which `sessionHeader` calls `Done`. Two words for
+     * one flag is a real cost, paid deliberately: the header's button is a *state* the reader toggles
+     * while looking at the conversation, and this is a verb in a list of verbs, where `Done` reads as
+     * a status rather than as something a click will do.
+     *
+     * Still not the encrypted transcript backup (`/archives/*`), which is a different feature.
+     */
+    archive: "Archive",
+    unarchive: "Unarchive",
+    archiveSessionAria: "archive session {{title}}",
+    unarchiveSessionAria: "unarchive session {{title}}",
+    /**
+     * Drawn and inert: no `session.delete` exists. Offered rather than omitted because a missing item
+     * answers "can I delete this?" with silence, which reads as "look elsewhere" rather than as "not
+     * yet"; the sentence is what makes it the second one.
+     */
+    delete: "Delete",
+    deleteSessionAria: "delete session {{title}}",
+    deleteUnavailable: "Deleting a session isn't supported yet",
     // The badge marking the box the reader is on, in every list that names machines. Short because
     // it sits inside a row beside a name that may already be long.
     thisMachineBadge: "this machine",

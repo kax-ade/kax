@@ -311,10 +311,34 @@ test("Connect in a relay workspace builds the relay transport, not a local socke
   await expect(page.getByLabel("transport", { exact: true })).toContainText("Relay");
 });
 
-test("renaming a session from its row sends session.rename", async ({ page }) => {
+test("renaming a session from its row's menu sends session.rename", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  await page.getByRole("button", { name: "rename session Fix the transport race" }).click();
+  await page.getByRole("button", { name: "more actions for Fix the transport race" }).click();
+  await page.getByRole("menuitem", { name: "rename session Fix the transport race" }).click();
+  const input = page.getByLabel("session name");
+  await input.fill("Transport race");
+  await input.press("Enter");
+
+  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  expect(sent).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "session.rename", sessionId: "chat-race", name: "Transport race" }),
+    ]),
+  );
+});
+
+/**
+ * The other way in, in a real browser: a double-click on the title opens the same editor.
+ *
+ * Worth an e2e rather than only the jsdom case, because the gesture competes with the row's own
+ * click - the first of the two opens the session, and this asserts the second still lands on the
+ * title rather than on whatever the open re-rendered underneath it.
+ */
+test("double-clicking a session title renames it in place", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+
+  await page.getByText("Fix the transport race", { exact: true }).dblclick();
   const input = page.getByLabel("session name");
   await input.fill("Transport race");
   await input.press("Enter");

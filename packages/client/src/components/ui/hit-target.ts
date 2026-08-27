@@ -20,7 +20,7 @@
  *
  * Centred by `left/top: 50%` and a -12px margin rather than by growing from an edge, so the square
  * is 24x24 **whatever the control's own box is** - which is the property that makes one constant
- * serve a 16px gear, a 20px `+` and a 20px pencil. That is also why this is a shared constant and
+ * serve a 16px gear, a 20px `+` and a 20px menu trigger. That is also why this is a shared constant and
  * not three `className` edits: `MachineSection` composes the header from three separate modules
  * (`MachineSettingsButton`, its own disclosure button, and whatever the caller passes as `addSlot`),
  * so three copies of the geometry is three places for the next control to be added inconsistently.
@@ -45,11 +45,11 @@
  * ## Two exports, because `position` is the one part that cannot be shared
  *
  * The square is placed against its control, so the control has to be the pseudo-element's containing
- * block. Most are in normal flow and need `relative` added; `ChatList`'s rename pencil is already
- * `absolute` over the row, and handing it `relative` as well would be a **silent** layout break -
- * both are declarations of `position`, `tailwind-merge` is not in play on a template-literal
+ * block. Most are in normal flow and need `relative` added; `ChatList`'s row-action trigger is
+ * already `absolute` over the row, and handing it `relative` as well would be a **silent** layout
+ * break - both are declarations of `position`, `tailwind-merge` is not in play on a template-literal
  * `className`, and Tailwind emits `.relative` after `.absolute`, so `relative` would win and the
- * pencil would leave its corner and rejoin the row's flow. Hence a positioned variant rather than a
+ * trigger would leave its corner and rejoin the row's flow. Hence a positioned variant rather than a
  * comment asking the next author to remember.
  */
 const HIT_TARGET_BOX =
