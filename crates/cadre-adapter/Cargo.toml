@@ -59,6 +59,13 @@ futures = { workspace = true }
 # spends three paragraphs warning about. One regex engine for one measured table is the cheap side
 # of that trade.
 regex = "1"
+# One job: `mirror/transcript.rs::vendor_timestamp`, which turns a vendor transcript's own
+# `timestamp` field into the RFC 3339 UTC instant `SessionEventMsg.ts` requires (#455). It has to
+# *parse*, not merely copy — the wire type is validated, so a record carrying `"last tuesday"` must
+# be recognised as unusable here rather than refused three layers later — and a hand-rolled RFC 3339
+# reader that is wrong about leap seconds or offsets would silently misdate a conversation. Already
+# in the workspace and already compiled for `cadre-daemon`, so this costs no new tree.
+chrono = { workspace = true }
 # The PTY itself. `node-pty`'s Rust equivalent: it owns the ConPTY / openpty difference, the
 # `CommandBuilder` environment block, and the resize ioctl. Nothing else in the ecosystem covers
 # Windows ConPTY and Unix in one API.

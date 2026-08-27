@@ -1223,8 +1223,18 @@ impl State {
         if session.epoch != epoch {
             return;
         }
+        // `now` stays the *observation* time, and the two readings are deliberately not merged.
+        // `from_agent` ages the pending-author ledger, which is a fact about this daemon's own
+        // clock — feeding it a stamp from a week-old transcript line would expire (or refuse to
+        // expire) parked identities against a time that has nothing to do with when they were
+        // parked.
         let data = session.from_agent(event.kind, event.data, &now);
-        let emitted = session.emit_event(event.kind, data, &now);
+        // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
+        // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
+        // the fallback and not the rule, because it is right for a live adapter (arrival *is*
+        // occurrence there) and false for every line of a conversation read off disk.
+        let ts = event.occurred_at.as_deref().unwrap_or(now.as_str());
+        let emitted = session.emit_event(event.kind, data, ts);
         self.on_emitted(session_id, emitted);
     }
 
@@ -1243,10 +1253,18 @@ impl State {
         let alive = state == SessionState::Alive;
         if let Some(summary) = self.summaries.get_mut(session_id) {
             summary.last_seq = event.seq;
-            // `alive` only. A tailed transcript's events are stamped with the clock at the moment the
-            // tailer *reads* the line, so backfilling a week-old file on first attach would date it
-            // "just now". The file's mtime is the honest witness there, and discovery feeds it
-            // through `mark_modified`.
+            // `alive` only. A mirror is `occupied`, never alive: `modified_at` for a conversation
+            // this daemon does not execute comes from the file's mtime, which discovery feeds in
+            // through `mark_modified`, and letting a tail write it would make "last activity"
+            // depend on when a reader happened to attach.
+            //
+            // The rule stands after #455 for a different reason than the one first written here.
+            // It used to say a tail's events are stamped when the tailer *reads* the line, so
+            // backfill would date a week-old file "just now"; that is no longer true — the stamp is
+            // now the vendor's own. What the change does is make this safe on the one tailed path
+            // that *is* alive, a `pty` binding resuming an existing transcript: those replayed lines
+            // carry their real, older instants, and `advance_modified` only ever moves forward, so a
+            // backfill can no longer date the row from the moment it was read.
             if alive {
                 advance_modified(summary, &event.ts);
             }

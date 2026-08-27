@@ -36,12 +36,24 @@ pub use cadre_protocol::generated::PermissionDecisionScope as ApprovalScope;
 pub struct NormalizedEvent {
     pub kind: EventKind,
     pub data: Value,
+    /// When the **vendor** recorded this happening, for the one class of adapter that can know:
+    /// a transcript being replayed. `None` — every live adapter — means the manager's own clock is
+    /// the honest answer. `cadre_adapter::NormalizedEvent::occurred_at` carries the full reasoning;
+    /// this is the same field on the manager's side of the seam.
+    pub occurred_at: Option<String>,
 }
 
 impl NormalizedEvent {
     #[must_use]
     pub fn new(kind: EventKind, data: Value) -> Self {
-        Self { kind, data }
+        Self { kind, data, occurred_at: None }
+    }
+
+    /// Say when the vendor recorded this happening. See [`NormalizedEvent::occurred_at`].
+    #[must_use]
+    pub fn at(mut self, occurred_at: Option<String>) -> Self {
+        self.occurred_at = occurred_at;
+        self
     }
 }
 
