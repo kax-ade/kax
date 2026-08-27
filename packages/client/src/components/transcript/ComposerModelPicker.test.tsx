@@ -5,7 +5,7 @@ import type { MachineInfo, SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
-import { resetEndpointModelsCache } from "../useEndpointModels.js";
+import { rememberEndpointModels, resetEndpointModelsCache } from "../useEndpointModels.js";
 import { SessionPanel } from "../SessionPanel.js";
 import { SWITCH_PENDING_MS } from "./ComposerModelPicker.js";
 
@@ -505,6 +505,33 @@ describe("what the picker calls a model", () => {
     const rows = (await open(user)).join("|");
     expect(rows).toContain("Opusopus");
     expect(rows).not.toContain("listed by");
+  });
+
+  /**
+   * **A newer reading reaches a menu that is already on screen.**
+   *
+   * The machine-settings modal covers the app rather than replacing it, so the composer behind it
+   * stays mounted while the active profile is changed or the endpoint is asked again. A cache keyed
+   * by machine cannot tell that happened, so without this the row would go on *confirming a complete
+   * id* from a gateway the next session will not talk to — worse than stale, because it is a naming
+   * claim. (Raised by an independent review.)
+   */
+  it("re-names its rows when the providers page hands over a newer reading", async () => {
+    const user = userEvent.setup();
+    setup({ machine: ALIASES, summary: { model: "opus" } });
+    await user.click(screen.getByLabelText(PICKER));
+    const before = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "").join("|");
+    expect(before).toContain("Opusopus");
+    expect(before).not.toContain("listed by");
+
+    act(() => {
+      rememberEndpointModels("local", servingProfile(["claude-opus-4-8"]));
+    });
+
+    await vi.waitFor(() => {
+      const after = screen.getAllByRole("option").map((o) => o.textContent ?? "").join("|");
+      expect(after).toContain("Opusclaude-opus-4-8 · listed by https://api.example.ai/v1, sent as opus");
+    });
   });
 
   /**

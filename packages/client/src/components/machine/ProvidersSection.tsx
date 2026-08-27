@@ -14,7 +14,7 @@ import { versionFor, type MachineProvidersSnapshot } from "../../store/controlle
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { DEFAULT_MODEL_ID, modelIdentity, nameModel, splitModifier } from "../modelIdentity.js";
-import { endpointModelsOf, type EndpointModels } from "../useEndpointModels.js";
+import { endpointModelsOf, rememberEndpointModels, type EndpointModels } from "../useEndpointModels.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { cn } from "../../lib/utils.js";
@@ -370,6 +370,24 @@ export function ProvidersSection({
   }, [read]);
 
   const snapshot = loaded.snapshot;
+
+  /*
+    **Hand every reading to the pickers** (#454), and from one place rather than at each of the four
+    that settle a snapshot.
+
+    The composers name a model from the *active profile's* endpoint list, and that list moves under
+    them here: a profile added, the active one changed, "Ask the endpoint" pressed again. Their cache
+    is keyed by machine and could not tell, so a menu behind this modal would have gone on confirming
+    a complete id from a gateway the next session will not use — worse than stale, because it is a
+    naming claim. (Raised by an independent review, which was right that the first version's
+    "confined to a second line" reasoning missed the difference.)
+
+    A push rather than an invalidation: this page has just read the file, so re-asking the machine
+    would be a slower route to a fact the window already holds.
+  */
+  useEffect(() => {
+    if (snapshot !== undefined) rememberEndpointModels(machineId, snapshot);
+  }, [machineId, snapshot]);
 
   const writeModels = useCallback(
     async (forVendor: Vendor, ids: readonly string[], defaultModel?: string) => {

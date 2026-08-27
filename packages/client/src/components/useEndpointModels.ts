@@ -35,12 +35,44 @@ const UNKNOWN: EndpointModels = Object.freeze({});
  * same machine in the same render. A **failed** read is deleted rather than remembered, so a daemon
  * that was briefly unreachable does not pin every row to "unknown" for the rest of the session.
  *
- * It is not invalidated on a write, and that is a deliberate bound rather than an oversight: the
- * Providers page does its own read and holds its own state, so the staleness is confined to a
- * *second line under a menu row* until the window is reloaded. Anything stronger would mean a
- * subscription to a file this surface only reads.
+ * # It has to be replaceable, and that is not tidiness
+ *
+ * The first version was never invalidated, on the reasoning that the staleness was confined to a
+ * second line under a menu row. An independent review was right that this is a different kind of
+ * wrong from stale: switch the active profile, or press "Ask the endpoint" again, and a cached
+ * answer would go on **confirming a complete id** from a gateway the next session will not talk to —
+ * which is the confidently-wrong naming this whole change exists to remove, sourced one step further
+ * away.
+ *
+ * So the Providers page hands its own reading over through {@link rememberEndpointModels} rather than
+ * this being invalidated and re-fetched: that page has just read the file, so the newest answer is
+ * already in the window and a second round trip would only be a slower way to learn the same thing.
  */
 const answers = new Map<string, Promise<MachineProvidersSnapshot | undefined>>();
+
+/**
+ * The mounted pickers, so a replaced answer reaches the ones already on screen.
+ *
+ * Without this the fix would be half of one: the machine-settings modal covers the app rather than
+ * replacing it, so the composer behind it is still mounted when the profile changes and would keep
+ * its own `useState` copy of the superseded reading until something else remounted it.
+ */
+const listeners = new Set<() => void>();
+
+/**
+ * **What the Providers page has just read, given to every picker** — the newest answer, for free.
+ *
+ * Called with each snapshot that page settles on, which covers the initial read and every accepted
+ * write: a profile added, the active one changed, a discovery stored. It is deliberately *push*
+ * rather than an invalidation, so nothing has to re-ask a machine for a fact this window already
+ * holds.
+ */
+export function rememberEndpointModels(machineId: string, snapshot: MachineProvidersSnapshot): void {
+  answers.set(machineId, Promise.resolve(snapshot));
+  // A copy, because a listener that unsubscribes while being notified would otherwise mutate the set
+  // mid-iteration.
+  for (const notify of [...listeners]) notify();
+}
 
 /** Test seam: forget every read, so a case can count the requests its own render makes. */
 export function resetEndpointModelsCache(): void {
@@ -82,6 +114,20 @@ export function useEndpointModels(machineId: string, vendor: Vendor | undefined,
    * stale one.
    */
   const [read, setRead] = useState<{ key: string; snapshot: MachineProvidersSnapshot | undefined } | undefined>();
+  /**
+   * Bumped whenever {@link rememberEndpointModels} replaces an answer, which is what re-runs the
+   * effect below against the new one. A counter rather than the snapshot itself, because this hook
+   * must not hold a machine's answer twice — the cache is the single copy, and a second one here
+   * would be a place for the two to disagree.
+   */
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    const notify = () => setGeneration((n) => n + 1);
+    listeners.add(notify);
+    return () => {
+      listeners.delete(notify);
+    };
+  }, []);
 
   useEffect(() => {
     if (!enabled || machineId === "" || vendor === undefined) return;
@@ -101,7 +147,7 @@ export function useEndpointModels(machineId: string, vendor: Vendor | undefined,
     return () => {
       live = false;
     };
-  }, [controller, enabled, machineId, vendor]);
+  }, [controller, enabled, machineId, vendor, generation]);
 
   if (vendor === undefined || read === undefined || read.key !== machineId) return UNKNOWN;
   return endpointModelsOf(read.snapshot, vendor);
