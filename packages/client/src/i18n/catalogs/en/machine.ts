@@ -142,6 +142,14 @@ export const machine = {
     registeredEmpty: "Nothing is registered on this machine yet.",
     remove: "Remove",
     removeAria: "stop tracking {{path}}",
+    /**
+     * The folder is gone from the machine and the workspace's record of it is not.
+     *
+     * Stated rather than swallowed, because the visible consequence is puzzling on its own: the row
+     * leaves this list immediately (the daemon answered) while the sidebar keeps a host row for the
+     * machine, with no sessions under it. Naming the leftover is what connects the two.
+     */
+    checkoutNotRetracted: "The folder was removed from this machine, but the workspace still lists it. It will be cleared next time you remove it.",
 
     discoveredHeading: "Discovered",
     // Says why the folder is in the list, which is the whole reason the list exists: these are not
