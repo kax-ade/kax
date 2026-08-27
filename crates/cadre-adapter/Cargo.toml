@@ -38,10 +38,20 @@ cadre-protocol = { path = "../cadre-protocol" }
 # The `sdk`-mode Claude driver. `src/claude/adapter.rs` is the thin `SpawnOptions` -> `ClaudeOptions`
 # wrapper around it; the control protocol itself is not restated here.
 cadre-claude-sdk = { path = "../cadre-claude-sdk" }
-# `session.search` reads each transcript line's own RFC 3339 timestamp and compares it against the
-# epoch-millisecond bounds the command carries. Hand-parsing a date is how a search silently
-# returns the wrong week, and `chrono` is already in the workspace graph, so this adds no new
-# external build edge.
+# Two callers, both parsing a vendor transcript's own RFC 3339 stamps rather than formatting
+# anything:
+#
+# - `session.search` compares each line's timestamp against the epoch-millisecond bounds the
+#   command carries, and hand-parsing a date is how a search silently returns the wrong week;
+# - `mirror/transcript.rs::vendor_timestamp` turns that same field into the RFC 3339 UTC instant
+#   `SessionEventMsg.ts` requires (#455). It has to *parse*, not merely copy — the wire type is
+#   validated, so a record carrying `"last tuesday"` must be recognised as unusable here rather
+#   than refused three layers later — and a hand-rolled reader that is wrong about leap seconds or
+#   offsets would silently misdate a conversation.
+#
+# One entry, because two arrived independently: #459 and #463 each added this line with its own
+# reason, git merged both cleanly, and the duplicate key stopped `cargo metadata` — which is every
+# cargo command — for the whole workspace.
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -59,13 +69,6 @@ futures = { workspace = true }
 # spends three paragraphs warning about. One regex engine for one measured table is the cheap side
 # of that trade.
 regex = "1"
-# One job: `mirror/transcript.rs::vendor_timestamp`, which turns a vendor transcript's own
-# `timestamp` field into the RFC 3339 UTC instant `SessionEventMsg.ts` requires (#455). It has to
-# *parse*, not merely copy — the wire type is validated, so a record carrying `"last tuesday"` must
-# be recognised as unusable here rather than refused three layers later — and a hand-rolled RFC 3339
-# reader that is wrong about leap seconds or offsets would silently misdate a conversation. Already
-# in the workspace and already compiled for `cadre-daemon`, so this costs no new tree.
-chrono = { workspace = true }
 # The PTY itself. `node-pty`'s Rust equivalent: it owns the ConPTY / openpty difference, the
 # `CommandBuilder` environment block, and the resize ioctl. Nothing else in the ecosystem covers
 # Windows ConPTY and Unix in one API.
