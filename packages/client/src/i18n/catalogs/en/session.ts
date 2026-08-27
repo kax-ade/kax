@@ -198,12 +198,34 @@ export const session = {
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",
     /**
-     * The two menus on a machine's second line, and the sentence when the second one empties it.
+     * The machine row's `...`, worded exactly like the chat row's.
      *
-     * Labels rather than icons because the *value* is the thing worth reading at a glance -- a
-     * reader scanning the sidebar needs to know the list is cut to a week, and a funnel glyph says
-     * only that some cut exists. The label is the quiet half; the chosen option carries the weight.
+     * The two are the same affordance one level apart, and a reader who has learned "more actions
+     * for X" on a chat should not have to learn a second phrasing for a machine. Same reason the
+     * generic `title` is duplicated rather than shared: one key per surface keeps a translator free
+     * to disagree about the machine case without moving the session one.
      */
+    machineMenuAria: "more actions for {{machine}}",
+    machineMenuTitle: "More actions",
+    /**
+     * The two submenus inside it, and the sentence when the horizon empties the list.
+     *
+     * These labels used to sit on a second line under the machine name, where the *chosen value*
+     * was on screen at all times -- the argument then was that a reader scanning the sidebar needs
+     * to know the list is cut to a week, and that a funnel glyph says only that some cut exists.
+     * That was true and it is what moving them into a menu costs. It is accepted because the cut is
+     * on by default, so the label was showing on every machine and telling the reader something on
+     * almost none of them; and because the case it genuinely rescued -- the horizon hiding
+     * *everything* -- is answered nearer the confusion by `windowEmpty*` and `windowShowAll` in the
+     * list itself. The submenu trigger still carries its current value, so the answer is a hover
+     * away rather than gone.
+     *
+     * `sortByAria` and `displayAria` keep their wording and move onto the submenu triggers: they
+     * were already the accessible names for these two controls, and renaming them would break the
+     * e2e that reads them for no gain.
+     */
+    sortByLabel: "Sort by",
+    showLabel: "Show",
     sortByAria: "sort {{machine}}'s sessions",
     sortActivity: "Last response",
     sortCreated: "Date created",
@@ -218,6 +240,11 @@ export const session = {
     windowEmpty7d: "No sessions in the last 7 days",
     windowEmpty1m: "No sessions in the last month",
     windowShowAll: "Show all",
+    /**
+     * `machineSettingsAria` is now the accessible name of a *menu item* rather than of the gear it
+     * replaced. Kept verbatim: it reads correctly either way, and it is what the machine-settings
+     * suites already look the modal up by.
+     */
     machineSettingsAria: "settings for {{machine}}",
     machineSettingsTitle: "Machine settings",
     sessionNameAria: "session name",
@@ -275,8 +302,17 @@ export const session = {
     delete: "Delete",
     deleteSessionAria: "delete session {{title}}",
     deleteUnavailable: "Deleting a session isn't supported yet",
-    // The badge marking the box the reader is on, in every list that names machines. Short because
-    // it sits inside a row beside a name that may already be long.
+    /**
+     * The mark for the box the reader is on, in every list that names machines. Short because it
+     * sits inside a row beside a name that may already be long.
+     *
+     * Now worn by **two** renderings of one fact, which is why the key is not renamed to match
+     * either: `ThisMachineBadge` says it in words where there is room (the draft folder menu, the
+     * workspace machines list) and `ThisMachineIcon` says it as a house where there is not (the
+     * sidebar row, 287px wide). The icon is icon-only, so this is both its `aria-label` and its
+     * `title` -- a second key would be one string to translate twice and one chance for the two to
+     * disagree about what the same glyph means.
+     */
     thisMachineBadge: "this machine",
     thisMachine: "This machine",
     thisMachineNotAdded: "not on this server yet",

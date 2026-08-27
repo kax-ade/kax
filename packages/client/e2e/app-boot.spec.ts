@@ -22,6 +22,7 @@ import type {
   SessionSummary,
 } from "@cadre/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
+import { newChatOnAnyMachine } from "./_newChat.js";
 
 let server: DistServer;
 let origin: string;
@@ -319,7 +320,7 @@ test("a new chat highlights its own row, and closing it unfilled throws it away"
   await session.click();
   await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground/);
 
-  await chats.getByRole("button", { name: /^new chat on / }).click();
+  await newChatOnAnyMachine(page);
   const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
   await expect(draftRow).toBeVisible({ timeout: 15_000 });
 
@@ -377,7 +378,7 @@ test("clicking the chat you came from puts it back, and throws the unsent draft 
   await expect(pane).toBeVisible({ timeout: 15_000 });
 
   // The draft replaces it, because buddy mode's left group holds exactly one session editor.
-  await chats.getByRole("button", { name: /^new chat on / }).click();
+  await newChatOnAnyMachine(page);
   const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
   await expect(draftRow).toBeVisible({ timeout: 15_000 });
   await expect(pane).toHaveCount(0);

@@ -3,22 +3,43 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useT } from "../i18n/index.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
-import { MachinePermissionIcon, useMachinePermission } from "./MachinePermissionIcon.js";
-import { MachineStatusDot, NoAccessBadge } from "./MachineRowMarks.js";
-import { MachineSessionViewControls } from "./MachineSessionViewControls.js";
-import { MachineSettingsButton } from "./MachineSettingsButton.js";
-import { ThisMachineBadge, useThisMachineId } from "./ThisMachineBadge.js";
+import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
+import { MachineRowMenu } from "./MachineRowMenu.js";
+import { MachineStatusDot } from "./MachineRowMarks.js";
+import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
 
 /**
  * One machine's block in the chat list: a header naming the box, and its sessions under it.
  *
- * Extracted from `ChatList` so that the three affordances on the header -- fold, settings, add -- are
- * each a separate module rather than three edits to the same forty-five lines. Everything variable
- * here is either its own component (`MachineSettingsButton`, and whatever the caller passes as
- * `addSlot`) or its own hook (`useMachineCollapse`), which is what lets those three land
- * independently without touching this file.
+ * # The header is one line, in every state
+ *
+ * It used to be two. The second line existed because the first ran out of width -- five things plus
+ * an elastic name, and the name is what truncates -- and it carried the permission glyph and the
+ * sort/horizon selects. That cost more than it saved: the line was conditional on facts nobody was
+ * scanning for (a machine with no sessions *and* no permission answer drew one line, either alone
+ * drew two), so two machines with one chat each occupied six rows and the sidebar's rhythm depended
+ * on the wrong thing.
+ *
+ * The fix was not to shorten the second line but to stop needing one (design 2026-08-28):
+ *
+ * - the two text badges became glyphs -- {@link ThisMachineIcon}, and `MachinePermissionIcon`,
+ *   which now paints `none` red because it inherited the dropped `NO ACCESS` badge's job;
+ * - the gear and the two selects became one `...`, {@link MachineRowMenu};
+ * - the spawn `+` went up to the CHATS heading, which is the row that can mean "a new chat"
+ *   without first naming a machine.
+ *
+ * What is left is statements and two controls: fold, and the menu. Everything after the name is
+ * `shrink-0`, so the name is still the only thing that gives way.
+ *
+ * # Order after the name
+ *
+ * `⌂`, then permission, then the count. The glyphs qualify *which machine this is*, and a reader
+ * scanning names should meet them as a suffix rather than as something to read past -- the rule the
+ * badges followed before them. `⌂` leads because identity is the stabler fact: a machine either is
+ * or is not the box you are sitting at, whereas its permission can change under you, and keeping
+ * the volatile glyph next to the menu that explains it keeps the moving parts together.
  */
 export function MachineSection({
   host,
@@ -27,12 +48,14 @@ export function MachineSection({
 }: {
   host: HostGroup;
   /**
-   * The trailing control: a spawn `+` for a real machine, an enrol button for the pending row.
+   * The pending row's enrol button, and nothing else.
    *
-   * A node rather than a branch here because the pending case needs the caller's enrolment state,
-   * and threading that through would make this component know about something only `ChatList` has.
+   * This was the slot the spawn `+` shared, which is why it is still a node rather than a branch:
+   * enrolment needs the caller's in-flight state, and threading that in would make this component
+   * know about something only `ChatList` has. A real machine passes nothing and gets
+   * {@link MachineRowMenu} in its place -- see the call site for why a pending machine gets no menu.
    */
-  addSlot: ReactNode;
+  addSlot?: ReactNode;
   /** The session rows. Rendered inside the `<ul>`, and not rendered at all while collapsed. */
   children: ReactNode;
 }) {
@@ -40,7 +63,6 @@ export function MachineSection({
   const { collapsed, toggle } = useMachineCollapse(host.machineId);
   const count = host.sessions.length;
   const thisMachineId = useThisMachineId();
-  const permission = useMachinePermission(host.machineId);
 
   return (
     <div className="mb-1">
@@ -74,11 +96,14 @@ export function MachineSection({
           unknown={!host.known && host.pending !== true}
         />
         <span className="min-w-0 flex-1 truncate">{host.name}</span>
-        {/* After the name, before the count: the badges qualify *which machine this is*, and a
-            reader scanning names should meet them as a suffix rather than as something to read past.
-            Access first, because it is the one that decides whether the row is worth reading on. */}
-        <NoAccessBadge machineId={host.machineId} />
-        {host.machineId === thisMachineId ? <ThisMachineBadge /> : null}
+        {/* At most one row in the list carries this: `useThisMachineId` returns a single id, or
+            nothing at all in a local context, where the one machine is already *named* "This
+            machine" and a mark saying the same would have nothing to distinguish it from. */}
+        {host.machineId === thisMachineId ? <ThisMachineIcon /> : null}
+        {/* Renders nothing until the relay has answered, which is why it needs no guard here: see its
+            own note on why "not asked yet" must not be painted as a refusal. On the row rather than
+            under it now, so the answer landing no longer changes the header's height. */}
+        <MachinePermissionIcon machineId={host.machineId} />
         {/* Only while folded, and only when there is something to count. A collapsed machine that
             said nothing would be indistinguishable from an empty one, which is the whole thing a
             fold is supposed to let you skip past safely. */}
@@ -90,35 +115,10 @@ export function MachineSection({
             {count}
           </span>
         ) : null}
-        <MachineSettingsButton machineId={host.machineId} name={host.name} />
-        {addSlot}
+        {addSlot ?? (
+          <MachineRowMenu machineId={host.machineId} name={host.name} known={host.known} sessionCount={count} />
+        )}
       </h3>
-      {/* A second line rather than more chips in the header row: that row is already six things wide
-          and truncates the name first, so anything appended to it competes with the one thing the
-          reader came for.
-
-          Flush with the header row's own box (`px-2`, the h3's padding) rather than indented under
-          the name. These are the machine's controls, not entries in its list, and an indent put them
-          in the column the session rows occupy -- reading as the first two rows of the list they
-          filter. Left-aligned, the line is chrome hanging off the heading, which is what it is.
-
-          **Only while expanded**, the whole line, permission glyph included. Both things on it are
-          about the list underneath -- what you may do in these sessions, which of them are shown --
-          and a collapsed machine has no list. A folded row is one line: the name and its badges.
-
-          Omitted entirely, padding and all, when neither half has anything to say: no permission
-          answer yet (see the icon's own note on why "not asked yet" must not be painted as a
-          refusal) and no sessions to order. */}
-      {collapsed || (permission === undefined && count === 0) ? null : (
-        <div className="-mt-0.5 flex min-w-0 items-center gap-1 px-2 pb-0.5">
-          {permission === undefined ? null : <MachinePermissionIcon machineId={host.machineId} />}
-          {/* Nothing to sort and no horizon worth naming on a machine with no sessions - the
-              controls would be two menus over an empty list. */}
-          {count > 0 ? (
-            <MachineSessionViewControls machineId={host.machineId} machineName={host.name} />
-          ) : null}
-        </div>
-      )}
       {/* Unmounted rather than hidden while collapsed: these rows carry per-session subscriptions and
           a hidden list that still re-renders on every transcript event is the cost a fold exists to
           avoid. */}

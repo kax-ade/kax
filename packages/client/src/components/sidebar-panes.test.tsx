@@ -1,6 +1,6 @@
 import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
@@ -815,9 +815,32 @@ describe("chat list horizon", () => {
     store.getState().applyEvent({ type: "session.list.result", sessions });
   }
 
-  async function chooseHorizon(user: ReturnType<typeof userEvent.setup>, option: string): Promise<void> {
-    await user.click(screen.getByLabelText("how far back Studio's sessions go"));
-    await user.click(await screen.findByRole("option", { name: option }));
+  /*
+    Two clicks rather than one, because the horizon moved into the machine's `...` when the header
+    became one line (design 2026-08-28): open the menu, pick the option. `menuitemradio` rather than
+    `option` for the same reason -- it is a menu now, not a `Select`. The options are drawn flat in
+    the menu rather than behind a submenu, so there is no third click and no hover.
+
+    Then Escape, and it is not optional. Radix marks the rest of the document `aria-hidden` while a
+    menu is open, so without this every `getByLabelText` below looks into a hidden subtree and fails
+    for a reason that has nothing to do with the horizon. The wait is on the trigger reporting itself
+    closed rather than on a timer.
+  */
+  async function chooseHorizon(
+    store: ReturnType<typeof createSessionStore>,
+    user: ReturnType<typeof userEvent.setup>,
+    option: string,
+    expected: string,
+  ): Promise<void> {
+    await user.click(screen.getByLabelText("more actions for Studio"));
+    await user.click(await screen.findByRole("menuitemradio", { name: option }));
+    // Guard: the pick landed. Without it a menu that swallowed the click would leave the cases below
+    // asserting the default horizon and calling it a pass.
+    expect(store.getState().machineSessionViews["m-1"]?.window).toBe(expected);
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.getByLabelText("more actions for Studio").getAttribute("data-state")).not.toBe("open"),
+    );
   }
 
   it("hides a session older than the default week, and shows it again at all time", async () => {
@@ -832,7 +855,7 @@ describe("chat list horizon", () => {
     expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
     expect(screen.queryByLabelText(/open session Bump the bundle budget/)).toBeNull();
 
-    await chooseHorizon(user, "All time");
+    await chooseHorizon(store, user, "All time", "all");
 
     expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
     expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
@@ -852,7 +875,7 @@ describe("chat list horizon", () => {
     ]);
     renderSidebar(store);
 
-    await chooseHorizon(user, "Last month");
+    await chooseHorizon(store, user, "Last month", "1m");
 
     expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
     expect(screen.queryByLabelText(/open session Port the shell subsystem/)).toBeNull();
