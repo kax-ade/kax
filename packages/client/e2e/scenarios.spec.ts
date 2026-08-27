@@ -101,13 +101,15 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
 
-  // One line, in order: vendor icon, title, time, status dot - and no badge of any kind.
+  // One line, in order: title, time, status dot - no badge of any kind, and no vendor icon leading
+  // it. The rows sit under a machine heading that already names the vendor, so a badge on each of
+  // them was the same glyph repeated down the group.
   const first = rows.first();
-  await expect(first.locator("> *")).toHaveCount(4);
+  await expect(first.locator("> *")).toHaveCount(3);
   const box = await first.boundingBox();
   expect(box!.height).toBeLessThan(36);
-  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
-  const dot = first.locator("> *").nth(3);
+  const timeBox = (await first.locator("> *").nth(1).boundingBox())!;
+  const dot = first.locator("> *").nth(2);
   const dotBox = (await dot.boundingBox())!;
   expect(timeBox.x).toBeLessThan(dotBox.x);
   // The dot is decorative now, with the status stated in words in the row's own accessible name:
