@@ -5,7 +5,7 @@ import { useT } from "../../i18n/index.js";
 import { addFolder } from "../addFolder.js";
 import { removeFolder } from "../removeFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
-import { folderName, normalizePath } from "../machine-overview.js";
+import { LOCAL_MACHINE_SEED_ID, folderName, normalizePath } from "../machine-overview.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
@@ -60,9 +60,28 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
   // Scopes the claim check: a folder held by a *different* workspace is not a conflict (00008).
   const workspaceId = useSessionState((s) => s.active.workspaceId);
 
+  /*
+   * `"local"` counts as this machine, and dropping that is how folders go missing.
+   *
+   * `project.add` files a project under whatever `machineId` the *client* sent -- the daemon stores
+   * it verbatim (`host.rs` -> `projects/manager.rs`) rather than stamping its own. Every client
+   * built before the row learned its real id sent `"local"`, so folders registered then are filed
+   * under that name and nothing re-files them.
+   *
+   * Matching only the adopted cuid therefore takes them off this page entirely: not moved to
+   * Discovered either, because `byPath` still sees the path as claimed, so the row vanishes with no
+   * Remove anywhere and the folder cannot be un-registered by the person who registered it. The two
+   * spellings denote one machine here -- this section is only ever rendered for the local daemon --
+   * so both are read. New registrations use the adopted id; this is what keeps the old ones
+   * reachable, including reachable enough to delete.
+   */
+  const isThisMachine = useCallback(
+    (id: string) => id === machineId || id === LOCAL_MACHINE_SEED_ID,
+    [machineId],
+  );
   const registered = useMemo(
-    () => allProjects.filter((project) => project.machineId === machineId),
-    [allProjects, machineId],
+    () => allProjects.filter((project) => isThisMachine(project.machineId)),
+    [allProjects, isThisMachine],
   );
   /*
     The chat list's own answer, filtered to this machine, rather than a second derivation.

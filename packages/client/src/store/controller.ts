@@ -2485,19 +2485,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * machine, so its settings are read-only until it does", said about the box the user is
        * sitting at, over a loopback socket. The real machine row sat beside it holding nothing.
        *
-       * The daemon's `first()` rule is copied deliberately rather than improved on. A second
-       * binding must not move the id: every project registered under the first one is filed by
-       * `(machineId, path)` and would drop off this machine's settings page the moment it did.
+       * **Read from `machineId`, and deliberately not from `bindings[0]`.** The first draft of this
+       * derived it here, which is right only when the binding predates the daemon. `bindings` is
+       * recomputed from the live uplink set on every call, because the enrolment UI has to see a
+       * binding the moment one is made; the stamp is fixed at startup and never re-applied to work
+       * already reported. Enrol a running daemon -- the ordinary onboarding order, app first, then
+       * enrol -- and the two disagree for the rest of the process: `bindings[0]` names the cuid
+       * while every session on disk still says `"local"`. Adopting from it there renamed the row to
+       * an id nothing carried and rebuilt the very off-roster group described above, mirror image.
+       *
+       * So the daemon states the answer and this reads it. Its `first()` rule stays on the daemon's
+       * side, where it belongs, and a second binding still must not move the id: every project is
+       * filed by `(machineId, path)` and would drop off this machine's settings page if it did.
        */
-      const advertised = event.bindings[0]?.machineId;
+      const advertised = event.machineId;
       /*
-        An id already adopted outranks the seed when *this* result carries no binding.
+        An id already adopted outranks the seed when *this* result does not state one.
 
-        `cadred` fixes the id it stamps sessions with once, at startup, and does not restamp what it
-        has already reported - so a binding removed while the daemon is running leaves every existing
-        session naming the cuid. Falling back to `"local"` on the next `daemon.info.result` would put
-        the roster back out of step with them and re-open the split described above, this time with
-        no binding left to recover the right answer from. Raised by an independent review.
+        Only reachable against a daemon too old to send the field, since a daemon that has it always
+        does (`Some(...)`, never conditional). For that daemon the old hazard stands: it fixes the id
+        it stamps at startup and does not restamp what it has already reported, so falling back to
+        `"local"` on a later result would put the roster back out of step with sessions naming the
+        cuid, with no binding left to recover the right answer from. Raised by an independent review.
       */
       const adopted = [...(local?.machines.keys() ?? [])].find((id) => id !== LOCAL_MACHINE.machineId);
       const machineId = advertised ?? adopted ?? LOCAL_MACHINE.machineId;

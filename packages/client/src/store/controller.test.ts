@@ -1049,6 +1049,7 @@ describe("connectLocal + the synthesized local machine", () => {
     await controller.connect();
     engine.fire(daemonInfo({
       capabilities: ["claude"],
+      machineId: "cmt9n1b3b0009a1ao",
       bindings: [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "cmt9n1b3b0009a1ao" }],
     }));
 
@@ -1074,9 +1075,10 @@ describe("connectLocal + the synthesized local machine", () => {
     const bindings = [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "m-cuid" }];
 
     await controller.connect();
-    engine.fire(daemonInfo({ capabilities: ["claude"], bindings }));
+    engine.fire(daemonInfo({ capabilities: ["claude"], machineId: "m-cuid", bindings }));
     engine.fire(daemonInfo({
       capabilities: ["claude", "codex"],
+      machineId: "m-cuid",
       bindings,
       models: [{ vendor: "claude", id: "opus", label: "Opus", source: "vendor" }],
     }));
@@ -1095,17 +1097,15 @@ describe("connectLocal + the synthesized local machine", () => {
    * back on `"local"`, out of step with them again, and with no binding left to recover the right
    * answer from.
    */
-  it("does not fall back to the seed id once a binding has named a real one", async () => {
+  it("does not fall back to the seed id once a daemon has named a real one", async () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
 
     await controller.connect();
-    engine.fire(daemonInfo({
-      capabilities: ["claude"],
-      bindings: [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "m-cuid" }],
-    }));
-    engine.fire(daemonInfo({ capabilities: ["claude", "codex"], bindings: [] }));
+    engine.fire(daemonInfo({ capabilities: ["claude"], machineId: "m-cuid" }));
+    // A daemon too old to state its id at all, which is the only way the field goes absent.
+    engine.fire(daemonInfo({ capabilities: ["claude", "codex"] }));
 
     expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["m-cuid"]);
     // Still applied, rather than the whole result being dropped to protect the id.
@@ -1113,26 +1113,35 @@ describe("connectLocal + the synthesized local machine", () => {
   });
 
   /**
-   * `bindings.first()`, the same rule `crates/cadred/src/daemon.rs` stamps mirrors with. Copied
-   * rather than improved on: a project is filed by `(machineId, path)`, so a second binding that
-   * moved the id would drop every folder registered under the first one off this machine's settings
-   * page.
+   * The case that sent the first draft of this back: **enrol a daemon that is already running.**
+   *
+   * `daemon.info.result` carries two things that look interchangeable and are not. `bindings` is
+   * recomputed from the live uplink set on every call, because the enrolment UI has to see a binding
+   * the instant one is made. `machineId` is the id the daemon *stamps* with, fixed at startup and
+   * never re-applied to work it has already reported.
+   *
+   * So a daemon that booted unbound and was enrolled from the GUI a minute later advertises a
+   * binding whose cuid nothing on disk carries, for the rest of the process. A client deriving
+   * identity from `bindings[0]` renames the row to that cuid, every session keeps saying `"local"`,
+   * and the off-roster group this whole change exists to remove comes straight back - with the
+   * labels swapped, and unrecoverable, because an adopted id is deliberately never handed back.
    */
-  it("takes the first binding when the daemon has several, as the daemon itself does", async () => {
+  it("keeps the stamped id when a binding is made after the daemon started", async () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
 
     await controller.connect();
+    // Bound *now* - but still stamping `"local"`, because it was not bound when it started.
     engine.fire(daemonInfo({
-      capabilities: [],
-      bindings: [
-        { bindingId: "b-1", relayUrl: "https://one.example", machineId: "m-first" },
-        { bindingId: "b-2", relayUrl: "https://two.example", machineId: "m-second" },
-      ],
+      capabilities: ["claude"],
+      machineId: "local",
+      bindings: [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "m-cuid" }],
     }));
 
-    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["m-first"]);
+    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["local"]);
+    // And the advertisement still landed: the row is not sacrificed to protect the id.
+    expect(store.getState().machines.get("local")!.capabilities).toEqual(["claude"]);
   });
 
   /**

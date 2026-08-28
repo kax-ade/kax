@@ -1044,6 +1044,27 @@ export const DaemonInfoResult = z.object({
    */
   build: DaemonBuild.optional(),
   bindings: z.array(DaemonBindingInfo),
+  /**
+   * The id this daemon stamps its own work with — **stated, because it cannot be derived.**
+   *
+   * cadred calls itself `"local"` until it is bound to a relay, and from its first binding on it
+   * renames itself after that binding. A client needs the answer because it files the machine row
+   * that every `SessionSummary` has to group under, and getting it wrong synthesizes a second,
+   * off-roster machine holding all of this daemon's conversations.
+   *
+   * **{@link bindings} is not that answer, and the difference is the whole reason this field
+   * exists.** That array is recomputed from the live uplink set on every call, because it is what
+   * the enrolment UI reads. The stamp is fixed once, at startup, and never re-applied to work
+   * already reported. The two therefore disagree for the entire life of a daemon that was enrolled
+   * while it was running — which is the ordinary onboarding path, not an edge — and a client
+   * deriving identity from `bindings[0]` in that window renames its machine row to a cuid no
+   * session on disk carries.
+   *
+   * Optional so a client built against an older daemon still parses, and so a client reading a
+   * daemon that predates it can fall back. Absent means "this daemon does not say", and the reader
+   * should keep whatever it already had rather than guess from `bindings`.
+   */
+  machineId: z.string().optional(),
 });
 export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;
 

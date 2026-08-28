@@ -133,6 +133,7 @@ export interface HostGroup {
  */
 export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 
+
 /**
  * What the client knows about a local machine that is not on this relay yet.
  *

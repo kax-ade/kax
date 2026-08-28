@@ -1273,6 +1273,8 @@ pub struct DaemonInfoResult {
     pub capabilities: Vec<Vendor>,
     #[serde(rename = "logFile")]
     pub log_file: String,
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub machine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub models: Option<MachineModelsField>,
     #[serde(rename = "nodeVersion")]

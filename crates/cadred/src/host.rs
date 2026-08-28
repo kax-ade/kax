@@ -712,6 +712,9 @@ mod tests {
             adapters: None,
             models: None,
             bindings: Vec::new(),
+            // Absent, standing for a daemon too old to state its own id -- the case the client's
+            // fallback exists for. A daemon that does state it is covered in `daemon.rs`.
+            machine_id: None,
             // Absent for `path_style`'s reason: this fixture stands for a daemon that says nothing
             // about its build — a released binary from a source tarball, or one older than #451.
             build: None,
