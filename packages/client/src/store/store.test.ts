@@ -1875,3 +1875,96 @@ describe("drafts: durability and the active marker", () => {
     expect(createSessionStore().getState().activeDraftMachineId).toBeUndefined();
   });
 });
+
+/**
+ * The publish an unchanged roster frame no longer causes.
+ *
+ * `session.lifecycle` is broadcast per conversation as titles land, and the protocol explicitly
+ * invites duplicates — a client "must treat a `session.lifecycle` that changes nothing but this as a
+ * real update rather than a duplicate" — while a reconnect re-lists the roster wholesale. Each
+ * publish clones the `sessions` map and invalidates every selector over it, so at roster size the
+ * redundant ones are not free.
+ *
+ * Pinned here rather than left to the e2e timing guard because that guard measures a *cost*; these
+ * measure the *decision*, and the second case is the one that matters — an early-out that skipped
+ * too much would leave a stale row on screen, which no stopwatch would notice.
+ */
+describe("redundant roster frames", () => {
+  const lifecycle = (s: SessionSummary): DaemonEventMsg => ({
+    type: "session.lifecycle", sessionId: s.sessionId, change: "created", summary: s,
+  });
+  /** The summary the roster is actually holding for `s-1`. */
+  const heldIn = (store: ReturnType<typeof createSessionStore>): SessionSummary | undefined =>
+    store.getState().contexts.get(store.getState().active.contextId)?.sessions.get("s-1");
+
+  it("publishes nothing for a summary identical to the one already held", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent(lifecycle(summary));
+    // The seed has to have landed, or this case would also pass with `session.lifecycle` handling
+    // removed altogether — a publish count of zero over an empty roster proves nothing.
+    // (Raised by an independent review.)
+    expect(heldIn(store)).toEqual(summary);
+
+    let publishes = 0;
+    const stop = store.subscribe(() => { publishes += 1; });
+    // A *different object* carrying the same values: identity cannot be what makes this work, or a
+    // frame off the wire (always freshly parsed) would never hit the early-out.
+    store.getState().applyEvent(lifecycle({ ...summary }));
+    stop();
+
+    expect(publishes).toBe(0);
+  });
+
+  it("still publishes when any field differs, including one that was absent", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent(lifecycle(summary));
+
+    for (const changed of [
+      { ...summary, name: "renamed" },
+      { ...summary, status: "ended" as const },
+      { ...summary, modifiedAt: "2026-06-08T11:00:00Z" },
+    ]) {
+      let publishes = 0;
+      const stop = store.subscribe(() => { publishes += 1; });
+      store.getState().applyEvent(lifecycle(changed));
+      stop();
+
+      expect(publishes, `a changed summary must publish: ${JSON.stringify(changed)}`).toBe(1);
+      // And the roster must actually hold the new value, not merely have published.
+      expect(heldIn(store)).toEqual(changed);
+      // Restore, so each case starts from the same held summary.
+      store.getState().applyEvent(lifecycle(summary));
+    }
+  });
+
+  /**
+   * An **explicitly `undefined`** optional field is not the same as an absent one.
+   *
+   * The case the comparison's presence check exists for, and the only one that exercises it: a
+   * value-only comparison reads `undefined` from both objects and calls them equal, so the frame
+   * would be skipped and the held summary would keep the old *shape* — observable to
+   * `Object.keys`, `"modifiedAt" in summary`, and anything that spreads it.
+   *
+   * Unreachable from the socket, because JSON carries no `undefined`; reachable from a test or an
+   * in-process producer, which is what this is. Delete the `Object.hasOwn` line in `sameSummary`
+   * and this goes red while every other case here stays green.
+   */
+  it("distinguishes an absent optional field from one explicitly set to undefined", () => {
+    const store = createSessionStore();
+    const absent: SessionSummary = { ...summary };
+    const explicit: SessionSummary = { ...summary, modifiedAt: undefined };
+    expect(Object.hasOwn(explicit, "modifiedAt")).toBe(true);
+    expect(Object.hasOwn(absent, "modifiedAt")).toBe(false);
+
+    store.getState().applyEvent(lifecycle(absent));
+    let publishes = 0;
+    const stop = store.subscribe(() => { publishes += 1; });
+    store.getState().applyEvent(lifecycle(explicit));
+    stop();
+
+    expect(publishes).toBe(1);
+    // And the *shape* is now the incoming one. Asserting only the publish would leave the point of
+    // the presence check — which object shape the roster ends up holding — unstated.
+    expect(Object.hasOwn(heldIn(store) ?? {}, "modifiedAt")).toBe(true);
+  });
+});
