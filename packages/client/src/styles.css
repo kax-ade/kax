@@ -9,7 +9,13 @@
    palette (Quiet Editorial) so first paint and the runtime agree. The values here used to be
    hand-picked one step off the card (#f0f0f3 / #1e1e26) and measured 1.062 / 1.089 against it -
    under the 1.1 floor that file calibrated against VS Code's own list hover, i.e. fainter than any
-   hover a shipped editor draws. */
+   hover a shipped editor draws.
+
+   `--popover` is the same wash composited down to an opaque colour, written out for the same reason
+   and measured 1.175 / 1.213 against the card. It was `--card`'s own value until #462: every
+   dropdown opened over a card painted that card, so the panel existed only as its shadow. Keep
+   these two in step with `resolvePopover` - a stale literal here is a visible flash of the old
+   defect on every cold start, which is exactly the window a first-paint value exists to cover. */
 @layer base {
   :root {
     --font-display: ui-sans-serif, system-ui, sans-serif;
@@ -23,7 +29,7 @@
 
     --background: #ffffff; --foreground: #17171c;
     --card: #f7f7f8; --card-foreground: #17171c;
-    --popover: #f7f7f8; --popover-foreground: #17171c;
+    --popover: #e5e5e7; --popover-foreground: #17171c;
     --primary: #4f6bff; --primary-foreground: #ffffff;
     --secondary: #f7f7f8; --secondary-foreground: #17171c;
     --muted: #f7f7f8; --muted-foreground: #70707c;
@@ -42,7 +48,7 @@
   .dark {
     --background: #0e0e12; --foreground: #ededf3;
     --card: #16161c; --card-foreground: #ededf3;
-    --popover: #16161c; --popover-foreground: #ededf3;
+    --popover: #27272d; --popover-foreground: #ededf3;
     --primary: #6d7cff; --primary-foreground: #ffffff;
     --secondary: #16161c; --secondary-foreground: #ededf3;
     --muted: #16161c; --muted-foreground: #8a8a97;
