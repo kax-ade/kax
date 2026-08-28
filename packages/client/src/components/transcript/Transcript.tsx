@@ -39,6 +39,7 @@ import {
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { ASSISTANT_PART_COMPONENTS, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
+import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ViewerProvider } from "./viewer.js";
 
 /**
@@ -623,6 +624,15 @@ const HEAD_ATTR = "data-transcript-head";
 interface Anchor {
   scrollHeight: number;
   scrollTop: number;
+  /**
+   * The box the restore actually puts back, and where it sat inside the viewport.
+   *
+   * The two heights above are the fallback for a viewport that had nothing to anchor to; this is
+   * the measurement that answers "how far did the reader's content move", which is not the same
+   * question as "how much taller did the document get" whenever anything reflows between the
+   * capture and the restore. See `scroll-anchor.ts`.
+   */
+  content: ContentAnchor | undefined;
   /** The head id at capture time; the growth has arrived when it differs. */
   head: string | undefined;
   /** The window start at capture time; the request is void if the window has moved down instead. */
@@ -749,11 +759,19 @@ function WindowedMessages() {
    * conversation is live, so a page prepended to it mounts in full and the head id it brings is the
    * arrival signal, exactly as a step's is.
    *
-   * The arithmetic preserves distance from the *bottom*, which is what makes a late anchor harmless:
-   * applied to a viewport whose height has not changed, it restores the offset to itself. That is
-   * also what lets the seam bar ride along for free -- it appears in the commit the page lands in,
-   * one commit *before* the runtime republishes the messages, so the `scrollHeight` measured here
-   * already contains it.
+   * **How far to move is a box's offset, not a difference of heights.** {@link Anchor.content} is
+   * the topmost message the reader could see and where its top edge sat in the viewport; this puts
+   * that same element back at that same offset, measured after the commit rather than against a
+   * height remembered from before it. The difference shows whenever anything *else* changes size
+   * between capture and restore - a webfont settling re-wraps the whole transcript at once - because
+   * a height difference charges the reader for growth below them as well as above. See
+   * `scroll-anchor.ts`. The height arithmetic is kept as the fallback for a viewport with nothing to
+   * anchor to, and there it preserves distance from the *bottom*, which is what makes a late anchor
+   * harmless: applied to a viewport whose height has not changed, it restores the offset to itself.
+   *
+   * Either way the seam bar rides along for free -- it appears in the commit the page lands in, one
+   * commit *before* the runtime republishes the messages, so it is above the anchored box by the
+   * time the box is measured again (and inside the `scrollHeight` the fallback reads).
    *
    * An anchor is thrown away rather than applied when the thing it was measured against is gone -
    * the window moved the other way (a tail slide), or the pane was pointed at another conversation
@@ -768,7 +786,12 @@ function WindowedMessages() {
       } else if (saved.head !== ids[0]) {
         anchor.current = undefined;
         const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
-        if (viewport) viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
+        if (viewport) {
+          const drift = contentAnchorDrift(viewport, saved.content);
+          viewport.scrollTop = drift === undefined
+            ? saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight)
+            : viewport.scrollTop + drift;
+        }
       }
     }
     head.current = ids[0];
@@ -795,6 +818,7 @@ function WindowedMessages() {
     const measure = (awaited: boolean): Anchor => ({
       scrollHeight: viewport.scrollHeight,
       scrollTop: viewport.scrollTop,
+      content: captureContentAnchor(viewport, marker.current),
       head: head.current,
       atStart: start,
       sessionId,
