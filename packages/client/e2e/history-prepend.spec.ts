@@ -266,3 +266,74 @@ test("keeps the place the reader moved to while the page was in flight", async (
     expect(Math.abs(fromEnd - mid.fromEnd)).toBeLessThan(3);
   }).toPass();
 });
+
+/** A rule outside the viewport's subtree: no DOM mutates, and the scroll box keeps its own height. */
+const REFLOW_PX = 16;
+const LATE_REFLOW = `[data-transcript-viewport] > *:last-child { padding-bottom: ${REFLOW_PX}px !important; }`;
+
+/**
+ * **A page landing in the same tick as a reflow *below* the reader.**
+ *
+ * The live restore is `ArchivedSessionView`'s twin and carried the same defect, for the same reason:
+ * the correction was `viewport.scrollHeight - saved.scrollHeight`, which is the whole document's
+ * growth and not the reader's. Growth below them is not something they should be moved for, and a
+ * webfont settling produces it in bulk - `transcript-follows-reflow.spec.ts` measures the same face
+ * taking one assistant bubble from 464px to 486px. `Anchor.awaited`'s re-measure does not reach
+ * this: it fires on `scroll`, and a stylesheet applying in the tick the reply is delivered gives it
+ * no event and no frame to fire in. The offset is a box's now (`transcript/scroll-anchor.ts`), which
+ * is measured after the commit rather than remembered from before it.
+ *
+ * **Asserted on where a message ended up, not on `scrollTop`.** The two growths land together and
+ * nothing may measure between them, so there is no split to assert against; what there is instead is
+ * the reader's own experience, which is a box staying where it was. Against `main` this measures
+ * **-16px**, exactly the injected reflow, every run.
+ *
+ * Deliberately from the top of the scrollback rather than the middle: that is where the listener's
+ * `start === 0` branch is, which is the fetch this case is about, and it puts the whole reflow below
+ * the reader where the two corrections differ by all of it.
+ */
+test("a page landing beside a reflow moves the reader only by what went above them", async ({ page }) => {
+  const viewport = await openScrollback(page);
+
+  await expect(async () => {
+    await viewport.evaluate((el) => { el.scrollTop = 0; });
+    await frame(page);
+    expect((await gate(page)).pending).toBeGreaterThanOrEqual(1);
+  }).toPass({ timeout: 5_000 });
+  await expect(page.getByText(FROM_THE_PAGE, { exact: false })).toHaveCount(0);
+
+  const before = await viewport.evaluate((el) => ({ scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }));
+  expect(before.scrollTop).toBe(0);
+
+  // The probe is the last message: below the reader, so an over-correction pulls it up under them,
+  // and the box the reflow's `padding-bottom` lands on, where it cannot move the probe's own top.
+  const probeId = await viewport.evaluate((el) => {
+    const messages = el.querySelectorAll<HTMLElement>(":scope > [data-message-id]");
+    return messages[messages.length - 1]!.dataset.messageId!;
+  });
+  const probeTop = async () => viewport.evaluate(
+    (el, id) => el.querySelector(`[data-message-id="${id}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    probeId,
+  );
+  const probeBefore = await probeTop();
+
+  // One evaluate, so no frame, task or layout pass separates the reflow from the reply.
+  expect(await page.evaluate((css) => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    return window.__cadreHistoryGate?.release() ?? 0;
+  }, LATE_REFLOW)).toBeGreaterThanOrEqual(1);
+  await expect(page.getByText(FROM_THE_PAGE, { exact: false }).first()).toBeVisible();
+
+  await expect(async () => {
+    // The rule matched, and at the height this case is calibrated to.
+    expect(await viewport.evaluate((el) => getComputedStyle(el.lastElementChild!).paddingBottom)).toBe(`${REFLOW_PX}px`);
+    // A page really did arrive, so this is about compensation rather than about a page that added
+    // nothing. `REFLOW_PX` comes off the total because the two landed together.
+    const grown = await viewport.evaluate((el) => el.scrollHeight);
+    expect(grown - before.scrollHeight - REFLOW_PX).toBeGreaterThan(100);
+
+    expect(Math.abs(await probeTop() - probeBefore)).toBeLessThanOrEqual(2);
+  }).toPass();
+});
