@@ -13,8 +13,9 @@ import {
   TranscriptRuntimeProvider,
   TranscriptThread,
 } from "./transcript/Transcript.js";
-import { MentionPicker } from "./transcript/MentionPicker.js";
-import { appendMention, resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
+import { InlineMentionMenu } from "./transcript/InlineMentionMenu.js";
+import { useMentionCandidates } from "./transcript/mentionCandidates.js";
+import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
@@ -814,6 +815,18 @@ export function SessionPanel({
    * deleted simply is not found, which is the edit having the last word.
    */
   const [picked, setPicked] = useState<PickedUser[]>([]);
+  const mentionCandidates = useMentionCandidates(sessionId);
+  /*
+    The relay that minted these user ids, stamped onto a mention when one is made.
+
+    Read here rather than in `useMentionCandidates` because it is a fact about the *message* -- which
+    namespace its `userId`s belong to -- and not about who is offerable. `undefined` for a direct
+    daemon connection, and that absence is meaningful: `resolveMention` reads both-absent as a match
+    and a daemon-local id seen through a relay as foreign.
+  */
+  const relayUrl = useSessionState(
+    (s) => s.servers.find((server) => server.serverId === s.active.contextId)?.relayUrl,
+  );
 
   const sendInput = useCallback(
     (text: string) => {
@@ -1518,6 +1531,22 @@ export function SessionPanel({
               is, because a model chosen for a session that cannot be typed into is a change with no
               message to apply it to. `busy` is the same activity read Esc and the `Stop` button use.
             */
+            /* The `@`-menu, above the field it reads. Gated on the same `writable` the model
+               picker is: offering to name somebody in a session you cannot write to would build a
+               message that will be refused. */
+            overlay={
+              <InlineMentionMenu
+                people={mentionCandidates}
+                disabled={!writable}
+                onPick={(user) => {
+                  setPicked((current) =>
+                    current.some((entry) => entry.userId === user.userId)
+                      ? current
+                      : [...current, { ...user, ...(relayUrl === undefined ? {} : { relayUrl }) }],
+                  );
+                }}
+              />
+            }
             footer={
               <>
                 <ComposerModelPicker
@@ -1525,29 +1554,6 @@ export function SessionPanel({
                   writable={writable}
                   busy={turnRunning}
                   vendorName={vendorName}
-                />
-                {/* Appends the token to the composer and remembers who it names. Gated on the same
-                    `writable` the model picker is: naming somebody in a session you cannot write to
-                    would offer a message that will be refused. */}
-                <MentionPicker
-                  sessionId={sessionId}
-                  disabled={!writable}
-                  onPick={(user) => {
-                    setPicked((current) =>
-                      current.some((entry) => entry.userId === user.userId)
-                        ? current
-                        : [...current, user],
-                    );
-                    /* `appendMention` is given the composer's *current* text so it can decide
-                       whether a separating space is needed, then only the tail is appended -- the
-                       DOM write is additive, and re-writing the whole value would fight the
-                       library for ownership of text the writer is in the middle of. */
-                    const composer = document.querySelector<HTMLTextAreaElement>(
-                      `textarea[${COMPOSER_FOCUS_ATTR}]`,
-                    );
-                    const existing = composer?.value ?? "";
-                    appendToComposer(appendMention(existing, user.name).slice(existing.length));
-                  }}
                 />
               </>
             }

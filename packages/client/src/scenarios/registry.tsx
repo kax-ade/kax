@@ -794,6 +794,50 @@ function seedActiveTranscript(
  * The trigger is found by `data-turn` + role rather than by its label, because the label is
  * translated and this file's fixtures are English-only.
  */
+/**
+ * The composer with the `@`-menu open, mid-word.
+ *
+ * The menu only exists while somebody is typing a mention, so the shot has to type one. Driven
+ * through the real field with real events -- setting `.value` would leave assistant-ui holding the
+ * old string and the menu reading a value nothing else agrees with, which is the trap this whole
+ * component is built around.
+ */
+function ScenarioMentionMenu({ sessionId }: { sessionId: string }) {
+  const [typed, setTyped] = useState(false);
+  const done = useRef(false);
+
+  useEffect(() => {
+    if (typed) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const box = document.querySelector<HTMLTextAreaElement>("textarea[data-cadre-composer]");
+      if (box && !done.current) {
+        done.current = true;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(box, "@b");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        box.focus();
+        box.setSelectionRange(2, 2);
+      }
+      if (document.querySelector("[role='listbox']")) {
+        setTyped(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [typed]);
+
+  return (
+    <>
+      {typed ? null : <span data-scenario-loading hidden />}
+      <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
 function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
   const [opened, setOpened] = useState(false);
   const clicked = useRef(false);
@@ -4860,6 +4904,30 @@ export const SCENARIOS: Scenario[] = [
         type: "mention.state", sessionId: "session-quiet", pending: { "user-bea": 3 },
       });
       return renderComponent(store, controller, <ChatList onOpenSession={() => undefined} />);
+    },
+  },
+  {
+    /**
+     * **The `@`-menu, open in the composer.**
+     *
+     * Typing `@` opens it; there is no button. The shot is the menu sitting *above* the field --
+     * where there is room, and where every chat client puts it -- filtered by the letters typed so
+     * far, with the first row highlighted so Enter has an obvious meaning.
+     */
+    id: "composer-mention-menu",
+    title: "Composer - the @ menu, filtered as you type",
+    description:
+      "Typing `@` in the message box opens the list of people who can be named here, online first, "
+      + "narrowing as more is typed. Enter or Tab takes the highlighted one; Escape dismisses it and "
+      + "leaves the text alone. Enter does not send the message while it is open.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", mentionTranscriptSample());
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "You" },
+        { userId: "user-bea", name: "Bea" },
+      ]);
+      return renderComponent(store, controller, <ScenarioMentionMenu sessionId={sessionId} />);
     },
   },
   {
