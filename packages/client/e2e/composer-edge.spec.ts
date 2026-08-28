@@ -68,3 +68,42 @@ test("the new-chat card's edge firms up too, from the same constant", async ({ p
   // is that focus is *visibly* firmer, so a deliberate softening does not have to come here first.
   expect(focused).toBeGreaterThan(rest * 1.5);
 });
+
+/*
+ * And the edge is not the *only* thing indicating focus, which is the part the standoff above cannot
+ * speak to.
+ *
+ * `standoff` is a channel-sum, not a contrast ratio, so it passes on a palette where the edge change
+ * is invisible: on `styles.css`'s own first-paint default it reads 19 -> 137 while the real state
+ * change is 1.47:1. The edge is the affordance; `--ring` is what carries WCAG 2.4.13's 3:1, because
+ * it is the one token `theme/resolve.ts` will downgrade to the UA's two-tone ring when no palette
+ * colour is provably visible.
+ *
+ * Worth knowing why this can be asserted here at all: the vendor rule that forced this whole
+ * arrangement lives under `.monaco-workbench-part`, which a scenario has no ancestor of -- so the
+ * *suppression* is unreachable from Playwright (`composer-focus.test.ts` pins it as text) while the
+ * *ring* is plain CSS on the card and computes normally.
+ */
+test("the card draws the measured ring, so the edge is not the only indicator", async ({ page }) => {
+  await gotoScenario(page, "session-transcript");
+  const card = page.locator(".cadre-composer-card").first();
+  const field = page.getByPlaceholder(/Type a message/);
+  await expect(field).toBeVisible();
+
+  const outlineOf = async (): Promise<{ style: string; width: string }> =>
+    card.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { style: s.outlineStyle, width: s.outlineWidth };
+    });
+
+  // At rest the card has no ring of its own; the faint edge is doing the work.
+  expect((await outlineOf()).style).toBe("none");
+
+  await field.click();
+  await expect(field).toBeFocused();
+  await page.waitForTimeout(400);
+
+  const { style, width } = await outlineOf();
+  expect(style).not.toBe("none");
+  expect(width).not.toBe("0px");
+});

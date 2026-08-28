@@ -49,9 +49,45 @@ describe("composer focus outline", () => {
     expect(css).toMatch(
       /\.monaco-workbench-part \.cadre-composer-card textarea:focus\s*\{\s*outline:\s*none;\s*\}/,
     );
-    // Mouse focus on the paperclip, Send and the pills - but not keyboard focus, which keeps a ring.
+    // Mouse focus on the paperclip and Send, which carry `FOCUS_RING` and so draw nothing of their
+    // own on a click. Scoped to `button` and off the Radix triggers -- see the next case.
     expect(css).toMatch(
-      /\.monaco-workbench-part \.cadre-composer-card :focus:not\(:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/,
+      /\.monaco-workbench-part \.cadre-composer-card button:focus:not\(:focus-visible\):not\(\[data-state\]\)\s*\{\s*outline:\s*none;\s*\}/,
+    );
+  });
+
+  /*
+   * The two cases below are the a11y half, and they are the ones that were missing.
+   *
+   * Taking the vendor outline off the field is only safe while *something else* indicates focus, and
+   * the border alone could not: its state change is 2.45:1 on light and 2.66:1 on dark, under the
+   * 3:1 of WCAG 2.4.13, and unbounded below on a palette whose `--border` sits near `--card`. So the
+   * card draws `--ring`, the one token measured for this. Both assertions were watched failing
+   * against the unpatched branch: the first has no `outline:` in `COMPOSER_CARD` at all, the second
+   * finds the blanket `:focus:not(:focus-visible)` reset instead.
+   */
+  it("leaves the card drawing the measured ring while the field has focus", () => {
+    // `--ring` and not a `color-mix`, because only `--ring` carries a guaranteed fallback: a palette
+    // with no provably-visible colour gets `--ring-style: auto`, the UA's own two-tone ring.
+    expect(COMPOSER_CARD).toContain(
+      "has-[textarea:focus]:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)]",
+    );
+    expect(COMPOSER_CARD).toContain("has-[textarea:focus]:[outline-offset:2px]");
+  });
+
+  it("restores our own ring on the Radix triggers rather than deleting theirs", () => {
+    const css = ours();
+    /*
+     * `COMPOSER_PILL` is a `SelectTrigger` and carries `FOCUS_RING_ALWAYS` because a closing menu
+     * hands focus back without setting `:focus-visible` (`ui/focus.ts` says so). A blanket
+     * `:focus:not(:focus-visible)` reset inside the card is (0,4,0) and cancels precisely that, so
+     * the control that had just taken focus showed nothing at all.
+     */
+    expect(css).not.toMatch(
+      /\.cadre-composer-card :focus:not\(:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/,
+    );
+    expect(css).toMatch(
+      /\.monaco-workbench-part \.cadre-composer-card \[data-state\]:focus\s*\{[^}]*outline:\s*2px var\(--ring-style, solid\) var\(--ring, currentColor\)/,
     );
   });
 });
