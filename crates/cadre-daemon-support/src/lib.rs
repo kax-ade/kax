@@ -49,6 +49,7 @@ pub mod mirror;
 pub mod mirror_title;
 pub mod projects;
 pub mod session_meta;
+pub mod timing;
 
 #[cfg(test)]
 mod testing;
