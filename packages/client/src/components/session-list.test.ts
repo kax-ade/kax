@@ -672,6 +672,67 @@ describe("buildChatListModel entries", () => {
  * "relay hides it" but "the same folders that are entries locally are not entries in a relay
  * workspace and are still reported", and only one shared fixture can say that.
  */
+/**
+ * What the machine settings page is handed, and why the order and the exclusions are part of the
+ * answer rather than a rendering detail.
+ *
+ * `LocalFoldersSection` draws this list whole, one row per folder with an Add beside it. On a machine
+ * somebody has actually used, "every unclaimed folder any mirrored session ever ran in" is not a
+ * handful - the machine that prompted these cases had seventeen, led by a drive root and a temp
+ * directory, in whatever order the grouping pass happened to emit them.
+ */
+describe("buildChatListModel discovered folders", () => {
+  const machines = [machine("m-1", "Studio")];
+  const input = {
+    machines,
+    projects: [],
+    transcripts: new Map(),
+    contextKind: "local" as const,
+  };
+
+  /**
+   * One `claude` run from `D:\` is enough to put the volume in this list forever, and the row it
+   * makes is a blank name over a bare drive letter with an Add that offers to register the whole
+   * disk. A root has no last segment for `folderName` to show, which is what makes this structural
+   * rather than a guess about which of somebody's directories are the serious ones.
+   */
+  it("does not offer a filesystem root as a folder anybody works in", () => {
+    const model = buildChatListModel({
+      ...input,
+      sessions: [
+        session("s-root", { machineId: "m-1", cwd: "D:\\" }),
+        session("s-real", { machineId: "m-1", cwd: "D:/work/cadre" }),
+      ],
+    });
+
+    expect(model.discovered.map((folder) => folder.path)).toEqual(["D:/work/cadre"]);
+  });
+
+  /**
+   * Busiest first, so the folder the reader actually works in leads the list instead of being as
+   * likely to come fourteenth as first. The path breaks ties, so the order is stable across renders
+   * rather than reshuffling as counts move.
+   */
+  it("orders the folders busiest first, then by path", () => {
+    const model = buildChatListModel({
+      ...input,
+      sessions: [
+        session("s-1", { machineId: "m-1", cwd: "D:/zeta" }),
+        session("s-2", { machineId: "m-1", cwd: "D:/alpha" }),
+        session("s-3", { machineId: "m-1", cwd: "D:/busy" }),
+        session("s-4", { machineId: "m-1", cwd: "D:/busy" }),
+        session("s-5", { machineId: "m-1", cwd: "D:/busy" }),
+      ],
+    });
+
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([
+      ["D:/busy", 3],
+      ["D:/alpha", 1],
+      ["D:/zeta", 1],
+    ]);
+  });
+});
+
 describe("buildChatListModel workspace scoping", () => {
   const machines = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
   const sessions = [

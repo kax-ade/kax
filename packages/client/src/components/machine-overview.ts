@@ -43,6 +43,18 @@ const NO_PROJECT = "No project";
 /** The key `byProject` gives the bucket for sessions whose cwd names nothing at all. */
 export const NO_DIRECTORY_KEY = "cwd:";
 
+/**
+ * The id the local machine row carries before the daemon states its own, and the id every client
+ * built before it did sent on `project.add`.
+ *
+ * Not a sentinel: this is cadred's genuine name for itself while it is bound to no relay, so it is a
+ * real id that real work on disk is stamped with. It matters after the fact because `project.add`
+ * files a project under whatever the client claimed and nothing re-files it, and because a spawned
+ * session carries the client's claim too. Readers that mean "this machine" in a local context have
+ * to accept both spellings or that work disappears.
+ */
+export const LOCAL_MACHINE_SEED_ID = "local";
+
 /** The last path segment — what a person calls the folder. */
 export function folderName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
@@ -52,6 +64,25 @@ export function folderName(path: string): string {
 /** Compare paths the way a filesystem does here: separator-agnostic and case-insensitive. */
 export function normalizePath(path: string): string {
   return path.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/**
+ * Could this path be a folder somebody *works in*, as opposed to wherever a shell happened to be?
+ *
+ * Asked of a **discovered** path only, and structural rather than a taste judgement: a filesystem
+ * root -- `D:\`, `C:\`, `/` -- has no last segment for {@link folderName} to show, so the row it
+ * produces is a blank name over a bare drive letter, and registering a whole volume as a project is
+ * never the thing anybody meant. One `claude` run from a drive root is enough to put it in the
+ * discovered list forever, and on a working machine that is exactly how it gets there.
+ *
+ * Nothing beyond roots is filtered, deliberately. A temp directory, a game folder, a home
+ * directory: those are all folders work genuinely happened in, and the honest answer to a long list
+ * of them is to order it and let the reader reach the rest, not to guess which of somebody else's
+ * directories are the serious ones.
+ */
+export function registrableFolder(path: string): boolean {
+  const normalized = normalizePath(path);
+  return normalized.length > 0 && normalized.includes("/");
 }
 
 /**
@@ -143,16 +174,45 @@ export function groupSessionsByMachine(
   const knownSessions = new Map(machines.map((machine) => [machine.machineId, [] as SessionSummary[]]));
   const unknownSessions = new Map<string, SessionSummary[]>();
 
+  /*
+    Sessions an older client spawned on *this* machine, folded into it rather than left off-roster.
+
+    The daemon stamps its own work (the mirror) with the id it states on `daemon.info.result`, but a
+    *spawned* session carries whatever `machineId` the client asked with -- `ops.rs` copies
+    `command.machine_id` verbatim. Every client built before the row learned its real id asked with
+    `"local"`, so a machine that has since adopted a cuid has two spellings of itself scattered
+    across its own history, and nothing ever restamps the old ones.
+
+    Without this, adopting the cuid would take the sessions those clients started and file them under
+    a synthesized off-roster machine called `local` -- the same defect the adoption exists to remove,
+    pointed the other way. It is a strict improvement even so (the mirror is the bulk of the history
+    and it groups correctly now), but "strictly better" is not the same as right.
+
+    Gated on the roster holding exactly one machine that is not itself the seed, which is the local
+    daemon's shape and only its shape: a relay roster carries the relay's own ids and never `local`,
+    and before the first `daemon.info.result` lands the one row *is* the seed, where folding would be
+    a no-op anyway. Deliberately not a general alias table -- two machines cannot both be "the local
+    one", and guessing which owned a `local`-stamped session would be exactly the mis-attribution
+    this file exists to avoid.
+  */
+  const soleMachineId = machines.length === 1 ? machines[0]?.machineId : undefined;
+  const foldSeedInto =
+    soleMachineId !== undefined && soleMachineId !== LOCAL_MACHINE_SEED_ID ? soleMachineId : undefined;
+
   for (const session of sessions) {
-    const group = knownSessions.get(session.machineId);
+    const filedUnder =
+      foldSeedInto !== undefined && session.machineId === LOCAL_MACHINE_SEED_ID
+        ? foldSeedInto
+        : session.machineId;
+    const group = knownSessions.get(filedUnder);
     if (group) {
       group.push(session);
       continue;
     }
 
-    const unknownGroup = unknownSessions.get(session.machineId) ?? [];
+    const unknownGroup = unknownSessions.get(filedUnder) ?? [];
     unknownGroup.push(session);
-    unknownSessions.set(session.machineId, unknownGroup);
+    unknownSessions.set(filedUnder, unknownGroup);
   }
 
   const groups = machines.map((machine) => ({ machine, known: true, sessions: knownSessions.get(machine.machineId) ?? [] }));

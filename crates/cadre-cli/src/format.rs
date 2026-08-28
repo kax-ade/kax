@@ -158,6 +158,7 @@ mod tests {
             adapters: None,
             models: None,
             bindings: Vec::new(),
+            machine_id: None,
             // Absent by default: the fixture stands for the compatibility case (a daemon older
             // than #451, or one built outside a checkout), and the tests that care set it.
             build: None,

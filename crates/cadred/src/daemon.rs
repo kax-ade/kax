@@ -221,6 +221,24 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // not.)
     let bindings = if options.relay { crate::paths::read_bindings(&config_dir) } else { Vec::new() };
 
+    // The id this daemon stamps its own work with, resolved **once** and then used for both the
+    // stamping and the advertising, because those two drifting apart is a bug we shipped.
+    //
+    // It is derived from `bindings` above, i.e. from the set as it was at startup, which is what
+    // makes it different from the `bindings` field on `daemon.info.result`: that one is recomputed
+    // live on every call, since the enrolment UI has to see a binding the moment it is created.
+    // Mirror attribution cannot be live in the same way (see the note above `bindings`), so a
+    // daemon enrolled while running advertises a binding whose machine id it is *not* stamping
+    // with, for the rest of the process.
+    //
+    // The client used to reconstruct this by reading `bindings[0]` itself, which is right only when
+    // the binding predates the daemon. In the ordinary onboarding order -- run the app, then enrol
+    // -- it renamed the machine row to a cuid that no session on disk carried, and every one of
+    // this daemon's conversations fell into a synthesized off-roster machine. So the daemon states
+    // it instead: `DaemonInfoResult::machine_id`.
+    let stamped_machine_id =
+        bindings.first().map_or_else(|| "local".to_string(), |b| b.machine_id.clone());
+
     // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
     let lock = if options.lock {
         Some(
@@ -442,6 +460,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         let uplinks = uplinks.clone();
         let nonce = nonce.clone();
         let started_at = started_at.clone();
+        let info_machine_id = stamped_machine_id.clone();
         Arc::new(move || {
             // One probe pass for all three fields: `capabilities`, `adapters` and `unavailable` are
             // one statement about this machine, and asking three times would walk `PATH` three
@@ -501,6 +520,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // app either offering an enrolment it already has (a second relay row for one box)
                 // or showing a "This machine" row that never clears after one succeeded.
                 bindings: uplinks.as_ref().map(|u| u.binding_infos()).unwrap_or_default(),
+                // The identity above, stated rather than left to be inferred from `bindings`. The
+                // same value the mirror stamps with, from the same binding, resolved at startup --
+                // see `stamped_machine_id`. `Some` always: this daemon does know its own answer,
+                // and the field is optional only so that an *older* daemon's omission still parses.
+                machine_id: Some(info_machine_id.clone()),
             }
         })
     };
@@ -596,7 +620,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let discovery = if options.mirror && mirror_config.enabled != Some(false) {
         let discovery = crate::mirror::create_discovery(
             &manager,
-            bindings.first().map_or_else(|| "local".to_string(), |b| b.machine_id.clone()),
+            stamped_machine_id.clone(),
             bindings.first().map(|b| b.binding_id.clone()),
             // The publishing boundary: only conversations inside a registered folder are stamped
             // with the binding, so only those cross the relay. See `MirrorDiscoveryOptions::

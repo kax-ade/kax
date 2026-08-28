@@ -246,3 +246,40 @@ describe("grouping when nothing is registered", () => {
     expect(groups[0]!.projects[1]!.sessions).toHaveLength(1);
   });
 });
+
+describe("the seed id, after a machine has learned its real one", () => {
+  /**
+   * A session an older client spawned on this very machine, filed under the row rather than beside
+   * it.
+   *
+   * The daemon stamps its *own* work with the id it states on `daemon.info.result`, but a spawned
+   * session carries whatever the client asked with (`ops.rs` copies `command.machine_id` verbatim),
+   * and every client built before the row learned its real id asked with `"local"`. Without the
+   * fold, adopting a cuid files that history under a synthesized off-roster machine called `local` -
+   * the same defect the adoption removes, pointed the other way.
+   */
+  it("folds sessions an older client stamped `local` into the one machine on the roster", () => {
+    const groups = groupSessionsByMachine(
+      [machine("m-cuid", true)],
+      [session("s-mirrored", "m-cuid"), session("s-legacy", "local")],
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.known).toBe(true);
+    expect(groups[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-mirrored", "s-legacy"]);
+  });
+
+  /**
+   * And only for the shape that can mean it. Two machines cannot both be "the local one", so a
+   * `local`-stamped session among several rows stays where guessing cannot mis-attribute it.
+   */
+  it("leaves the seed alone when the roster holds more than one machine", () => {
+    const groups = groupSessionsByMachine(
+      [machine("m-cuid", true), machine("studio", true)],
+      [session("s-legacy", "local")],
+    );
+
+    expect(groups.map((g) => g.machine.machineId)).toEqual(["m-cuid", "studio", "local"]);
+    expect(groups.find((g) => g.machine.machineId === "local")!.known).toBe(false);
+  });
+});

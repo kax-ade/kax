@@ -5,13 +5,29 @@ import { useT } from "../../i18n/index.js";
 import { addFolder } from "../addFolder.js";
 import { removeFolder } from "../removeFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
-import { folderName, normalizePath } from "../machine-overview.js";
+import { LOCAL_MACHINE_SEED_ID, folderName, normalizePath } from "../machine-overview.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { PathPicker } from "../PathPicker.js";
 import { Button } from "../ui/button.js";
 import { useChatListModel } from "../use-chat-list.js";
+
+/**
+ * How much of the discovered list this section shows before asking.
+ *
+ * The list is every unclaimed folder any mirrored session ever ran in, which on a machine somebody
+ * has actually used is not a handful: seventeen, on the machine that prompted this, including a
+ * drive root and a temp directory. Rendered whole it buried Browse below a wall of folders the
+ * reader had one `claude` run in eighteen months ago, and made the two or three that matter
+ * indistinguishable from them.
+ *
+ * A cap rather than a filter, because {@link registrableFolder} is right that we cannot tell which
+ * of somebody's directories are the serious ones. `buildChatListModel` orders the list busiest
+ * first, so the cap keeps the ones with the strongest claim and the toggle keeps the rest one click
+ * away -- nothing is hidden, only folded.
+ */
+const DISCOVERED_CAP = 6;
 
 /**
  * "These are the folders I work in on this machine" -- the answer design 2026-08-21 §3.4 gives to a
@@ -44,9 +60,28 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
   // Scopes the claim check: a folder held by a *different* workspace is not a conflict (00008).
   const workspaceId = useSessionState((s) => s.active.workspaceId);
 
+  /*
+   * `"local"` counts as this machine, and dropping that is how folders go missing.
+   *
+   * `project.add` files a project under whatever `machineId` the *client* sent -- the daemon stores
+   * it verbatim (`host.rs` -> `projects/manager.rs`) rather than stamping its own. Every client
+   * built before the row learned its real id sent `"local"`, so folders registered then are filed
+   * under that name and nothing re-files them.
+   *
+   * Matching only the adopted cuid therefore takes them off this page entirely: not moved to
+   * Discovered either, because `byPath` still sees the path as claimed, so the row vanishes with no
+   * Remove anywhere and the folder cannot be un-registered by the person who registered it. The two
+   * spellings denote one machine here -- this section is only ever rendered for the local daemon --
+   * so both are read. New registrations use the adopted id; this is what keeps the old ones
+   * reachable, including reachable enough to delete.
+   */
+  const isThisMachine = useCallback(
+    (id: string) => id === machineId || id === LOCAL_MACHINE_SEED_ID,
+    [machineId],
+  );
   const registered = useMemo(
-    () => allProjects.filter((project) => project.machineId === machineId),
-    [allProjects, machineId],
+    () => allProjects.filter((project) => isThisMachine(project.machineId)),
+    [allProjects, isThisMachine],
   );
   /*
     The chat list's own answer, filtered to this machine, rather than a second derivation.
@@ -83,6 +118,16 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
     () => discovered.filter((folder) => folder.machineId === machineId),
     [discovered, machineId],
   );
+  const [showAllDiscovered, setShowAllDiscovered] = useState(false);
+  /*
+    Folded again when the page changes machine. Both callers mount this modal conditionally, so it is
+    usually remounted and the state resets on its own -- but `ProjectSwitcher` renders it off a
+    `permissionsMachine` state variable, which can be *reassigned* rather than cleared, and a
+    section left expanded for a machine with a long history would then greet the next machine with
+    somebody else's disclosure already open. Raised by an independent review.
+  */
+  useEffect(() => setShowAllDiscovered(false), [machineId]);
+  const discoveredShown = showAllDiscovered ? discoveredHere : discoveredHere.slice(0, DISCOVERED_CAP);
 
   const [browseOpen, setBrowseOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
@@ -262,7 +307,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
           <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredEmpty")}</p>
         ) : (
           <ul className="flex flex-col gap-1">
-            {discoveredHere.map((folder) => (
+            {discoveredShown.map((folder) => (
               <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{folderName(folder.path)}</span>
@@ -284,6 +329,18 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
             ))}
           </ul>
         )}
+        {discoveredHere.length > DISCOVERED_CAP ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => setShowAllDiscovered((shown) => !shown)}
+          >
+            {showAllDiscovered
+              ? t("machine.folders.discoveredShowFewer")
+              : t("machine.folders.discoveredShowAll", { count: discoveredHere.length })}
+          </Button>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-1">
