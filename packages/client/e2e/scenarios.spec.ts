@@ -136,11 +136,11 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   expect(await longTitle.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
   // The complaint this redesign fixes: the checkout path belongs to the switcher and to nothing
-  // else. The switcher now leads with the workspace, so the path rides along as the project line's
+  // else. The switcher is one line naming the project, so the path rides along in that line's own
   // tooltip - still the one place it is available, one level quieter.
   const switcher = page.getByLabel("active workspace");
   await expect(switcher).toContainText("cadre");
-  await expect(switcher.getByTitle("C:/work/cadre")).toBeVisible();
+  await expect(switcher).toHaveAttribute("title", /C:\/work\/cadre$/);
   await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
 
   // A session with neither a name nor a user message still reads.
@@ -219,7 +219,10 @@ test("project switcher offers registered, inferred and pathless projects", async
 
   await expect(page.getByRole("menuitem", { name: "select project cadre" })).toBeVisible();
   const api = page.getByRole("menuitem", { name: "select project api" });
-  await expect(api).toContainText("D:/scratch/api");
+  // One line per row since 2026-08-28: you pick a project by name, and a path under every row
+  // doubled the menu's height to disambiguate a case most workspaces do not have. Still on the row,
+  // as its tooltip - which is what makes two same-named projects tellable apart when it matters.
+  await expect(api).toHaveAttribute("title", "D:/scratch/api");
   await expect(api).toContainText("unregistered");
   await expect(page.getByRole("menuitem", { name: "select project Not in project" })).toBeVisible();
 });
@@ -245,11 +248,11 @@ test("one org project spanning two machines is one entry with both hosts under i
 test("an unregistered directory scopes the window like a project", async ({ page }) => {
   await gotoScenario(page, "sidebar-unregistered-project");
 
-  // Scoped to the directory even though no project registers it: the switcher's project line names
-  // it, and its path is that line's tooltip.
+  // Scoped to the directory even though no project registers it: the switcher's one line names it,
+  // and its path is that line's tooltip.
   const trigger = page.getByLabel("active workspace");
   await expect(trigger).toContainText("api");
-  await expect(trigger.getByTitle("D:/scratch/api")).toBeVisible();
+  await expect(trigger).toHaveAttribute("title", /D:\/scratch\/api$/);
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats.getByText("Sketch the ingest endpoint")).toBeVisible();
   await expect(chats.getByText("Fix the transport race")).toHaveCount(0);

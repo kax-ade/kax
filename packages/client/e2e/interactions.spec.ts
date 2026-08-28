@@ -218,11 +218,11 @@ test("choosing a project re-scopes the chat list and persists the selection", as
   await page.getByLabel("active workspace").click();
   await page.getByRole("menuitem", { name: "select project api" }).click();
 
-  // The switcher's title line is the workspace, so the project it moved to is the second line and
-  // the path is that line's tooltip.
+  // The switcher is one line and it is the project it moved to. The workspace and the path share
+  // that line's own tooltip - still the only place either is shown.
   const trigger = page.getByLabel("active workspace");
   await expect(trigger).toContainText("api");
-  await expect(trigger.getByTitle("D:/scratch/api")).toBeVisible();
+  await expect(trigger).toHaveAttribute("title", /D:\/scratch\/api$/);
   await expect(page.getByRole("region", { name: "chats" }).getByText("Sketch the ingest endpoint")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
   // Persisted against the scope it was chosen in - `"local\n"` here, a context id and a workspace

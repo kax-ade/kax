@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Plus, Settings, UserPlus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -17,16 +17,23 @@ import type { ProjectEntry } from "./session-list.js";
 /**
  * The window's scope selector, and **the home of every project- and workspace-level action**.
  *
- * ## Why the workspace is the title
+ * ## One line, and it names the project
  *
- * This is the only surface that names the scope you are in, and the scope has two levels: the
- * workspace decides who else can see any of this and where invites come from, the project decides
- * which sessions are listed. The workspace used to be named nowhere at all - the trigger showed the
- * project and the retired header showed an endpoint - so it is the title now, and the project is the
- * subtitle beneath it.
+ * The scope has two levels: the workspace decides who else can see any of this and where invites
+ * come from, the project decides which sessions are listed. Both were on this trigger for a while -
+ * the workspace as its title, the project underneath - because the workspace had been named nowhere
+ * at all and this was the only surface that could name it.
  *
- * The path is still shown, and still only here: in the subtitle's tooltip, and on each row inside the
- * menu. A session row that repeats the checkout path for every one of its rows says the same thing
+ * That is no longer true, and it cost a row to keep pretending it was. The rail names the workspace:
+ * the active one is highlighted, and its full name is one hover away (`WorkspaceRail`). So this
+ * trigger is one line naming the **project**, which is the thing it actually selects and the thing
+ * that changes often enough to be worth reading. The workspace leads its tooltip.
+ *
+ * The rows inside the menu are one line each for the same reason: you pick a project by name, and a
+ * path under every row doubled the menu's height to disambiguate a case most workspaces do not have.
+ *
+ * The path is still shown, and still only here - in the trigger's tooltip and on each menu row's.
+ * A session row that repeats the checkout path for every one of its rows says the same thing
  * twenty-five times and buries the thing that differs, so the rows below carry names.
  *
  * ## Why the actions are here
@@ -54,9 +61,9 @@ export function ProjectSwitcher() {
   const t = useT();
   const { entries, active } = useChatListModel();
   const setActiveProjectKey = useSessionState((s) => s.setActiveProjectKey);
-  // The subtitle under the trigger is the one line that reports "there is nothing here", so it has
-  // to know whether anything could have arrived yet: with no socket open, "Nothing running yet" is
-  // a statement about the daemon that this client is in no position to make.
+  // The trigger's line is the one place that reports "there is nothing here", so it has to know
+  // whether anything could have arrived yet: with no socket open, "Nothing running yet" is a
+  // statement about the daemon that this client is in no position to make.
   const connection = useSessionState((s) => s.connection);
   const addTarget = useAddProjectTarget();
   const org = useSessionState((s) => s.org);
@@ -120,6 +127,16 @@ export function ProjectSwitcher() {
   // is how they learn the capability exists and whom to ask. Only the local context has no workspace
   // to invite anybody to, and there the modal drops the workspace pages itself.
   const canInvite = !workspace.local;
+  /*
+    What the trigger's one line does *not* say: which workspace, and where the checkout is.
+
+    Truthiness rather than `!== undefined`, so an empty path degrades to the workspace alone instead
+    of to a name with a dangling separator after it. Defensive rather than a fix for anything seen:
+    `ProjectEntry.path` is optional and every producer in `session-list` supplies either a real path
+    or nothing, so `""` is a shape the type permits and the code does not currently reach.
+  */
+  const scopeTooltip = active?.path ? `${workspace.name} - ${active.path}` : workspace.name;
+  const scopeId = useId();
 
   return (
     <div className="p-2">
@@ -128,41 +145,78 @@ export function ProjectSwitcher() {
           {/* Never disabled. It used to close when there was no project, then when there was nothing
               to add either; it now always holds `Workspace settings…`, so a disabled trigger would be
               the one state that hides the page explaining why the rest is empty. */}
+          {/*
+            One line, and it is the **project** -- the thing this control selects.
+
+            It used to be two: the workspace's name over the project's. The workspace was the louder
+            of the pair while being the one you change least, and it is already on screen a rail's
+            width away, highlighted, with its full name on hover (`WorkspaceRail`). So it costs a
+            row here to repeat something the rail already answers, and the row it costs is above a
+            list that wants the height.
+
+            The workspace is not thrown away, it is demoted: it leads the trigger's tooltip, ahead
+            of the project's path. Nothing that was readable here is now unreachable -- it is one
+            hover rather than always on screen, which is the right weight for a fact that changes
+            about once a session.
+          */}
           <DropdownMenuTrigger
             ref={triggerRef}
             aria-label={t("project.projectSwitcher.workspaceAria")}
+            title={scopeTooltip}
+            /*
+              The tooltip's content, said again where a pointer is not required.
+
+              `aria-label` wins over descendant text, so a screen reader hears the control's name and
+              nothing of the workspace or the path -- which was true before this change too, but the
+              path had at least been rendered inside the menu. `aria-describedby` adds it back as a
+              *description*, announced after the name, which is what a path is: it qualifies the
+              project rather than naming the control. Deliberately not folded into `aria-label`,
+              which would rename a control every test locates by.
+            */
+            aria-describedby={scopeId}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-60"
           >
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{workspace.name}</span>
-              {/* The project, with the path as its tooltip. Falls back to the emptiness the connection
-                  can actually account for. */}
-              <span className="block truncate text-[10px] text-muted-foreground" title={active?.path}>
-                {active?.name ?? (connection === "connected" ? "Nothing running yet" : "Not connected")}
-              </span>
+            {/* Falls back to the emptiness the connection can actually account for: with no socket
+                open, "nothing running" is a guess about a question nobody has asked yet. */}
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">
+              {active?.name ?? (connection === "connected" ? "Nothing running yet" : "Not connected")}
             </span>
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span id={scopeId} className="sr-only">{scopeTooltip}</span>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-80 w-72 overflow-y-auto">
             {entries.map((entry) => (
               <DropdownMenuItem
                 key={entry.key}
                 aria-label={t("project.projectSwitcher.selectProjectAria", { name: entry.name })}
-                className="items-start gap-2"
+                /*
+                  The path, for everyone who is not holding a pointer.
+
+                  Two projects can share a name and differ only by checkout, and until this row was
+                  cut to one line the path was rendered text that told them apart. A `title` alone
+                  would have left that to hover, so it is also a description here (announced after
+                  the name) and part of `textValue` (which is what Radix's type-to-find matches, and
+                  it matched the path for free while the path was rendered).
+                */
+                aria-describedby={entry.path ? `${scopeId}-${entry.key}` : undefined}
+                textValue={entry.path ? `${entry.name} ${entry.path}` : entry.name}
+                /* `items-center`, not `items-start`: the row is one line now, so aligning to the
+                   top left the check floating above a name it was meant to sit beside. */
+                className="items-center gap-2"
+                title={entry.path}
                 onSelect={() => setActiveProjectKey(entry.key)}
               >
-                <Check className={cn("mt-0.5 h-3.5 w-3.5 shrink-0", entry.key !== active?.key && "opacity-0")} aria-hidden />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="min-w-0 truncate text-sm">{entry.name}</span>
-                    <UnregisteredBadge entry={entry} />
-                    <HealthBadge entry={entry} />
-                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{entry.sessionCount}</span>
-                  </span>
-                  {entry.path ? (
-                    <span className="block truncate text-[10px] text-muted-foreground" title={entry.path}>{entry.path}</span>
-                  ) : null}
-                </span>
+                <Check className={cn("h-3.5 w-3.5 shrink-0", entry.key !== active?.key && "opacity-0")} aria-hidden />
+                {/* One line per project, for the reason the trigger has one: you pick a project by
+                    name, and a path under every row doubled the menu's height to disambiguate a
+                    case most workspaces do not have. */}
+                <span className="min-w-0 flex-1 truncate text-sm">{entry.name}</span>
+                <UnregisteredBadge entry={entry} />
+                <HealthBadge entry={entry} />
+                <span className="shrink-0 text-[10px] text-muted-foreground">{entry.sessionCount}</span>
+                {entry.path ? (
+                  <span id={`${scopeId}-${entry.key}`} className="sr-only">{entry.path}</span>
+                ) : null}
               </DropdownMenuItem>
             ))}
             {active ? <ProjectActions entry={active} onPermissions={setPermissionsMachine} /> : null}
