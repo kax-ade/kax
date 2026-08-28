@@ -94,6 +94,18 @@ test("the shell's own chrome is present, not just some DOM", async ({ page }) =>
  *    windowed transcript all work against a store that was filled after the workbench came up.
  */
 
+/**
+ * The two fixture sessions are dated **relative to now**, and that is load-bearing.
+ *
+ * They used to carry fixed dates (`2026-08-10`), which was harmless until the machine row grew a
+ * time horizon that defaults to the last seven days (#454). From seven days after that date, every
+ * case below failed with "the daemon's session never reached the chat list" -- the roster had
+ * arrived and the list was filtering it out. A fixed date in a fixture that a *default* is measured
+ * against is a test that passes for a week and then reports a regression nobody caused.
+ */
+const NOW = Date.now();
+const MINUTES = (count: number) => new Date(NOW - count * 60_000).toISOString();
+
 const SESSION: SessionSummary = {
   sessionId: "boot-session",
   machineId: "local",
@@ -102,8 +114,8 @@ const SESSION: SessionSummary = {
   name: "Fix the boot ordering",
   projectId: "project-boot",
   status: "running",
-  startedAt: "2026-08-10T12:00:00.000Z",
-  modifiedAt: "2026-08-10T12:30:00.000Z",
+  startedAt: MINUTES(30),
+  modifiedAt: MINUTES(2),
   lastSeq: 1,
   state: "alive" as const,
 };
@@ -144,8 +156,8 @@ const PTY_SESSION: SessionSummary = {
   name: "Run it in a terminal",
   projectId: "project-boot",
   status: "running",
-  startedAt: "2026-08-10T12:05:00.000Z",
-  modifiedAt: "2026-08-10T12:31:00.000Z",
+  startedAt: MINUTES(25),
+  modifiedAt: MINUTES(1),
   lastSeq: 0,
   state: "alive" as const,
   mode: "pty",

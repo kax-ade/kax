@@ -38,6 +38,14 @@ test.afterAll(async () => {
   await server.close();
 });
 
+/**
+ * Dated **relative to now**, because the machine row filters its list to the last seven days by
+ * default (#454). A fixed date here passed for a week after it was written and then hid the session
+ * this whole spec opens -- reported as a click timing out on a missing row. See `app-boot.spec.ts`,
+ * which had the same fixture and the same failure.
+ */
+const NOW = Date.now();
+
 const SESSION: SessionSummary = {
   sessionId: "badge-session",
   machineId: "local",
@@ -46,8 +54,8 @@ const SESSION: SessionSummary = {
   name: "Read the gate paragraph",
   projectId: "project-badge",
   status: "running",
-  startedAt: "2026-08-10T12:00:00.000Z",
-  modifiedAt: "2026-08-10T12:30:00.000Z",
+  startedAt: new Date(NOW - 30 * 60_000).toISOString(),
+  modifiedAt: new Date(NOW - 2 * 60_000).toISOString(),
   lastSeq: 24,
   state: "alive" as const,
 };
