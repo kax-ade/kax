@@ -41,7 +41,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The repo root, from this file rather than from `process.cwd()` (vitest and playwright differ). */
@@ -95,6 +95,12 @@ export interface DaemonOptions {
    * runs — derived mirror titles among it. A fresh one per start is right for almost every test,
    * and is exactly wrong for the one question that needs two boots over the same corpus: whether
    * work done on the first boot is repeated on the second.
+   *
+   * **It must live outside the daemon's own temp root**, which {@link RunningDaemon.stop} removes
+   * whole; a path inside it is refused rather than silently deleted. That refusal exists because the
+   * silent version already cost a wrong answer: a second boot handed the first daemon's `stateDir`
+   * started cold, and the resulting "the title memo does not persist" was a property of this
+   * harness rather than of the daemon.
    */
   stateDir?: string;
   /** The turn lease, so a test about the idle auto-release does not wait a minute for it. */
@@ -233,6 +239,12 @@ export function observationsOf(path: string): FakeObservation[] {
 export async function startDaemon(options: DaemonOptions = {}): Promise<RunningDaemon> {
   const binary = resolveCadreBinary();
   const root = mkdtempSync(join(tmpdir(), "cadre-e2e-"));
+  if (options.stateDir !== undefined && !relative(root, options.stateDir).startsWith("..")) {
+    throw new Error(
+      `startDaemon: stateDir ${options.stateDir} is inside the daemon root ${root}, which stop() `
+      + "removes — a second boot would find it gone. Pass a directory the caller owns.",
+    );
+  }
   const stateDir = options.stateDir ?? join(root, "state");
   const home = options.home ?? join(root, "home");
   mkdirSync(home, { recursive: true });

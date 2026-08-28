@@ -189,21 +189,34 @@ describe("whether a second boot pays for titles again", () => {
       same wave-confusion an earlier version of the test above had.) `CADRE_TIMING` makes the daemon
       report how many entries the titling pass actually took, which is the quantity in question.
     */
-    const derived = (which: RunningDaemon): number =>
+    const passes = (which: RunningDaemon): number[] =>
       [...which.output().matchAll(/mirror\.derive_titles [\d.]+ms n=(\d+)/g)]
-        .reduce((sum, match) => sum + Number(match[1]), 0);
+        .map((match) => Number(match[1]));
+    const derived = (which: RunningDaemon): number =>
+      passes(which).reduce((sum, n) => sum + n, 0);
 
-    const settle = async (which: RunningDaemon): Promise<void> => {
+    /**
+     * Connect a client, wait for `until`, and disconnect — even if the wait throws.
+     *
+     * Discovery only titles what it has adopted, and it adopts because a client is attached, so the
+     * connection is part of the measurement rather than incidental. `try/finally` because a wait
+     * that times out otherwise leaves a live socket for `afterEach` to know nothing about.
+     */
+    const withClient = async (
+      which: RunningDaemon,
+      until: () => Promise<void>,
+    ): Promise<void> => {
       const store = createSessionStore();
       store.getState().setDaemonUrl(which.url);
       store.getState().setUserId("u-wire");
       const own = createEngine();
       createController(store, own);
-      await own.connect(which.url);
-      await which.waitFor(() => derived(which) > 0, "the daemon never ran a titling pass", 40_000);
-      // A settle window after the first pass, so a second one that was going to happen has happened.
-      await new Promise((resolve) => setTimeout(resolve, 6_000));
-      own.disconnect();
+      try {
+        await own.connect(which.url);
+        await until();
+      } finally {
+        own.disconnect();
+      }
     };
 
     /*
@@ -216,22 +229,49 @@ describe("whether a second boot pays for titles again", () => {
     */
     kept = mkdtempSync(join(tmpdir(), "cadre-wire-state-"));
     daemon = await startDaemon({ mirror: true, home, stateDir: kept, env: { CADRE_TIMING: "1" } });
-    await settle(daemon);
+    const cold = daemon;
+    await withClient(cold, async () => {
+      // The **whole corpus**, not merely a pass with something in it. `> 0` would be satisfied by a
+      // single-transcript pass, and `first` would then be 1 — against which a second-boot zero
+      // proves nothing at all. (Raised by an independent review.)
+      await cold.waitFor(
+        () => derived(cold) >= COUNT,
+        `the cold boot titled fewer than ${COUNT} transcripts`,
+        40_000,
+      );
+      // Then a window for a further pass that was going to happen anyway, so `first` is the total
+      // rather than the first instalment of it.
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+    });
     const first = derived(daemon);
     await daemon.stop();
     daemon = undefined;
 
     // Same corpus, same state directory: everything the first boot derived is on disk.
     second = await startDaemon({ mirror: true, home, stateDir: kept, env: { CADRE_TIMING: "1" } });
-    const store = createSessionStore();
-    store.getState().setDaemonUrl(second.url);
-    store.getState().setUserId("u-wire");
-    const own = createEngine();
-    createController(store, own);
-    await own.connect(second.url);
-    await new Promise((resolve) => setTimeout(resolve, 12_000));
-    own.disconnect();
-    const again = derived(second);
+    const warm = second;
+    await withClient(warm, async () => {
+      /*
+        Wait for the titling pass to have **run**, not for a count to appear.
+
+        This is the difference between a measurement and a tautology. The answer expected here is
+        zero, and `derived()` is also zero when the daemon never got that far, when `CADRE_TIMING`
+        did not take, and when the regex stopped matching — so asserting on the count alone would
+        pass for three reasons that have nothing to do with the memo. A *pass line* is the evidence
+        that the pass happened; its `n` is then worth reading. (Raised by an independent review.)
+      */
+      await warm.waitFor(
+        () => passes(warm).length > 0,
+        "the second boot never ran a titling pass, so its zero would mean nothing",
+        40_000,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 8_000));
+    });
+    const again = derived(warm);
+    expect(
+      passes(warm).length,
+      "the second boot must be observed running titling passes for its count to mean anything",
+    ).toBeGreaterThan(0);
 
     // eslint-disable-next-line no-console -- the measurement is the output of this test
     console.log(`[wire] titles derived: ${first} on a cold boot, ${again} on a second over the same state`);
