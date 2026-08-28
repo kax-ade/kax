@@ -6,6 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,25 +51,65 @@ PUT /users/{id}/avatar would silently falsify.
 
 // --- fixtures -------------------------------------------------------------------------------
 
-// pngBytes, jpegBytes and webpBytes are headers, not images.
+// pngBytes, jpegBytes and webpBytes are **real, decodable images**, and they have to be.
 //
-// The route sniffs and stores; it never decodes. Real files would make these tests slower, larger
-// and no stronger -- and would hide the one thing they are for, which is that the *leading bytes*
-// are what decides. The payload is arbitrary and is only there to make each fixture distinct in
-// the round-trip assertions.
+// They were headers-plus-junk until the route learned to bound an upload by its decoded size: the
+// sniff is twelve bytes deep, but `checkAvatarDimensions` runs `image.DecodeConfig` behind it, and
+// a fixture that is only a magic number is refused as unsupported -- correctly, since we should not
+// hand undecodable bytes to other people's browsers either.
+//
+// That change went in with these fixtures unfixed and turned `main` red, because every test here is
+// gated on `DATABASE_URL` and skips silently without one. A local `go test ./...` said `ok`.
+//
+// `payload` still only exists to make each fixture distinct in the round-trip assertions; it is
+// mixed into a pixel rather than appended as trailing garbage, so the bytes stay a valid file.
 func pngBytes(payload string) []byte {
-	return append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, payload...)
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: distinguishing(payload), G: 0x20, B: 0x30, A: 0xFF})
+	if err := png.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
 }
 
 func jpegBytes(payload string) []byte {
-	return append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, payload...)
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: distinguishing(payload), G: 0x40, B: 0x50, A: 0xFF})
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
 }
 
-// webpBytes builds the split signature: "RIFF", a 4-byte length, then "WEBP".
-func webpBytes(payload string) []byte {
-	out := append([]byte("RIFF"), 0x00, 0x00, 0x00, 0x00)
-	out = append(out, "WEBP"...)
-	return append(out, payload...)
+// minimalWebP is a 1x1 lossless WebP: `RIFF`, a length, `WEBP`, then a `VP8L` chunk.
+//
+// Hard-coded because `golang.org/x/image` decodes WebP and does not encode it, and because the
+// split `RIFF????WEBP` signature is exactly what `sniffAvatarMime` checks two ranges for. Verified
+// to decode: `image.DecodeConfig` reports `webp 1x1`.
+var minimalWebP = []byte{
+	0x52, 0x49, 0x46, 0x46, 0x1A, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+	0x56, 0x50, 0x38, 0x4C, 0x0D, 0x00, 0x00, 0x00, 0x2F, 0x00, 0x00, 0x00,
+	0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xFE, 0x07, 0x00,
+}
+
+// webpBytes returns that image. The payload is ignored: a WebP cannot take trailing bytes and stay
+// decodable, and no test needs two distinct WebPs.
+func webpBytes(string) []byte {
+	out := make([]byte, len(minimalWebP))
+	copy(out, minimalWebP)
+	return out
+}
+
+// distinguishing turns a fixture's payload into one byte, so two fixtures differ in their content
+// hash (and therefore in the version token the round-trip assertions compare).
+func distinguishing(payload string) uint8 {
+	var sum uint8
+	for i := 0; i < len(payload); i++ {
+		sum += payload[i]
+	}
+	return sum | 0x01
 }
 
 // --- harness --------------------------------------------------------------------------------
@@ -393,6 +437,21 @@ func TestSniffAvatarMimeAnswersOnlyForTheThreeAllowedFormats(t *testing.T) {
 	}
 }
 
+// pngOfExactly returns a real PNG padded with trailing bytes to exactly `size`.
+//
+// The two size-cap tests need a fixture of an exact length that is still a decodable image, and
+// those are not in tension: `image.DecodeConfig` reads the IHDR at the front and stops, and the
+// sniff reads eight bytes, so trailing padding after IEND changes the length without touching
+// either. Encoding a *large* image instead would make the byte count depend on the compressor.
+func pngOfExactly(t *testing.T, size int) []byte {
+	t.Helper()
+	base := pngBytes("cap")
+	if len(base) > size {
+		t.Fatalf("the base PNG is %d bytes, which already exceeds the %d wanted", len(base), size)
+	}
+	return append(base, make([]byte, size-len(base))...)
+}
+
 // --- the size cap ------------------------------------------------------------------------------
 
 func TestAnOversizeAvatarIsRefusedWith413(t *testing.T) {
@@ -401,7 +460,7 @@ func TestAnOversizeAvatarIsRefusedWith413(t *testing.T) {
 
 	// One byte over. 413 rather than 400 because the remedy differs and the client branches on
 	// it: "your picture is too big" is a different sentence from "that is not an image".
-	oversize := pngBytes(strings.Repeat("x", maxAvatarBytes))
+	oversize := pngOfExactly(t, maxAvatarBytes+1)
 	response := harness.upload(t, token, oversize, "image/png")
 	if response.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("a %d-byte upload answered %d, want 413: %s",
@@ -422,7 +481,7 @@ func TestAnAvatarExactlyAtTheCapIsAccepted(t *testing.T) {
 	// Exactly the cap, which is the boundary readAvatarBody's +1 read exists to get right, and
 	// which the User_avatarData_size constraint must also admit -- an off-by-one between the two
 	// would surface here as a 500 rather than a 200.
-	atCap := pngBytes(strings.Repeat("x", maxAvatarBytes-8))
+	atCap := pngOfExactly(t, maxAvatarBytes)
 	if len(atCap) != maxAvatarBytes {
 		t.Fatalf("the fixture is %d bytes, want exactly %d", len(atCap), maxAvatarBytes)
 	}
