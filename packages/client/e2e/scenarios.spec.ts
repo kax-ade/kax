@@ -31,19 +31,15 @@ function connectionBar(page: Page): Locator {
 /**
  * Open Workspace settings on its Connection page, and hand back the block that names the endpoint.
  *
- * This used to be a header strip, read without asking. It is a page now, which is the point of the
- * restructure - but the claims below are unchanged, and they are the ones worth keeping: the endpoint
- * on screen is the one the active context would dial, and a context whose server is gone says so.
- * Driven through the dropdown rather than by rendering the modal directly, because "can a user get to
- * it" is half of what moving it risked.
+ * This used to be a header strip, read without asking. It is a section of a page now, which is the
+ * point of the restructure - but the claims below are unchanged, and they are the ones worth keeping:
+ * the endpoint on screen is the one the active context would dial, and a context whose server is gone
+ * says so. Driven through the dropdown rather than by rendering the page directly, because "can a user
+ * get to it" is half of what moving it risked.
  */
 async function openConnectionPage(page: Page): Promise<Locator> {
   await page.getByLabel("active workspace").click();
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
-  await page
-    .getByRole("navigation", { name: "workspace sections" })
-    .getByRole("button", { name: "Connection" })
-    .click();
   await expect(page.getByRole("status", { name: "connection state" })).toBeVisible();
   return connectionBar(page);
 }

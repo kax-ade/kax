@@ -10,6 +10,7 @@ import { settings } from "./settings.js";
 import { signin } from "./signin.js";
 import { spawn } from "./spawn.js";
 import { workbench } from "./workbench.js";
+import { workspace } from "./workspace.js";
 
 /**
  * The `: Catalog` annotation is the drift guard, and it is the whole reason this file is worth
@@ -38,4 +39,5 @@ export const zhCN: Catalog = {
   signin,
   spawn,
   workbench,
+  workspace,
 };

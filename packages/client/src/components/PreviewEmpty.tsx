@@ -4,6 +4,7 @@ import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
 import { useT } from "../i18n/index.js";
 import { requestSearch } from "../search/intent.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * What the file previewer shows before there is a file in it.
@@ -61,9 +62,10 @@ export async function openPickedFile(machineId: string, path: string, deps: Prev
 /**
  * Asking for global search, injected for the same reason {@link PreviewOpen} is.
  *
- * It no longer *opens* anything: the panel lives permanently in the sidebar above the workspace
- * title, so this publishes an intent that focuses it. The button stays because this empty column
- * is still where a user with no chat open goes looking, and a pointer to the feature costs a row.
+ * It opens the search page over this column and focuses its box - the same pair `Ctrl+Shift+F`
+ * sends, for the same reason: the page has to be on screen and the box has to be told what to do.
+ * The button stays because this empty column is where a user with no chat open goes looking, and a
+ * pointer to the feature costs a row.
  *
  * Unscoped deliberately, even though this component knows the active chat: the button says *all
  * chats*, and quietly prefilling `in:<this session>` would make it do the narrower thing its label
@@ -72,6 +74,7 @@ export async function openPickedFile(machineId: string, path: string, deps: Prev
 export type PreviewSearch = () => Promise<void>;
 
 const workbenchSearch: PreviewSearch = async () => {
+  openWorkspacePage("search");
   requestSearch({ query: "", run: false });
 };
 

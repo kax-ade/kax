@@ -1,3 +1,4 @@
+import type { WorkspaceRole } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { selectActiveWorkspace, type ActiveWorkspace } from "../store/context.js";
 
@@ -33,5 +34,17 @@ export function useActiveWorkspace(): ActiveWorkspace {
  * enabling a rename against a workspace whose id we do not yet know.
  */
 export function canManageWorkspace(workspace: ActiveWorkspace): boolean {
-  return workspace.role === "owner" || workspace.role === "admin";
+  return roleCanManage(workspace.role);
+}
+
+/**
+ * The same question asked of a role rather than of the active workspace.
+ *
+ * Split out for the Members page, which answers it about *other people* - it holds a roster of roles
+ * and no `ActiveWorkspace` per row. Extracted rather than duplicated so there stays exactly one
+ * place in the client that spells out which roles manage, and `canManageWorkspace` above is now a
+ * caller of it like any other.
+ */
+export function roleCanManage(role: WorkspaceRole | undefined): boolean {
+  return role === "owner" || role === "admin";
 }

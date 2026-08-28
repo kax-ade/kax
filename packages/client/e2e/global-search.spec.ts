@@ -4,11 +4,12 @@
  * What is left for a browser to prove, after `src/search/*.test.ts` and
  * `src/components/GlobalSearch/*.test.tsx` have covered the grammar, the fan-out and the panel:
  *
- * 1. **The panel is in the sidebar above the workspace title, and the chat list survives it.**
- *    That is a claim about a real flex column with a real editor area beside it, and it is the one
- *    thing the jsdom tests structurally cannot see: a panel that grew without bound would still
- *    render perfectly in a test with no viewport.
- * 2. **Idle it costs the column a box and nothing else**, and focusing it is what unfolds the rest.
+ * 1. **The panel is a page in the editor area, and the chat list beside it is untouched.** That is a
+ *    claim about two real columns with a real viewport, and it is the one thing the jsdom tests
+ *    structurally cannot see: a panel that covered the window, or squeezed the conversations into a
+ *    sliver, would render perfectly in a test with no layout.
+ * 2. **Nothing is folded**: the syntax card is readable on arrival, which is the state a first-time
+ *    user is in and the one the 288px column could not afford to show.
  * 3. **A partial answer says which machine went dark**, end to end, through the real store.
  *
  * Three cases, in one small file, because CI shards by file.
@@ -26,90 +27,55 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 test.describe.serial("global search", () => {
-  test("sits above the workspace title without displacing the chat list", async ({ page }) => {
+  test("opens as a page in the editor area, leaving the chat list its column", async ({ page }) => {
     await gotoScenario(page, "buddy-search-empty");
 
     const panel = page.locator("[data-cadre-search-panel]");
     await expect(panel).toHaveCount(1);
-    // Above the workspace title, which is the thing the user asked for and the only part of this
-    // that a class name cannot assert: both boxes are measured and compared.
-    const project = page.getByLabel("active workspace");
-    const [panelBox, projectBox] = await Promise.all([
-      panel.boundingBox(),
-      project.boundingBox(),
-    ]);
-    expect(panelBox).not.toBeNull();
-    expect(projectBox).not.toBeNull();
-    expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(
-      projectBox!.y + 1,
-    );
+    // Inside the page frame, which is what says it is in the editor area rather than the sidebar.
+    const host = page.locator("[data-cadre-workspace-page]");
+    await expect(host).toHaveAttribute("data-cadre-workspace-page", "search");
+
     /*
-     * And the chat list is still on screen under it. This is the whole cost of the move: a 288px
-     * column now carries both, and a panel that took the column would have made search a mode.
+     * Beside the chat list, not over it - and the chat list still has a column worth reading.
      *
-     * Measured against the viewport rather than asserted with `toBeVisible`, which is the only
+     * Measured against real boxes rather than asserted with `toBeVisible`, which is the only
      * reading that can fail. `toBeVisible` is a claim about layout and styles - non-empty box, no
      * `display: none`, no `visibility: hidden` - and a chat list pushed a thousand pixels below the
-     * fold satisfies every one of them. The regression this guards against is exactly that push, so
-     * the assertion has to be about where the box *is*.
+     * fold, or crushed to two pixels by a panel above it, satisfies every one of them.
+     *
+     * The reading is "nothing is clipped": the list's whole box is inside the viewport, so its
+     * on-screen height is its real height. That is exactly what the first attempt at this feature
+     * could not say - sharing the 288px column with an unfolded syntax card left the list a measured
+     * 96px of a taller box, about two rows, with the rest below the fold.
      */
     const chatList = page.getByLabel("chats", { exact: true });
-    await expect(chatList).toBeVisible();
-    const chatListBox = (await chatList.boundingBox())!;
+    const [panelBox, listBox] = await Promise.all([panel.boundingBox(), chatList.boundingBox()]);
+    expect(panelBox).not.toBeNull();
+    expect(listBox).not.toBeNull();
+    expect(panelBox!.x).toBeGreaterThanOrEqual(listBox!.x + listBox!.width - 1);
     const viewport = page.viewportSize()!;
-    expect(chatListBox.y).toBeLessThan(viewport.height);
-    /*
-     * And not a sliver, either: a list with two pixels on screen is a list nobody can use.
-     *
-     * The floor is 80px against a **measured 96px**, which is this layout's worst case rather than
-     * its resting one - the scenario boots with the box focused, so the syntax card is unfolded and
-     * taking 399 of the column's 800. Folded, the same list gets ~350px. Two facts are worth having
-     * written down here, because both are easy to misread later: the tightest the chat list ever
-     * gets is about two rows, and it gets there only while the panel is open over it.
-     */
-    const onScreen = Math.min(chatListBox.y + chatListBox.height, viewport.height) - chatListBox.y;
-    expect(onScreen).toBeGreaterThan(80);
-    // The editor area is untouched - search is no longer an editor at all.
+    // Both edges. Subtracting an unclamped `y` was self-cancelling: a list pushed *above* the
+    // viewport measured its full height as on-screen and passed, which is the same clipping the
+    // case exists to catch, only in the other direction.
+    expect(listBox!.y).toBeGreaterThanOrEqual(0);
+    expect(listBox!.y).toBeLessThan(viewport.height);
+    const top = Math.max(listBox!.y, 0);
+    const onScreen = Math.min(listBox!.y + listBox!.height, viewport.height) - top;
+    expect(onScreen).toBeCloseTo(listBox!.height, 0);
+
+    // The conversation is still mounted under the page, so pressing a chat costs nothing to return.
     await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(1);
-    // Focused, which is what the scenario did, and what unfolds the syntax card below the box.
+    // Focused, which is what the row and `Ctrl+Shift+F` both ask for: the caret is the point of
+    // opening search, and a page whose box has to be clicked before typing wasted the trip.
     await expect(page.locator("[data-cadre-search-input]")).toBeFocused();
-    const revealed = page.locator("[data-cadre-search-empty]");
-    await expect(revealed).toBeVisible();
-
     /*
-     * And the reveal folds away on the *completed* click, never on the mousedown that begins one.
-     *
-     * This is the case that only a real browser can fail. Blur fires on mousedown, so a panel that
-     * collapsed there would shorten this column while the control being pressed further down it is
-     * still under the pointer: the mouseup would land on whatever slid up into that spot, no click
-     * would be dispatched, and every button in the sidebar below the box would be dead whenever the
-     * box happened to hold the caret. Pressed and released in two steps, because the moment in
-     * between them is the whole assertion.
-     *
-     * Pressed on a **real chat row**, and the row's own click is counted. Holding the panel open
-     * across the mousedown is necessary but not sufficient: the panel could still fold on `mouseup`
-     * before the browser synthesised the click, and a test that only watched the panel would call
-     * that a pass while the row underneath stayed dead. The counter is what closes that gap - it
-     * goes up only if the row genuinely received the click the user aimed at it.
+     * And the syntax card is simply there. It was folded in the sidebar and unfolded on focus, so
+     * this used to be a case about a reveal; on a page it is a case about there being nothing to
+     * reveal. A fold reintroduced here would be invisible to every jsdom test that focuses the box
+     * first, which is nearly all of them.
      */
-    const row = page.getByRole("button", { name: /^open session /i }).first();
-    await expect(row).toBeVisible();
-    await row.evaluate((node) => {
-      (window as unknown as { __rowClicks: number }).__rowClicks = 0;
-      node.addEventListener("click", () => {
-        (window as unknown as { __rowClicks: number }).__rowClicks += 1;
-      });
-    });
-
-    const rowBox = (await row.boundingBox())!;
-    await page.mouse.move(rowBox.x + rowBox.width / 2, rowBox.y + rowBox.height / 2);
-    await page.mouse.down();
-    await expect(revealed).toBeVisible();
-    await page.mouse.up();
-    await expect(revealed).toBeHidden();
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __rowClicks: number }).__rowClicks))
-      .toBe(1);
+    await expect(page.locator("[data-cadre-search-empty]")).toBeVisible();
   });
 
   test("answers across machines, naming the machine each conversation is on", async ({ page }) => {
@@ -148,9 +114,8 @@ test.describe.serial("global search", () => {
     await expect(banner).toContainText("Travel Laptop");
     // And the hits that *did* arrive are still on screen - a partial answer is not an error state.
     await expect(page.locator("[data-cadre-search-hit]").first()).toBeVisible();
-    // The chat list keeps its floor no matter how many hits came back. That is what the cap on the
-    // scrolling results box buys, and it is the one promise the sidebar makes that only a real
-    // viewport can check.
+    // The chat list is untouched no matter how many hits came back - it is in the other column now,
+    // which is what retired the 42vh cap the results used to scroll inside.
     await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
   });
 });

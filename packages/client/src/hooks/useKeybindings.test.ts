@@ -3,6 +3,7 @@ import { renderHook } from "@testing-library/react";
 import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from "./useKeybindings.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
 import { onSearchIntent, resetSearchIntent, type SearchIntent } from "../search/intent.js";
+import { resetWorkspacePage, useWorkspacePage } from "../components/workspacePages/route.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
@@ -91,7 +92,13 @@ describe("useKeybindings", () => {
     // The mailbox is a module global, so an intent left parked by one case would be handed to
     // the next component that mounts in another.
     resetSearchIntent();
+    // Same reasoning for the route: a page left open by one case would make the next one pass
+    // without the chord having opened anything.
+    resetWorkspacePage();
   });
+
+  /** The route read back the way the host reads it, so a passing case implies a page would render. */
+  const openPage = () => renderHook(() => useWorkspacePage()).result.current;
 
   function press(target: EventTarget, init: KeyboardEventInit): void {
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
@@ -140,11 +147,17 @@ describe("useKeybindings", () => {
   });
 
   /*
-   * Asserted through the mailbox rather than through a mocked pane, because there is no longer a
-   * pane to mock: the panel lives in the sidebar and is already mounted, so the chord's whole job
-   * is to publish an intent that the mounted subscriber picks up.
+   * Two mailboxes, and the chord has to post to both.
+   *
+   * Search is a page in the editor area, so nothing is mounted to receive an intent until the route
+   * says so - a chord that only published the intent would land it in an empty room. And the page
+   * may already be open, in which case the route is a no-op and the focus is the entire effect. So
+   * neither half implies the other, and asserting only one would let the other rot.
+   *
+   * Asserted through the mailboxes rather than through a mocked pane because there is no pane: this
+   * hook is called above the JSX that could hold a provider, which is why both are module state.
    */
-  it("asks for global search on its own binding, from a text field included", () => {
+  it("opens the search page and asks for the box, from a text field included", () => {
     const seen: SearchIntent[] = [];
     const stop = onSearchIntent((intent) => seen.push(intent));
     renderHook(() =>
@@ -152,7 +165,9 @@ describe("useKeybindings", () => {
     );
     const button = document.body.appendChild(document.createElement("button"));
 
+    expect(openPage()).toBeUndefined();
     press(button, { key: "F", ctrlKey: true, shiftKey: true });
+    expect(openPage()).toBe("search");
     // Empty and idle: the chord asks for the box, not for a fan-out across every machine using
     // whatever query happened to be left in it.
     expect(seen).toEqual([{ query: "", run: false }]);
@@ -166,6 +181,8 @@ describe("useKeybindings", () => {
     const input = document.body.appendChild(document.createElement("input"));
     press(input, { key: "F", ctrlKey: true, shiftKey: true });
     expect(seen).toHaveLength(2);
+    // A second press on an open page is not a toggle: the chord is "search", never "stop searching".
+    expect(openPage()).toBe("search");
 
     stop();
     input.remove();

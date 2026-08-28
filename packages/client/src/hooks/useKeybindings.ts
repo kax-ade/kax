@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import type { KeyBindings } from "../store/store.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
 import { requestSearch } from "../search/intent.js";
+import { openWorkspacePage } from "../components/workspacePages/route.js";
 
 /** Serialize a keyboard event to a combo string, e.g. "Ctrl+Shift+K". */
 export function eventToCombo(e: KeyboardEvent): string {
@@ -104,14 +105,19 @@ export function useKeybindings(bindings: KeyBindings): void {
       } else if (combo === bindings.openSearch) {
         e.preventDefault();
         /*
-         * Published to the intent mailbox, which the always-mounted `SearchPanel` in the sidebar
-         * subscribes to. This used to lazily import a workbench pane to dodge pulling
-         * `monaco-vscode-views-service-override` into every jsdom test; the panel is a plain
-         * component in the sidebar now, so there is no workbench on this path to avoid.
+         * Both halves, and both are needed. `openWorkspacePage` puts the search page on screen -
+         * it is a page in the editor area now, not a panel that is always mounted in the sidebar -
+         * and the intent is what focuses the box once it is there. Neither implies the other: the
+         * page can already be open, in which case only the focus is new.
+         *
+         * Two module mailboxes rather than a workbench import, for the reason both of them exist:
+         * this hook is called above the JSX that would hold a provider, and a lazy pane import
+         * would pull `monaco-vscode-views-service-override` into every jsdom test.
          *
          * `run: false` deliberately. The user asked for the search box, not for a fan-out across
          * every machine using whatever query happened to be left in it.
          */
+        openWorkspacePage("search");
         requestSearch({ query: "", run: false });
       }
     }

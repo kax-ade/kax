@@ -17,6 +17,7 @@ import { settings } from "./settings.js";
 import { signin } from "./signin.js";
 import { spawn } from "./spawn.js";
 import { workbench } from "./workbench.js";
+import { workspace } from "./workspace.js";
 
 export const en = {
   common,
@@ -30,6 +31,7 @@ export const en = {
   signin,
   spawn,
   workbench,
+  workspace,
 };
 
 /** The shape every other locale must satisfy exactly. */

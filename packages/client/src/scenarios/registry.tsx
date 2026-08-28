@@ -38,7 +38,8 @@ import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
-import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
+import { MembersPage } from "../components/workspacePages/MembersPage.js";
+import { WorkspaceSettingsPage } from "../components/workspacePages/WorkspaceSettingsPage.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
@@ -1565,6 +1566,7 @@ function WorkbenchBoot({
   chooseFile = false,
   openSearch = false,
   searchQuery,
+  workspacePage,
 }: {
   machineId: string;
   openPath?: string;
@@ -1585,14 +1587,19 @@ function WorkbenchBoot({
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
   chooseFile?: boolean;
   /**
-   * Focus the sidebar's always-mounted search panel, the way a user clicking into the box does.
+   * Open the search page from the sidebar's workspace nav and land the caret in its query box.
    *
-   * Independent of `pressSplitEditor` now: search moved out of the split column and into the
-   * sidebar above the workspace title, so photographing it no longer involves the editor area.
+   * Independent of `pressSplitEditor`: search is a page in the editor area, not the split
+   * previewer column the first attempt put it in.
    */
   openSearch?: boolean;
   /** With `openSearch`, put this query in the box and run it before the page is called ready. */
   searchQuery?: string;
+  /**
+   * Open one of the workspace nav's other two pages, so a shot can show the sidebar, the chat list
+   * and a page side by side - which is the layout claim the nav makes.
+   */
+  workspacePage?: "settings" | "members";
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -1829,13 +1836,19 @@ function WorkbenchBoot({
       }
       if (openSearch) {
         /*
-          The panel is mounted for the whole session now, so there is nothing to open - what
-          there is to do is *focus the box*, which is what reveals the syntax card and the recent
-          searches beneath it. Focused through the real input rather than by setting state, so
-          what the shot shows is the state a user's click produces.
+          Search is a page in the editor area now, opened from the sidebar's workspace nav. Driven
+          through the module route rather than by clicking the row, because the row is what
+          `WorkspaceNav.test.tsx` covers and a screenshot that failed on the row's label would be
+          reporting the wrong thing.
         */
-        const box = document.querySelector<HTMLInputElement>("[data-cadre-search-input]");
-        if (!box) throw new Error("openSearch: the sidebar carried no search box");
+        const { openWorkspacePage } = await import("../components/workspacePages/route.js");
+        openWorkspacePage("search");
+        const boxOf = (): HTMLInputElement | null =>
+          document.querySelector<HTMLInputElement>("[data-cadre-search-input]");
+        for (let attempts = 0; attempts < 200 && !boxOf(); attempts += 1) await sleep(25);
+        const box = boxOf();
+        if (!box) throw new Error("openSearch: the search page carried no query box");
+        // Focused for the caret, not for a fold: on a page the syntax card is simply visible.
         box.focus();
         await nextFrame();
         if (searchQuery !== undefined) {
@@ -1844,7 +1857,7 @@ function WorkbenchBoot({
             assigning `input.value` would move the DOM and leave React's state behind it, so the
             chips, the completion list and the request would all still be built from "".
 
-            This is the same mailbox `Ctrl+Shift+F` and the scoped action use, and the panel is
+            This is the same mailbox `Ctrl+Shift+F` and the scoped action use, and the page is
             already mounted here - which is precisely the `onSearchIntent` half of it.
           */
           const { requestSearch } = await import("../search/intent.js");
@@ -1856,6 +1869,20 @@ function WorkbenchBoot({
           for (let attempts = 0; attempts < 200 && !answered(); attempts += 1) await sleep(25);
           if (!answered()) throw new Error("openSearch: the search was run and nothing answered");
         }
+        await nextFrame();
+        await nextFrame();
+      }
+      if (workspacePage) {
+        /*
+          Same module route the nav row presses, and the same reason as `openSearch`: the row's
+          label is `WorkspaceNav.test.tsx`'s business, and a screenshot that failed on it would be
+          reporting the wrong thing.
+        */
+        const { openWorkspacePage } = await import("../components/workspacePages/route.js");
+        openWorkspacePage(workspacePage);
+        const framed = (): boolean => document.querySelector("[data-cadre-workspace-page]") !== null;
+        for (let attempts = 0; attempts < 200 && !framed(); attempts += 1) await sleep(25);
+        if (!framed()) throw new Error("workspacePage: the page never framed itself");
         await nextFrame();
         await nextFrame();
       }
@@ -2178,6 +2205,8 @@ function workbenchScenario(
     searchQuery?: string;
     /** With `openSearch`, make the laptop refuse, so the coverage banner is the subject. */
     searchPartial?: boolean;
+    /** Open Settings or Members from the workspace nav, beside a chat list that stays put. */
+    workspacePage?: "settings" | "members";
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -2380,6 +2409,7 @@ function workbenchScenario(
             chooseFile={options.chooseFile}
             openSearch={options.openSearch}
             searchQuery={options.searchQuery}
+            workspacePage={options.workspacePage}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -3539,6 +3569,64 @@ const shareFetch: typeof fetch = async (input, init) => {
   }
   return jsonResponse({ error: "not found" }, 404);
 };
+
+/**
+ * The relay as the Members page sees it: one permissions read per seeded machine, pivoted per person.
+ *
+ * `laptop` is the whole point of the pair of shots this serves. `"ok"` answers for both machines, so
+ * every row's `machines:` line is complete. `"refused"` gives the Travel Laptop the relay's uniform
+ * owner-only 401, which is the ordinary state of a fleet with more than one owner in it - and the
+ * page must then say that a machine was not shown rather than silently render access it could not
+ * read as access nobody has.
+ */
+function membersFetch(laptop: "ok" | "refused"): typeof fetch {
+  const users = (studio: boolean) => [
+    {
+      userId: "gui-scenario",
+      displayName: "Scenario User",
+      workspaceRole: "owner" as const,
+      grant: null,
+      effective: "write" as const,
+    },
+    {
+      userId: "user-bea",
+      displayName: "Bea",
+      workspaceRole: "admin" as const,
+      grant: studio ? "write" : null,
+      effective: studio ? ("write" as const) : ("read" as const),
+    },
+    // Cal reaches neither machine, which is why no row says "(none)": a list of places somebody
+    // cannot go is every machine they were never granted.
+    ...(studio
+      ? [
+          {
+            userId: "user-cal",
+            displayName: "Cal",
+            workspaceRole: "viewer" as const,
+            grant: "none" as const,
+            effective: "none" as const,
+          },
+        ]
+      : []),
+  ];
+  return async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+    const machine = /^\/machines\/([^/]+)\/permissions$/.exec(url.pathname);
+    if (machine) {
+      const machineId = machine[1]!;
+      if (machineId === "machine-laptop" && laptop === "refused") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      return jsonResponse({
+        machineId,
+        workspaceId: "workspace-core",
+        roles: { owner: "write", admin: "write", member: "read", viewer: "read" },
+        users: users(machineId === "machine-studio"),
+      });
+    }
+    return shareFetch(input, init);
+  };
+}
 
 interface ArchivedScenarioFixture {
   server: JoinedServer & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
@@ -7239,37 +7327,47 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    Workspace settings, the home the shell grew when the `ConnectionBar` header was deleted.
+    Workspace settings, the home the shell grew when the `ConnectionBar` header was deleted - now a
+    page in the editor area rather than a 560x820 dialog, reached from the sidebar's workspace nav.
 
     Three shots because the page is *role-dependent* and that is the whole point of it: an owner sees
-    live controls, a member sees the same controls disabled with a reason, and the invite page has a
-    before and an after. A screenshot of the owner alone would prove nothing about the gate, which is
-    the part a relay 401 would otherwise be the first to tell anybody about.
+    live controls, a member sees the same controls disabled with a reason, and the invite section has
+    a before and an after. A screenshot of the owner alone would prove nothing about the gate, which
+    is the part a relay 401 would otherwise be the first to tell anybody about.
   */
   {
     id: "workspace-settings-owner",
     title: "Workspace Settings — owner",
-    description: "General page for a workspace owner: rename enabled, role explained, created date.",
+    description:
+      "All four sections stacked for a workspace owner: rename enabled, invite live, and the "
+      + "connection and machine rosters below them. Members is not here - it is its own page now.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "owner");
-      return renderComponent(store, controller, <WorkspaceSettingsModal open onClose={() => {}} />);
+      return renderComponent(store, controller, <WorkspaceSettingsPage />);
     },
   },
   {
     id: "workspace-settings-member",
     title: "Workspace Settings — member",
-    description: "The same page for a plain member: rename disabled, with the reason on the control.",
+    description:
+      "The same page for a plain member: rename and invite disabled, each with the reason on the "
+      + "control rather than hidden, so a member can see what to ask for and the roster beside it "
+      + "says whom to ask.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "member");
-      return renderComponent(store, controller, <WorkspaceSettingsModal open onClose={() => {}} />);
+      return renderComponent(store, controller, <WorkspaceSettingsPage />);
     },
   },
   {
-    id: "workspace-settings-members",
-    title: "Workspace Settings — members",
-    description: "The roster: an owner row that cannot be edited, two rows that can, and the add picker.",
+    id: "workspace-members",
+    title: "Members — the roster and what each role can do",
+    description:
+      "The page that answers *who can do what here*, split out of workspace settings because it "
+      + "is a roster rather than a setting. An owner row that cannot be edited, two rows that can, "
+      + "the add-someone picker, and under each name the `can:` line that spells out what the role "
+      + "in the control beside it actually permits.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "owner");
@@ -7286,7 +7384,33 @@ export const SCENARIOS: Scenario[] = [
             { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
           ],
         },
-        <WorkspaceSettingsModal open initialSection="members" onClose={() => {}} fetchImpl={shareFetch} />,
+        <MembersPage fetchImpl={membersFetch("ok")} />,
+      );
+    },
+  },
+  {
+    id: "workspace-members-permissions",
+    title: "Members — a machine the viewer does not own",
+    description:
+      "The same roster with the Travel Laptop answering the relay's owner-only 401. This is the "
+      + "shot the machines column exists for: absent machines would read as *this person has no "
+      + "access there*, which is a different claim and usually a false one, so the refusal is "
+      + "counted and said out loud above the list while the machine that did answer is still "
+      + "reported in full.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          listWorkspaceMembers: async () => [
+            { userId: "gui-scenario", displayName: "Scenario User", role: "owner" as const, createdAt: "2026-06-25T00:00:00.000Z" },
+            { userId: "user-bea", displayName: "Bea", role: "admin" as const, createdAt: "2026-07-02T00:00:00.000Z" },
+            { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
+          ],
+        },
+        <MembersPage fetchImpl={membersFetch("refused")} />,
       );
     },
   },
@@ -7312,7 +7436,7 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <AutoPress label="create invite">
-          <WorkspaceSettingsModal open initialSection="invite" onClose={() => {}} />
+          <WorkspaceSettingsPage anchor="invite" />
         </AutoPress>,
       );
     },
@@ -8986,14 +9110,33 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "workspace-nav",
+    title: "The workspace nav, with a page open beside the chat list",
+    description:
+      "**Settings** pressed in the nav between the workspace title and the conversations. The point "
+      + "of the shot is what did *not* move: the chat list is still there and still readable, so a "
+      + "page is somewhere you go rather than a mode that covers the app - which is what the modal "
+      + "it replaced could not offer. The open row carries `aria-current`, and pressing it again "
+      + "puts the conversation back. This is the local (direct-daemon) shell, which is also why the "
+      + "page holds Connection and Machines and no workspace sections: there is no workspace here "
+      + "to rename or invite anyone to.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        workspacePage: "settings",
+      });
+    },
+  },
+  {
     id: "buddy-search-empty",
     title: "Buddy - global search, before a query",
     description:
-      "The search box clicked into, at the top of the sidebar above **Local / cadre**. Idle it is "
-      + "a box and nothing else - a panel that reserved room for results it does not have would "
-      + "push the chat list down the column for the whole session in exchange for a heading. "
-      + "Focusing it is what unfolds the syntax card, which is the one thing a user who has never "
-      + "searched here needs and the one state with no history to offer instead.",
+      "**Search** pressed in the workspace nav, opening as a page in the editor area with the "
+      + "chat list beside it untouched. Nothing is folded: the syntax card is readable on arrival, "
+      + "which is the one thing a user who has never searched here needs and the state with no "
+      + "history to offer instead. In the 288px sidebar this cost the conversations all but two "
+      + "rows, which is why it is not there any more.",
     render() {
       return workbenchScenario({
         themeMode: "light",
@@ -9010,8 +9153,8 @@ export const SCENARIOS: Scenario[] = [
       + "things to read here are that the cards name *which machine* each conversation is on - a "
       + "hit from the wrong host is otherwise invisible - and that the offline Lab Box is absent "
       + "rather than reported as a gap: a machine known to be asleep is not a coverage hole, it is "
-      + "a machine the sidebar already says is off. The results scroll inside a capped box, which "
-      + "is the promise the column makes to the chat list still visible below them.",
+      + "a machine the sidebar already says is off. The results scroll with the page rather than "
+      + "inside a capped box - the chat list is in the other column now and is owed no floor.",
     render() {
       return workbenchScenario({
         themeMode: "dark",

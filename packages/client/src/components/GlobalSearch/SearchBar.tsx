@@ -49,24 +49,11 @@ export interface SearchBarProps {
   /** Tokens the planner could not use, so the bar can mark the offending chip. */
   unresolved: readonly UnresolvedToken[];
   /**
-   * The box was focused. Reported, but its opposite deliberately is not.
-   *
-   * The panel reveals its syntax card and recent searches under a focused, empty box, and in the
-   * sidebar that reveal is the only way to reach them - the column is too narrow to hold a help
-   * panel open permanently beside the chat list, which is what the user came to this column for.
-   *
-   * There is no `onBlur` half because *blur is the wrong moment to fold it away again*. Blur fires
-   * on mousedown, so a reveal that closed here would shorten the column while the button the user
-   * is pressing is still under their finger: the mouseup lands somewhere else and the click never
-   * happens. The panel closes on a completed click elsewhere instead - see `SearchPanel`.
-   */
-  onFocused?(): void;
-  /**
    * Bumped to ask for focus. Any change focuses the box and selects what is in it.
    *
-   * A signal rather than a `focus()` handle because the bar *stays mounted*: it lives above the
-   * workspace title for the whole session, so there is no mount to hang a one-off focus on and
-   * `Ctrl+Shift+F` would otherwise land on a box the user cannot see the cursor in. Selecting the
+   * A signal rather than a `focus()` handle because a mount is not what asks for the focus. Press
+   * `Ctrl+Shift+F` while the search page is already open and nothing here remounts, so a one-off
+   * focus hung on the mount would land only on the first press of the session. Selecting the
    * existing text is what makes a second press retype rather than append.
    */
   focusSignal?: number;
@@ -141,7 +128,6 @@ export function SearchBar({
   running,
   roster,
   unresolved,
-  onFocused,
   focusSignal,
 }: SearchBarProps) {
   const t = useT();
@@ -272,10 +258,8 @@ export function SearchBar({
           }}
           onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
           onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-          onFocus={() => onFocused?.()}
           // Leaving the box takes the caret with it, so a panel the user has clicked away from is
-          // not still holding a completion list open over its results. The *reveal* below the box
-          // is not closed here; see `onFocused` for why blur is the wrong moment for that.
+          // not still holding a completion list open over its results.
           onBlur={() => setCaret(undefined)}
           onKeyDown={onKeyDown}
         />

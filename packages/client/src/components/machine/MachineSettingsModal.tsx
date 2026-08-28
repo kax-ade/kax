@@ -43,10 +43,13 @@ const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex"
 /**
  * Per-machine settings, opened from the gear on a machine row.
  *
- * The same box as `SettingsModal` and `WorkspaceSettingsModal` -- same `Modal`, same 560x820, same
- * navigation column with `aria-current="page"` -- because they are one kind of thing seen at three
- * scopes: this client, the workspace it is looking at, and one machine in it. Someone who has opened
- * either of the others should not have to learn this one.
+ * The same box as `SettingsModal` -- same `Modal`, same 560x820, same navigation column with
+ * `aria-current="page"` -- because they are one kind of thing seen at two scopes: this client and
+ * one machine in it. Someone who has opened the other should not have to learn this one.
+ *
+ * The workspace scope left this family: it is `workspacePages/WorkspaceSettingsPage`, a page in the
+ * editor area, because with Members split out of it there were four short sections and a nav column
+ * whose whole job was hiding three headings you could otherwise see.
  */
 export function MachineSettingsModal({
   open,
@@ -180,7 +183,7 @@ export function MachineSettingsModal({
                 key={s.id}
                 type="button"
                 aria-current={s.id === current.id ? "page" : undefined}
-                // `bg-background` for the selected row, like `WorkspaceSettingsModal`: this column is
+                // `bg-background` for the selected row, like `SettingsModal`: this column is
                 // itself `bg-accent`, so accent on accent would make the selection invisible.
                 className={cn(
                   "w-full rounded-md px-2 py-1 text-left text-xs",

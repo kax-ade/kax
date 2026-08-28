@@ -12,8 +12,9 @@
  * 3. A partial answer says so. A machine that failed must reach the banner, because "no results"
  *    from half the fleet is the one answer this feature must never give silently.
  * 4. Opening a hit opens *that* session.
- * 5. It stays out of the way of the chat list it now shares a 288px column with: idle it is a
- *    box and nothing else, and everything under the box is reached by focusing it.
+ * 5. It behaves like a page rather than like the sidebar panel it was: the syntax card and the
+ *    recent searches are visible without focusing anything, and the results scroll with the page
+ *    instead of inside the 42vh box that used to owe the chat list a floor.
  *
  * `SearchPanel` takes its opener as a prop for exactly this reason: the real one imports the
  * workbench, and none of the above needs an editor.
@@ -283,167 +284,41 @@ describe("SearchPanel", () => {
   });
 
   /*
-   * The sidebar's side of the bargain. The panel is mounted for the whole session above the chat
-   * list, so anything it renders while nobody is searching is height the chat list does not get -
-   * for the whole session, in a 288px column, in exchange for a heading and a hint.
-   */
-  /**
-   * Idle, the panel is its heading and its box, and *nothing under them*.
+   * There is no fold any more, and these two cases are what pin its absence.
    *
-   * Every expandable region is named rather than only the empty state, because a test that checks
-   * one of them passes while the other three take the chat list's height. The heading is asserted
-   * present for the same reason from the other side: it is the one thing that is deliberately
-   * always here, so leaving it out of the list would read as an oversight the next time somebody
-   * widens this.
+   * In the 288px sidebar everything under the box - the syntax card, the recent searches, the
+   * results - was hidden until the box was focused, unfolded on focus, and folded again on a
+   * completed click read from the capture phase. All of it was rent paid to the chat list beside
+   * it. On a page there is room, so the grammar is readable by somebody who has touched nothing,
+   * which is exactly the first-time user who needs it and the state that was hardest to reach.
    */
-  it("shows its heading and its box, and nothing under them, until the box is touched", async () => {
-    const { user } = setup();
-
-    // Nothing was focused: the bar deliberately does not take the caret on mount, because it now
-    // mounts with the app rather than being opened, and this is the panel a user has *not*
-    // reached for.
-    expect(document.activeElement).not.toBe(screen.getByLabelText("search query"));
-    expect(screen.getByRole("heading", { name: "Search all chats" })).toBeTruthy();
-
-    expect(document.querySelector("[data-cadre-search-empty]")).toBeNull();
-    expect(document.querySelector("[data-cadre-search-coverage]")).toBeNull();
-    expect(document.querySelector("[data-cadre-search-hit]")).toBeNull();
-    expect(screen.queryByLabelText("results")).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-    // The sort control too: an idle column should not carry a control whose every option orders
-    // the same nothing.
-    expect(screen.queryByLabelText("sort results")).toBeNull();
-    // And no scroller, which is the height itself rather than anything drawn in it.
-    expect(document.querySelector('[style*="max-height"]')).toBeNull();
-
-    // And the whole of it unfolds on focus, syntax card included - which is the only route to the
-    // grammar now, and the state a first-time user with no history to offer arrives in.
-    await user.click(screen.getByLabelText("search query"));
-    await waitFor(() => expect(document.querySelector("[data-cadre-search-empty]")).not.toBeNull());
-  });
-
-  /**
-   * The reveal folds away on a *completed click* elsewhere, never on blur.
-   *
-   * Blur fires on mousedown. Folding there would shorten the sidebar while the button the user is
-   * pressing further down it is still under their finger, so the mouseup would land on whatever
-   * slid up into that spot and no click would be dispatched at all - which is how a spawn
-   * refusal's Dismiss became unpressable the first time this was written.
-   */
-  it("folds away on a click outside, not on the mousedown that starts it", async () => {
-    const { user } = setup();
-    const outside = document.body.appendChild(document.createElement("button"));
-    let pressed = 0;
-    outside.addEventListener("click", () => (pressed += 1));
-    const revealed = () => document.querySelector("[data-cadre-search-empty]");
-
-    await user.click(screen.getByLabelText("search query"));
-    await waitFor(() => expect(revealed()).not.toBeNull());
-
-    /*
-     * Pressed and released in two steps, and the assertion between them is the whole point. A
-     * single `user.click()` would perform the entire sequence before anything was checked, so an
-     * implementation that folded on `mousedown` would pass it unchanged - jsdom dispatches to the
-     * element it was handed and does not care that the column moved underneath.
-     */
-    await user.pointer({ target: outside, keys: "[MouseLeft>]" });
-    expect(revealed()).not.toBeNull();
-
-    await user.pointer({ keys: "[/MouseLeft]" });
-    // The click landed, and only then did the column give its height back.
-    expect(pressed).toBe(1);
-    await waitFor(() => expect(revealed()).toBeNull());
-
-    outside.remove();
-  });
-
-  /**
-   * A keyboard user leaves by tabbing, which fires no click at all.
-   *
-   * Without the focus half of the fold-away the reveal would sit open over the chat list for the
-   * rest of the session for anyone who never reaches for a mouse - the one state this panel
-   * promised the column it would not take.
-   */
-  it("folds away when focus leaves the panel by keyboard", async () => {
-    const { user } = setup();
-    const outside = document.body.appendChild(document.createElement("button"));
-    const revealed = () => document.querySelector("[data-cadre-search-empty]");
-
-    await user.click(screen.getByLabelText("search query"));
-    await waitFor(() => expect(revealed()).not.toBeNull());
-
-    await act(async () => outside.focus());
-    await waitFor(() => expect(revealed()).toBeNull());
-
-    outside.remove();
-  });
-
-  /**
-   * A click *inside* the panel keeps it open even when its own handler unmounts what was clicked.
-   *
-   * Clear does exactly that: pressing it empties the recent list, so the button is gone by the time
-   * a listener that ran after React's would ask whether the target was inside the panel. Answered
-   * from the capture phase instead, where the target is still where the user pressed it.
-   */
-  /**
-   * A click that is stopped from propagating still folds the panel.
-   *
-   * This is the case that *proves* the window listener is in the capture phase, and it is the
-   * reason the pair of tests is worth two cases rather than one. Menus, rows and drag handles
-   * routinely call `stopPropagation`, and a bubble listener never runs behind one - the panel
-   * would then sit unfolded over the chat list until something else happened to close it.
-   */
-  it("folds away even when the click outside stops propagating", async () => {
-    const { user } = setup();
-    const outside = document.body.appendChild(document.createElement("button"));
-    outside.addEventListener("click", (event) => event.stopPropagation());
-
-    await user.click(screen.getByLabelText("search query"));
-    await waitFor(() => expect(document.querySelector("[data-cadre-search-empty]")).not.toBeNull());
-
-    await user.click(outside);
-    await waitFor(() => expect(document.querySelector("[data-cadre-search-empty]")).toBeNull());
-
-    outside.remove();
-  });
-
-  /**
-   * Clear removes the very button that was clicked, and the panel must not read that as a click
-   * outside itself.
-   *
-   * Honest about what this case can and cannot catch: it asserts the behaviour, but in jsdom it
-   * does *not* discriminate capture from bubble. `user.click` runs inside `act`, so React defers
-   * the unmount until after the whole dispatch - the detached target this guards against never
-   * materialises here, and the case passes either way. The test above is the one that fails when
-   * the capture flag goes.
-   */
-  it("stays open when a control inside it removes itself", async () => {
-    const { store, user } = setup();
-    // Remembered directly rather than by running a search: a search would set `searched`, which
-    // holds the panel open on its own and would make this case pass with the reveal not consulted.
+  it("shows the syntax card and its history without anybody focusing the box", async () => {
+    const { store } = setup();
     act(() => store.getState().rememberSearch("deploy"));
 
-    await user.click(screen.getByLabelText("search query"));
-    const clear = await screen.findByRole("button", { name: "clear recent searches" });
-    await user.click(clear);
-
-    // Still unfolded, and now showing the syntax card with no history beside it.
+    // Nothing was focused: the box takes the caret when an intent asks for it, and this is the
+    // panel a user has merely opened the page onto.
+    expect(document.activeElement).not.toBe(screen.getByLabelText("search query"));
     await waitFor(() => expect(document.querySelector("[data-cadre-search-empty]")).not.toBeNull());
-    expect(screen.queryByRole("button", { name: "clear recent searches" })).toBeNull();
+    expect(await screen.findByRole("button", { name: /deploy/ })).toBeDefined();
   });
 
-  it("keeps the results in a box that scrolls rather than one that grows", async () => {
+  /**
+   * The results scroll with the page, not inside a capped box.
+   *
+   * The 42vh cap was the promise the panel made the chat list: without it fifty hits ran the
+   * workspace title and every conversation off the bottom of the column. The page owes nobody that
+   * floor - it is the whole editor area - and a cap there would strand results in a short box with
+   * empty page under it.
+   */
+  it("lets the results scroll with the page rather than inside a capped box", async () => {
     const { user } = setup();
 
     await ask(user, "deploy");
     const row = await screen.findByRole("button", { name: "open relay rollout" });
 
-    // The scroller is what guarantees the chat list a floor: without a cap, fifty hits run the
-    // workspace title and every conversation clean off the bottom of the column.
-    const scroller = row.closest('[style*="max-height"]') as HTMLElement | null;
-    expect(scroller).not.toBeNull();
-    expect(scroller!.className).toContain("overflow-y-auto");
-    expect(scroller!.style.maxHeight).toBe("42vh");
+    expect(row.closest('[style*="max-height"]')).toBeNull();
+    expect(document.querySelector('[style*="max-height"]')).toBeNull();
   });
 
   /**
@@ -452,8 +327,8 @@ describe("SearchPanel", () => {
    * `main.tsx` renders the app inside `React.StrictMode`, which sets an effect up, tears it down
    * and sets it up again while refs survive in between - so a "have I run before" boolean is
    * already spent by the second setup and the focus effect honours a signal nobody sent. A panel
-   * that grabs the keyboard at boot swallows the first thing typed anywhere else in the app and
-   * unfolds the syntax card over the chat list on every cold start.
+   * that grabs the keyboard at boot swallows the first thing typed anywhere else in the app - and
+   * the page can be opened alongside a conversation somebody is mid-sentence in.
    */
   it("does not take the caret at boot, even when StrictMode rehearses the mount", async () => {
     const store = createSessionStore();
@@ -470,7 +345,9 @@ describe("SearchPanel", () => {
 
     const box = screen.getByLabelText("search query");
     expect(document.activeElement).not.toBe(box);
-    expect(document.querySelector("[data-cadre-search-empty]")).toBeNull();
+    // Nowhere, rather than merely not-the-box: the panel took the caret off whatever had it only if
+    // something in here asked for focus at all.
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("puts the caret back in the box when it is asked for again", async () => {

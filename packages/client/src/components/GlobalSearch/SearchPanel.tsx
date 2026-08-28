@@ -21,34 +21,25 @@
  *   truncated. Without it "3 results" from one of four machines is indistinguishable from "3
  *   results" from all four, which is the single most misleading thing this feature could do.
  *
- * # Where it sits, and what that costs
+ * # Where it sits
  *
- * Mounted in the sidebar column above the workspace title (`AppShell.tsx`), not in an editor.
- * That is a 288px column it now shares with the chat list, and the two consequences below are
- * the only reason this component knows anything about its own placement:
+ * On its own page in the editor area, opened from the sidebar's workspace nav
+ * (`components/WorkspaceNav.tsx`) and framed by `workspacePages/WorkspacePageHost.tsx`. The page
+ * carries the title and the close button, so this component starts at the query box.
  *
- * - **Idle, it is a search box and nothing else.** No banner, no facets, no empty state. A panel
- *   that reserved room for results it does not have would push the chat list down the column for
- *   the whole session in exchange for a heading, and the chat list is what this column is *for*.
- * - **Busy, its results scroll inside a capped box** rather than growing without bound. The cap
- *   is what guarantees the chat list a floor no matter how many hits come back; without it a
- *   fifty-hit answer would run the workspace title and every conversation off the bottom.
+ * It used to live in the 288px sidebar column above the workspace title, and almost everything
+ * delicate about it was a consequence of that: the syntax card and the recent searches were folded
+ * away behind a focused box, unfolded on focus, folded again on a completed click elsewhere read
+ * from the capture phase, with a `pressing` ref to tell a keyboard exit from a pointer press - all
+ * so the panel could not steal height from the chat list, and none of it visible to a user who
+ * simply wanted to read the grammar. On a page there is room, so **there is no fold**: the syntax
+ * card, the facets and the results are always where they are, and the results scroll in the page's
+ * own body rather than inside a capped box that owed the chat list a floor.
  *
- * The syntax card and the recent searches are reached by *focusing the empty box*, and fold away
- * again on the next click outside the panel. That is the whole compromise: the help a first-time
- * user needs is one click into the thing they were going to click anyway, and it costs the chat
- * list nothing the rest of the time.
- *
- * **On the next click, not on blur** - the distinction is load-bearing and was found the hard way.
- * Blur fires on mousedown. A reveal that folded there would shorten this column while the button
- * the user is pressing further down it is still under their finger, the mouseup would land on
- * whatever slid into that spot, and no click would be dispatched at all. Every control in the
- * sidebar below the panel - the workspace switcher, a spawn refusal's Dismiss, a chat row - would
- * be unpressable whenever the box happened to hold the caret.
- *
- * A keyboard user leaves by tabbing and produces no click at all, so focus leaving the panel folds
- * it too - guarded, because a press moves focus as well. Both halves sit together at the
- * outside-click effect below, which is the only place worth reading them in one go.
+ * If you are reintroducing something like the fold, read what it cost first (git, PR #470, the
+ * deleted `onFocused` half of `SearchBar`): blur fires on mousedown, and a panel that collapses
+ * there shortens the column between mousedown and mouseup, so the click the user was making is
+ * never dispatched at all.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -90,20 +81,9 @@ function tokenText(key: string, value: string): string {
 
 export interface SearchPanelProps {
   opener?: SearchOpener;
-  /**
-   * Cap for the scrolling results box. A CSS length, so a test can pin it without a viewport.
-   *
-   * Expressed against the viewport rather than the column: the sidebar is a flex child of a
-   * full-height shell, and a percentage here would resolve against a parent whose own height is
-   * still being decided - which is how a results box ends up either zero-height or unbounded.
-   */
-  maxResultsHeight?: string;
 }
 
-export function SearchPanel({
-  opener = workbenchOpener,
-  maxResultsHeight = "42vh",
-}: SearchPanelProps = {}) {
+export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {}) {
   const t = useT();
   const controller = useController();
   const machines = useSessionState((state) => state.machines);
@@ -119,8 +99,6 @@ export function SearchPanel({
   /** The query the results on screen belong to. Absent until the first search returns. */
   const [searched, setSearched] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-  /** Focus on the box, which is what unfolds the syntax card while the query is empty. */
-  const [focused, setFocused] = useState(false);
   /** Bumped by an incoming intent, so the keybinding lands the caret in the box. */
   const [focusSignal, setFocusSignal] = useState(0);
 
@@ -241,65 +219,6 @@ export function SearchPanel({
     return onSearchIntent(apply);
   }, [run]);
 
-  /*
-   * Two ways out of the reveal, because there are two ways to leave a panel and they want opposite
-   * timing. Both live here; `onBlur` on the root element below is the keyboard half.
-   *
-   * # Pointer: the completed click, in the capture phase
-   *
-   * Not blur. Blur fires on mousedown, so folding there would shorten this column while the control
-   * being pressed further down it is still under the pointer - the mouseup would land on whatever
-   * slid up into that spot and no click would be dispatched at all. `click` is one dispatch over a
-   * path the browser fixed before any listener ran, so collapsing during it cannot steal the press.
-   *
-   * **Capture rather than bubble**, and each half of that is a defect avoided:
-   *
-   * - A bubble listener never runs if anything on the way up calls `stopPropagation`, which menus,
-   *   rows and drag handles routinely do - and the panel would then stay unfolded for good.
-   * - React's own delegated handler runs *before* a bubble listener on `window`. A click inside the
-   *   panel that unmounts its own button - Clear does exactly that - would reach a bubble listener
-   *   with a target no longer under `root`, and be misread as a click outside.
-   *
-   * Collapsing from capture is still safe for the click it precedes: `setFocused` is batched and
-   * flushed in a microtask, so the DOM does not move until the whole dispatch is over.
-   *
-   * # Keyboard: focus leaving the panel
-   *
-   * Tabbing out fires no click at all, so without the `onBlur` half the reveal would sit open over
-   * the chat list for the rest of the session for anyone who never reaches for a mouse. It is
-   * guarded by `pressing`, because a pointer press moves focus too - and that press is the exact
-   * case the paragraphs above exist to keep away from mousedown.
-   */
-  const root = useRef<HTMLDivElement>(null);
-  /** True between pointerdown and pointerup, so the keyboard half can tell itself from a press. */
-  const pressing = useRef(false);
-  useEffect(() => {
-    if (!focused) return;
-    const onClick = (event: MouseEvent) => {
-      const target = event.target;
-      if (target instanceof Node && root.current?.contains(target)) return;
-      setFocused(false);
-    };
-    const down = () => {
-      pressing.current = true;
-    };
-    const up = () => {
-      pressing.current = false;
-    };
-    window.addEventListener("click", onClick, true);
-    window.addEventListener("pointerdown", down, true);
-    window.addEventListener("pointerup", up, true);
-    // `pointercancel` as well: a press that turns into a scroll or leaves the window never
-    // releases, and a `pressing` stuck true would silently disable the keyboard half above.
-    window.addEventListener("pointercancel", up, true);
-    return () => {
-      window.removeEventListener("click", onClick, true);
-      window.removeEventListener("pointerdown", down, true);
-      window.removeEventListener("pointerup", up, true);
-      window.removeEventListener("pointercancel", up, true);
-    };
-  }, [focused]);
-
   /** Abort on unmount, or a closed panel keeps a fan-out running against every machine. */
   useEffect(() => () => inflight.current?.abort(), []);
 
@@ -337,66 +256,32 @@ export function SearchPanel({
     });
   }
 
-  /*
-   * Is there anything to show below the box?
-   *
-   * `searched` is in the list because a search that returned nothing must still say so - without
-   * it, "no results" would fold the panel back to a bare box and read as though the query had
-   * never run. The focused-and-empty case is the reveal, and it is deliberately not conditioned
-   * on there being any recent searches: `SearchEmpty` also carries the syntax card, which is the
-   * one thing a user who has never searched here needs and the one state with no history.
-   */
-  const showBelow =
-    running ||
-    progress !== undefined ||
-    error !== undefined ||
-    searched !== undefined ||
-    (focused && query.length === 0);
-
   return (
     <div
-      ref={root}
-      /*
-       * The keyboard half of the fold-away. `onBlur` is `focusout`, so it bubbles and this one
-       * handler covers every control in the panel; `relatedTarget` is what is *gaining* focus, which
-       * is how a Tab landing on a recent search is told from one leaving for the chat list.
-       *
-       * Skipped entirely while a pointer is down - see the effect above. A press moves focus as
-       * well, and folding on that focus move is the mousedown defect wearing a different name.
-       */
-      onBlur={(event) => {
-        if (pressing.current) return;
-        const next = event.relatedTarget;
-        if (next instanceof Node && root.current?.contains(next)) return;
-        setFocused(false);
-      }}
       data-cadre-search-panel
       aria-label={t("search.panel.regionAria")}
       role="region"
-      className="flex w-full shrink-0 flex-col gap-1.5 border-b border-border px-2 py-2"
+      className="flex h-full w-full flex-col gap-2 px-3 py-2"
     >
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-xs font-medium">{t("search.panel.title")}</h2>
-        {/* Only when there is an order to change. An idle column should not carry a control
-            whose every option sorts the same nothing. */}
-        {sorted.length > 0 ? (
-          <label className="flex items-center gap-1 text-[10px] text-muted-foreground">
-            {t("search.sort.label")}
-            <select
-              aria-label={t("search.sort.labelAria")}
-              className="rounded border border-input bg-background px-1 py-0.5 text-[10px]"
-              value={sort}
-              onChange={(event) => setSort(event.target.value as SortMode)}
-            >
-              {SORT_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {t(`search.sort.${mode}`)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-      </div>
+      {/* No heading of its own: `WorkspacePageHost` draws the page's title above this, and two
+          renderings of "Search all chats" one under the other read as two panels. */}
+      {sorted.length > 0 ? (
+        <label className="flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
+          {t("search.sort.label")}
+          <select
+            aria-label={t("search.sort.labelAria")}
+            className="rounded border border-input bg-background px-1 py-0.5 text-[10px]"
+            value={sort}
+            onChange={(event) => setSort(event.target.value as SortMode)}
+          >
+            {SORT_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {t(`search.sort.${mode}`)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
 
       <SearchBar
         value={query}
@@ -406,7 +291,6 @@ export function SearchPanel({
         running={running}
         roster={roster}
         unresolved={unresolved}
-        onFocused={() => setFocused(true)}
         focusSignal={focusSignal}
       />
 
@@ -448,39 +332,37 @@ export function SearchPanel({
       ) : null}
 
       {/*
-        Capped and scrolling, which is the promise this column makes to the chat list below it. The
-        height is a style rather than a class because it is a prop: a caller (and a test) has to be
-        able to pin it, and Tailwind cannot generate a class from a value it never sees.
+        The page's scroller. No cap and no `showBelow` gate: on a page the syntax card and the
+        recent searches are simply visible, which is what removes the fold this panel used to need.
+        `min-h-0` is what makes the *body* scroll rather than the column grow past the page.
       */}
-      {showBelow ? (
-        <div className="overflow-y-auto" style={{ maxHeight: maxResultsHeight }}>
-          {sorted.length > 0 ? (
-            <div className="flex flex-col gap-3">
-              <span className="text-[10px] text-muted-foreground">
-                {running
-                  ? t("search.panel.searching")
-                  : sorted.length === 1
-                    ? t("search.panel.resultCountOne")
-                    : t("search.panel.resultCount", { count: sorted.length })}
-              </span>
-              <SearchFacets facets={facets} onApply={appendToken} />
-              <SearchResults hits={sorted} machineName={machineName} onOpen={open} />
-            </div>
-          ) : running ? (
-            <p className="p-2 text-xs text-muted-foreground">{t("search.panel.searching")}</p>
-          ) : (
-            <SearchEmpty
-              {...(searched === undefined ? {} : { searched })}
-              recent={recent}
-              onPick={(picked) => {
-                setQuery(picked);
-                void run(picked);
-              }}
-              onClearRecent={clearRecentSearches}
-            />
-          )}
-        </div>
-      ) : null}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {sorted.length > 0 ? (
+          <div className="flex flex-col gap-3">
+            <span className="text-[10px] text-muted-foreground">
+              {running
+                ? t("search.panel.searching")
+                : sorted.length === 1
+                  ? t("search.panel.resultCountOne")
+                  : t("search.panel.resultCount", { count: sorted.length })}
+            </span>
+            <SearchFacets facets={facets} onApply={appendToken} />
+            <SearchResults hits={sorted} machineName={machineName} onOpen={open} />
+          </div>
+        ) : running ? (
+          <p className="p-2 text-xs text-muted-foreground">{t("search.panel.searching")}</p>
+        ) : (
+          <SearchEmpty
+            {...(searched === undefined ? {} : { searched })}
+            recent={recent}
+            onPick={(picked) => {
+              setQuery(picked);
+              void run(picked);
+            }}
+            onClearRecent={clearRecentSearches}
+          />
+        )}
+      </div>
     </div>
   );
 }

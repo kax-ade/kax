@@ -44,6 +44,7 @@
 
 import { useCallback } from "react";
 import { ChatList } from "../components/ChatList.js";
+import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
 import { registerChatsViewActions } from "./chatsViewActions.js";
 import { openSessionEditor } from "./panes.js";
@@ -172,6 +173,14 @@ function ChatsView() {
     owner is currently quiet is a memo waiting to be silently switched off.
   */
   const openSession = useCallback((id: string) => {
+    /*
+     * A row press is a request for a conversation, so any workspace page over the editor area
+     * goes. `WorkspacePageHost` already closes on an active-session *change*, which covers
+     * every other route into a chat - but not this one: pressing the row you are already in
+     * changes nothing to notice, and leaving the page up would make the highlighted row the
+     * one chat in the list you could not get back to.
+     */
+    closeWorkspacePage();
     controller.openSession(id);
     void openSessionEditor(id).catch((error: unknown) => {
       // The reader clicked a chat and no tab appeared. Reported for the reason `AppShell`
