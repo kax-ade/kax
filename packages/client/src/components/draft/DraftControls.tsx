@@ -1,7 +1,7 @@
 import { Bot, Cpu, FolderOpen, GitBranch } from "lucide-react";
 import type { Vendor, WorktreeInfo } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
-import { cn } from "../../lib/utils.js";
+import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import {
   Select,
   SelectContent,
@@ -182,7 +182,7 @@ export function DraftControls({
         }}
       >
         <SelectTrigger aria-label={t("spawn.draft.folderAria")} className={TRIGGER}>
-          <FolderOpen className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+          <FolderOpen className={COMPOSER_PILL_ICON} aria-hidden />
           <SelectValue placeholder={t("spawn.draft.folderPlaceholder")} />
         </SelectTrigger>
         <SelectContent>
@@ -251,7 +251,7 @@ export function DraftControls({
         onValueChange={(next) => onPatch({ vendor: next as Vendor, model: undefined })}
       >
         <SelectTrigger aria-label={t("spawn.draft.providerAria")} className={TRIGGER}>
-          <Bot className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+          <Bot className={COMPOSER_PILL_ICON} aria-hidden />
           <SelectValue placeholder={t("spawn.draft.providerPlaceholder")} />
         </SelectTrigger>
         <SelectContent>
@@ -281,7 +281,7 @@ export function DraftControls({
         disabled={disabled || models.length === 0}
       >
         <SelectTrigger aria-label={t("spawn.draft.modelAria")} className={TRIGGER}>
-          <Cpu className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+          <Cpu className={COMPOSER_PILL_ICON} aria-hidden />
           <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
         </SelectTrigger>
         <SelectContent>
@@ -367,7 +367,7 @@ export function DraftControls({
         // merged or discarded reads as "new worktree" here *and* at the spawn. See the props.
         <Select value={runIn} disabled={disabled} onValueChange={(next) => onPatch({ runIn: next })}>
           <SelectTrigger aria-label={t("spawn.draft.worktreeAria")} className={TRIGGER}>
-            <GitBranch className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+            <GitBranch className={COMPOSER_PILL_ICON} aria-hidden />
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -395,15 +395,9 @@ export function DraftControls({
 }
 
 /**
- * One trigger shape for all four, and deliberately not the field shape.
+ * One trigger shape for all four, and it is the **live composer's** shape too.
  *
- * `SelectTrigger`'s own class is `h-9 w-full` -- right for a stacked form, wrong for a control row,
- * where four full-width rows is the dialog this replaced. `w-auto` lets each control be as wide as its
- * content and `max-w` stops a deep path pushing the rest off the row.
+ * This was `cn(...)` here and the same declaration again in `ComposerModelPicker`, each carrying a
+ * comment about having to match the other. It is one constant now; the reasoning moved with it.
  */
-const TRIGGER = cn(
-  "h-7 w-auto max-w-[16rem] gap-1 rounded-full px-2.5 text-xs shadow-none",
-  // No border and no fill until it is hovered or open: these are chrome under a text field, and four
-  // outlined boxes below one is a form. Neutral in every state (D7).
-  "border-transparent bg-transparent hover:bg-accent data-[state=open]:bg-accent",
-);
+const TRIGGER = COMPOSER_PILL;
