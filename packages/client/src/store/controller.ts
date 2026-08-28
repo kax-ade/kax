@@ -21,6 +21,7 @@ import type {
   PtyOutputMsg,
   PtySnapshotMsg,
   Role,
+  DaemonEventMsg,
   SessionEventMsg,
   SessionHistoryResultMsg,
   SpawnTargetMsg,
@@ -1926,7 +1927,36 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * A microtask rather than a timer: it drains before paint, so nothing renders a half-applied
    * burst, and a synchronous run of frames off one socket read coalesces into a single publish.
    */
-  let pendingSessionEvents: SessionEventMsg[] = [];
+  /*
+   * The buffer holds `session.lifecycle` frames as well, and holds them **in arrival order beside**
+   * the events rather than in a queue of their own.
+   *
+   * Why they are buffered: titles arrive behind the roster, one frame per conversation, and each one
+   * applied on its own rebuilds the chat list. At 287 conversations that was 19.0s
+   * (`e2e/chat-list-roster-size.spec.ts`); a run of eight frames off one socket read now costs 1.4s
+   * where one-frame-per-task still costs 3.4s.
+   *
+   * **It does not collapse the publishes, and an earlier version of this comment wrongly said it
+   * did.** Each lifecycle still goes through `applyEvent`, so a burst of 287 is still 287
+   * `patchContext` calls and 287 zustand notifications — every non-React subscriber and every
+   * selector still runs that many times. What the buffer buys is that the *renders* those
+   * notifications would each have triggered collapse into one, because React 18 batches updates
+   * within a single task. Collapsing the writes as well would mean merging consecutive lifecycle
+   * frames into one `patchContext`, which is a further change and not this one. (Raised by an
+   * independent review, which was right.)
+   *
+   * Why one ordered buffer and not two: the ordering this file already documented must survive. A
+   * `session.lifecycle` that overtook the events preceding it would end a session before its last
+   * lines arrived, and `resumeSeq` would re-attach from the wrong seq. Two independent buffers would
+   * reorder across each other on flush; one array cannot. So the flush walks the array in order and
+   * batches only *consecutive* events, applying each lifecycle in the position it arrived in.
+   *
+   * What this does **not** do is merge across macrotasks — a microtask drains at the end of the task
+   * that queued it. Frames that arrive one-per-task are still one publish each; what saves those is
+   * `SessionRow` being `memo`ised, which is measured in the same spec.
+   */
+  type PendingFrame = SessionEventMsg | Extract<DaemonEventMsg, { type: "session.lifecycle" }>;
+  let pendingSessionEvents: PendingFrame[] = [];
   let pendingSessionContext: ContextId | undefined;
   let sessionEventFlushQueued = false;
 
@@ -1937,7 +1967,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const contextId = pendingSessionContext;
     pendingSessionEvents = [];
     pendingSessionContext = undefined;
-    store.getState().applySessionEvents(batch, contextId);
+    // Consecutive `session.event`s go through `applySessionEvents` together — that batching is what
+    // made opening a long session linear. A lifecycle frame closes the run, is applied on its own,
+    // and the next run starts after it.
+    let run: SessionEventMsg[] = [];
+    const drainRun = (): void => {
+      if (run.length === 0) return;
+      store.getState().applySessionEvents(run, contextId);
+      run = [];
+    };
+    for (const frame of batch) {
+      if (frame.type === "session.event") {
+        run.push(frame);
+        continue;
+      }
+      drainRun();
+      store.getState().applyEvent(frame, contextId);
+    }
+    drainRun();
   }
 
   /**
@@ -1948,7 +1995,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * a machine's events in whatever scope the window had moved to. A run that spans a switch is
    * flushed at the boundary instead of being merged across it.
    */
-  function bufferSessionEvent(event: SessionEventMsg): void {
+  function bufferSessionEvent(event: PendingFrame): void {
     const contextId = store.getState().active.contextId;
     if (pendingSessionEvents.length > 0 && pendingSessionContext !== contextId) flushSessionEvents();
     pendingSessionContext = contextId;
@@ -1967,7 +2014,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * frames are `assistant_text`/`tool_call`/`tool_result` with no `requestId`, which is precisely
      * the run worth coalescing.
      */
-    const deferred = event.type === "session.event" && event.event.kind !== "error" && event.requestId === undefined;
+    /*
+     * `session.lifecycle` joins the deferral under the *same* condition that governs a
+     * `session.event`: no `requestId`. A correlated frame settles a pending spawn from state the
+     * batch would not have written yet, and that is exactly what the id marks — so an echoed one
+     * stays synchronous, and the title storm, which carries no ids at all, is what coalesces.
+     */
+    const deferred =
+      (event.type === "session.event" && event.event.kind !== "error" && event.requestId === undefined)
+      || (event.type === "session.lifecycle" && event.requestId === undefined);
     if (deferred) {
       bufferSessionEvent(event);
     } else {
@@ -2318,9 +2373,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * treats as "our spawn landed". Left alone, typing into a dead session would retire somebody
        * else's pending spawn and swallow the refusal that spawn was about to get.
        *
-       * Counted here rather than read from the store deliberately: the store has already applied
-       * this very event by the time this runs, so `sessions.has` answers "yes" for a first `created`
-       * too and would disqualify every spawn there is.
+       * Counted here rather than read from the store deliberately, and now for two reasons. The
+       * original: for a frame applied synchronously the store has already applied *this very event*
+       * by the time this runs, so `sessions.has` answers "yes" for a first `created` too and would
+       * disqualify every spawn there is. The second: an uncorrelated `created` is now *deferred* to a
+       * microtask, so the store has conversely **not** applied it yet and `sessions.has` would answer
+       * "no" for a repeat. A store read would be wrong in both directions depending on the frame; this
+       * local set is right in both.
        */
       const alreadyKnown = createdSessionIds.has(event.sessionId);
       createdSessionIds.add(event.sessionId);

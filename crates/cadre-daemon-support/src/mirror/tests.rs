@@ -1737,6 +1737,65 @@ async fn the_tracked_index_reports_each_transcripts_own_vendor_and_the_un_listed
     );
 }
 
+// ── The sharded stat ──────────────────────────────────────────────────────────────────────────
+
+/// **new.** `stat_all` splits a large batch across blocking shards, and the sweep depends on it
+/// returning the same thing the sequential loop returned — same paths, same order, missing files
+/// dropped rather than represented by a hole.
+///
+/// The count is deliberately above [`STAT_SHARD_FLOOR`]: below it the helper takes the sequential
+/// branch, so a smaller corpus would assert nothing about the sharding this test exists for.
+#[tokio::test]
+async fn a_sharded_stat_preserves_order_and_drops_what_it_cannot_stat() {
+    let dir = TempDir::new("mirror-stat-all");
+    let count = STAT_SHARD_FLOOR * 3 + 7; // enough to span every shard, and not a multiple of it
+    let mut paths = Vec::new();
+    for index in 0..count {
+        // Distinct lengths so a mismatched `size` cannot pass by coincidence.
+        paths.push(dir.write(format!("t-{index:04}.jsonl"), "x".repeat(index + 1)));
+    }
+    // Two absentees, one mid-batch and one last, so a shard that drops a path cannot shift the rest.
+    let missing_middle = dir.join("gone-middle.jsonl");
+    let missing_last = dir.join("gone-last.jsonl");
+    paths.insert(count / 2, missing_middle.clone());
+    paths.push(missing_last.clone());
+
+    let stated = stat_all(paths.clone()).await;
+
+    let want: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|path| **path != missing_middle && **path != missing_last)
+        .collect();
+    let got: Vec<&PathBuf> = stated.iter().map(|(path, _)| path).collect();
+    assert_eq!(got, want, "sharding must not reorder or lose a path");
+
+    for (path, info) in &stated {
+        let expected = std::fs::metadata(path).expect("temp file").len();
+        assert_eq!(info.size, expected, "wrong size for {}", path.display());
+        assert!(info.modified_ms > 0, "mtime orders the sweep, so it must be real");
+    }
+}
+
+/// **new.** The floor branch is the one every other test in this file exercises, so it is worth
+/// pinning that it agrees with the sharded branch rather than being a separate code path nobody
+/// compares.
+#[tokio::test]
+async fn a_batch_below_the_shard_floor_stats_to_the_same_answer() {
+    let dir = TempDir::new("mirror-stat-small");
+    let paths: Vec<PathBuf> = (0..8)
+        .map(|index| dir.write(format!("s-{index}.jsonl"), "y".repeat(index + 1)))
+        .collect();
+
+    let stated = stat_all(paths.clone()).await;
+
+    assert_eq!(
+        stated.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(),
+        paths,
+        "the sequential branch reports the same paths in the same order"
+    );
+    assert_eq!(stated.len(), 8);
+}
+
 // ── the publishing boundary ───────────────────────────────────────────────────────────────────
 
 /// **A conversation outside every registered folder is not published.** The reported defect.

@@ -166,6 +166,8 @@ mod walk;
 mod watch;
 
 #[cfg(test)]
+mod measure;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -683,6 +685,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // Path as the tiebreak, as in `sweep`: two transcripts written in the same millisecond must
         // not reorder between passes.
         want.sort_by(|left, right| right.3.cmp(&left.3).then_with(|| left.0.cmp(&right.0)));
+        let mut phase = crate::timing::Phase::start("mirror.derive_titles");
+        if let Some(phase) = phase.as_mut() {
+            phase.detail(format!("n={}", want.len()));
+        }
         for (path, session_id, size, _) in want {
             let Some(locate) = self.source_for(&path).map(|source| Arc::clone(&source.locate))
             else {
@@ -743,19 +749,38 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // the pre-existing one: `visit` awaits, and interleaving that with the tree walk would
         // change which files a concurrently-written directory yields. The second is the ordering
         // above — mtime is what sorts, and a `stat` is what supplies it.
+        let mut sweep_phase = crate::timing::Phase::start("mirror.sweep");
         let mut candidates: Vec<(usize, PathBuf, StatInfo)> = Vec::new();
-        for (index, source) in self.opts.sources.iter().enumerate() {
-            for root in &source.roots {
-                let mut paths = Vec::new();
-                complete &= walk::find_jsonl(root, |path| paths.push(path)).await;
-                for path in paths {
-                    seen.insert(path.clone());
+        {
+            let mut walk_ms = 0.0f64;
+            let mut stat_ms = 0.0f64;
+            for (index, source) in self.opts.sources.iter().enumerate() {
+                for root in &source.roots {
+                    let mut paths = Vec::new();
+                    let at = std::time::Instant::now();
+                    complete &= walk::find_jsonl(root, |path| paths.push(path)).await;
+                    walk_ms += at.elapsed().as_secs_f64() * 1000.0;
+                    let at = std::time::Instant::now();
+                    // Recorded for **every** path the walk yielded, including one that fails the
+                    // `stat` below. `seen` is what retirement consults, and a file that exists but
+                    // could not be stat'ed this pass is not a file that is gone.
+                    for path in &paths {
+                        seen.insert(path.clone());
+                    }
                     // A file that vanished between the walk and the `stat` is simply not there;
                     // `visit` took the same view when it did its own stat.
-                    if let Some(info) = safe_stat(&path).await {
+                    for (path, info) in stat_all(paths).await {
                         candidates.push((index, path, info));
                     }
+                    stat_ms += at.elapsed().as_secs_f64() * 1000.0;
                 }
+            }
+            if crate::timing::enabled() {
+                eprintln!(
+                    "[cadred] timing mirror.walk {walk_ms:.1}ms mirror.stat {stat_ms:.1}ms \
+                     files={}",
+                    candidates.len()
+                );
             }
         }
         let tracked: HashSet<PathBuf> = {
@@ -772,6 +797,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         });
         let mut left_behind = 0usize;
         let mut spent = 0usize;
+        let visit_at = std::time::Instant::now();
         for (index, path, info) in candidates {
             if !tracked.contains(&path) {
                 if spent >= budget {
@@ -781,6 +807,16 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 spent += 1;
             }
             self.visit(&self.opts.sources[index], &path, &info, now).await;
+        }
+        if let Some(phase) = sweep_phase.as_mut() {
+            // `adopted` is the count that costs a `locate`; the rest of the visits are a `stat`
+            // comparison and no read at all. Reported separately because a sweep that is slow
+            // because it adopted 400 new transcripts is a different problem from one that is slow
+            // with nothing to adopt.
+            phase.detail(format!(
+                "visit={:.1}ms adopted={spent} deferred={left_behind}",
+                visit_at.elapsed().as_secs_f64() * 1000.0
+            ));
         }
         // A full sweep is authoritative about what exists, so it is the one place that can retire a
         // refusal. Two reasons to drop one: the path is gone, or it has aged past a configured
@@ -1471,13 +1507,87 @@ struct StatInfo {
 }
 
 async fn safe_stat(path: &Path) -> Option<StatInfo> {
-    let meta = tokio::fs::metadata(path).await.ok()?;
-    let modified = meta.modified().ok()?;
+    stat_info(&tokio::fs::metadata(path).await.ok()?)
+}
+
+/// The shared reading of a `Metadata`, so the async and blocking stats cannot drift apart.
+fn stat_info(meta: &std::fs::Metadata) -> Option<StatInfo> {
     Some(StatInfo {
         size: meta.len(),
-        modified_ms: system_time_ms(modified),
+        modified_ms: system_time_ms(meta.modified().ok()?),
         created_ms: meta.created().ok().map(system_time_ms),
     })
+}
+
+/// How many blocking shards [`stat_all`] splits a large batch across.
+///
+/// Sixteen because that is where the measurement stopped improving: over this machine's 2,415-file
+/// corpus, the sequential loop takes 79 ms, `buffer_unordered(32)` over `tokio::fs` takes 12 ms, and
+/// sixteen blocking shards take 5 ms. The gap between the last two is the point — `tokio::fs` *is*
+/// `std::fs` dispatched to the blocking pool, so going through it pays one hop per file to buy
+/// nothing. See `mirror::measure`, which reproduces those numbers.
+const STAT_SHARDS: usize = 16;
+
+/// Below this, a batch is stat'ed in place: the dispatch costs more than the concurrency returns,
+/// and every test corpus in this crate is smaller than one shard.
+const STAT_SHARD_FLOOR: usize = 64;
+
+/// `stat` every path, concurrently, **preserving the input order**.
+///
+/// Order is preserved rather than merely re-established: the shards are contiguous slices and their
+/// results are appended in shard order, so the output is exactly what the sequential loop produced.
+/// `sweep` re-sorts by mtime immediately afterwards and would not notice either way — but `scan_paths`
+/// shares this helper and has no such sort, so the cheap guarantee is the one worth making.
+///
+/// A path that cannot be stat'ed is dropped, as the sequential loop dropped it: a file that vanished
+/// between the walk and the `stat` is simply not there.
+async fn stat_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, StatInfo)> {
+    if paths.len() < STAT_SHARD_FLOOR {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(info) = safe_stat(&path).await {
+                out.push((path, info));
+            }
+        }
+        return out;
+    }
+    let per = paths.len().div_ceil(STAT_SHARDS).max(1);
+    let mut handles = Vec::with_capacity(STAT_SHARDS);
+    for chunk in paths.chunks(per) {
+        let chunk: Vec<PathBuf> = chunk.to_vec();
+        handles.push(tokio::task::spawn_blocking(move || {
+            chunk
+                .into_iter()
+                .filter_map(|path| {
+                    let info = std::fs::metadata(&path).ok().as_ref().and_then(stat_info)?;
+                    Some((path, info))
+                })
+                .collect::<Vec<_>>()
+        }));
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for handle in handles {
+        match handle.await {
+            Ok(mut part) => out.append(&mut part),
+            /*
+              A shard that panicked or was cancelled loses its slice and no more.
+
+              **It cannot cause a wrong retirement**, which is the failure that would matter:
+              `sweep` inserts every walked path into `seen` *before* calling this, and `seen` is
+              retirement's only input — so the paths in a lost shard are still known to exist. What
+              is lost is one pass of refreshing and adopting them, which the next sweep redoes 15
+              seconds later.
+
+              Reported rather than swallowed because it is otherwise invisible: the sweep would
+              still call itself complete and simply do less. Nothing in the closure above can
+              panic today — `std::fs::metadata(...).ok()` and `stat_info`'s `?` have no unwrap
+              between them — so this line is a tripwire for a future edit that introduces one.
+              (Raised by an independent review.)
+            */
+            Err(err) => eprintln!("[cadred] a mirror stat shard did not finish ({err}); {} paths go unrefreshed this pass", per),
+        }
+    }
+    out
 }
 
 /// A `SystemTime` as whole milliseconds since the epoch.
