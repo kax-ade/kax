@@ -693,6 +693,7 @@ mod tests {
                     identity: Some(cadre_protocol::generated::Viewer {
                         user_id: user_id.to_string(),
                         name: user_id.to_string(),
+                        avatar: None,
                     }),
                     binding_id: Some("b1".to_string()),
                     reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),

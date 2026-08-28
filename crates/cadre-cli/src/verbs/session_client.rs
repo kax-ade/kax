@@ -1029,7 +1029,11 @@ mod tests {
         DaemonEvent::Turn(Turn {
             expires_at: holder.map(|_| "2026-01-01T00:00:00.000Z".to_string()),
             holder: holder
-                .map(|(user_id, name)| Viewer { name: name.into(), user_id: user_id.into() }),
+                .map(|(user_id, name)| Viewer {
+                    name: name.into(),
+                    user_id: user_id.into(),
+                    avatar: None,
+                }),
             session_id: "s-1".to_string(),
             taken_from: None,
             r#type: Turn::TYPE.to_string(),
