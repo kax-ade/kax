@@ -68,12 +68,10 @@ test("a windowed archive renders its tail, its seam, and the step above it", asy
  * **And the real font has to be out of the way before any of that starts**, which was not obvious
  * until it was measured. On a cold browser `Hanken Grotesk` was still settling when the step landed,
  * and it takes every assistant bubble in this fixture from 244px to 266px - one wrapped line each,
- * 364px across the transcript, arriving in the same frame as the prepend. That is the *product's*
- * residual (the anchor remembers the height it was captured at; see the restore effect in
- * `ArchivedSessionView`) and it is real, but it is not what this case is about, and a case that
- * sometimes measured it would be the flake the injected stylesheet exists to avoid. So `fonts.ready`
- * is awaited first, and the exact size of the injected reflow is asserted below - a font landing
- * anywhere in between fails *that* line, by name, instead of the arithmetic at the end.
+ * 364px across the transcript, arriving in the same frame as the prepend. A font landing in the
+ * middle of a case is a coin toss whatever the product does about it, so `fonts.ready` is awaited
+ * first and the exact size of the injected reflow is asserted below - a font landing anywhere in
+ * between fails *that* line, by name, instead of the arithmetic at the end.
  */
 const REFLOW_PX = 16;
 
@@ -191,11 +189,115 @@ test("a window step keeps the reader's place even when the content reflowed whil
       the anchor was spent on the reflow at the commit the window state changed, one commit before
       the messages mounted, and nothing was left to compensate the insertion.
 
-      The tolerance is `REFLOW_PX` plus sub-pixel slack, and it is a residual rather than noise: the
-      anchor still remembers the `scrollHeight` it was captured at, so a reflow *during* the round
-      trip is added to the correction. That is bounded by the reflow where the defect was bounded by
-      the page, and `ArchivedSessionView`'s restore effect records it.
+      The tolerance is sub-pixel slack and nothing else. It used to be `REFLOW_PX + 4`, because the
+      anchor remembered the `scrollHeight` it was captured at and so charged the reader for the 16px
+      that appeared *below* them - measured at exactly 16 here, and at 364 for the webfont this
+      stylesheet stands in for. The offset is a box's now (`transcript/scroll-anchor.ts`), which
+      cannot confuse growth above the reader with growth below them, and the case below poses the
+      interleaving that no re-measure could have covered.
     */
-    expect(Math.abs(after.scrollTop - (reflowed.scrollTop + prepended))).toBeLessThanOrEqual(REFLOW_PX + 4);
+    expect(Math.abs(after.scrollTop - (reflowed.scrollTop + prepended))).toBeLessThanOrEqual(2);
+  }).toPass();
+});
+
+/**
+ * **The same step, with the reflow landing in the very tick the page is released** - which is the
+ * interleaving that separates an element-relative anchor from every re-measured height.
+ *
+ * The case above injects its reflow and *waits* for the layout to settle before releasing the step,
+ * so a restore that simply re-read `scrollHeight` immediately before applying its correction would
+ * also pass it. This one gives that nowhere to stand: the stylesheet is appended and
+ * {@link ArchiveGate.release} is called in one `page.evaluate`, so no frame, no task and no layout
+ * pass separates them, and the reflow is still un-laid-out when the fetch resumes. It is the shape
+ * `ArchivedSessionView`'s restore effect used to name as unclosable - "a reflow landing in the same
+ * frame as the prepend, which no re-measure can be in front of" - and it is closable, because an
+ * element's offset is measured *after* the frame rather than during it.
+ *
+ * **What is asserted is where a box ended up, not where the scroll bar did.** `scrollTop` cannot
+ * distinguish the two growths on its own without knowing how the total split between them, and here
+ * the point of the interleaving is that nothing may measure in between. So the case tracks one
+ * message across the step - the last one, which the archive's backwards numbering
+ * (`ARCHIVE_SEQ_END`) gives an id that survives a prepend - and asserts its top edge is in the same
+ * place inside the viewport afterwards. That is the reader's own experience stated in pixels:
+ * against `main` it measures **-16px**, exactly the reflow, every run.
+ */
+test("a window step keeps the reader's place when the reflow lands in the same tick as the step", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await gotoScenario(page, "archive-windowed-scrollback");
+
+  const viewport = page.locator("[data-transcript-viewport]");
+  await expect(viewport).toBeVisible();
+  const metrics = async () => viewport.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+
+  await page.evaluate(async () => { await document.fonts.ready; });
+  await frame(page);
+
+  // Preconditions 1 and 2, exactly as the case above states them.
+  await expect
+    .poll(async () => { const at = await metrics(); return at.scrollHeight - at.clientHeight; })
+    .toBeGreaterThan(SEAM_LOOKAHEAD_PX + AT_BOTTOM_PX);
+
+  await page.evaluate(() => window.__cadreArchiveGate!.hold());
+  expect(await page.evaluate(() => window.__cadreArchiveGate!.pending)).toBe(0);
+
+  await expect(async () => {
+    await viewport.evaluate((el, top) => { el.scrollTop = top; }, READER_AT);
+    await frame(page);
+    expect(await page.evaluate(() => window.__cadreArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
+  }).toPass({ timeout: 5_000 });
+
+  const parked = await metrics();
+  expect(parked.scrollTop).toBeGreaterThan(WINDOW_LOOKAHEAD_PX);
+  expect(parked.scrollTop).toBeLessThanOrEqual(SEAM_LOOKAHEAD_PX);
+  expect(parked.scrollHeight - parked.scrollTop - parked.clientHeight).toBeGreaterThan(AT_BOTTOM_PX);
+  await expect(page.getByText(FROM_THE_STEP, { exact: false })).toHaveCount(0);
+
+  /*
+    The probe, chosen for two properties and not for what it says. It is *below* the reader, so a
+    restore that over-corrects moves it up under them; and it is the last message, so the reflow's
+    `padding-bottom` lands on the probe itself, where it cannot move the probe's own top edge and
+    therefore cannot flatter the measurement.
+  */
+  const probeId = await viewport.evaluate((el) => {
+    const messages = el.querySelectorAll<HTMLElement>(":scope > [data-message-id]");
+    return messages[messages.length - 1]!.dataset.messageId!;
+  });
+  const probeTop = async () => viewport.evaluate(
+    (el, id) => el.querySelector(`[data-message-id="${id}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    probeId,
+  );
+  const before = await probeTop();
+
+  /*
+    One evaluate, so the reflow and the release are the same tick. Asserted after the fact rather
+    than before it: measuring the stylesheet's effect here would flush layout, which is the one
+    thing this case exists not to do.
+  */
+  expect(await page.evaluate((css) => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    return window.__cadreArchiveGate!.release();
+  }, LATE_REFLOW)).toBeGreaterThanOrEqual(1);
+
+  await expect(page.getByText(FROM_THE_STEP, { exact: false }).first()).toBeAttached();
+
+  await expect(async () => {
+    const after = await metrics();
+
+    // The rule matched, and matched with the height the case is calibrated to: a real font settling
+    // in here would arrive at 22px per bubble instead and must not be mistaken for it.
+    expect(await viewport.evaluate((el) => getComputedStyle(el.lastElementChild!).paddingBottom)).toBe(`${REFLOW_PX}px`);
+    // A page really did arrive, so this is about compensation rather than about a step that added
+    // nothing. `REFLOW_PX` comes off the total because the two landed together and cannot be
+    // measured apart.
+    expect(after.scrollHeight - parked.scrollHeight - REFLOW_PX).toBeGreaterThan(400);
+
+    // **The reader is looking at the same place.** Against `main`: -16px, the whole reflow.
+    expect(Math.abs(await probeTop() - before)).toBeLessThanOrEqual(2);
   }).toPass();
 });

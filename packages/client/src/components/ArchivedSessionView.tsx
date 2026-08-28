@@ -4,6 +4,7 @@ import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
 import type { ArchiveContentsResponse, SessionEventMsg } from "@cadre/protocol";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
+import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./transcript/scroll-anchor.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
 import {
@@ -168,9 +169,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
   /**
    * Where the reader was when a step was asked for, so the prepended history does not move them.
    *
-   * `head` is the arrival signal and the reason this is not two numbers. See the restore effect.
+   * Three things, and they answer three different questions. `head` is the *arrival* signal - see
+   * the restore effect. `content` is the *offset*: a box in the transcript and where it sat, which
+   * is what the restore actually puts back. The two heights are the fallback for a viewport that
+   * had nothing to anchor to, and are the only thing left of what this used to be.
    */
-  const anchor = useRef<{ scrollTop: number; scrollHeight: number; head: string | null } | undefined>(undefined);
+  const anchor = useRef<
+    { scrollTop: number; scrollHeight: number; head: string | null; content: ContentAnchor | undefined } | undefined
+  >(undefined);
   const [extending, setExtending] = useState(false);
   /** Why the last step did not happen. Never replaces the transcript - see `loadEarlier`. */
   const [stepProblem, setStepProblem] = useState<string>();
@@ -250,6 +256,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         scrollTop: viewport.scrollTop,
         scrollHeight: viewport.scrollHeight,
         head: transcriptHead(pane.current),
+        content: captureContentAnchor(viewport, pane.current?.querySelector(`[${WINDOW_MARKER_ATTR}]`)),
       };
     }
     try {
@@ -324,22 +331,25 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    * the anchor is dropped rather than spent. Nothing is lost by dropping it: that reader is at the
    * end, where assistant-ui re-pins on the same mutation anyway.
    *
-   * The arithmetic preserves distance from the *bottom*, which is what makes a late restore
-   * harmless: applied to a viewport whose height has not changed it restores the offset to itself.
+   * **The offset is a box, not a height, and that is what closed the residual this used to carry.**
+   * `saved.content` is the topmost message the reader could see and where its top edge sat inside
+   * the viewport; the restore measures that same element again, after everything has settled, and
+   * moves `scrollTop` by the difference. Every reflow in the round trip is then either above the
+   * anchor - in which case it really did move the reader and is compensated in full - or below it,
+   * in which case it did not and is correctly ignored. The height arithmetic could not tell those
+   * apart: it added the whole document's growth, so a reflow *anywhere* was charged to the reader,
+   * and this docblock recorded that as a residual bounded by the reflow (measured at 364px on a
+   * cold browser, where `Hanken Grotesk` settles at 22px per assistant bubble across this fixture).
+   * It was written off as unclosable because that reflow lands in the **same frame** as the prepend
+   * and no re-measure can get in front of it - true of a height, and not true of an element, whose
+   * second measurement is taken after the frame rather than during it. See
+   * `transcript/scroll-anchor.ts`, and `e2e/archive-window.spec.ts` for the case that poses it.
+   *
+   * The height arithmetic survives as the fallback for a viewport with nothing to anchor to, and
+   * preserves distance from the *bottom* - which is what makes a late restore harmless there:
+   * applied to a viewport whose height has not changed it restores the offset to itself.
    * `[overflow-anchor:none]` on the viewport means the browser will not do this for us - it is
    * disabled deliberately, because browser anchoring defeats the transcript's own tail-following.
-   *
-   * *A residual, named rather than papered over:* `saved.scrollHeight` is still measured at capture,
-   * so a reflow **during** the round trip is added to the correction and leaves the restore off by
-   * that reflow's own height. Measured while building the regression test: on a cold browser
-   * `Hanken Grotesk` settles under this fixture at 22px per assistant bubble, 364px across the
-   * transcript. So it is bounded by *the reflow* where the defect above was bounded by *the page*
-   * (2,878px in the same run - an eighth of the error, and only when a reflow coincides with a step
-   * rather than on every step that one ever raced). Closing it needs a live re-measure of the kind
-   * `Transcript.tsx`'s `Anchor.awaited` carries, and the case that would justify one is a reflow
-   * landing strictly *inside* the round trip; the one measured here landed in the same frame as the
-   * prepend, which no re-measure can be in front of. Left as one mechanism until something poses
-   * that case.
    *
    * The observer is the awkward half and it is not optional: `useExternalStoreRuntime` republishes
    * its adapter from a passive effect *inside* the transcript, so the commit that carries the new
@@ -366,7 +376,10 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
       // Dropped, not applied - see the docblock.
       const marker = pane.current?.querySelector(`[${WINDOW_MARKER_ATTR}]`);
       if (marker?.hasAttribute(HOLDING_BACK_ATTR) === true) return true;
-      viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
+      const drift = contentAnchorDrift(viewport, saved.content);
+      viewport.scrollTop = drift === undefined
+        ? saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight)
+        : viewport.scrollTop + drift;
       return true;
     };
     if (restore()) return undefined;
