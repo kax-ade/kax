@@ -246,11 +246,19 @@ CREATE TABLE IF NOT EXISTS session_meta (
 -- `size` is the transcript's length when the title was read. It is the same growth trigger the
 -- in-memory memo uses, persisted: Claude rewrites its `ai-title` as a conversation develops, so a
 -- title is only good for the file length it was derived at.
+--
+-- `cwd` is where the conversation ran, and it is what makes the row's own continued existence
+-- answerable: #484 stopped publishing conversations outside every registered folder, and #485 is the
+-- rows already written for them. The scope question is asked at boot, before discovery has walked
+-- anything, so the row has to carry the directory rather than have it looked up. NULL for a row
+-- written before this column, which the boot purge treats as out of scope — see
+-- [`crate::mirror_title::MirrorTitleRecord::cwd`].
 CREATE TABLE IF NOT EXISTS mirror_title (
   session_id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   size INTEGER NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  cwd TEXT
 );
 -- One-time migrations that have already run, so they do not run again. The only key so far is
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
@@ -277,6 +285,12 @@ const MIGRATIONS: &[&str] = &[
     // a spawn records its conversation before it launches anything, so the daemon could start no
     // session at all. Exactly what the comment beside `live_session` warns about, missed once.
     "ALTER TABLE conversation ADD COLUMN cwd TEXT",
+    // `mirror_title.cwd`, declared in [`SCHEMA`] as well and for the same non-duplicate reason as
+    // the line above: #471 shipped the four-column table, so every database written between #471 and
+    // #485 has it, and `put` would fail with `no column named cwd` on all of them. Unlike the
+    // conversation case that failure is not fatal — a lost title costs one re-derivation — which is
+    // exactly why it needs the migration rather than being caught by something breaking loudly.
+    "ALTER TABLE mirror_title ADD COLUMN cwd TEXT",
 ];
 
 /// SQLite's own wording for a column that is already there — the one failure a rerun may ignore.
@@ -906,7 +920,7 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
     {
         self.with_db(move |db| {
             let mut stmt =
-                db.prepare("SELECT session_id, title, size, updated_at FROM mirror_title")?;
+                db.prepare("SELECT session_id, title, size, updated_at, cwd FROM mirror_title")?;
             let rows = stmt.query_map([], |row| {
                 Ok(crate::mirror_title::MirrorTitleRecord {
                     session_id: row.get(0)?,
@@ -916,6 +930,11 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
                     // next sweep — the safe direction, since `titled_size` only ever *skips* work.
                     size: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
                     updated_at: row.get(3)?,
+                    // An empty string is folded into `None` alongside a real NULL. Both mean "this
+                    // row cannot answer the scope question", and treating `""` as a *directory* would
+                    // hand `within("", cwd)` the empty root it explicitly refuses — so the row would
+                    // survive the purge by being unanswerable in a second way.
+                    cwd: row.get::<_, Option<String>>(4)?.filter(|cwd| !cwd.is_empty()),
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -935,14 +954,16 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
             // per derivation, and a cold boot deriving several hundred titles would otherwise rewrite
             // the entire table once per title.
             db.execute(
-                "INSERT INTO mirror_title (session_id, title, size, updated_at) VALUES (?, ?, ?, ?)
+                "INSERT INTO mirror_title (session_id, title, size, updated_at, cwd)
+                 VALUES (?, ?, ?, ?, ?)
                  ON CONFLICT(session_id) DO UPDATE SET title = excluded.title,
-                     size = excluded.size, updated_at = excluded.updated_at",
+                     size = excluded.size, updated_at = excluded.updated_at, cwd = excluded.cwd",
                 params![
                     record.session_id,
                     record.title,
                     i64::try_from(record.size).unwrap_or(i64::MAX),
-                    record.updated_at
+                    record.updated_at,
+                    record.cwd
                 ],
             )?;
             // Pruned here rather than on a timer, because this is the only thing that grows the
@@ -962,6 +983,51 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
                  )",
                 params![i64::try_from(cap).unwrap_or(i64::MAX)],
             )?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| crate::mirror_title::MirrorTitleStoreError::Store(err.to_string()))
+    }
+
+    async fn delete(
+        &self,
+        session_ids: &[String],
+    ) -> Result<(), crate::mirror_title::MirrorTitleStoreError> {
+        if session_ids.is_empty() {
+            // Before opening the database, not just before the statement. `with_db` *creates* the
+            // file on first use, and the #485 purge calls this on every boot with nothing to do once
+            // the one-time work is done — so without this a daemon whose store is otherwise untouched
+            // would be handed a database it never asked for. Same property the lazy open exists for.
+            return Ok(());
+        }
+        let session_ids = session_ids.to_vec();
+        self.with_db(move |db| {
+            // One transaction, one prepared statement, re-executed. Not a generated `IN (?, ?, …)`:
+            // that is a fresh statement per call whose length is the caller's list, and SQLite caps a
+            // statement's parameters (999 by default) — the purge's list is bounded only by
+            // `DEFAULT_MIRROR_TITLE_CAP`, which is 8,192. So the shape that reads as the obvious one
+            // would work on the reported 197 rows and fail on a full table.
+            //
+            // `BEGIN IMMEDIATE` and not `rusqlite`'s `transaction()`, matching `open_binding` above:
+            // that one needs `&mut Connection`, which `with_db` deliberately does not hand out, and
+            // `unchecked_transaction()` issues `BEGIN DEFERRED`. Nothing here reads before writing so
+            // the deferred lock would be harmless, but having one transaction idiom in the file is
+            // worth more than the distinction.
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let outcome = (|| -> Result<(), ConversationError> {
+                let mut stmt = db.prepare("DELETE FROM mirror_title WHERE session_id = ?")?;
+                for id in &session_ids {
+                    stmt.execute(params![id])?;
+                }
+                Ok(())
+            })();
+            if outcome.is_err() {
+                // Best effort, as above: a rollback that also fails leaves an unusable connection,
+                // and the original error is the one worth reporting.
+                let _ = db.execute_batch("ROLLBACK");
+                return outcome;
+            }
+            db.execute_batch("COMMIT")?;
             Ok(())
         })
         .await

@@ -74,6 +74,13 @@ impl MirrorManager<TestTail> for RecordingManager {
         self.push(format!("title:{session_id}:{title}"));
     }
 
+    /// Recorded separately from `mark_title`, because #485 made them two different decisions: the
+    /// local roster is always named, and only a publishable conversation's name is *stored*. A
+    /// harness that folded them into one call could not tell a skipped write from a skipped title.
+    async fn remember_title(&self, session_id: &str, title: &str, size: u64, cwd: &str) {
+        self.push(format!("remembered:{session_id}:{title}:{size}:{cwd}"));
+    }
+
     fn register_deferred_mirror(&self, mirror: DeferredMirror<TestTail>) {
         self.push(format!("created:{}", mirror.session_id));
         self.registered.lock().unwrap().push(mirror);
@@ -1869,6 +1876,102 @@ async fn publishes_everything_when_no_scope_is_supplied() {
     assert_eq!(
         f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
         Some("b1")
+    );
+}
+
+/// **An out-of-scope conversation is titled on the local list and not remembered on disk.**
+///
+/// Issue #485, part one, and the *pair* of assertions is the whole point — the two halves pull in
+/// opposite directions and a fix that got either alone would be a different bug:
+///
+/// - `title:` for both, because the publish scope is not the local list's business. Skipping this
+///   would put the folder name back on the roster of the machine's own owner, which is #436 returning
+///   in the name of privacy nobody asked for.
+/// - `remembered:` for the registered folder only. Roughly a quarter of Claude titles and *all* Codex
+///   ones are the first thing the human typed, verbatim, so a stored row for an unshared folder is a
+///   durable copy of a private prompt bought for nothing: the table exists to make the first
+///   *published* roster right, and this conversation has no published roster.
+#[tokio::test]
+async fn titles_an_out_of_scope_conversation_locally_but_does_not_remember_it() {
+    let root = TempDir::new("cadre-scope-title");
+    write_titled_transcript(&root, "cadre-1", "/home/me/cadre", "Repair the relay handshake");
+    write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+    let f = build_scoped(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+    );
+    f.discovery.scan_once().await;
+
+    let calls = f.manager.calls();
+    let titled: Vec<&String> = calls.iter().filter(|c| c.starts_with("title:")).collect();
+    assert_eq!(titled.len(), 2, "both are named for the person at the keyboard: {calls:?}");
+    assert!(calls.contains(&"title:blender-1:Rig the character arm".to_string()), "{calls:?}");
+
+    let remembered: Vec<&String> = calls.iter().filter(|c| c.starts_with("remembered:")).collect();
+    assert_eq!(remembered.len(), 1, "only the registered folder's title was stored: {calls:?}");
+    assert!(remembered[0].starts_with("remembered:cadre-1:Repair the relay handshake:"), "{calls:?}");
+    // The cwd travels with it, so the *next* boot can ask the scope question before discovery has
+    // walked anything. See `MirrorTitleRecord::cwd`.
+    assert!(remembered[0].ends_with(":/home/me/cadre"), "{calls:?}");
+}
+
+/// With no scope supplied, everything is remembered — the pre-#485 behaviour, kept for an embedder
+/// with no project registry to ask.
+///
+/// Asserted so the permissive default is on the record here too. Without it, a build that stopped
+/// remembering *anything* would pass the test above.
+#[tokio::test]
+async fn remembers_every_title_when_no_scope_is_supplied() {
+    let root = TempDir::new("cadre-scope-title-none");
+    write_titled_transcript(&root, "anywhere-1", "/home/me/elsewhere", "Something else entirely");
+    let f = build_scoped(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    let calls = f.manager.calls();
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("remembered:")).count(),
+        1,
+        "{calls:?}"
+    );
+}
+
+/// The skip must not touch the growth memo — issue #485's one real trap.
+///
+/// `titled_size` answers "has this file changed since I read it", and `publishable` answers "may I
+/// store the answer". Conflating them would make every out-of-scope transcript on the machine look
+/// un-titled forever, so every 15-second sweep would re-read all of them — turning a privacy fix into
+/// a permanent I/O leak proportional to the corpus. Asserted by running the pass **twice** and
+/// counting reads: the second pass must open nothing.
+#[tokio::test]
+async fn a_skipped_write_still_memoises_the_read() {
+    let root = TempDir::new("cadre-scope-title-memo");
+    write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+    let locate = claude_locator();
+    let f = build_scoped(
+        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&locate))],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+    );
+    f.discovery.scan_once().await;
+    let after_first = locate.title_calls.load(Ordering::SeqCst);
+    assert_eq!(after_first, 1, "the out-of-scope transcript was read once");
+
+    f.discovery.derive_titles().await;
+    assert_eq!(
+        locate.title_calls.load(Ordering::SeqCst),
+        after_first,
+        "and never again -- the skip is about storing, not about re-reading"
     );
 }
 

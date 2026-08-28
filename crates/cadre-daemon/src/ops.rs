@@ -1811,6 +1811,62 @@ impl SessionManager {
         }
     }
 
+    /// Drop every remembered title for a conversation the publish scope excludes — issue #485.
+    ///
+    /// # Why this exists as well as the skip in `derive_titles`
+    ///
+    /// #484 stopped *publishing* conversations from unregistered folders; this is the other half, the
+    /// data already derived for them. `derive_titles` no longer writes such rows, but that does
+    /// nothing about the ones already on disk — and it cannot, because the whole point of the table is
+    /// that an unchanged transcript is never re-read, so the rows this is about are exactly the rows
+    /// no future sweep will visit. Without a pass they would sit in `cadre.db` forever. 197 of 483 on
+    /// the machine this was reported from, across 57 directories including unrelated game and Perforce
+    /// trees; roughly a quarter of Claude titles and *all* Codex ones are the first thing the human
+    /// typed, verbatim.
+    ///
+    /// # Why it runs on every boot rather than once behind a marker
+    ///
+    /// Because it is not only a migration. A folder can be **unregistered**, and the day it is, every
+    /// title stored for it is out of scope and this is what notices. That it also happens to clear the
+    /// pre-#485 rows on first run is a consequence of `cwd` being absent from them, not a separate
+    /// mechanism — see [`cadre_daemon_support::mirror_title::MirrorTitleRecord::cwd`].
+    ///
+    /// It is cheap enough to mean it: the decision is a predicate over an already-loaded map, and the
+    /// delete is skipped entirely when nothing qualifies, which after the first boot is the normal
+    /// case.
+    ///
+    /// # Ordering
+    ///
+    /// Immediately after [`Self::hydrate_mirror_titles`] and **before discovery starts**, which is
+    /// what makes it safe: the set has been read, nothing has consulted it yet to build a summary, and
+    /// no sweep is racing to re-add a row. `scope` is `None` for an embedder with no project registry
+    /// to ask, and then nothing is out of scope — the same permissive default
+    /// [`cadre_daemon_support::mirror::MirrorDiscoveryOptions::publish_scope`] documents, and for the
+    /// same reason: a daemon with no binding publishes nothing anyway, so a purge there could only
+    /// destroy a local convenience to no end.
+    pub async fn purge_unpublishable_mirror_titles(&self, scope: Option<&dyn Fn(&str) -> bool>) {
+        let Some(publishable) = scope else { return };
+        let stale = self.inner.with_state(|state| state.mirror_titles.out_of_scope(publishable));
+        if stale.is_empty() {
+            return;
+        }
+        // Memory first, disk second, and the order is deliberate. The set is what
+        // `State::apply_session_meta` reads while a summary is built, so dropping it here stops the
+        // title reaching a roster even if the delete below fails — and a failed delete leaves the rows
+        // for the next boot to retry. The reverse order would leave a window where the table is clean
+        // and the set still names the conversation.
+        self.inner.with_state(|state| state.mirror_titles.forget(&stale));
+        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        if let Err(err) = store.delete(&stale).await {
+            eprintln!(
+                "[cadre] {} remembered title(s) for conversations outside every registered folder \
+                 could not be deleted ({err}) -- they will not be published, and the next start will \
+                 try again",
+                stale.len()
+            );
+        }
+    }
+
     /// Remember a freshly derived title, in memory and on disk.
     ///
     /// Split from [`crate::SessionManager::mark_title`] because that one is synchronous — it runs
@@ -1820,12 +1876,22 @@ impl SessionManager {
     ///
     /// A failed write is logged and dropped: the title is already on the roster and in the set, so
     /// the only thing lost is the shortcut on the *next* boot.
-    pub async fn remember_mirror_title(&self, session_id: &str, title: &str, size: u64) {
+    pub async fn remember_mirror_title(
+        &self,
+        session_id: &str,
+        title: &str,
+        size: u64,
+        cwd: &str,
+    ) {
         let record = cadre_daemon_support::mirror_title::MirrorTitleRecord {
             session_id: session_id.to_string(),
             title: title.to_string(),
             size,
             updated_at: self.inner.with_state(|state| state.now()),
+            // Folded to `None` when empty, matching what `load` does on the way back: an empty
+            // directory is not a directory, and storing `""` would produce a row that reads as
+            // answerable and is not.
+            cwd: Some(cwd.to_string()).filter(|cwd| !cwd.is_empty()),
         };
         self.inner.with_state(|state| state.mirror_titles.insert(record.clone()));
         let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
