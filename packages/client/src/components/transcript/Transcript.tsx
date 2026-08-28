@@ -891,10 +891,11 @@ function WindowedMessages() {
  * That the conversation on screen begins mid-conversation, as the transcript's own caller knows it.
  *
  * **Presence is the flag.** `undefined` means "no seam": either no `session.history` page has come
- * back yet, or the last one reported the real start of the transcript. See `SessionHistorySlice.seam`
- * in `store/context.ts` for who sets it and `crates/cadre-adapter/src/history.rs` for what it is read
- * from — today the daemon computes `seam` and `hasMore` from the same predicate (`start > floor`), so
- * there is no "history is missing but there is nothing left to fetch" state and no UI here for one.
+ * back yet, or the last one reported the real start of the transcript. See
+ * `SessionHistorySlice.hasMore` in `store/context.ts` for who sets it and `SessionPanel`'s
+ * `historySeam` for why that one field answers both "is there more to fetch" and "does this open
+ * mid-conversation" — there is no "history is missing but there is nothing left to fetch" state and
+ * no UI here for one.
  */
 export interface TranscriptSeamState {
   /**

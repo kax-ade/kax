@@ -182,7 +182,6 @@ fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistor
         has_more: window.has_more,
         machine_id: cmd.machine_id.clone(),
         request_id: cmd.request_id.clone(),
-        seam: window.seam,
         session_id: cmd.session_id.clone(),
         r#type: SessionHistoryResult::TYPE.to_owned(),
     }
@@ -205,7 +204,6 @@ fn failed(cmd: &SessionHistoryCmd, reason: &str) -> SessionHistoryResult {
         has_more: false,
         machine_id: cmd.machine_id.clone(),
         request_id: cmd.request_id.clone(),
-        seam: false,
         session_id: cmd.session_id.clone(),
         r#type: SessionHistoryResult::TYPE.to_owned(),
     }
@@ -455,10 +453,8 @@ mod tests {
             seen = window;
             if !result.has_more {
                 assert!(result.cursor.is_none(), "a finished page offers nothing to resume from");
-                assert!(!result.seam, "and there is no history above it to warn about");
                 break;
             }
-            assert!(result.seam, "a window that opens mid-conversation says so");
             let next = result.cursor.clone().expect("a window with more below carries a cursor");
             assert_ne!(Some(&next), before.as_ref(), "page {page} handed back its own cursor");
             before = Some(next);

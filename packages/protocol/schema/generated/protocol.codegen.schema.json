@@ -5780,9 +5780,6 @@
         "hasMore": {
           "type": "boolean"
         },
-        "seam": {
-          "type": "boolean"
-        },
         "error": {
           "type": "string"
         }
@@ -5793,8 +5790,7 @@
         "machineId",
         "sessionId",
         "events",
-        "hasMore",
-        "seam"
+        "hasMore"
       ],
       "additionalProperties": false
     },

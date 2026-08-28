@@ -188,7 +188,14 @@ result whose call sits above the window into a fabricated 'unknown tool' line."
 
 ### Track B — `session.history` (protocol + daemon)
 
-`session.history { sessionId, before?, maxBytes, maxLines }` → `{ events, cursor, hasMore, seam }`.
+`session.history { sessionId, before?, maxBytes, maxLines }` → `{ events, cursor, hasMore }`.
+
+**Correction, 2026-08-28:** this shipped with a fourth field, `seam`, which was removed the same
+day. The daemon computed `hasMore` and `seam` from one expression (`start > floor`), so the pair
+advertised a `!hasMore && seam` state that cannot occur. Both candidate divergences named below fail
+on inspection: the Codex floor **is** the byte after line 0, so reaching it yields a contiguous
+window, and `crates/cadre-archive/src/fork.rs` writes a forked session's whole transcript before the
+fork spawns, so its first byte is the conversation's first message. `hasMore` drives the seam bar.
 
 - `before` is an **opaque cursor over a byte offset**, following #459's discipline
   (`crates/cadre-adapter/src/search.rs:400`) — not a `seq`, which is ring-relative and has no
