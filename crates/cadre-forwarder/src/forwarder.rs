@@ -69,7 +69,7 @@ use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
 use crate::channel::{
     Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
 };
-use crate::grants::{build_grant, share_devices, GranteeDevice, GrantScope, Grantees};
+use crate::grants::{build_grant, owner_devices, share_devices, GranteeDevice, GrantScope, Grantees};
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
 
@@ -103,6 +103,16 @@ const MAX_PENDING_SPAWNS: usize = 256;
 /// It is also what keeps a poisoned entry poisoned long enough to outlive the answers it is
 /// refusing — see [`RelayForwarder::remember_spawn`].
 const PENDING_SPAWN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How often the grantee directory is re-read while this uplink is otherwise idle.
+///
+/// One minute is chosen against the cost of being wrong in each direction: the poll is two cheap
+/// REST reads that publish nothing when nothing has changed, while the failure it closes is a
+/// device that lists a machine and can open none of it — which is indistinguishable from the
+/// machine being offline (see `relay_transport.rs`'s `report_unopenable`) and lasts until the
+/// uplink happens to reconnect. A person who has just signed in on a second machine is watching
+/// when it does.
+const GRANTEE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What starting an uplink can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -199,6 +209,11 @@ pub struct RelayForwarderOptions {
     pub fence: Option<ClaimOptions>,
     /// F1: the relay closed this uplink because another writer holds the machine identity.
     pub on_fenced: Option<Arc<dyn Fn(MachineFencedEvent) + Send + Sync>>,
+    /// How often to re-read the grantee directory. Defaults to [`GRANTEE_REFRESH_INTERVAL`].
+    ///
+    /// Injected so a test can watch the poll do its work without waiting a minute for it. Nothing
+    /// in production sets it.
+    pub grantee_refresh_interval: Option<std::time::Duration>,
     /// Structured telemetry sink. Defaults to `eprintln!`.
     pub log: Option<LogSink>,
     /// Relay client tuning. Defaults are the client's own, except that `retry_unauthorized` is
@@ -264,6 +279,7 @@ impl RelayForwarderOptions {
             claim_writer_lease: None,
             fence: None,
             on_fenced: None,
+            grantee_refresh_interval: None,
             log: None,
             relay_client: None,
             peer_factory: None,
@@ -402,6 +418,7 @@ struct Inner {
     claim_lease: Option<ClaimLease>,
     fence: ClaimOptions,
     on_fenced: Option<Arc<dyn Fn(MachineFencedEvent) + Send + Sync>>,
+    grantee_refresh_interval: std::time::Duration,
     log: LogSink,
     relay_client_options: RelayClientOptions,
 
@@ -526,6 +543,9 @@ impl RelayForwarder {
                 claim_lease: options.claim_writer_lease,
                 fence: options.fence.unwrap_or_default(),
                 on_fenced: options.on_fenced,
+                grantee_refresh_interval: options
+                    .grantee_refresh_interval
+                    .unwrap_or(GRANTEE_REFRESH_INTERVAL),
                 log: options.log.unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}"))),
                 relay_client_options,
                 machine_key: Mutex::new(String::new()),
@@ -572,7 +592,10 @@ impl RelayForwarder {
         *self.inner.token.lock().expect("token mutex poisoned") = token.clone();
 
         let owner = self.inner.rest.owner(&token).await?;
-        self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+        // The return value is deliberately dropped: this is the *first* answer, so it is always
+        // "new information", and `announce` below is what publishes the initial grants. Acting on it
+        // here would publish every grant twice per connect.
+        let _ = self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
         // `Grantees` is about *keys*: it decides who a registry snapshot is sealed to. The host
         // needs the same fact as a *role*, because the relay never shares a machine with its own
         // owner and so nothing else would ever tell the daemon that this user may read its disk.
@@ -608,6 +631,11 @@ impl RelayForwarder {
         // tidier and is not available: the two differ in *when* they can run, and a first connect
         // that announced from the event loop would race `start` returning.
         self.announce();
+
+        // After `announce`, and after the client is stored: the poll's own guard reads
+        // `inner.client` to decide the uplink is finished, so a tick that landed before that line
+        // would end the loop for good and the daemon would never notice a new device again.
+        self.spawn_grantee_refresh();
 
         let forwarder = self.clone();
         tokio::spawn(async move { forwarder.serve(events).await });
@@ -1413,8 +1441,20 @@ impl RelayForwarder {
     async fn refresh_grantees(&self) {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
-            self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+            let changed =
+                self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
             self.inner.host.set_machine_owner(&owner.user_id);
+            // Only on a change, so a poll over an unmoved directory publishes nothing. `start`
+            // reads the owner once before calling this, so the first refresh compares equal and
+            // republishes nothing — `announce` is what publishes the initial grants, exactly once
+            // per connect, and doing it here as well would double every one of them.
+            //
+            // Published here rather than deferred to the end: the share fetch below can fail and
+            // return early, and the owner's own devices must not be collateral to that. Safe on
+            // this line because `publish_all_to` never awaits and takes no lock held here.
+            if changed {
+                self.publish_all_to(&owner.user_id, &owner_devices(&owner));
+            }
         }
         // Inside the `Ok`, so a failed lookup leaves the last known owner in place rather than
         // clearing it: a relay that is briefly unreachable must not lock the owner out of their own
@@ -1444,16 +1484,60 @@ impl RelayForwarder {
             }
             self.inner.host.set_default_role(&share.user_id, share.role);
         }
-        let dropped = self
+        let refreshed = self
             .inner
             .grantees
             .lock()
             .expect("grantees mutex poisoned")
             .replace_shares(&shares, &live_refs);
-        for user_id in dropped {
+        for user_id in refreshed.dropped {
             self.inner.host.revoke_default_role(&user_id);
         }
         drop(watches);
+        // After the guard, unlike the owner's above: this is the only republish that depends on the
+        // snapshot having been committed, and holding the watch lock across it would widen the
+        // critical section the comment above calls short for no benefit.
+        for (user_id, devices) in refreshed.republish {
+            self.publish_all_to(&user_id, &devices);
+        }
+    }
+
+    /// Re-read the grantee directory on a timer, so a device enrolled while this daemon sits idle
+    /// is sealed to without waiting for something else to happen.
+    ///
+    /// **This is the trigger the design was missing, not a new mechanism.**
+    /// [`Self::refresh_grantees`] already re-reads the owner and the share list, and
+    /// `tests/grants.rs`'s `a_device_the_owner_enrols_while_running_is_sealed_to_at_the_next_republish`
+    /// already proves a late device gets sealed to *once that runs*. The problem was that every
+    /// caller rode something else — a connect, or a `republish_session_key` — so a daemon that was
+    /// merely **running** never called it. `GET /machines/{id}/owner` is a pull and the relay has no
+    /// event for "the owner signed in on another machine", so nothing else was ever going to notice.
+    ///
+    /// `Weak`, for the reason spelled out on `mirror_openness`'s task: an `Arc` here would keep the
+    /// forwarder alive so the loop never ends, leaking a task and two REST reads a minute per
+    /// stopped uplink.
+    fn spawn_grantee_refresh(&self) {
+        let interval = self.inner.grantee_refresh_interval;
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                let Some(inner) = inner.upgrade() else { return };
+                let forwarder = RelayForwarder { inner };
+                // A fenced uplink must not publish: the surviving writer holds the lease and every
+                // grant from here is refused anyway. Terminal, so the loop ends rather than idles.
+                if forwarder.inner.fenced.load(Ordering::SeqCst) {
+                    return;
+                }
+                // `stop` takes the client, which is what "finished" looks like from here. Checked
+                // rather than assumed, so a stopped-but-not-yet-dropped forwarder stops polling
+                // instead of re-authenticating against a relay nobody is listening to.
+                if forwarder.inner.client.lock().expect("client mutex poisoned").is_none() {
+                    return;
+                }
+                forwarder.refresh_grantees().await;
+            }
+        });
     }
 
     /// Start watching for live share changes, and answer with the handle that closes the watch.
@@ -1515,17 +1599,28 @@ impl RelayForwarder {
         if !is_new {
             return;
         }
-        let devices = share_devices(share);
-        for device in &devices {
-            self.publish_grant_to(&share.user_id, device, &GrantScope::Machine, &self.machine_key());
+        self.publish_all_to(&share.user_id, &share_devices(share));
+    }
+
+    /// Seal every key this machine currently holds to one grantee's devices.
+    ///
+    /// The machine scope and every *owned* session, which together are what "this grantee can see
+    /// the roster and read what is in it" requires. A device given only the machine key lists
+    /// sessions and opens none of them — the exact shape of the bug this was extracted for.
+    ///
+    /// Extracted from `admit_sharee` so the owner path can share it rather than grow a second copy.
+    /// Two copies is how the session half gets fixed in one and not the other.
+    fn publish_all_to(&self, grantee_user_id: &str, devices: &[GranteeDevice]) {
+        for device in devices {
+            self.publish_grant_to(grantee_user_id, device, &GrantScope::Machine, &self.machine_key());
         }
         for (session_id, key) in self.inner.keys.entries() {
             if !self.owns_session(&session_id) {
                 continue;
             }
-            for device in &devices {
+            for device in devices {
                 self.publish_grant_to(
-                    &share.user_id,
+                    grantee_user_id,
                     device,
                     &GrantScope::Session {
                         session_id: session_id.clone(),
