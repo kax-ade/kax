@@ -19,6 +19,7 @@ import { createSessionStore } from "../../store/store.js";
 import { PlatformProvider } from "../../platform/context.js";
 import type { Platform } from "../../platform/types.js";
 import { InlineMentionMenu } from "./InlineMentionMenu.js";
+import { useMentionCandidates } from "./mentionCandidates.js";
 import type { MentionCandidate } from "./mentionQuery.js";
 import type { PickedUser } from "./mentionDraft.js";
 
@@ -310,6 +311,54 @@ describe("inline @-menu", () => {
     await userEvent.type(box, " ");
     expect(onPick).not.toHaveBeenCalled();
     expect(box.value).toBe("@Cara ");
+  });
+
+  it("offers somebody who is not attached, once the roster has been read", async () => {
+    /*
+      The reported bug: after a restart only the people currently attached were offered, because
+      `knownUsers` was filled by presence and by nothing else. A colleague who had not been seen
+      since launch simply vanished from the list -- which is the opposite of what @-mentions are for.
+
+      Driven through `rememberUsers`, which is what the roster read folds into.
+    */
+    const store = createSessionStore();
+    store.getState().setUserId("u-me");
+    // Nobody attached at all: the only source of names is the directory.
+    store.getState().rememberUsers([{ userId: "u-r1b", name: "r1b" }]);
+
+    function Probe() {
+      const people = useMentionCandidates("s-1");
+      return <span data-testid="offered">{people.map((p) => `${p.name}:${p.online}`).join(",")}</span>;
+    }
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller: { ensureDirectory: vi.fn(async () => {}) } as unknown as Controller }}>
+          <Probe />
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    expect(screen.getByTestId("offered").textContent).toBe("r1b:false");
+  });
+
+  it("asks for the roster rather than waiting for somebody to appear", async () => {
+    // The call is what closes the gap; without it the directory stays empty until a presence roster
+    // happens to arrive.
+    const store = createSessionStore();
+    store.getState().setUserId("u-me");
+    const ensureDirectory = vi.fn(async () => {});
+
+    function Probe() {
+      useMentionCandidates("s-1");
+      return null;
+    }
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller: { ensureDirectory } as unknown as Controller }}>
+          <Probe />
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    await waitFor(() => expect(ensureDirectory).toHaveBeenCalled());
   });
 
   it("Enter sends normally once the menu is shut", async () => {
