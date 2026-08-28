@@ -49,15 +49,22 @@ fn mirror_factory(adapter: Arc<FakeAdapter>) -> cadre_daemon::MirrorFactory {
     })
 }
 
-/// One discovered conversation in `C:/work/cadre`, registered exactly as discovery registers it:
-/// summary only, no tailer, and **no title** — deriving one costs a transcript read that the
-/// daemon's boot deliberately does not pay.
+/// The directory every mirror in this file runs in, and the one its remembered rows record.
+///
+/// Named rather than repeated because #485 made the cwd part of the stored row: `remember_mirror_title`
+/// now writes it, and a test that passed a *different* directory from the one `discovered` registers
+/// would be storing a row for a conversation that does not exist.
+const CWD: &str = "C:/work/cadre";
+
+/// One discovered conversation in [`CWD`], registered exactly as discovery registers it: summary
+/// only, no tailer, and **no title** — deriving one costs a transcript read that the daemon's boot
+/// deliberately does not pay.
 fn discovered(h: &Harness, session_id: &str) {
     h.manager.register_deferred_mirror(
         session_id,
         "local",
         Vendor::Claude,
-        "C:/work/cadre",
+        CWD,
         mirror_factory(h.adapter.clone()),
         None,
         None,
@@ -235,7 +242,7 @@ async fn a_remembered_title_is_on_the_first_roster_after_a_restart() {
         assert_eq!(summary_of(&h, "s-mirror").name, "cadre", "the folder, to begin with");
 
         h.manager.mark_title("s-mirror", "Repair the relay handshake");
-        h.manager.remember_mirror_title("s-mirror", "Repair the relay handshake", 4_096).await;
+        h.manager.remember_mirror_title("s-mirror", "Repair the relay handshake", 4_096, CWD).await;
         assert_eq!(summary_of(&h, "s-mirror").name, "Repair the relay handshake");
     }
 
@@ -287,7 +294,7 @@ async fn a_rename_still_beats_a_remembered_title() {
         h.manager.hydrate_mirror_titles().await;
         discovered(&h, "s-mirror");
         h.manager.mark_title("s-mirror", "What the file says");
-        h.manager.remember_mirror_title("s-mirror", "What the file says", 4_096).await;
+        h.manager.remember_mirror_title("s-mirror", "What the file says", 4_096, CWD).await;
         h.manager.handle(rename("s-mirror", "What I call it"), &quiet_ctx("c-a", Some(ALICE))).await;
         assert_eq!(summary_of(&h, "s-mirror").name, "What I call it");
     }
@@ -309,4 +316,202 @@ async fn a_rename_still_beats_a_remembered_title() {
         Some("What the file says"),
         "and the title is still kept underneath it, so clearing the name falls back to it"
     );
+}
+
+// ── the boot purge ────────────────────────────────────────────────────────────────────────────
+
+/// **A title stored for a folder nobody registered is gone after the next boot.** Issue #485, part
+/// two, end to end through the real database.
+///
+/// `derive_titles` no longer *writes* such rows, but that does nothing about the ones already there —
+/// and it cannot, because the whole purpose of the table is that an unchanged transcript is never
+/// re-read, so these rows are exactly the ones no future sweep will ever visit. Without a boot pass
+/// they sit in `cadre.db` for ever. On the machine this was reported from, 197 of 483.
+///
+/// Written through `remember_mirror_title` rather than the store directly, so the row under test is
+/// the shape the daemon actually produces, and asserted **on the second daemon** so what is proved is
+/// the file rather than a shared in-memory set.
+#[tokio::test]
+async fn a_title_outside_every_registered_folder_is_purged_at_boot() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::MirrorTitleStore;
+
+    let dir = std::env::temp_dir().join(format!("cadre-title-purge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    // Daemon one, before the scope was tightened: both titles stored, as #471 did.
+    {
+        let store = Arc::new(SqliteConversationStore::new(&path));
+        let h = Harness::build(HarnessOptions {
+            mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_mirror_titles().await;
+        h.manager.remember_mirror_title("s-in", "Repair the relay handshake", 4_096, CWD).await;
+        h.manager
+            .remember_mirror_title("s-out", "my p4 password is hunter2", 512, "D:/games/mod")
+            .await;
+        assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 2);
+    }
+
+    // Daemon two, with a registry that knows only about `CWD`.
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    let next = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_mirror_titles().await;
+    next.manager.purge_unpublishable_mirror_titles(Some(&|cwd: &str| cwd == CWD)).await;
+
+    let rows = MirrorTitleStore::load(&*store).await.unwrap();
+    assert_eq!(rows.len(), 1, "the out-of-scope row was deleted from the table");
+    assert_eq!(rows[0].session_id, "s-in");
+    // And the in-memory set agrees, which is what `apply_session_meta` reads while building a summary.
+    assert_eq!(next.manager.mirror_title_size("s-in"), Some(4_096));
+    assert_eq!(
+        next.manager.mirror_title_size("s-out"),
+        None,
+        "and it cannot reach a roster either, purge order being memory-then-disk"
+    );
+}
+
+/// **The pre-#485 table clears itself**, because its rows carry no cwd to test.
+///
+/// The legacy row is written as a `cwd: None` record through the store trait rather than as raw SQL
+/// against the four-column table #471 shipped. That half — the `ALTER TABLE`, and a real `NULL`
+/// reading back as `None` — is covered where `rusqlite` is in scope, by
+/// `upgrades_a_mirror_title_table_written_before_the_cwd_column` in `cadre-daemon-support`. What is
+/// under test *here* is the daemon-level consequence: such a row does not survive a boot.
+///
+/// The cost is one cold derive of the corpus — 695 ms for 481, measured, off the boot path — which is
+/// what every boot paid before #471 existed.
+#[tokio::test]
+async fn a_row_with_no_recorded_folder_is_cleared_at_boot() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::{MirrorTitleRecord, MirrorTitleStore};
+
+    let dir = std::env::temp_dir().join(format!("cadre-title-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    MirrorTitleStore::put(
+        &*store,
+        &MirrorTitleRecord {
+            session_id: "s-legacy".into(),
+            title: "what they typed".into(),
+            size: 12,
+            updated_at: "2026-08-27T00:00:00.000Z".into(),
+            cwd: None,
+        },
+        cadre_daemon_support::mirror_title::DEFAULT_MIRROR_TITLE_CAP,
+    )
+    .await
+    .unwrap();
+    let h = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        ..HarnessOptions::default()
+    });
+    h.manager.hydrate_mirror_titles().await;
+    // A scope that would accept anything it *could* ask about. The row goes anyway: there is no
+    // directory on it, so this is not the scope refusing it, it is the row having no answer.
+    h.manager.purge_unpublishable_mirror_titles(Some(&|_: &str| true)).await;
+
+    assert!(MirrorTitleStore::load(&*store).await.unwrap().is_empty());
+
+    // And it is **self-limiting**: the row written after the purge carries a cwd, so a second boot
+    // over the same registry finds nothing to do. Without this the daemon would re-derive the whole
+    // corpus on every boot for ever, which is worse than the defect being fixed.
+    h.manager.remember_mirror_title("s-in", "Repair the relay handshake", 4_096, CWD).await;
+    h.manager.purge_unpublishable_mirror_titles(Some(&|cwd: &str| cwd == CWD)).await;
+    assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 1, "the fresh row survived");
+}
+
+/// No registry means nothing is purged — the permissive default, matching `publish_scope`'s own.
+///
+/// An embedder with no project list has no binding to publish over anyway, so a purge there could
+/// only destroy a local convenience to no end. Asserted so the `None` branch is a decision on the
+/// record rather than something inferred from an early return.
+#[tokio::test]
+async fn purges_nothing_when_there_is_no_registry_to_ask() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::MirrorTitleStore;
+
+    let dir = std::env::temp_dir().join(format!("cadre-title-noscope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    let h = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        ..HarnessOptions::default()
+    });
+    h.manager.hydrate_mirror_titles().await;
+    h.manager.remember_mirror_title("s-anywhere", "Something", 1, "D:/games/mod").await;
+
+    h.manager.purge_unpublishable_mirror_titles(None).await;
+
+    assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 1);
+    assert_eq!(h.manager.mirror_title_size("s-anywhere"), Some(1));
+}
+
+/// **A row the in-memory cap kept out of the set is still deleted.**
+///
+/// The purge used to decide from `state.mirror_titles`, and `MirrorTitleSet::from_records` trims to
+/// the process's cap — so on a table longer than the cap the overflow rows were invisible to it and
+/// would have survived every boot for ever, since nothing else ever revisits them. The purge now
+/// re-reads the table instead. (Raised by an independent review.)
+///
+/// Driven with `mirror_title_cap: Some(1)` so the arithmetic is small and exact: two rows on disk, one
+/// slot in the set, and the row that must go is the one the set could not hold.
+#[tokio::test]
+async fn purges_an_out_of_scope_row_the_cap_evicted_from_the_set() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::{MirrorTitleRecord, MirrorTitleStore};
+
+    let dir = std::env::temp_dir().join(format!("cadre-title-overflow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    // Written with a generous cap so both rows land on disk, oldest first.
+    for (id, cwd, at) in [
+        ("s-out", "D:/games/mod", "2026-08-27T00:00:00.000Z"),
+        ("s-in", CWD, "2026-08-27T00:00:09.000Z"),
+    ] {
+        MirrorTitleStore::put(
+            &*store,
+            &MirrorTitleRecord {
+                session_id: id.into(),
+                title: format!("title for {id}"),
+                size: 10,
+                updated_at: at.into(),
+                cwd: Some(cwd.into()),
+            },
+            8192,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 2);
+
+    // A daemon whose cap is 1: hydration keeps the newest row only, so `s-out` is not in the set.
+    let h = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        mirror_title_cap: Some(1),
+        ..HarnessOptions::default()
+    });
+    h.manager.hydrate_mirror_titles().await;
+    assert_eq!(h.manager.mirror_title_size("s-out"), None, "the cap kept it out of the set");
+
+    h.manager.purge_unpublishable_mirror_titles(Some(&|cwd: &str| cwd == CWD)).await;
+
+    let rows = MirrorTitleStore::load(&*store).await.unwrap();
+    assert_eq!(rows.len(), 1, "the row the set never held was still deleted from the table");
+    assert_eq!(rows[0].session_id, "s-in");
 }

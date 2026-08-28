@@ -948,6 +948,7 @@ async fn a_derived_title_is_read_back_after_a_restart() {
         title: "Repair the relay handshake".into(),
         size: 4_096,
         updated_at: "2026-08-27T00:00:00.000Z".into(),
+        cwd: Some("C:/work/registered".into()),
     };
     MirrorTitleStore::put(&SqliteConversationStore::new(&path), &record, DEFAULT_MIRROR_TITLE_CAP)
         .await
@@ -972,6 +973,7 @@ async fn a_re_derived_title_replaces_the_row_it_supersedes() {
         title: title.into(),
         size,
         updated_at: "2026-08-27T00:00:00.000Z".into(),
+        cwd: Some("C:/work/registered".into()),
     };
     MirrorTitleStore::put(&store, &row("Opening question", 1_024), DEFAULT_MIRROR_TITLE_CAP)
         .await
@@ -1006,6 +1008,7 @@ async fn the_table_is_pruned_to_the_cap_newest_first() {
                 size: 10,
                 // Ascending, so the highest `i` is the newest and must be the survivor.
                 updated_at: format!("2026-08-27T00:00:0{i}.000Z"),
+                cwd: Some("C:/work/registered".into()),
             },
             3,
         )
@@ -1053,7 +1056,121 @@ async fn upgrades_a_database_written_before_mirror_title_existed() {
         title: "Still works".into(),
         size: 1,
         updated_at: "2026-08-27T00:00:00.000Z".into(),
+        cwd: Some("C:/work/registered".into()),
     };
     MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP).await.unwrap();
     assert_eq!(MirrorTitleStore::load(&store).await.unwrap(), vec![record]);
+}
+
+/// **A `cadre.db` written between #471 and #485 gains the `cwd` column rather than failing.**
+///
+/// This is the migration the "a whole new table needs no MIGRATIONS entry" rule does *not* cover, and
+/// the failure mode is the quiet one: `CREATE TABLE IF NOT EXISTS` leaves an existing four-column
+/// table exactly as it found it, so every `put` would fail with `no such column: cwd` — and a lost
+/// title costs only one re-derivation, so nothing would break loudly. Every daemon upgraded in that
+/// window would simply stop remembering titles. Precisely the trap the `conversation.cwd` comment in
+/// `store.rs` records having been walked into once already.
+///
+/// The legacy table is written with the real four-column shape from #471, so this fails if the
+/// `MIGRATIONS` line is removed.
+#[tokio::test]
+async fn upgrades_a_mirror_title_table_written_before_the_cwd_column() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
+
+    let dir = TempDir::new("cadre-mirror-title-cwd-upgrade");
+    let path = dir.join("cadre.db");
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE mirror_title (session_id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                   size INTEGER NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO mirror_title VALUES ('s-legacy', 'what they typed', 12,
+                   '2026-08-27T00:00:00.000Z');",
+            )
+            .unwrap();
+    }
+
+    let store = SqliteConversationStore::new(&path);
+    // The pre-existing row reads back with **no** cwd, which is what marks it for the boot purge.
+    let rows = MirrorTitleStore::load(&store).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session_id, "s-legacy");
+    assert_eq!(rows[0].cwd, None, "a row from before the column cannot answer the scope question");
+
+    // And a write still lands, which is the half that would have failed with `no such column`.
+    let record = MirrorTitleRecord {
+        session_id: "s-new".into(),
+        title: "Still works".into(),
+        size: 1,
+        updated_at: "2026-08-27T00:00:01.000Z".into(),
+        cwd: Some("C:/work/registered".into()),
+    };
+    MirrorTitleStore::put(&store, &record, DEFAULT_MIRROR_TITLE_CAP).await.unwrap();
+    let after = MirrorTitleStore::load(&store).await.unwrap();
+    assert_eq!(after.iter().find(|r| r.session_id == "s-new"), Some(&record));
+}
+
+/// `delete` removes exactly the named rows and leaves the rest — the disk half of the #485 purge.
+#[tokio::test]
+async fn delete_removes_only_the_named_titles() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
+
+    let (_dir, _path, store) = temp_store();
+    for id in ["s-keep", "s-drop-a", "s-drop-b"] {
+        MirrorTitleStore::put(
+            &store,
+            &MirrorTitleRecord {
+                session_id: id.into(),
+                title: format!("title for {id}"),
+                size: 10,
+                updated_at: "2026-08-27T00:00:00.000Z".into(),
+                cwd: Some("C:/work/registered".into()),
+            },
+            DEFAULT_MIRROR_TITLE_CAP,
+        )
+        .await
+        .unwrap();
+    }
+
+    MirrorTitleStore::delete(&store, &["s-drop-a".to_string(), "s-drop-b".to_string()])
+        .await
+        .unwrap();
+
+    let kept: Vec<String> =
+        MirrorTitleStore::load(&store).await.unwrap().into_iter().map(|r| r.session_id).collect();
+    assert_eq!(kept, ["s-keep"]);
+}
+
+/// An id that is not in the table is not an error, and neither is an empty list.
+///
+/// Both are the *normal* case for the #485 purge after its first run: it fires on every boot, finds
+/// nothing, and must be silent about it. The empty case is also asserted not to have created the
+/// database file — `with_db` opens lazily on purpose, and a purge that touched the disk on every boot
+/// of a store nobody else used would defeat that.
+#[tokio::test]
+async fn deleting_nothing_is_not_an_error_and_does_not_open_the_database() {
+    use crate::mirror_title::{MirrorTitleRecord, MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
+
+    let dir = TempDir::new("cadre-mirror-title-delete-noop");
+    let path = dir.join("cadre.db");
+    let store = SqliteConversationStore::new(&path);
+    MirrorTitleStore::delete(&store, &[]).await.unwrap();
+    assert!(!path.exists(), "an empty delete must not create the database");
+
+    MirrorTitleStore::put(
+        &store,
+        &MirrorTitleRecord {
+            session_id: "s-1".into(),
+            title: "kept".into(),
+            size: 1,
+            updated_at: "2026-08-27T00:00:00.000Z".into(),
+            cwd: Some("C:/work/registered".into()),
+        },
+        DEFAULT_MIRROR_TITLE_CAP,
+    )
+    .await
+    .unwrap();
+    MirrorTitleStore::delete(&store, &["s-absent".to_string()]).await.unwrap();
+    assert_eq!(MirrorTitleStore::load(&store).await.unwrap().len(), 1);
 }

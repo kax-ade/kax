@@ -82,8 +82,8 @@ impl MirrorManager<Tail> for ManagerMirrors {
         self.0.mark_title(session_id, title);
     }
 
-    async fn remember_title(&self, session_id: &str, title: &str, size: u64) {
-        self.0.remember_mirror_title(session_id, title, size).await;
+    async fn remember_title(&self, session_id: &str, title: &str, size: u64, cwd: &str) {
+        self.0.remember_mirror_title(session_id, title, size, cwd).await;
     }
 
     fn derived_size(&self, session_id: &str) -> Option<u64> {
@@ -235,24 +235,39 @@ pub fn create_discovery(
         ],
         machine_id,
         binding_id,
-        /*
-          What may leave this machine: a conversation running inside a folder somebody registered.
-
-          Read from `ProjectManager` on **every** call rather than snapshotted, because the answer
-          moves while the daemon runs — a folder registered after boot must start publishing its
-          conversations without a restart, and a folder removed must stop.
-
-          `None` when there is no registry to ask, which keeps the permissive previous behaviour for
-          an embedder. A local-only daemon has no binding to publish over anyway.
-        */
-        publish_scope: projects.map(|projects| {
-            Arc::new(move |cwd: &str| {
-                projects.list_projects().iter().any(|project| within(&project.path, cwd))
-            }) as cadre_daemon_support::mirror::PublishScope
-        }),
+        publish_scope: publish_scope(projects),
         tuning,
         now_ms: None,
     }))
+}
+
+/// What may leave this machine: a conversation running inside a folder somebody registered.
+///
+/// Read from `ProjectManager` on **every** call rather than snapshotted, because the answer moves
+/// while the daemon runs — a folder registered after boot must start publishing its conversations
+/// without a restart, and a folder removed must stop.
+///
+/// `None` when there is no registry to ask, which keeps the permissive previous behaviour for an
+/// embedder. A local-only daemon has no binding to publish over anyway, so the permissive default
+/// cannot widen anything on its own.
+///
+/// # Why this is a named function rather than a closure inside `create_mirror_discovery`
+///
+/// Two callers now ask the same question and they must not answer it differently. Discovery uses it
+/// to decide whether a conversation gets a binding (#484); the #485 boot purge uses it to decide
+/// whether a *stored title* may stay. If those two drifted — one matching case-sensitively, say, or
+/// one forgetting that an empty root claims everything — the daemon would publish a conversation
+/// whose title it had deleted, or keep a title for a conversation it refuses to publish. Sharing the
+/// predicate makes that class of disagreement unrepresentable rather than merely unlikely.
+#[must_use]
+pub fn publish_scope(
+    projects: Option<Arc<cadre_daemon_support::projects::ProjectManager>>,
+) -> Option<cadre_daemon_support::mirror::PublishScope> {
+    projects.map(|projects| {
+        Arc::new(move |cwd: &str| {
+            projects.list_projects().iter().any(|project| within(&project.path, cwd))
+        }) as cadre_daemon_support::mirror::PublishScope
+    })
 }
 
 /// Whether `cwd` is `root` or sits underneath it.

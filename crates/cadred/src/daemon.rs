@@ -369,6 +369,19 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // lock while the first summaries are built, and a title that arrives after them is a roster that
     // named every conversation after its folder first.
     manager.hydrate_mirror_titles().await;
+    // And then drop the ones that should not have been kept -- issue #485, the other half of #484.
+    // Here rather than inside the hydrate because the scope lives in `projects`, which the manager
+    // does not know about; `crate::mirror::publish_scope` is the *same* predicate discovery is given,
+    // shared rather than restated so the two cannot disagree about what "registered" means. Before
+    // discovery for the reason above: nothing has read the set yet, and no sweep is racing to re-add a
+    // row.
+    let publish_scope = crate::mirror::publish_scope(Some(Arc::clone(&projects)));
+    manager
+        .purge_unpublishable_mirror_titles(publish_scope.as_ref().map(|scope| {
+            let scope: &dyn Fn(&str) -> bool = &**scope;
+            scope
+        }))
+        .await;
 
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is

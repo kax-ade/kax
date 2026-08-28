@@ -340,7 +340,12 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// **Defaulted to remembering nothing**, which is the honest behaviour for an embedder with no
     /// store and keeps every in-memory test manager valid. The cost of not implementing it is a cold
     /// derive per boot, which is what happened before the table existed.
-    async fn remember_title(&self, _session_id: &str, _title: &str, _size: u64) {}
+    ///
+    /// `cwd` is stored beside the title so a later boot can ask whether the row is still in the
+    /// publish scope *before* discovery has walked anything — issue #485. The caller has already
+    /// checked the scope for **this** boot; the column is for the next one, and for a folder that gets
+    /// unregistered in between.
+    async fn remember_title(&self, _session_id: &str, _title: &str, _size: u64, _cwd: &str) {}
     /// The size a remembered title was derived at, or `None` if this session has none.
     ///
     /// Read once per entry to seed [`Tracked::titled_size`], which is what lets a restart inherit
@@ -521,6 +526,18 @@ struct Tracked {
     /// The size is recorded from *before* the read, so a file appended to during it is re-derived
     /// next time rather than memoised at a length it never had.
     titled_size: Option<u64>,
+    /// The directory this conversation runs in, as `locate` read it at adoption.
+    ///
+    /// Held so [`MirrorDiscovery::derive_titles`] can ask
+    /// [`MirrorDiscoveryOptions::publish_scope`] whether a derived title may be *persisted* — issue
+    /// #485. Kept here rather than re-read because `locate` walks a root per call, and re-locating
+    /// every candidate on every derive pass would make a 15-second interval quadratic in the corpus.
+    ///
+    /// Stored rather than the *answer* to the scope question, deliberately: the scope moves while the
+    /// daemon runs (a folder registered after boot must start publishing without a restart), so
+    /// caching the verdict would freeze it. The directory is the stable fact; the predicate is asked
+    /// fresh every pass. Same reason `publish_scope` is a callback rather than a list of paths.
+    cwd: String,
 }
 
 /// Everything mutable, in one lock.
@@ -659,7 +676,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
             return;
         };
-        let mut want: Vec<(PathBuf, String, u64, i64)> = {
+        let mut want: Vec<(PathBuf, String, u64, i64, String)> = {
             let mut state = self.state.lock().expect("mirror state");
             // **Inherit the memo before consulting it.** `titled_size` is in-memory and a restart
             // rebuilds `tracked` from a filesystem walk, so without this every boot re-derives every
@@ -678,7 +695,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     entry.listed && entry.titled_size.is_none_or(|at| entry.last_size > at)
                 })
                 .map(|(path, entry)| {
-                    (path.clone(), entry.session_id.clone(), entry.last_size, entry.modified_ms)
+                    (
+                        path.clone(),
+                        entry.session_id.clone(),
+                        entry.last_size,
+                        entry.modified_ms,
+                        entry.cwd.clone(),
+                    )
                 })
                 .collect()
         };
@@ -689,7 +712,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         if let Some(phase) = phase.as_mut() {
             phase.detail(format!("n={}", want.len()));
         }
-        for (path, session_id, size, _) in want {
+        for (path, session_id, size, _, cwd) in want {
             let Some(locate) = self.source_for(&path).map(|source| Arc::clone(&source.locate))
             else {
                 continue;
@@ -704,11 +727,44 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 entry.titled_size = Some(size);
             }
             if let Some(title) = title {
+                // **Always.** The local list is not the publish scope's business — see
+                // [`MirrorDiscoveryOptions::publish_scope`] on the asymmetry — so the person at the
+                // keyboard keeps the real name of every conversation on their machine.
                 self.opts.manager.mark_title(&session_id, &title);
-                // Today's roster, then the next boot's. `size` is the one read *before* the file was
-                // opened, so a transcript appended to during the read is re-derived next sweep rather
-                // than remembered at a length it never had — the same rule `titled_size` above keeps.
-                self.opts.manager.remember_title(&session_id, &title, size).await;
+                // **Persisted only if it could ever be published.** Issue #485: this table exists to
+                // make the *first published roster* right, and a conversation outside every registered
+                // folder has no published roster to be right on. What it does have is a title that is
+                // often the first thing the human typed verbatim, so storing one for a folder nobody
+                // shared is a durable copy of a private prompt bought for no benefit at all.
+                //
+                // The cost of skipping is one re-derivation per boot for those conversations — 695 ms
+                // for 481 of them, measured, off the boot path — which is exactly what the local
+                // experience was before this table existed.
+                //
+                // Asked here rather than cached at adoption, because the answer moves — but be exact
+                // about *when* a newly registered folder starts being remembered, because it is not
+                // the very next pass. `titled_size` is set above unconditionally, so a transcript
+                // whose title was read and skipped is not revisited until it **grows** or until the
+                // next boot re-derives it (the memo is seeded from the store, which has no row for
+                // it, so it comes back as `None`).
+                //
+                // That is the right moment rather than a missed one, because it is exactly when the
+                // conversation starts publishing. `binding_id` is decided once, in `list`, and
+                // `relist` only fires for an entry `make_room` had un-listed — so registering a
+                // folder mid-run does not attach a binding to the conversations already adopted from
+                // it either. They begin publishing at the next start, which is the same start that
+                // stores their titles. A title persisted earlier would sit in the table waiting for a
+                // published roster that does not exist yet.
+                //
+                // It is also why the skip must not touch `titled_size`: that memo answers "has the
+                // file changed", and conflating it with "may this be stored" would re-read every
+                // out-of-scope transcript on the machine every 15 seconds, for ever.
+                if self.publishable(&cwd) {
+                    // `size` is the one read *before* the file was opened, so a transcript appended to
+                    // during the read is re-derived next sweep rather than remembered at a length it
+                    // never had — the same rule `titled_size` above keeps.
+                    self.opts.manager.remember_title(&session_id, &title, size, &cwd).await;
+                }
             }
         }
     }
@@ -1118,6 +1174,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     status: MirrorStatus::Running,
                     listed: false,
                     titled_size: None,
+                    cwd: loc.cwd.clone(),
                 },
             );
         }
