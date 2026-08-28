@@ -59,6 +59,15 @@ pub const SEARCH_LIMIT_MAX: usize = 200;
 /// See [`SEARCH_LIMIT_MAX`].
 pub const SEARCH_LIMIT_DEFAULT: usize = 50;
 
+/// Mirrors `SEARCH_TERMS_MAX` / `SEARCH_TERM_CHARS_MAX`, restated for [`SEARCH_LIMIT_MAX`]'s reason.
+///
+/// Together these bound the matcher's cost. [`MATCH_MAX_CHARS`] already bounded the haystack; the
+/// *product* of term count and term length was open, and [`find_all`]'s worst case is a term that
+/// never matches, because a miss walks the whole haystack rather than stopping early.
+pub const SEARCH_TERMS_MAX: usize = 32;
+/// See [`SEARCH_TERMS_MAX`].
+pub const SEARCH_TERM_CHARS_MAX: usize = 512;
+
 /// Chars of one event's text the matcher will look at.
 ///
 /// A tool result can be a whole file. Scanning all of it for every event of every session is the
@@ -157,7 +166,24 @@ impl SearchQuery {
     #[must_use]
     pub fn compile(cmd: &SessionSearchCmd, now_ms: i64) -> Self {
         Self {
-            terms: cmd.terms.iter().map(|t| lower_chars(t)).filter(|t| !t.is_empty()).collect(),
+            // **Bounded here as well as at the schema**, and not as belt-and-braces: the schema
+            // refuses an over-long *client* command, while this crate is a library a Rust peer can
+            // hand a `SessionSearchCmd` it built itself. The matcher's worst case is a term that
+            // never matches — a miss walks the whole haystack — so the cost is the product of term
+            // count and term length, and only the haystack was capped before.
+            //
+            // Truncated rather than refused, because `compile` has no way to report: it returns a
+            // query, not a `Result`, and the honest reading of "too many terms" is that the extra
+            // ones cannot make the answer *broader* (terms are AND-ed, so more terms can only
+            // narrow it). Dropping them can therefore only return a superset, which a reader can
+            // see, rather than an empty answer they cannot explain.
+            terms: cmd
+                .terms
+                .iter()
+                .take(SEARCH_TERMS_MAX)
+                .map(|t| lower_chars(&t.chars().take(SEARCH_TERM_CHARS_MAX).collect::<String>()))
+                .filter(|t| !t.is_empty())
+                .collect(),
             authors: cmd.authors.clone().filter(|a| !a.is_empty()),
             kinds: cmd.kinds.clone().filter(|k| !k.is_empty()),
             has: cmd.has.clone().filter(|h| !h.is_empty()),
@@ -683,6 +709,21 @@ fn scan_target(
         // this record's matches, and there would be nothing in the reply to say so.
         let already = if index == skip_lines + 1 { skip_events } else { 0 };
         for (offset, event) in events.iter().enumerate().skip(already) {
+            /*
+              **The deadline, checked per event and not only per line.** The ceiling above runs
+              between lines, which bounds the scan only if a line is cheap — and one Claude record
+              is one line carrying a content block per part, so a single line can hold hundreds of
+              events and each is a full pass of the matcher over up to `MATCH_MAX_CHARS`. That made
+              the *per-line* work unbounded in the number of events, which is the half of the cost
+              the term caps do not cover.
+
+              Stopped exactly as the limit is, at this line and past the events already emitted, so
+              a resume re-reads the line and continues rather than dropping the rest of the record.
+              `finish` reports the truncation, so a client is told the answer is partial.
+            */
+            if start.elapsed() >= budget.deadline {
+                return ScanStop::Stopped { next_line: index - 1, next_event: offset };
+            }
             if let Some(matched) = query.match_event(event, ts_ms) {
                 out.hits.push(matched.into_hit(
                     target.origin(),
