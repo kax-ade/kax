@@ -1,14 +1,23 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"image"
+	// Registered for their side effects: `image.DecodeConfig` dispatches on the decoders in this
+	// registry, and without them it answers ErrFormat for the three formats we accept. Config-only
+	// decoding, so this reads headers and never allocates a pixel buffer.
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
@@ -84,6 +93,36 @@ func sniffAvatarMime(data []byte) string {
 	return ""
 }
 
+// maxAvatarPixels caps the *decoded* size of an upload at 512x512.
+//
+// The byte cap above bounds the network and the column; it does not bound what a viewer's browser
+// does with the bytes. Deflate reaches roughly 1000:1 on a uniform field, so a 256 KiB PNG can
+// decode to a quarter of a gigabyte of RGBA -- and it is decoded by *everyone the uploader shares a
+// session with*, several at once in the header, to paint a 20px circle. The client downscales to
+// 128x128 before it uploads; nothing about that binds a caller who skips the client and PUTs
+// straight to the route, which is the whole reason this is checked server-side.
+//
+// 512 rather than 128 so the rule is a safety ceiling and not a second copy of the client's
+// preference: a future client that ships @2x or @4x avatars must not be refused by the relay.
+const maxAvatarPixels = 512
+
+// checkAvatarDimensions refuses an image whose header declares more pixels than we will serve.
+//
+// `DecodeConfig` reads the header only -- it does not allocate the pixel buffer -- so asking the
+// question costs nothing like answering it would. It also re-confirms the format: a file whose
+// magic says PNG but whose header will not parse is not something to hand to other people's
+// browsers, and the sniff above is deliberately only twelve bytes deep.
+func checkAvatarDimensions(data []byte) error {
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return errRouteAvatarUnsupported
+	}
+	if config.Width > maxAvatarPixels || config.Height > maxAvatarPixels {
+		return errRouteAvatarTooLarge
+	}
+	return nil
+}
+
 // avatarVersion is the token a client fetches by: hex SHA-256 of the bytes.
 //
 // Content-addressed rather than a counter, so re-uploading the same file is a no-op for every cache
@@ -101,11 +140,17 @@ func avatarVersion(data []byte) string {
 // send a different file.
 var errRouteAvatarUnsupported = errors.New("unsupported image format")
 
-// errRouteAvatarTooLarge is the 256 KiB refusal, answered 413 rather than 400.
+// errRouteAvatarTooLarge is the "too big" refusal, answered 413 rather than 400.
+//
+// Two conditions reach it: more than maxAvatarBytes on the wire, and more than maxAvatarPixels once
+// decoded. They are one answer because they are one remedy -- send a smaller picture -- and because
+// distinguishing them would tell a caller which of our two ceilings they hit.
 //
 // The one place this package departs from "every refusal is 400", and deliberately: 413 is the
-// answer with a documented meaning for exactly this condition, and the client branches on it to tell
-// the user their picture was too big rather than malformed.
+// answer with a documented meaning for exactly this condition. Note the client does *not* branch on
+// it yet -- `putAvatar` throws a generic relayFailure and `AccountSettings` renders the message, so
+// the reader is told "too large" only as well as that message reads. There is no ADVICE[413] in
+// `relay/errors.ts`; an earlier version of this comment claimed there was.
 var errRouteAvatarTooLarge = errors.New("avatar is too large")
 
 // registerAvatarRoutes mounts the two writes, or refuses them.
@@ -162,6 +207,11 @@ func (h *avatarHandlers) putAvatar(w http.ResponseWriter, r *http.Request) {
 		mime := sniffAvatarMime(data)
 		if mime == "" {
 			return errRouteAvatarUnsupported
+		}
+		// After the sniff, because a decoder should only ever see bytes we have already agreed to
+		// accept the format of.
+		if err := checkAvatarDimensions(data); err != nil {
+			return err
 		}
 		version := avatarVersion(data)
 		if err := session.WriteUserAvatar(ctx, principal.ID, data, mime, version); err != nil {

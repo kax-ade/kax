@@ -154,6 +154,7 @@ export const session = {
   },
   profile: {
     openCardAria: "关于 {{name}}",
+    openCardUnverifiedAria: "关于 {{name}}（未经中继验证）",
     status: "状态",
     online: "在线",
     offline: "离线",

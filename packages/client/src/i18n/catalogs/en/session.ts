@@ -367,6 +367,7 @@ export const session = {
        because half of them are two initials in a circle -- "BE" says nothing about opening a
        profile, and only the caller knows whose name it is wrapping. */
     openCardAria: "about {{name}}",
+    openCardUnverifiedAria: "about {{name}} (not verified by the relay)",
     status: "Status",
     online: "Online",
     offline: "Offline",

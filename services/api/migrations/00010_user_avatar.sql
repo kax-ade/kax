@@ -12,7 +12,7 @@
 -- So the row holds it. The archive rule is about keeping plaintext session content away from the
 -- server, not a blanket ban on bytes in a column.
 --
--- The size is bounded twice on purpose: the route caps the request body (`http.MaxBytesReader`), and
+-- The size is bounded twice on purpose: the route caps the request body (`io.LimitReader`, with a one-byte overflow probe), and
 -- the check below caps what can reach the table whatever route grows next. A `bytea` with no ceiling
 -- is a 1 GB row waiting for the first person who uploads a RAW file.
 --

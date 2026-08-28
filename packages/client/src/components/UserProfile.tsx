@@ -22,6 +22,7 @@
 import { useMemo } from "react";
 import type { PresenceViewer } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
+import { selectViewerUserId } from "../store/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { Avatar } from "./Avatar.js";
@@ -63,7 +64,18 @@ export function UserProfile({
   const controller = useController();
   const presence = useSessionState((s) => s.presence);
   const knownUsers = useSessionState((s) => s.knownUsers);
-  const me = useSessionState((s) => s.userId);
+  /*
+    Who *this reader* is in the context the roster came from -- `selectViewerUserId`, never
+    `state.userId` on its own.
+
+    `state.userId` is the per-install `gui-xxxxxx` minted at startup, and its own docstring says no
+    other participant has ever seen it. A presence roster in a relay context carries relay ids, so
+    comparing against it never matches: `mayGrant` below was false for every viewer in every shared
+    session, and since the strip this card replaced was the only other way to grant a role, that
+    silently removed role granting from the product. The strip itself read `selectViewerUserId`;
+    the move here lost it.
+  */
+  const me = useSessionState(selectViewerUserId);
   const mentions = useSessionState((s) => s.mentions);
 
   /*

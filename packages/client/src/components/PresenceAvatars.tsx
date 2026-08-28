@@ -37,6 +37,15 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
 }) {
   const t = useT();
   const viewers = useSessionState(useShallow((s) => s.presence.get(sessionId) ?? []));
+  /*
+    Only a relay can verify anybody, so only a relay context may mark the absence.
+
+    `verified` is undefined for every viewer a daemon declared, which in a purely local context is
+    every viewer there is -- marking them all would grey out the whole roster and say "not verified
+    by the relay" about a box with no relay. The same distinction `machineAccessState` draws when it
+    answers `"local"` before consulting anything else.
+  */
+  const relayScoped = useSessionState((s) => s.relayScoped);
   if (viewers.length === 0) return null;
 
   const visible = viewers.slice(0, 3);
@@ -53,7 +62,12 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
           key={viewer.userId}
           userId={viewer.userId}
           sessionId={sessionId}
-          label={t("session.profile.openCardAria", { name: viewer.name })}
+          label={t(
+            relayScoped && viewer.verified !== true
+              ? "session.profile.openCardUnverifiedAria"
+              : "session.profile.openCardAria",
+            { name: viewer.name },
+          )}
         >
           <Avatar
             userId={viewer.userId}
@@ -66,6 +80,20 @@ export function PresenceAvatars({ sessionId, fetchImpl }: {
               // rather than a decoration on one: there is no room for a second fill or a label.
               viewer.role === "owner" && "ring-1 ring-amber-500",
               viewer.role === "observer" && "opacity-60",
+              /*
+                An *unverified* viewer is marked, rather than a verified one.
+
+                The strip this replaced drew a `✓` beside every relay-verified name. A 20px circle
+                has no room for that, and copying it would in any case have marked the ordinary case
+                and left the exceptional one looking like a plain face. `verified` is absent for a
+                viewer a *daemon* declared, and a daemon can assert any `userId` and `name` it likes
+                (`state.rs`) -- so the roster can show a name of somebody's choosing beside the real
+                owner of that id's picture. The relay does strip `Avatar` from local viewers, so no
+                token is spoofable; what is spoofable is the pairing, and this is what says so
+                without a click. The label carries it too, because a desaturated circle is not an
+                affordance a screen reader has.
+              */
+              relayScoped && viewer.verified !== true && "grayscale",
             )}
           />
         </UserCard>

@@ -3,13 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { emptyContext } from "../store/context.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 
 function noop(): Controller {
   return {} as unknown as Controller;
 }
 
-function seeded(viewers: Array<{ userId: string; name: string; role?: "owner" | "collaborator" | "observer" }>) {
+function seeded(viewers: Array<{ userId: string; name: string; role?: "owner" | "collaborator" | "observer"; verified?: boolean }>) {
   const store = createSessionStore();
   store.getState().applyEvent({ type: "presence", sessionId: "s-1", viewers });
   return render(
@@ -127,5 +128,42 @@ describe("PresenceAvatars", () => {
     fireEvent.change(select, { target: { value: "observer" } });
     expect((controller as unknown as { grantRole: ReturnType<typeof vi.fn> }).grantRole)
       .toHaveBeenCalledWith("s-1", "u-4", "observer");
+  });
+});
+
+/**
+ * A viewer the relay did not verify is marked as such, without a click.
+ *
+ * The strip this component replaced drew a `✓` beside every verified name; moving the fact into
+ * `UserProfile` put it one click deep, and a daemon-declared viewer can assert any `userId` and
+ * `name` -- so an unmarked roster shows a name of somebody's choosing beside the real owner of that
+ * id's picture. Asserted on the accessible name as well as the class, because the visual mark is
+ * not something a screen reader has.
+ */
+describe("viewers the relay has not verified", () => {
+  it("marks them, and says so in the accessible name", () => {
+    // A *relay* context, because only a relay verifies anybody -- see the component.
+    const store = createSessionStore();
+    const context = emptyContext("relay", "srv-1");
+    context.relayUrl = "wss://relay.example";
+    store.getState().upsertContext(context);
+    store.getState().setActiveScope({ contextId: "srv-1" });
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [
+        { userId: "u-real", name: "Bea", role: "collaborator", verified: true },
+        { userId: "u-spoof", name: "Bea", role: "collaborator" },
+      ],
+    });
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <PresenceAvatars sessionId="s-1" />
+      </AppProvider>,
+    );
+
+    expect(screen.getByLabelText("about Bea")).toBeTruthy();
+    const unverified = screen.getByLabelText("about Bea (not verified by the relay)");
+    expect(unverified.querySelector(".grayscale")).toBeTruthy();
   });
 });

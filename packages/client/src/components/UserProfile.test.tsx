@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { emptyContext } from "../store/context.js";
 import { UserProfile } from "./UserProfile.js";
 
 function makeController() {
@@ -129,5 +130,60 @@ describe("UserProfile as the home of the role control", () => {
     show(seed("collaborator"), makeController(), { sessionId: "s-1" });
 
     expect(screen.getByText("relay-verified")).toBeDefined();
+  });
+});
+
+/**
+ * The reader's identity in a **relay** session, which is the only place role granting happens.
+ *
+ * Every other fixture in this file makes the two ids the same string -- `setUserId("u-me")` and a
+ * roster that also says `u-me` -- so it cannot tell `state.userId` from `selectViewerUserId`, and
+ * neither could the scenario registry (`setUserId("gui-scenario")` beside a `RELAY_USER` whose id
+ * is also `gui-scenario`). That is why reading the wrong one survived review.
+ *
+ * Here they differ, as they always do in production: `state.userId` is the per-install
+ * `gui-xxxxxx` and the roster carries relay ids. A card that compares against the local id finds
+ * the reader nowhere in the roster, so `mayGrant` is false and the `<select>` never renders --
+ * which took role granting out of the product entirely, this card being the only way in.
+ */
+describe("the role control, in a relay session", () => {
+  const SERVER_ID = "srv-1";
+
+  function seedRelay(myRole: Role) {
+    const store = createSessionStore();
+    // The per-install id, which no other participant has ever seen.
+    store.getState().setUserId("gui-abc123");
+    store.getState().addServer({
+      serverId: SERVER_ID,
+      relayUrl: "wss://relay.example",
+      userId: "u-relay-me",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Me",
+    });
+    const context = emptyContext("relay", SERVER_ID);
+    context.relayUrl = "wss://relay.example";
+    context.identity = { userId: "u-relay-me", publicKey: "pk", secretKey: "sk", displayName: "Me" };
+    store.getState().upsertContext(context);
+    store.getState().setActiveScope({ contextId: SERVER_ID });
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [
+        { userId: "u-relay-me", name: "Me", role: myRole, verified: true },
+        { userId: "u-them", name: "Bea", role: "collaborator", verified: true },
+      ],
+    });
+    return store;
+  }
+
+  it("offers the owner a role control, using the relay identity rather than the local one", () => {
+    show(seedRelay("owner"), makeController(), { sessionId: "s-1" });
+    expect(screen.getByRole("combobox")).toBeTruthy();
+  });
+
+  it("still refuses it to a collaborator", () => {
+    show(seedRelay("collaborator"), makeController(), { sessionId: "s-1" });
+    expect(screen.queryByRole("combobox")).toBeNull();
   });
 });

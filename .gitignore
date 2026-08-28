@@ -60,3 +60,8 @@ crates/rust-vectors.json
 # Two of these were committed by accident; they are a transcript of one debugging session
 # and nothing reads them.
 .playwright-mcp/
+
+# Playwright's run artefacts. `packages/client/.gitignore` already covers a run started from
+# there; a run started from the repo root writes here instead, which is how `.last-run.json`
+# reached a commit.
+test-results/
