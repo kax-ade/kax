@@ -26,6 +26,8 @@ const CONTRAST = `(a, b) => {
 interface FocusReport {
   tag: string;
   label: string | null;
+  /** `"self"`, or the tag of the ancestor that drew the ring - see {@link tabAndMeasure}. */
+  indicatedBy: string;
   outlineStyle: string;
   outlineWidth: string;
   outlineColor: string;
@@ -33,19 +35,62 @@ interface FocusReport {
   contrast: number;
 }
 
-/** Tab to the next control and measure the ring it draws against the surface behind it. */
+/**
+ * Tab to the next control and measure the ring it draws against the surface behind it.
+ *
+ * # Why this looks past `document.activeElement`
+ *
+ * A control may be indicated by its *container* rather than by itself. The composer is the case in
+ * the product: `composer-chrome.ts` puts the ring on the card, because the textarea's own box
+ * carries no `border-radius` and a rectangle on it is visibly square inside a `rounded-xl` card. A
+ * check that only read the focused element would call that "no indicator" and fail for the wrong
+ * reason.
+ *
+ * So this walks up from the focused element to the first ancestor drawing an outline, and reports
+ * which element supplied it. **Two hops, not `closest()` over the whole document**: the point of
+ * the guard is that the indicator is on or beside the control, and an outline five levels up on a
+ * pane wrapper is not an indicator for a button inside it. Two covers field-inside-card without
+ * admitting anything a reader would not associate with the control.
+ */
 async function tabAndMeasure(page: import("@playwright/test").Page): Promise<FocusReport> {
   await page.keyboard.press("Tab");
   return page.evaluate(([contrastSrc]) => {
     const contrast = eval(contrastSrc as string) as (a: string, b: string) => number;
-    const el = document.activeElement as HTMLElement;
+    const focused = document.activeElement as HTMLElement;
+    /*
+     * "Draws something a person could see", which is *not* `outlineStyle !== "none"`.
+     *
+     * Tailwind's `outline-none` compiles to `outline: 2px solid transparent` (deliberately - it
+     * keeps a ring in forced-colors mode), so a control that has explicitly switched its indicator
+     * off still reports a solid 2px outline. `COMPOSER_FIELD` carries exactly that, so a walk that
+     * trusted `outlineStyle` alone would stop at the field and never reach the card that is really
+     * indicating it. The alpha is the part that distinguishes the two.
+     */
+    const drawn = (node: HTMLElement): boolean => {
+      const s = getComputedStyle(node);
+      if (s.outlineStyle === "none" || s.outlineWidth === "0px") return false;
+      const alpha = s.outlineColor.startsWith("rgba(")
+        ? Number(s.outlineColor.match(/[\d.]+/g)?.[3] ?? 1)
+        : 1;
+      return alpha > 0;
+    };
+    let el = focused;
+    for (let hop = 0; hop < 2 && !drawn(el) && el.parentElement; hop += 1) {
+      el = el.parentElement;
+    }
+    // Nothing found within reach: report the focused element itself, so the failure names the
+    // control the user was on rather than some ancestor.
+    if (!drawn(el)) el = focused;
     const style = getComputedStyle(el);
     // The ring is drawn with an offset, so the surface behind it is the page background, which is
     // what `theme/contrast.ts` measured the colour against.
     const background = getComputedStyle(document.body).backgroundColor;
     return {
-      tag: el.tagName.toLowerCase(),
-      label: el.getAttribute("aria-label"),
+      // Named after the control the reader is on, not the box that happened to draw the ring, so a
+      // failure message points at the thing they were tabbing to.
+      tag: focused.tagName.toLowerCase(),
+      label: focused.getAttribute("aria-label"),
+      indicatedBy: el === focused ? "self" : el.tagName.toLowerCase(),
       outlineStyle: style.outlineStyle,
       outlineWidth: style.outlineWidth,
       outlineColor: style.outlineColor,
@@ -74,10 +119,19 @@ for (const scenario of ["focus-ring-hostile", "focus-ring-hostile-light"] as con
     }, [CONTRAST]);
     expect(accentContrast).toBeLessThan(3);
 
-    // Three buttons, a text field and a switch: everything that suppressed the UA ring.
-    for (let i = 0; i < 5; i += 1) {
+    /*
+     * Eight: three buttons, a text field, a switch, then the composer card's field, paperclip and
+     * Send. Everything on the board suppresses the UA ring one way or another, which is the whole
+     * reason the board exists.
+     *
+     * The composer's three are here because its field is indicated by the *card* and carries
+     * `outline-none` itself -- an arrangement that shipped once with no indicator at all on a
+     * palette whose `--border` sat near `--card`, and this sweep is where that should have failed.
+     */
+    for (let i = 0; i < 8; i += 1) {
       const report = await tabAndMeasure(page);
-      const where = `${report.tag}${report.label ? ` (${report.label})` : ""}`;
+      const via = report.indicatedBy === "self" ? "" : ` via <${report.indicatedBy}>`;
+      const where = `${report.tag}${report.label ? ` (${report.label})` : ""}${via}`;
       // Either our measured colour at 3:1, or the browser's own ring - never nothing.
       expect(report.outlineStyle, `${where} outline-style`).not.toBe("none");
       expect(report.outlineWidth, `${where} outline-width`).not.toBe("0px");

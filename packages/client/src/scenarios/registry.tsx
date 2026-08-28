@@ -53,6 +53,13 @@ import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
 import type { DraftChat } from "../store/drafts.js";
+import {
+  COMPOSER_CARD,
+  COMPOSER_FIELD,
+  COMPOSER_ICON_BUTTON,
+  COMPOSER_SEND,
+  COMPOSER_TOOLBAR,
+} from "../components/composer-chrome.js";
 import { PermissionsSection } from "../components/machine/PermissionsSection.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
@@ -3946,6 +3953,29 @@ function FocusRingBoard(): ReactElement {
       <div className="flex items-center gap-2">
         <Switch aria-label="a switch" />
         <span className="text-muted-foreground">a switch</span>
+      </div>
+      {/*
+       * The composer card, built from the same constants the two real composers use.
+       *
+       * Not a `DraftPanel` or a `TranscriptComposer`: both need a store, a controller and a live
+       * thread, and neither is what this board is measuring. `composer-chrome.ts` describes itself
+       * as the styling contract between them, so the contract is what is mounted here -- and it is
+       * the thing that actually regressed. The card indicates focus on *itself* rather than on the
+       * field (the field's own box carries no radius), which is why `a11y.spec.ts` walks up to the
+       * indicating ancestor instead of only reading `document.activeElement`.
+       */}
+      <div className={`max-w-xs ${COMPOSER_CARD}`}>
+        <textarea
+          aria-label="a message"
+          placeholder="a message"
+          rows={2}
+          className={COMPOSER_FIELD}
+        />
+        <div className={COMPOSER_TOOLBAR}>
+          <button type="button" aria-label="attach a file" className={COMPOSER_ICON_BUTTON} />
+          <div className="flex-1" />
+          <button type="button" aria-label="send the message" className={COMPOSER_SEND} />
+        </div>
       </div>
     </div>
   );
