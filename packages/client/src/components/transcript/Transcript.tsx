@@ -1272,6 +1272,7 @@ export function TranscriptComposer({
   reason,
   problem,
   footer,
+  overlay,
 }: {
   readOnly?: boolean;
   reason?: string;
@@ -1291,6 +1292,14 @@ export function TranscriptComposer({
    * `AttachmentStagingDeps.onProblem` for why anything has to say this out loud at all.
    */
   problem?: string;
+  /**
+   * Rendered inside the composer's own box, for something that must position against the *field*.
+   *
+   * The `@`-menu is the only user: it is absolutely positioned above the composer, so it needs an
+   * ancestor with a position and one the composer's padding does not clip. `footer` cannot serve —
+   * it sits below the input, which is where there is no room for a menu.
+   */
+  overlay?: ReactNode;
 }) {
   const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
@@ -1325,7 +1334,8 @@ export function TranscriptComposer({
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root className="p-2">
+    <ComposerPrimitive.Root data-cadre-composer-root className="relative p-2">
+      {overlay}
       <ComposerPrimitive.AttachmentDropzone
         disabled={!attachable}
         // The ring is drawn *outside* the box so it cannot reflow the composer when it appears -
