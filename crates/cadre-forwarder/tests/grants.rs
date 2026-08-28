@@ -21,9 +21,22 @@
 //! | `a_revocation_naming_the_owner_is_ignored` | both owner guards removed | red |
 //! | `both_of_an_owners_devices_can_open_the_grant_sealed_for_it` | `Grantees` back to one key per user (`iter` yields `devices[0]` only) | red |
 //! | `both_of_a_sharees_devices_receive_a_key_they_can_open` | the same | red |
+//! | `a_device_the_owner_enrols_while_the_daemon_is_idle_is_sealed_to_by_the_poll` | the `spawn_grantee_refresh` call deleted from `start` | red |
+//! | `an_unchanged_directory_republishes_nothing_across_repeated_polls` | `set_owner` back to returning `true` unconditionally | red |
+//! | `an_unchanged_directory_republishes_nothing_across_repeated_polls` (the positive control) | the poll interval widened past the test's own sleep, so no poll runs | red |
 //!
 //! The two `#[test]`s at the bottom need no relay and no runtime, which is deliberate: the guard is
 //! the one property that must be checkable without any of this crate's machinery working.
+//!
+//! # A `wait_for` must name the same set its assertion does
+//!
+//! Three tests here waited on `grants().len() > before`, or on *any* grant for a session, and then
+//! asserted that **two** particular grantees were both present. Grants go out one `uplink` at a
+//! time, so the wait was satisfied by the first of them and the assertion then read a batch that
+//! was still arriving — `left: ["u-active"], right: ["u-active", "u-owner"]`. That failed on macOS
+//! deterministically and on other platforms about one run in three, which is the worst of both: red
+//! for whoever is on the wrong machine, and a flake nobody can reproduce for everyone else. If an
+//! assertion names a set, the wait has to name it too.
 
 mod common;
 
@@ -243,6 +256,105 @@ async fn a_device_the_owner_enrols_while_running_is_sealed_to_at_the_next_republ
     );
 }
 
+/// A device the owner enrols while the daemon is **idle** is sealed to, with nothing else happening.
+///
+/// The sibling above needs a `republish_session_key` to carry the owner re-read; this one gives the
+/// forwarder nothing to do at all, which is the state a real daemon is in almost all of the time.
+/// Every caller of `refresh_grantees` used to ride something else — a connect, or a key rotation —
+/// so "the human signed in on their laptop" was noticed only by coincidence. `GET
+/// /machines/{id}/owner` is a pull and the relay has no event for it, so nothing else was going to.
+///
+/// Both scopes are asserted because the machine key alone is what the bug actually looked like from
+/// the other side: the new device lists the roster over the relay and can open nothing in it, which
+/// `relay_transport.rs`'s `report_unopenable` notes is indistinguishable from an offline machine.
+///
+/// Mutation-checked by deleting the `spawn_grantee_refresh` call from `start`: no grant for
+/// `d-desktop` ever appears and this times out.
+#[tokio::test]
+async fn a_device_the_owner_enrols_while_the_daemon_is_idle_is_sealed_to_by_the_poll() {
+    let desktop = generate_signing_key_pair();
+    let h = harness("m-idle-device", vec![summary("s-1")], |options| {
+        options.grantee_refresh_interval = Some(std::time::Duration::from_millis(25));
+    })
+    .await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    // The human signs in on a second machine. Nothing is pushed and nothing else is called: no
+    // rotation, no reconnect, no `republish_session_key`. Only the poll can find this.
+    *h.rest.owner_second_device.lock().expect("owner device mutex") =
+        Some(("d-desktop".to_owned(), desktop.public_key.clone()));
+
+    let recorded = h
+        .relay
+        .wait_for("a grant for the device enrolled while idle", |r| {
+            r.grants().iter().any(|grant| {
+                grant.grantee_device_id.as_deref() == Some("d-desktop")
+                    && grant.scope == FrameScope::Session
+            })
+        })
+        .await;
+
+    for scope in [FrameScope::Machine, FrameScope::Session] {
+        let grant = recorded
+            .grants()
+            .into_iter()
+            .rfind(|grant| {
+                grant.grantee_device_id.as_deref() == Some("d-desktop") && grant.scope == scope
+            })
+            .unwrap_or_else(|| panic!("a {scope:?} grant for the newly enrolled device"));
+        assert!(
+            open_grant(&grant, &desktop.secret_key).is_some(),
+            "the newly enrolled machine must open the {scope:?} grant"
+        );
+    }
+}
+
+/// An unmoved directory publishes nothing, however many times the poll runs.
+///
+/// The other half of the poll being correct, and the one a "just republish every tick" fix would
+/// fail: `set_owner` and `replace_shares` report a change only when there is one, so a daemon
+/// nobody is touching does not re-seal every key to every grantee once a minute — traffic
+/// proportional to sessions × devices, forever, on every machine.
+#[tokio::test]
+async fn an_unchanged_directory_republishes_nothing_across_repeated_polls() {
+    let h = harness("m-idle-quiet", vec![summary("s-1")], |options| {
+        options.grantee_refresh_interval = Some(std::time::Duration::from_millis(10));
+    })
+    .await;
+    let settled = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let baseline = settled.grants().len();
+    let owner_reads = || {
+        h.rest
+            .requests
+            .lock()
+            .expect("requests mutex")
+            .iter()
+            .filter(|request| request.url.contains("/owner"))
+            .count()
+    };
+    let reads_before = owner_reads();
+
+    // Comfortably more than one interval, so several polls have certainly run.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // **The positive control, and the assertion below is worthless without it.** A negative test
+    // whose mechanism never ran passes for the wrong reason: an independent review turned this
+    // interval from 10ms into 10s — so that no poll could occur inside the sleep at all — and the
+    // grant count assertion still passed. Proving the poll *did* run is what makes "and published
+    // nothing" mean anything.
+    assert!(
+        owner_reads() > reads_before,
+        "the poll must actually have re-read the directory, or the assertion below proves nothing \
+         (before: {reads_before}, after: {})",
+        owner_reads()
+    );
+    assert_eq!(
+        h.relay.recorded().grants().len(),
+        baseline,
+        "an idle poll must publish no further grants"
+    );
+}
+
 /// A relay that says nothing about devices still gets exactly one grant per grantee, unstamped.
 ///
 /// The compatibility floor in the direction the fix could quietly break: a daemon that only sealed
@@ -421,7 +533,15 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
 
     let recorded = h
         .relay
-        .wait_for("the rotated session grants", |r| r.grants().len() > before)
+        .wait_for("the rotated session grants", |r| {
+            let grants = r.grants();
+            let fresh: Vec<&str> = grants[before.min(grants.len())..]
+                .iter()
+                .filter(|grant| grant.scope == FrameScope::Session)
+                .map(|grant| grant.grantee_user_id.as_str())
+                .collect();
+            fresh.contains(&"u-active") && fresh.contains(&"u-owner")
+        })
         .await;
     let mut republished: Vec<String> = recorded.grants()[before..]
         .iter()
@@ -571,9 +691,13 @@ async fn a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect() {
     let recorded = h
         .relay
         .wait_for("the new session's grants", |r| {
-            r.grants()[before.min(r.grants().len())..]
+            let grants = r.grants();
+            let sealed: Vec<&str> = grants[before.min(grants.len())..]
                 .iter()
-                .any(|grant| grant.session_id.as_deref() == Some("s-2"))
+                .filter(|grant| grant.session_id.as_deref() == Some("s-2"))
+                .map(|grant| grant.grantee_user_id.as_str())
+                .collect();
+            sealed.contains(&"u-owner") && sealed.contains(&"u-canary")
         })
         .await;
     let sealed: Vec<String> = recorded.grants()[before..]
@@ -613,7 +737,12 @@ async fn a_revocation_naming_the_owner_is_ignored() {
     h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
     let recorded = h
         .relay
-        .wait_for("the rotated session grants", |r| r.grants().len() > before)
+        .wait_for("the rotated session grants", |r| {
+            let grants = r.grants();
+            grants[before.min(grants.len())..]
+                .iter()
+                .any(|grant| grant.grantee_user_id == "u-owner")
+        })
         .await;
     assert!(
         recorded.grants()[before..].iter().any(|grant| grant.grantee_user_id == "u-owner"),
