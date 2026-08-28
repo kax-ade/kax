@@ -51,7 +51,24 @@ export interface ContentAnchor {
  * `undefined` when there is nothing to anchor to at all - no marker, a marker that is not a child
  * of this viewport, or a marker with no siblings after it. Every caller falls back to the height
  * arithmetic on `undefined` rather than skipping the restore, so an unanchored viewport behaves
- * exactly as it did before this existed.
+ * exactly as it did before this existed. The one reachable case is a transcript with no messages
+ * yet, where the fallback is also the right answer: there is no content to keep in place, and
+ * preserving distance from the bottom leaves the reader at the end of what arrives.
+ *
+ * **The candidate may be the activity row rather than a message, and that is allowed.** Only when
+ * every message is above the fold - a reader standing past the end of the conversation - and it is a
+ * correct anchor while it exists, since it too sits below the insertion point and its own height
+ * cannot move its own top edge. If it unmounts, the drift is `undefined` and the caller falls back;
+ * that reader is at the end, where assistant-ui re-pins on the same mutation anyway.
+ *
+ * **The walk is linear in the messages above the reader, and it is cheap enough to leave linear.**
+ * Measured in Chromium on the `archive-windowed-scrollback` fixture with the reader at the end: 46
+ * siblings visited in 0.024 ms, about half a microsecond each. It costs no extra layout flush on the
+ * hot path either - `WindowedMessages`' scroll handler reads `scrollHeight` on its first line, so
+ * layout is already clean by the time the first rect is read. A binary search would be O(log n) and
+ * is deliberately not used: it would be correct only while every child is in normal flow, which is
+ * an invariant nothing here tests, and trading a silent wrong answer for a millisecond on a
+ * transient is the wrong way round.
  */
 export function captureContentAnchor(viewport: HTMLElement, marker: Element | null | undefined): ContentAnchor | undefined {
   if (!marker || marker.parentElement !== viewport) return undefined;
@@ -73,7 +90,16 @@ export function captureContentAnchor(viewport: HTMLElement, marker: Element | nu
  * element is no longer a child of this viewport. That covers an unmounted node, a node the
  * transcript's own window dropped off the top, and a viewport that has been retargeted at another
  * conversation entirely - in all three the captured offset describes a layout that no longer
- * exists, and the caller's height arithmetic is the honest fallback.
+ * exists, and the caller's height arithmetic is the honest fallback. Measured against a real
+ * prepend, that branch is not the ordinary path: every pre-existing message node survives one as the
+ * same DOM object, because `Unstable_MessageById` is keyed on an id the archive's backwards
+ * numbering (`ARCHIVE_SEQ_END`) and the live store's insert-only ordering both keep stable.
+ *
+ * **Parentage is the whole check, and a same-parent reorder past the marker is not guarded.** It
+ * cannot happen: the marker is a sibling emitted *before* the message list in `TranscriptThread`'s
+ * own children, so React has no reconciliation that moves a keyed message above it. Stated rather
+ * than defended, because the cheap defence - remembering the marker and comparing document position
+ * - would cost a second rect read per restore to enforce an invariant the render tree already has.
  */
 export function contentAnchorDrift(viewport: HTMLElement, anchor: ContentAnchor | undefined): number | undefined {
   if (anchor === undefined || anchor.element.parentElement !== viewport) return undefined;
