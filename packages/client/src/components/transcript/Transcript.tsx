@@ -827,23 +827,41 @@ function WindowedMessages() {
   }, [start, sessionId, atBottom, extend]);
 
   /**
-   * Follow the end when the *viewport* changes size, not only when its content does.
+   * Follow the end when anything **resizes**, whether that is the scroll box or the content in it.
    *
-   * assistant-ui's auto-scroll is driven by a `MutationObserver`: it re-pins to the bottom when the
-   * transcript gains a node or a character. Nothing there watches the scroll box's own height - and
-   * a box that gets shorter moves the end away from a reader who was already standing on it. The
-   * last row slides under the fold and stays there, because no mutation follows to wake the
-   * observer up.
+   * assistant-ui's auto-scroll is driven by a `MutationObserver` over the viewport's subtree, plus a
+   * `ResizeObserver` on the viewport *element*: it re-pins when the transcript gains a node or a
+   * character, and when the box itself changes size. Both miss the same thing, which is a **size
+   * change with no mutation behind it** - and there are two of those, on opposite sides of the
+   * scroll box.
    *
-   * Not hypothetical, and not a test artefact: the pane's own chrome reflows. The "terminal
-   * unavailable" note above the transcript wraps onto a second line when the UI font finishes
-   * loading, which takes 16px off the viewport - and the activity row, the row carrying the
-   * interrupt, ended up exactly 16px below the bottom edge with half of it clipped, in four runs
-   * out of five. Whether the swap lands before or after the first auto-scroll is the coin toss.
+   * **The box getting shorter**, which is why this observer was written. A box that loses height
+   * moves the end away from a reader who was already standing on it, and the last row - the activity
+   * row, the one carrying the interrupt - slides under the fold and stays there, because no mutation
+   * follows to wake the content observer up. Not hypothetical: the pane's own chrome reflows once on
+   * load, and the note above the transcript wrapping onto a second line took 16px off the viewport,
+   * after which the row sat exactly 16px low with half of it clipped, in four runs out of five.
    *
-   * A *window* resize was already survived before this, and measurably so - the relayout it causes
-   * mutates enough inside the transcript to wake the content observer by itself. It is the box
-   * losing height on its own, with the transcript untouched, that had nothing watching it.
+   * **The content getting taller**, which is why the *children* are observed too and not only the
+   * viewport. This is the same wound from the other end and it cost a red `main`: on the Linux CI
+   * runners `Hanken Grotesk` renders about 3.6% wider than it does on Windows (a 36-character probe
+   * at 14px measures 234px against 225.95), which is enough to take one assistant paragraph from N
+   * to N+1 wrapped lines at the transcript's 588px measure. When the face lands *after* the first
+   * auto-scroll - three runs in four there, never on Windows - `scrollHeight` goes 464 -> 486 with
+   * the viewport still parked at 184, and the activity row ends up 14.25px below the bottom edge.
+   * A font swap mutates nothing and leaves the scroll box's own border box alone, so neither
+   * observer fires; the *bubble that regained a line* is the only box that changed, and observing it
+   * is the only way to hear about it. `e2e/transcript-follows-reflow.spec.ts` poses the shape.
+   *
+   * **And it never recovered on its own**, which is worth recording because a streaming transcript
+   * looks like it should. assistant-ui's callback early-returns while `scrollHeight` matches what it
+   * last observed, and in the failing interleaving it had already observed the *post*-reflow height -
+   * so the elapsed counter's once-a-second mutation, which is what re-pins an appended row, was
+   * filtered out for the rest of the session. That is also why the regression test uses an idle
+   * scenario: on a running one that counter masks the defect about a second after it happens.
+   *
+   * A *window* resize was already survived before any of this - the relayout it causes mutates
+   * enough inside the transcript to wake the content observer by itself.
    *
    * Conditional on `atBottom` rather than a pin, and that is the point: it is the same observation
    * the listener above records, so a reader who has scrolled up into history keeps their place when
@@ -852,7 +870,7 @@ function WindowedMessages() {
   useEffect(() => {
     const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
     if (!viewport || typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(() => {
+    const sizes = new ResizeObserver(() => {
       // A pending anchor means more transcript has arrived or is arriving and its offset is about to
       // be restored; pinning to the end here would throw away the place that restore exists to keep.
       // One guard for both kinds of anchor rather than two rules to keep in step, and it is *this*
@@ -863,8 +881,49 @@ function WindowedMessages() {
       if (!atBottom.current || anchor.current) return;
       viewport.scrollTop = viewport.scrollHeight;
     });
-    observer.observe(viewport);
-    return () => observer.disconnect();
+    sizes.observe(viewport);
+    /*
+      The scroll content, one observation per direct child.
+
+      Direct children are enough and the arithmetic is why: these are block-level boxes in a column,
+      so a paragraph deeper in the tree that regains a line grows the child it sits under. Watching
+      the whole subtree instead would multiply the observations by the size of a transcript to learn
+      nothing extra.
+
+      There is no single wrapper to observe instead. The viewport's children are the seam bar, the
+      window marker, one node per message and the activity row, all siblings by design - `activity`
+      is outside `WindowedMessages` so windowing never unmounts it - and introducing a wrapper purely
+      to have something to measure would put a new block box between the messages and the scroll box
+      they are laid out in.
+
+      Writing `scrollTop` cannot resize anything, so this is not a feedback loop: no observed box
+      changes as a result, and the callback is not re-entered.
+    */
+    const watched = new Set<Element>();
+    const retarget = () => {
+      for (const child of Array.from(viewport.children)) {
+        if (watched.has(child)) continue;
+        watched.add(child);
+        sizes.observe(child);
+      }
+      // Pruned rather than left: a detached node reports nothing, so this is about not holding a
+      // growing set of dead references for the life of a long session, not about correctness.
+      for (const child of Array.from(watched)) {
+        if (child.isConnected) continue;
+        sizes.unobserve(child);
+        watched.delete(child);
+      }
+    };
+    retarget();
+    // `childList` only, and not `subtree`: this is here to keep the observation set in step with the
+    // children, which is the one thing a `ResizeObserver` cannot notice for itself. Everything
+    // deeper is already covered by the child it grows.
+    const rows = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(retarget);
+    rows?.observe(viewport, { childList: true });
+    return () => {
+      rows?.disconnect();
+      sizes.disconnect();
+    };
   }, [atBottom]);
 
   return (
