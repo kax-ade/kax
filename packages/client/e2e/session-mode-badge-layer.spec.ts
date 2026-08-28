@@ -25,6 +25,19 @@ import type { Page } from "@playwright/test";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
+import { minutesAgo } from "../src/scenarios/seed.js";
+
+/**
+ * **When this session last moved, relative to the run — never a date written in the source.**
+ *
+ * The sidebar narrows every machine to the last seven days by default
+ * (`DEFAULT_MACHINE_SESSION_VIEW`), measured on `modifiedAt`, so a literal timestamp here is an
+ * input that decays into a session the list is *right* to hide. Both cases in this file went red on
+ * the calendar rather than on the code: the click that opens the panel waited thirty seconds for a
+ * row the pane had already replaced with `No sessions in the last 7 days`.
+ */
+const STARTED_AT = minutesAgo(120);
+const MODIFIED_AT = minutesAgo(90);
 
 let server: DistServer;
 let origin: string;
@@ -46,8 +59,8 @@ const SESSION: SessionSummary = {
   name: "Read the gate paragraph",
   projectId: "project-badge",
   status: "running",
-  startedAt: "2026-08-10T12:00:00.000Z",
-  modifiedAt: "2026-08-10T12:30:00.000Z",
+  startedAt: STARTED_AT,
+  modifiedAt: MODIFIED_AT,
   lastSeq: 24,
   state: "alive" as const,
 };
@@ -98,7 +111,7 @@ function stubDaemonHost(): SessionHost {
             type: "session.event",
             sessionId: command.sessionId,
             seq,
-            ts: "2026-08-10T12:30:00.000Z",
+            ts: MODIFIED_AT,
             event: { kind: "assistant_text", data: { text: `${seq}. ${TRANSCRIPT_LINE}` } },
           });
         }
