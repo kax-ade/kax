@@ -35,6 +35,21 @@ export const workspace = {
     /** Interpolated with the page's own title, so the button says what it closes. */
     closeAria: "close {{page}}",
   },
+  /**
+   * The headings on the settings page, one per section.
+   *
+   * Here rather than left as the literals they were, because the page's *title* is translated and
+   * the headings under it were not: a zh-CN reader got "工作区设置" over "General"/"Invite"/
+   * "Connection"/"Machines", which reads as a half-finished page rather than as a deliberate line.
+   * The section *bodies* are still hardcoded English (see this file's header) - a heading is one
+   * word and a job of its own; translating the controls under it is not.
+   */
+  section: {
+    general: "General",
+    invite: "Invite",
+    connection: "Connection",
+    machines: "Machines",
+  },
   members: {
     /** The heading over the roster. */
     title: "Members of {{workspace}}",

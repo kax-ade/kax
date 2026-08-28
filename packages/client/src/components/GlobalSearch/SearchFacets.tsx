@@ -20,7 +20,18 @@ import type { Facet, Facets } from "../../search/results.js";
 
 export interface SearchFacetsProps {
   facets: Facets;
-  /** Append a token for this facet. The key is `machine`, `in` or `from`. */
+  /**
+   * Append a token for this facet. The key is `machine`, `in` or `from`.
+   *
+   * The value is the facet's `value` - an id for a machine or a conversation - never its `label`.
+   * A label is a *name*, and names are resolved against the live roster (`matchSessions`) while
+   * hits come off disk: a conversation that has ended, or one on a machine whose roster this client
+   * has not been sent, has a name in the hit and no entry to match it to. The token would then be
+   * unresolved, and `SearchPanel` refuses an unresolved token by taking the whole answer down - so
+   * clicking a facet counted from the results on screen would wipe those very results. An id
+   * matches first and exactly (`matchMachines`/`matchSessions` both try id before name), which is
+   * also what makes two conversations sharing a title still narrow to the one that was clicked.
+   */
   onApply(key: string, value: string): void;
 }
 
@@ -49,7 +60,7 @@ function Group({
             type="button"
             data-cadre-search-facet
             aria-label={t("search.facets.applyAria", { label: facet.label })}
-            onClick={() => onApply(tokenKey, facet.label)}
+            onClick={() => onApply(tokenKey, facet.value)}
             className="inline-flex max-w-[18ch] items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[11px] text-secondary-foreground hover:bg-accent"
           >
             <span className="truncate">{facet.label}</span>

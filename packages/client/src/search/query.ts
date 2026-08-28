@@ -24,9 +24,19 @@
  * - **An empty value is not a filter.** `machine:` mid-typing must not narrow the search to a
  *   machine named "", so it parses as a token — the bar's autocomplete needs to see it — and
  *   contributes nothing to the command.
- * - **Repeats OR, different keys AND.** `machine:a machine:b` is either machine; `machine:a
- *   from:me` is both conditions. That is already what the daemon's arrays mean, so the mapping is
- *   direct and there is no second interpretation to get wrong.
+ * - **Different keys AND; repeats OR, except `has:`.** `machine:a from:me` is both conditions.
+ *   `machine:a machine:b` is either machine, and so are repeated `in:`, `from:` and `kind:` — the
+ *   daemon tests those arrays with `contains`, so the mapping is direct.
+ *
+ *   `has:` is the exception and it is the daemon's, not this module's: `SearchFilter::matches` in
+ *   `crates/cadre-adapter/src/search.rs` tests it with `!wanted.iter().all(...)`, and
+ *   `packages/protocol/src/search.ts` documents the field as "messages containing all of these".
+ *   So `has:code has:error` is a message that has *both*, not either. That is the useful reading —
+ *   the content flags are orthogonal properties of one message rather than alternatives, and "a
+ *   message with code in it or an error in it" is what you get by not writing the second token at
+ *   all. Two tokens narrowing rather than widening is also the behaviour every other filter in this
+ *   box has, so the surprise would be the OR. This module only collects the values into a set; do
+ *   not "fix" the asymmetry here, because the meaning is decided on the machine.
  * - **Date bounds narrow, they do not overwrite.** Two `after:` tokens take the later, two
  *   `before:` the earlier. A query naming two lower bounds is asking for the overlap, and last-wins
  *   would silently *widen* the search the user just tried to narrow.
@@ -185,21 +195,49 @@ function unquote(value: string): string {
 }
 
 /**
- * The input with one token cut out of it, whitespace tidied.
+ * The input with one token cut out of it, and the gap it left closed up.
  *
  * Offset-based rather than by value: two identical tokens are two chips, and removing "the one that
  * says `machine:studio`" has to remove the chip that was clicked.
+ *
+ * Only the *seam* is tidied. A pass of `/\s{2,}/ -> " "` over the whole string is the obvious way to
+ * write this and it is wrong, because a quoted phrase is one term whose interior spaces are part of
+ * what the user is searching for: `"deploy  the  relay"` would come back as `"deploy the relay"`,
+ * a different search, made by clicking the × on an unrelated chip.
  */
 export function removeToken(input: string, token: QueryToken): string {
-  const cut = `${input.slice(0, token.start)}${input.slice(token.end)}`;
-  return cut.replace(/\s{2,}/g, " ").trim();
+  const head = input.slice(0, token.start).replace(/\s+$/, "");
+  const tail = input.slice(token.end).replace(/^\s+/, "");
+  // One space only when there is something on both sides to keep apart.
+  const gap = head.length > 0 && tail.length > 0 ? " " : "";
+  return `${head}${gap}${tail}`;
 }
 
-/** Replace `[start, end)` with `text`, leaving exactly one space after it to keep typing into. */
-export function replaceRange(input: string, start: number, end: number, text: string): string {
-  const tail = input.slice(end);
-  const joined = `${input.slice(0, start)}${text} ${tail.replace(/^\s+/, "")}`;
-  return joined.replace(/\s{2,}/g, " ");
+/** A rewritten query, and where the caret belongs in it. */
+export interface EditedQuery {
+  readonly text: string;
+  /** Offset into {@link text}, immediately after what was written. */
+  readonly caret: number;
+}
+
+/**
+ * Replace `[start, end)` with `text`, leaving exactly one space after it to keep typing into.
+ *
+ * Everything before `start` is passed through **untouched**, for the reason {@link removeToken}
+ * gives: normalising the whole string would rewrite a quoted phrase the user typed earlier in the
+ * query, and - because the head would then be shorter than the caller measured - land the caret in
+ * the middle of a word as well. The caret is returned rather than left to the caller to recompute
+ * for the same reason: this function is the only thing that knows what it did to the whitespace.
+ */
+export function replaceRange(
+  input: string,
+  start: number,
+  end: number,
+  text: string,
+): EditedQuery {
+  const head = input.slice(0, start);
+  const tail = input.slice(end).replace(/^\s+/, "");
+  return { text: `${head}${text} ${tail}`, caret: head.length + text.length };
 }
 
 /**

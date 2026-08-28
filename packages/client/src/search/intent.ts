@@ -34,9 +34,27 @@ export interface SearchIntent {
 let slot: SearchIntent | undefined;
 const listeners = new Set<(intent: SearchIntent) => void>();
 
-/** Ask for a search. Replaces any intent not yet collected. */
+/**
+ * Ask for a search. Replaces any intent not yet collected.
+ *
+ * The slot is only *parked* when nobody is listening. A live listener has already been handed the
+ * intent, so leaving a copy behind is not a safety net - it is a second delivery waiting to happen,
+ * and something will always come along to collect it. `SearchPanel` re-runs the effect that calls
+ * {@link takeSearchIntent} whenever `run` changes identity, and `run` closes over the roster, which
+ * is rebuilt on every session lifecycle event - a title landing, a machine reconnecting. The panel
+ * would then re-apply a query the user has since edited, and bump the focus signal that selects the
+ * whole box, wiping what they were mid-way through typing. Nothing on screen would say why.
+ *
+ * Clearing it unconditionally in the listener branch also covers the ordering where an intent was
+ * parked before the panel mounted and a second one arrives after: the stale first would otherwise
+ * outlive its replacement in the slot.
+ */
 export function requestSearch(intent: SearchIntent): void {
-  slot = intent;
+  if (listeners.size === 0) {
+    slot = intent;
+    return;
+  }
+  slot = undefined;
   for (const listener of [...listeners]) listener(intent);
 }
 

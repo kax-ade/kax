@@ -76,6 +76,8 @@ export const search = {
     idleHint: "词语会匹配消息中的任意位置。加上过滤条件可以缩小范围。",
     noResults: "没有内容匹配 {{query}}。",
     noResultsHint: "试试减少词语，或者去掉一个过滤条件。",
+    stopped: "搜索已停止。",
+    stoppedHint: "{{query}} 没有搜索完，因此这里的结果说明不了实际有没有内容。",
     recentHeading: "最近搜索",
     recentClear: "清空",
     recentClearAria: "清空最近搜索",

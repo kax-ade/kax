@@ -74,14 +74,22 @@ function progress(over: Partial<SearchProgress> = {}): SearchProgress {
   return { hits: [hit()], coverage: [], done: true, ...over };
 }
 
-function setup(answer: SearchProgress = progress()) {
+/** What one `searchSessions` call does. Overridable so a case can hold the fan-out open. */
+type Answering = (
+  machineIds: readonly string[],
+  query: SearchQuery,
+  opts?: SearchRunOptions,
+) => Promise<SearchProgress>;
+
+function setup(answer: SearchProgress = progress(), answering?: Answering) {
   const store = createSessionStore();
   store.getState().setMachines([STUDIO, BUILDBOX]);
   // Typed against the controller's own signature rather than as `vi.fn(async () => answer)`:
   // a nullary mock gives `mock.calls[0]` the type `[]`, and the assertions below are entirely
   // about the two arguments the panel passes.
   const searchSessions = vi.fn(
-    async (_machineIds: readonly string[], _query: SearchQuery, _opts?: SearchRunOptions) => answer,
+    async (machineIds: readonly string[], query: SearchQuery, opts?: SearchRunOptions) =>
+      answering ? await answering(machineIds, query, opts) : answer,
   );
   const openSession = vi.fn(async () => {});
   render(
@@ -240,12 +248,247 @@ describe("SearchPanel", () => {
     // opens once the caret is in a filter.
     await user.keyboard("{ArrowLeft}".repeat(7));
     await screen.findByRole("option", { name: /Studio/ });
+    // Walked onto, then taken. A bare Enter submits the sentence instead - see the case below,
+    // which is the whole reason the highlight is not an instruction until somebody moves it.
+    await user.keyboard("{ArrowDown}");
     await user.keyboard("{Enter}");
 
     await waitFor(() => expect(box.value).toBe("machine:Studio deploy"));
     // 14 and not 15. One past the token is the space before `deploy`, and stepping over it would
     // drop the next keystroke inside that word: `machine:Studio xdeploy`.
     await waitFor(() => expect(box.selectionStart).toBe(14));
+  });
+
+  /**
+   * Enter submits what is typed, unless the user walked the list to something else.
+   *
+   * `active` resets to 0 on every keystroke and `suggestionsFor` drops the *exact* match, so a
+   * finished `machine:Studio` leaves `Studio Two` sitting at row 0 with nobody having chosen it. An
+   * Enter that always deferred to the highlighted row would search a machine that was never named,
+   * and the box would rewrite itself under the reader's hands to say so.
+   */
+  it("submits the typed query on Enter when nothing in the list was walked to", async () => {
+    const { store, searchSessions, user } = setup();
+    act(() =>
+      store
+        .getState()
+        .setMachines([STUDIO, { ...STUDIO, machineId: "m-studio-two", name: "Studio Two" }]),
+    );
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("machine:Studio");
+    // The list is open and non-empty: `Studio` itself is filtered out as already typed, so the only
+    // offer is the neighbour nobody asked for.
+    await screen.findByRole("option", { name: /Studio Two/ });
+    await user.keyboard("{Enter}");
+
+    expect(box.value).toBe("machine:Studio");
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
+    expect(searchSessions.mock.calls[0]![0]).toEqual(["m-studio"]);
+  });
+
+  /**
+   * One Escape closes the list; the next clears the query.
+   *
+   * The keydown handler took the caret away and the keyup of the *same press* put it straight back,
+   * which reopened the list over its own dismissal - so Escape could never reach the branch that
+   * clears the box, and the first press looked like the key had been ignored.
+   */
+  it("closes the completion list on one Escape and clears the query on the next", async () => {
+    const { user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("machine:Stu");
+    await screen.findByRole("option", { name: /Studio/ });
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    // The query survives the press that only closed a dropdown; losing it would be the worse
+    // surprise, and it is the whole reason these are two presses.
+    expect(box.value).toBe("machine:Stu");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(box.value).toBe(""));
+  });
+
+  /**
+   * An Escape this box does nothing with must reach the page that closes on it.
+   *
+   * `WorkspacePageHost` listens on the window and bails on `defaultPrevented` - that is how a
+   * dropdown closes without the page closing behind it. An unconditional `preventDefault` here
+   * therefore claimed *every* Escape and left the search page with no keyboard way out.
+   */
+  it("lets an Escape it does nothing with bubble out of the panel", async () => {
+    const { user } = setup();
+    const claimed: boolean[] = [];
+    const listen = (event: KeyboardEvent) => {
+      if (event.key === "Escape") claimed.push(event.defaultPrevented);
+    };
+    window.addEventListener("keydown", listen);
+    try {
+      // Empty box, no completion list: there is nothing here for Escape to do.
+      await user.click(screen.getByLabelText("search query"));
+      await user.keyboard("{Escape}");
+
+      expect(claimed).toEqual([false]);
+    } finally {
+      window.removeEventListener("keydown", listen);
+    }
+  });
+
+  /**
+   * A facet narrows to the thing that was clicked, which its *label* cannot say.
+   *
+   * `computeFacets` carries an id in `value` and a display name in `label`, and a name is not an
+   * identity: two conversations can be called the same thing, and `matchSessions` resolves a name
+   * to *every* session it matches. Appending the label therefore turns "show me only this one" into
+   * "show me both", and the reader has no way to tell, because the sentence in the box reads
+   * exactly like what they asked for.
+   */
+  it("narrows to the conversation that was clicked, not to its namesake", async () => {
+    // Same name, different conversations - a fork and its parent, or two runs of one task. `s-1`
+    // has the extra hit so it sorts first in the rail and the click below is unambiguous.
+    const { searchSessions, user } = setup(
+      progress({
+        hits: [
+          hit(),
+          hit({ excerpt: "deploy again", ranges: [{ start: 0, len: 6 }] }),
+          hit({ sessionId: "s-2", excerpt: "deploy elsewhere", ranges: [{ start: 0, len: 6 }] }),
+        ],
+      }),
+    );
+
+    await ask(user, "deploy");
+    const facets = await screen.findAllByRole("button", { name: "narrow to relay rollout" });
+    await user.click(facets[0]!);
+
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(2));
+    expect(searchSessions.mock.calls[1]![1].sessionIds).toEqual(["s-1"]);
+    // The token carries the id; the chip reads the name. The string is the truth and the chip is a
+    // rendering of it, so narrowing by id does not turn the query into a row of hex.
+    const chips = [...document.querySelectorAll("[data-cadre-search-chip]")].map((n) => n.textContent);
+    expect(chips.join(" ")).toContain("relay rollout");
+  });
+
+  /** The same, for machines: two hosts can share a name and only one of them was clicked. */
+  it("narrows to the machine that was clicked, not to its namesake", async () => {
+    const { store, searchSessions, user } = setup(
+      progress({
+        hits: [hit(), hit({ machineId: "m-other", sessionId: "s-2", excerpt: "deploy elsewhere" })],
+      }),
+    );
+    act(() =>
+      store.getState().setMachines([STUDIO, { ...STUDIO, machineId: "m-other", name: "Studio" }]),
+    );
+
+    await ask(user, "deploy");
+    const facets = await screen.findAllByRole("button", { name: "narrow to Studio" });
+    await user.click(facets[0]!);
+
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(2));
+    expect(searchSessions.mock.calls[1]![0]).toEqual(["m-studio"]);
+  });
+
+  /**
+   * And a facet click must never *wipe* the results it was counted from.
+   *
+   * Hits are read off each machine's disk while the roster is what is running, so a conversation
+   * that has since ended has a facet here and no roster entry. `refuse` takes the whole answer down
+   * for an unresolved token, so without the results' own conversations in the roster the one
+   * gesture the rail exists for would clear the screen.
+   */
+  it("narrows to a conversation the live roster has never heard of", async () => {
+    const { searchSessions, user } = setup();
+
+    await ask(user, "deploy");
+    await screen.findByRole("button", { name: "open relay rollout" });
+    // No session was ever put in the store, so `relay rollout` exists only in the hit.
+    await user.click(screen.getByRole("button", { name: "narrow to relay rollout" }));
+
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(2));
+    expect(searchSessions.mock.calls[1]![1].sessionIds).toEqual(["s-1"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(await screen.findByRole("button", { name: "open relay rollout" })).toBeDefined();
+  });
+
+  it("names the unknown machine even when the filter is the whole query", async () => {
+    const { searchSessions, user } = setup();
+
+    await ask(user, "machine:typo");
+
+    // `planSearch` marks this `empty` as well as `unresolved` - the filter contributed nothing
+    // *because* it resolved to nothing - and answering with "type a word to look for" is advice
+    // about a box the user has already typed in, which never mentions the one fact that matters.
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("typo");
+    expect(searchSessions).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A stopped search says it was stopped.
+   *
+   * `searchAll` never rejects for a machine's sake, so an abort resolves with no hits: byte for
+   * byte what "there is nothing there" looks like. Rendering that as "Nothing matched deploy" is a
+   * claim about the reader's history that nothing ever checked, and they would believe it.
+   */
+  it("says a search was stopped rather than that nothing matched", async () => {
+    let release: (() => void) | undefined;
+    const { user } = setup(progress(), async (_machineIds, _query, opts) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+        opts?.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { hits: [], coverage: [], done: false };
+    });
+
+    await ask(user, "deploy");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+
+    const empty = await screen.findByText("Search stopped.");
+    expect(empty).toBeDefined();
+    expect(document.body.textContent).not.toContain("Nothing matched");
+    release?.();
+  });
+
+  it("takes the answer down with the text when the box is cleared", async () => {
+    const { user } = setup();
+
+    await ask(user, "deploy");
+    await screen.findByRole("button", { name: "open relay rollout" });
+    await user.click(screen.getByLabelText("clear search query"));
+
+    // An empty box over a result count, a facet rail and a coverage banner reads as one screen, so
+    // those numbers would look like the answer to a question that is no longer being asked.
+    expect(screen.queryByRole("button", { name: "open relay rollout" })).toBeNull();
+    expect(document.querySelector("[data-cadre-search-facets]")).toBeNull();
+    expect(document.body.textContent).not.toContain("1 result");
+  });
+
+  /**
+   * A roster change must not re-deliver an intent the panel has already applied.
+   *
+   * `run` closes over the roster, the effect that collects the intent is keyed on `run`, and the
+   * roster is rebuilt every time a machine or a session is republished - a title landing, a daemon
+   * reconnecting. An intent left in the slot after delivery is therefore collected again, seconds
+   * later, and re-applies its query *and* bumps the focus signal that selects the whole box: what
+   * the reader was typing disappears, with nothing on screen to say why.
+   */
+  it("does not re-apply a delivered intent when the roster is republished", async () => {
+    const { store, user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await act(async () => requestSearch({ query: "deploy", run: false }));
+    await waitFor(() => expect(box.value).toBe("deploy"));
+
+    await user.click(box);
+    await user.keyboard("{End} relay");
+    expect(box.value).toBe("deploy relay");
+
+    await act(async () => store.getState().setMachines([STUDIO, BUILDBOX]));
+
+    expect(box.value).toBe("deploy relay");
   });
 
   it("refuses a filter that names nothing rather than searching everywhere", async () => {

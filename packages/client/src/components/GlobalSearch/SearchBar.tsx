@@ -44,6 +44,16 @@ export interface SearchBarProps {
   onChange(next: string): void;
   onSubmit(): void;
   onCancel?(): void;
+  /**
+   * Empty the box *and* the answer under it. Falls back to `onChange("")` when absent.
+   *
+   * Separate from `onChange` because clearing is not an edit. An edit leaves the previous results
+   * up on purpose - they belong to the last query the user actually ran, and taking them down on
+   * every keystroke would make the panel flicker. Clearing has no last query left to belong to, so
+   * `onChange("")` alone strands a result count, a facet rail and a coverage banner under an empty
+   * box, all of them answering a question no longer on screen.
+   */
+  onClear?(): void;
   running: boolean;
   roster: SearchRoster;
   /** Tokens the planner could not use, so the bar can mark the offending chip. */
@@ -120,11 +130,35 @@ function insertion(key: string, value: string): string {
   return /\s/.test(value) ? `${key}:"${value}"` : `${key}:${value}`;
 }
 
+/**
+ * What a chip *reads*, which is not always what the token says.
+ *
+ * A facet click writes an **id** rather than a name (see `SearchFacets`), because a name has to be
+ * resolved against the live roster and that is precisely what fails for a conversation the roster no
+ * longer carries. An id is unreadable, though, so a chip that showed one would turn "narrow to this
+ * conversation" into a row of hex. The roster is consulted here for a display name and the raw value
+ * is the fallback.
+ *
+ * Display only: the string in the box is still the id, it is the id that is searched, and editing
+ * the text by hand still edits the id - there is no second model here, for the reason the header
+ * gives.
+ */
+function chipLabel(chip: QueryToken, roster: SearchRoster): string {
+  if (chip.key === "machine") {
+    return roster.machines.find((machine) => machine.id === chip.value)?.name ?? chip.value;
+  }
+  if (chip.key === "in" || chip.key === "session") {
+    return roster.sessions.find((session) => session.id === chip.value)?.name ?? chip.value;
+  }
+  return chip.value;
+}
+
 export function SearchBar({
   value,
   onChange,
   onSubmit,
   onCancel,
+  onClear,
   running,
   roster,
   unresolved,
@@ -143,6 +177,17 @@ export function SearchBar({
    */
   const [caret, setCaret] = useState<number | undefined>(undefined);
   const [active, setActive] = useState(0);
+  /**
+   * Whether `active` is a row the *user* picked, rather than the default of zero.
+   *
+   * Enter must submit the sentence that is typed. `active` resets to 0 on every keystroke and
+   * `suggestionsFor` drops the exact match, so with machines `Studio` and `Studio Two` a finished
+   * `machine:Studio` leaves `Studio Two` sitting at row 0 - and an Enter that always deferred to the
+   * highlighted row would silently search a machine the user never named. Only an explicit ArrowUp
+   * or ArrowDown makes the highlight an instruction; typing takes it back, because the list under a
+   * changed prefix is a different list.
+   */
+  const [navigated, setNavigated] = useState(false);
 
   /*
    * Focus whenever the signal changes - the keybinding, or the "Search all chats" action.
@@ -186,12 +231,24 @@ export function SearchBar({
     [unresolved],
   );
 
+  /** The X, and the second Escape. One path, so both take the answer down with the text. */
+  function clear(): void {
+    setActive(0);
+    setNavigated(false);
+    if (onClear) onClear();
+    else onChange("");
+  }
+
   function accept(suggestion: Suggestion): void {
     if (!token) return;
-    const text = insertion(token.key, suggestion.insert);
-    const next = replaceRange(value, token.start, token.end, text);
+    const inserted = insertion(token.key, suggestion.insert);
+    // The caret comes back from `replaceRange` rather than being recomputed as
+    // `token.start + inserted.length`: only that function knows what it did to the whitespace around
+    // the span it edited, and a caller guessing is how the caret lands mid-word.
+    const { text: next, caret: at } = replaceRange(value, token.start, token.end, inserted);
     onChange(next);
     setActive(0);
+    setNavigated(false);
     // The caret goes immediately after what was just inserted, which is where typing continues.
     // Not one past it: the character there is the space before the *next* token, and stepping over
     // it would drop the next keystroke inside that token - completing `machine:Stu` in
@@ -204,9 +261,9 @@ export function SearchBar({
     requestAnimationFrame(() => {
       const node = input.current;
       if (!node || node.value !== next) return;
-      const at = Math.min(next.length, token.start + text.length);
-      node.setSelectionRange(at, at);
-      setCaret(at);
+      const where = Math.min(next.length, at);
+      node.setSelectionRange(where, where);
+      setCaret(where);
     });
   }
 
@@ -215,23 +272,40 @@ export function SearchBar({
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
       setActive((current) => (current + step + suggestions.length) % suggestions.length);
+      // From here on the highlight is an instruction rather than a default; see `navigated`.
+      setNavigated(true);
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      // A highlighted suggestion takes Enter first: the user is completing a token, and running a
-      // fan-out across every machine for a half-typed machine name is work nobody asked for.
-      const chosen = suggestions[active];
+      // A suggestion the user *walked to* takes Enter first: they are completing a token, and
+      // running a fan-out across every machine for a half-typed machine name is work nobody asked
+      // for. A suggestion merely sitting at row 0 does not, because row 0 is where the list starts
+      // rather than something anybody chose - `machine:Studio` with a `Studio Two` on the roster
+      // would otherwise search Studio Two on the Enter that meant "search what I typed".
+      const chosen = navigated ? suggestions[active] : undefined;
       if (chosen && token && token.value !== chosen.insert) accept(chosen);
       else onSubmit();
       return;
     }
     if (event.key === "Escape") {
-      event.preventDefault();
-      // Escape closes the completion list first and clears the query second, so one press never
-      // does both - losing a query you only meant to stop completing would be the worse surprise.
-      if (suggestions.length > 0) setCaret(undefined);
-      else if (value.length > 0) onChange("");
+      /*
+       * Escape closes the completion list first and clears the query second, so one press never
+       * does both - losing a query you only meant to stop completing would be the worse surprise.
+       *
+       * `preventDefault` lives *inside* the two branches, not above them. `WorkspacePageHost`
+       * listens for Escape on the window and bails on `defaultPrevented`, which is how a dropdown
+       * gets to close without the page closing behind it - so a blanket call here would claim every
+       * Escape this box ever sees and leave the search page with no keyboard way out at all.
+       */
+      if (suggestions.length > 0) {
+        event.preventDefault();
+        setCaret(undefined);
+        setNavigated(false);
+      } else if (value.length > 0) {
+        event.preventDefault();
+        clear();
+      }
     }
   }
 
@@ -255,8 +329,21 @@ export function SearchBar({
             onChange(event.target.value);
             setCaret(event.target.selectionStart ?? event.target.value.length);
             setActive(0);
+            // A changed prefix is a different list, so whatever row the arrows had walked to is not
+            // a choice about this one. See `navigated`.
+            setNavigated(false);
           }}
-          onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+          /*
+           * The caret is read back on key *up* so that arrowing about the text reopens completion
+           * for whatever token it landed in - but not for Escape, whose whole job on the way down
+           * was to take the caret away. Restoring it here would reopen the list the same press just
+           * closed, and Escape could then never reach the branch that clears the query: the box
+           * would look like it ignored the key.
+           */
+          onKeyUp={(event) => {
+            if (event.key === "Escape") return;
+            setCaret(event.currentTarget.selectionStart ?? 0);
+          }}
           onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
           // Leaving the box takes the caret with it, so a panel the user has clicked away from is
           // not still holding a completion list open over its results.
@@ -277,7 +364,7 @@ export function SearchBar({
             variant="ghost"
             size="sm"
             aria-label={t("search.panel.clearAria")}
-            onClick={() => onChange("")}
+            onClick={clear}
           >
             {t("search.panel.clear")}
           </Button>
@@ -333,7 +420,7 @@ export function SearchBar({
                     : "bg-secondary text-secondary-foreground"
                 }`}
               >
-                {chip.key}:{chip.value || "…"}
+                {chip.key}:{chipLabel(chip, roster) || "…"}
                 <button
                   type="button"
                   aria-label={t("search.tokens.removeAria", { token: chip.text })}

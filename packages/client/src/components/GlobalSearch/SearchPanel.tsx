@@ -99,6 +99,15 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
   /** The query the results on screen belong to. Absent until the first search returns. */
   const [searched, setSearched] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
+  /**
+   * The last search was stopped by the user rather than finished.
+   *
+   * Its own flag because "stopped" and "found nothing" are different answers and the code path is
+   * the same one: `searchAll` never rejects for a machine's sake, so an abort simply resolves with
+   * no hits, `searched` is still set, and the empty state would announce "Nothing matched deploy" -
+   * a claim about the user's history that nobody ever checked.
+   */
+  const [stopped, setStopped] = useState(false);
   /** Bumped by an incoming intent, so the keybinding lands the caret in the box. */
   const [focusSignal, setFocusSignal] = useState(0);
 
@@ -111,17 +120,42 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
    */
   const inflight = useRef<AbortController | undefined>(undefined);
 
-  const roster = useMemo<SearchRoster>(
-    () => ({
-      machines: [...machines.values()].map((machine) => ({ id: machine.machineId, name: machine.name })),
-      sessions: [...sessions.values()].map((session) => ({
+  /**
+   * What a name in the query is resolved against: the live roster, plus the conversations the
+   * results on screen came out of.
+   *
+   * The union is not a nicety. Hits are read off each machine's *disk* and the store's session list
+   * is what is *running*, so a conversation that ended last week has hits here and no roster entry
+   * at all. Every one of those is a facet in the rail below, and clicking one appends `in:<id>` - a
+   * token this panel wrote itself, naming a conversation it is displaying. Resolved against the
+   * live roster alone that token finds nothing, and an unresolved token takes the whole answer down
+   * (`refuse`): the single gesture the facet rail exists for would wipe the results it counted.
+   *
+   * Keyed by id with the store first, so a live session keeps the title the rest of the app shows
+   * it under rather than whatever name was on disk when the hit was written.
+   */
+  const roster = useMemo<SearchRoster>(() => {
+    const found = new Map<string, { id: string; name?: string; machineId?: string }>();
+    for (const session of sessions.values()) {
+      found.set(session.sessionId, {
         id: session.sessionId,
-        name: session.title ?? session.name,
-        machineId: session.machineId,
-      })),
-    }),
-    [machines, sessions],
-  );
+        ...(session.title ?? session.name ? { name: session.title ?? session.name } : {}),
+        ...(session.machineId === undefined ? {} : { machineId: session.machineId }),
+      });
+    }
+    for (const hit of progress?.hits ?? []) {
+      if (found.has(hit.sessionId)) continue;
+      found.set(hit.sessionId, {
+        id: hit.sessionId,
+        ...(hit.sessionName === undefined ? {} : { name: hit.sessionName }),
+        machineId: hit.machineId,
+      });
+    }
+    return {
+      machines: [...machines.values()].map((machine) => ({ id: machine.machineId, name: machine.name })),
+      sessions: [...found.values()],
+    };
+  }, [machines, sessions, progress]);
 
   const reachable = useMemo(
     // Offline machines are excluded up front rather than left to time out: a daemon that is known
@@ -144,11 +178,17 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         setError(message);
         setProgress(undefined);
         setSearched(undefined);
+        setStopped(false);
       };
-      if (plan.empty) {
-        refuse(t("search.panel.needQuery"));
-        return;
-      }
+      /*
+       * Unresolved before empty, and the order is the whole of the diagnosis.
+       *
+       * A filter that resolves to nothing contributes nothing to the command, so a query which is
+       * *only* that filter - `machine:typo` on its own - comes back from the planner marked `empty`
+       * as well as `unresolved`. Testing `empty` first answers it with "type a word to look for",
+       * which is advice about a box the user has already typed in, and never mentions the one fact
+       * that matters: there is no machine by that name. The narrower, truer complaint goes first.
+       */
       const blocked = plan.unresolved[0];
       if (blocked) {
         /*
@@ -161,6 +201,10 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         refuse(t("search.panel.unresolved", { problem: describeTokenProblem(blocked, t) }));
         return;
       }
+      if (plan.empty) {
+        refuse(t("search.panel.needQuery"));
+        return;
+      }
       const targets = plan.machineIds ?? reachable;
       if (targets.length === 0) {
         refuse(t("search.panel.noMachines"));
@@ -170,6 +214,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
       const abort = new AbortController();
       inflight.current = abort;
       setError(undefined);
+      setStopped(false);
       setRunning(true);
       // Cleared, not kept: leaving the previous answer on screen under a new query would attribute
       // one search's hits to another for as long as the slowest machine takes.
@@ -242,6 +287,37 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
     [progress],
   );
 
+  /**
+   * The Stop button. Ends the fan-out and says so, rather than letting it read as "nothing found".
+   *
+   * The flag is set here rather than in the `catch`: `searchAll` resolves on an abort instead of
+   * rejecting - a cancelled machine is a `failed` coverage row, by design - so the catch never runs
+   * and there is nowhere down there to learn that a person pressed the button.
+   */
+  function stop(): void {
+    if (!inflight.current) return;
+    inflight.current.abort();
+    setStopped(true);
+  }
+
+  /**
+   * Empty the box and everything under it.
+   *
+   * The answer goes with the text because there is no longer a query on screen for it to belong to.
+   * Leaving it would put a result count, a facet rail and a coverage banner beneath an empty box,
+   * and the whole column reads as one screen - so those numbers would look like an answer to
+   * nothing. The in-flight run is aborted for the sharper version of the same problem: it would
+   * otherwise land its results *after* the clear and repopulate the panel by itself.
+   */
+  function clear(): void {
+    inflight.current?.abort();
+    setQuery("");
+    setProgress(undefined);
+    setSearched(undefined);
+    setError(undefined);
+    setStopped(false);
+  }
+
   function appendToken(key: string, value: string): void {
     const text = tokenText(key, value);
     if (query.includes(text)) return;
@@ -287,7 +363,8 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         value={query}
         onChange={setQuery}
         onSubmit={() => void run(query)}
-        onCancel={() => inflight.current?.abort()}
+        onCancel={stop}
+        onClear={clear}
         running={running}
         roster={roster}
         unresolved={unresolved}
@@ -354,6 +431,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         ) : (
           <SearchEmpty
             {...(searched === undefined ? {} : { searched })}
+            stopped={stopped}
             recent={recent}
             onPick={(picked) => {
               setQuery(picked);

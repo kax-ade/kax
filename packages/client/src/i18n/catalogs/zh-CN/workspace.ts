@@ -12,6 +12,12 @@ export const workspace = {
     membersTitle: "成员",
     closeAria: "关闭{{page}}",
   },
+  section: {
+    general: "常规",
+    invite: "邀请",
+    connection: "连接",
+    machines: "机器",
+  },
   members: {
     title: "{{workspace}} 的成员",
     can: "可以",

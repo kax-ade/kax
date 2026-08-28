@@ -29,6 +29,7 @@
  */
 
 import { useEffect, useRef } from "react";
+import { useT, type MessageKey } from "../../i18n/index.js";
 import {
   canManageWorkspace,
   useActiveWorkspace,
@@ -39,11 +40,16 @@ import { InviteSection } from "../workspace/InviteSection.js";
 import { MachinesSection } from "../workspace/MachinesSection.js";
 import type { WorkspaceSettingsAnchor } from "./route.js";
 
-const LABELS: Record<WorkspaceSettingsAnchor, string> = {
-  general: "General",
-  invite: "Invite",
-  connection: "Connection",
-  machines: "Machines",
+/*
+ * Keys, not the words. The page's title comes from the catalog, so headings left as English
+ * literals put a translated title over four untranslated ones - a page that looks half-shipped in
+ * every locale but this one. `WorkspacePageHost` holds the same map for the page titles.
+ */
+const LABELS: Record<WorkspaceSettingsAnchor, MessageKey> = {
+  general: "workspace.section.general",
+  invite: "workspace.section.invite",
+  connection: "workspace.section.connection",
+  machines: "workspace.section.machines",
 };
 
 /** Everything a workspace has; the local context keeps only the two that are not about a workspace. */
@@ -62,6 +68,7 @@ export function WorkspaceSettingsPage({
   /** Test seam, threaded to the share panels. */
   fetchImpl?: typeof fetch;
 }) {
+  const t = useT();
   const workspace = useActiveWorkspace();
   const canManage = canManageWorkspace(workspace);
   const sections = workspace.local ? LOCAL_SECTIONS : RELAY_SECTIONS;
@@ -93,7 +100,7 @@ export function WorkspaceSettingsPage({
         {sections.map((id) => (
           <section key={id} data-workspace-section={id} className="grid gap-2">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {LABELS[id]}
+              {t(LABELS[id])}
             </h2>
             {id === "general" ? (
               <GeneralSection workspace={workspace} canManage={canManage} />

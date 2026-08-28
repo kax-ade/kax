@@ -12,23 +12,45 @@ import { useT } from "../../i18n/index.js";
 export interface SearchEmptyProps {
   /** The query that found nothing. Absent means nothing has been searched yet. */
   searched?: string;
+  /**
+   * The search was stopped rather than finished, so there is no "nothing found" to report.
+   *
+   * A third state and not a shade of the second, because the two say opposite things about the
+   * user's history: "nothing matched" is a claim that the words are not there, and a stopped scan
+   * never got far enough to make it. Saying it anyway is the failure this whole feature is built
+   * around avoiding - the reader believes it and stops looking.
+   */
+  stopped?: boolean;
   recent: readonly string[];
   onPick(query: string): void;
   onClearRecent(): void;
 }
 
-export function SearchEmpty({ searched, recent, onPick, onClearRecent }: SearchEmptyProps) {
+export function SearchEmpty({
+  searched,
+  stopped = false,
+  recent,
+  onPick,
+  onClearRecent,
+}: SearchEmptyProps) {
   const t = useT();
+  const state = stopped ? "stopped" : searched === undefined ? "idle" : "none";
   return (
     <div data-cadre-search-empty className="flex flex-col gap-4 p-2">
       <div className="flex flex-col gap-1">
         <p className="text-sm">
-          {searched === undefined
+          {state === "idle"
             ? t("search.empty.idle")
-            : t("search.empty.noResults", { query: searched })}
+            : state === "stopped"
+              ? t("search.empty.stopped")
+              : t("search.empty.noResults", { query: searched ?? "" })}
         </p>
         <p className="text-xs text-muted-foreground">
-          {searched === undefined ? t("search.empty.idleHint") : t("search.empty.noResultsHint")}
+          {state === "idle"
+            ? t("search.empty.idleHint")
+            : state === "stopped"
+              ? t("search.empty.stoppedHint", { query: searched ?? "" })
+              : t("search.empty.noResultsHint")}
         </p>
       </div>
 

@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { AppProvider } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";
@@ -98,9 +100,15 @@ const sections = () =>
  */
 describe("WorkspaceSettingsPage layout", () => {
   let restore: (() => void) | undefined;
-  afterEach(() => {
+  afterEach(async () => {
     restore?.();
     restore = undefined;
+    // The locale is a module-level singleton, so a case that switched it would otherwise hand the
+    // next one a Chinese UI it never asked for. Inside `act` because the tree from the case that
+    // just ran is still mounted and re-renders on the way back to English.
+    await act(async () => {
+      await changeLocale(DEFAULT_LOCALE);
+    });
   });
 
 
@@ -113,6 +121,26 @@ describe("WorkspaceSettingsPage layout", () => {
     // The modal's section nav is gone, not renamed: four visible headings need no control to
     // choose between them.
     expect(screen.queryByLabelText("workspace sections")).toBeNull();
+  });
+
+  /*
+   * The headings come from the catalog, not from four string literals in the component.
+   *
+   * The page's *title* was already translated, so a zh-CN reader got "工作区设置" over
+   * "General"/"Invite"/"Connection"/"Machines" - a page that reads as half-finished, and a fault no
+   * English run can see. Asserted in another language for exactly that reason.
+   */
+  it("translates its section headings", async () => {
+    // Switched *before* the mount, so the first render is the one being read - a locale change
+    // landing on a live tree is a state update outside `act` and React says so at length.
+    await changeLocale("zh-CN");
+    mount(seed("owner"));
+
+    expect(screen.getByText("常规")).toBeDefined();
+    expect(screen.getByText("邀请")).toBeDefined();
+    expect(screen.getByText("连接")).toBeDefined();
+    expect(screen.getByText("机器")).toBeDefined();
+    expect(screen.queryByText("General")).toBeNull();
   });
 
   /*

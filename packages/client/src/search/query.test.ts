@@ -92,7 +92,38 @@ describe("removeToken / replaceRange / tokenAtCaret", () => {
   it("leaves one space after a completed token", () => {
     const input = "machine:stu";
     const token = parseQuery(input).tokens[0]!;
-    expect(replaceRange(input, token.start, token.end, "machine:studio")).toBe("machine:studio ");
+    expect(replaceRange(input, token.start, token.end, "machine:studio").text).toBe(
+      "machine:studio ",
+    );
+  });
+
+  /*
+   * The two whitespace cases, and they are the same bug seen from both ends.
+   *
+   * Both functions used to normalise `\s{2,}` across the *whole* string, including the part in
+   * front of the edit. A quoted phrase is one term whose interior spaces are what the user is
+   * searching for, so completing a token - or removing an unrelated chip - silently rewrote a term
+   * further up the query into a different search, and moved every offset after it.
+   */
+  it("leaves a quoted phrase alone when a later token is completed", () => {
+    const input = '"deploy  the  relay" machine:stu';
+    const token = parseQuery(input).tokens[0]!;
+
+    const edited = replaceRange(input, token.start, token.end, "machine:studio");
+
+    expect(edited.text).toBe('"deploy  the  relay" machine:studio ');
+    // Immediately after what was written, and *not* one past it: the next character is the space
+    // before whatever comes next. A caret computed by the caller from `token.start` would have been
+    // two short here, because two spaces were eaten in front of it.
+    expect(edited.caret).toBe(edited.text.indexOf("machine:studio") + "machine:studio".length);
+    expect(edited.text.slice(edited.caret)).toBe(" ");
+  });
+
+  it("leaves a quoted phrase alone when another chip is removed", () => {
+    const input = '"deploy  the  relay" machine:studio';
+    const token = parseQuery(input).tokens[0]!;
+
+    expect(removeToken(input, token)).toBe('"deploy  the  relay"');
   });
 
   it("finds the token under the caret, including an empty value", () => {

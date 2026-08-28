@@ -106,6 +106,13 @@ export const search = {
     idleHint: "Words match anywhere in a message. Add filters to narrow it down.",
     noResults: "Nothing matched {{query}}.",
     noResultsHint: "Try fewer words, or drop a filter.",
+    /**
+     * Pressing Stop is not a result, and must never be rendered as one. A cancelled fan-out comes
+     * back with no hits, which is byte-for-byte what "nothing is there" looks like -- so the state
+     * is named rather than inferred, or the panel would make a claim about history it never read.
+     */
+    stopped: "Search stopped.",
+    stoppedHint: "{{query}} was not searched to the end, so this says nothing about what is there.",
     recentHeading: "Recent searches",
     recentClear: "Clear",
     recentClearAria: "clear recent searches",
