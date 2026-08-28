@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /*
@@ -9,6 +9,18 @@ import { gotoScenario } from "./_ready";
   what the previous one left behind - the state under test *is* the accumulated history, so these
   cannot share a worker in parallel. (`fullyParallel` is on for the suite; see CLAUDE.md.)
 */
+/**
+ * Which workspace is current, read from the rail rather than from the switcher.
+ *
+ * The switcher named the workspace on its title line until 2026-08-28, when it was cut to one line
+ * naming the *project* -- the thing it selects. The rail is where the workspace lives now, and its
+ * `aria-current` is a stronger claim than the old text match ever was: it says "this one is
+ * active", where matching a name only said the word appeared somewhere in the trigger.
+ */
+async function expectWorkspace(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole("button", { name, exact: true })).toHaveAttribute("aria-current", "true");
+}
+
 test.describe.serial("scope selection memory", () => {
   /*
     **This case passes without the fix, and that is recorded rather than hidden.** With a single
@@ -21,7 +33,9 @@ test.describe.serial("scope selection memory", () => {
   test("a workspace never visited starts clean, and coming back restores what was chosen", async ({ page }) => {
     await gotoScenario(page, "scope-memory");
     const trigger = page.getByLabel("active workspace");
-    await expect(trigger).toContainText("North");
+    // North's first project, which is what a clean workspace lands on.
+    await expect(trigger).toContainText("Atlas");
+    await expectWorkspace(page, "North");
 
     // The *second* project, so the choice is distinguishable from the first-entry fallback.
     await trigger.click();
@@ -29,7 +43,7 @@ test.describe.serial("scope selection memory", () => {
     await expect(trigger).toContainText("Beacon");
 
     await page.getByRole("button", { name: "South", exact: true }).click();
-    await expect(trigger).toContainText("South");
+    await expectWorkspace(page, "South");
     // Clean: South's own default, and emphatically not North's Beacon.
     await expect(trigger).toContainText("Cinder");
     await expect(trigger).not.toContainText("Beacon");
@@ -67,7 +81,8 @@ test.describe.serial("scope selection memory", () => {
     const trigger = page.getByLabel("active workspace");
 
     await page.getByRole("button", { name: "local workspace" }).click();
-    await expect(trigger).toContainText("Local");
+    // Local has nothing checked out, so the switcher says so rather than naming a project.
+    await expect(trigger).toContainText("Nothing running yet");
 
     const north = page.getByRole("button", { name: "North", exact: true });
     await expect(north).toBeVisible();
@@ -78,6 +93,7 @@ test.describe.serial("scope selection memory", () => {
     // And it is a way back, not just a label. Before this it dispatched the local context with a
     // relay workspace id - a scope nothing can connect to.
     await north.click();
-    await expect(trigger).toContainText("North");
+    await expectWorkspace(page, "North");
+    await expect(trigger).toContainText("Atlas");
   });
 });

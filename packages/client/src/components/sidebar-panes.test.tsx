@@ -123,6 +123,20 @@ function renderSidebar(store = createSessionStore(), controller = stubController
   return { store, controller, onOpenSession, onOpenSettings };
 }
 
+/**
+ * What a sighted reader actually sees inside an element.
+ *
+ * `textContent` includes `sr-only` spans, which exist precisely so that assistive tech can reach
+ * something the layout does not show. Asserting "this word is not visible" against `textContent`
+ * would therefore fail on a node that renders it to nobody.
+ */
+function visibleText(element: HTMLElement): string {
+  return [...element.querySelectorAll("span")]
+    .filter((span) => !span.className.includes("sr-only"))
+    .map((span) => span.textContent ?? "")
+    .join(" ");
+}
+
 // The project selection is persisted, so one test's choice would otherwise be the next test's
 // starting state.
 beforeEach(() => localStorage.clear());
@@ -196,6 +210,23 @@ describe("project switcher", () => {
     const api = screen.getByLabelText("select project api");
     expect(within(api).getByText("unregistered")).toBeDefined();
     expect(screen.getByLabelText("select project Not in project")).toBeDefined();
+
+    /*
+      The path is no longer rendered as a second line, so the ways to it that do not need a pointer
+      have to be the ones that carry it. Raised in review, 2026-08-28: two projects can share a name
+      and differ only by checkout, and hover is not an answer for a keyboard or screen-reader user.
+
+      A description rather than part of the name, because that is what a path is - it qualifies the
+      project rather than naming the control - and because folding it into `aria-label` would rename
+      an element half this suite locates by.
+    */
+    const describedBy = api.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe("D:/scratch/api");
+    // ...and Radix's type-to-find matches it, which it did for free while the path was rendered.
+    expect(api.textContent).toContain("D:/scratch/api");
+    // A pathless entry describes nothing rather than describing an empty string.
+    expect(screen.getByLabelText("select project Not in project").getAttribute("aria-describedby")).toBeNull();
   });
 
   it("scopes the chat list to the selected project and persists the selection", async () => {
@@ -245,23 +276,66 @@ describe("project switcher", () => {
   });
 
   /**
-   * The trigger names the two scopes and nothing else: the workspace on top, the project under it.
+   * The trigger names **one** scope: the project, which is the thing it selects.
    *
-   * The path moved into the subtitle's tooltip when the workspace took the title line, so it is still
-   * shown exactly once in the sidebar - and still never per session row, which is the thing this test
-   * has always been guarding. A row that repeats the checkout path buries what differs between rows.
+   * It named two until 2026-08-28 - the workspace on the title line, the project under it - and the
+   * workspace was the louder of the pair while being the one you change least. It is a rail's width
+   * away, highlighted and named on hover, so repeating it here cost a row above a list that wants
+   * the height. Demoted into this trigger's own tooltip rather than dropped.
+   *
+   * The path stays in that tooltip too, so it is still shown exactly once in the sidebar - and still
+   * never per session row, which is the thing this test has always been guarding. A row that repeats
+   * the checkout path buries what differs between rows.
    */
-  it("names the workspace and project, keeping the path in the tooltip and off every session row", () => {
+  it("names the project, keeping the workspace and path in the tooltip and off every session row", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     const trigger = screen.getByLabelText("active workspace");
-    expect(trigger.textContent).toContain("Local");
-    expect(trigger.textContent).toContain("cadre");
-    expect(trigger.textContent).not.toContain("C:/work/cadre");
-    expect(within(trigger).getByTitle("C:/work/cadre")).toBeDefined();
+    /*
+      Read the *visible* text specifically, not `textContent`. The trigger also carries an `sr-only`
+      description (below), which is in `textContent` and on screen for nobody -- so asserting on the
+      whole node would report the workspace as visible when the only thing that renders it is a
+      screen reader.
+    */
+    expect(visibleText(trigger)).toContain("cadre");
+    // The workspace is no longer *read* here, only hovered for.
+    expect(visibleText(trigger)).not.toContain("Local");
+    expect(visibleText(trigger)).not.toContain("C:/work/cadre");
+    expect(trigger.getAttribute("title")).toBe("Local - C:/work/cadre");
+    /*
+      And the same sentence without a pointer. `aria-label` wins over descendant text, so a screen
+      reader hears the control's name and nothing of the workspace or the path; `aria-describedby`
+      adds it back after the name. Raised in review, 2026-08-28.
+    */
+    const describedBy = trigger.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe("Local - C:/work/cadre");
     expect(within(screen.getByLabelText("chats")).queryByText(/C:\/work\/cadre/)).toBeNull();
+  });
+
+  /*
+    A project with no path at all - the bucket for sessions running outside any known directory.
+
+    This covers the `undefined` case only. Review also raised `path: ""`, which the type permits and
+    which would render a dangling separator; the guard for it is a truthiness check in
+    `ProjectSwitcher`, and it is **not falsifiable from here** because nothing in `session-list`
+    produces an empty string - every path is a `cwd`, a `project.path`, a checkout's path, or
+    absent. Written as a guard against a shape the type allows rather than a bug anyone has hit,
+    and recorded as such rather than fenced by a test that would pass either way.
+  */
+  it("names the workspace alone when the project has no path", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    store.getState().applyEvent({ type: "session.list.result", sessions: [session("s-4", { cwd: "" })] });
+    renderSidebar(store);
+
+    await user.click(screen.getByLabelText("active workspace"));
+    await user.click(screen.getByLabelText("select project Not in project"));
+
+    expect(screen.getByLabelText("active workspace").getAttribute("title")).toBe("Local");
   });
 });
 

@@ -168,12 +168,12 @@ describe("App mount", () => {
     });
     store.getState().setActiveSession("m-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);
-    // The switcher stays ours and stays above the sidebar part. The project name is on it; the path
-    // moved into that line's tooltip when the workspace took the title, and the switcher is still the
-    // only place either is shown at all.
+    // The switcher stays ours and stays above the sidebar part. The project name is the whole of its
+    // one line; the workspace and the path share its tooltip, and the switcher is still the only
+    // place any of the three is shown at all.
     const trigger = screen.getByLabelText("active workspace");
     expect(trigger.textContent).toContain("proj");
-    expect(within(trigger).getByTitle("/proj")).toBeDefined();
+    expect(trigger.getAttribute("title")).toContain("/proj");
   });
 
   /**
