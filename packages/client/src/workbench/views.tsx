@@ -42,6 +42,7 @@
  * nothing to show or hide.
  */
 
+import { useCallback } from "react";
 import { ChatList } from "../components/ChatList.js";
 import { useController } from "../react/context.js";
 import { registerChatsViewActions } from "./chatsViewActions.js";
@@ -163,6 +164,21 @@ async function unhideChats(): Promise<void> {
  */
 function ChatsView() {
   const controller = useController();
+  /*
+    Stable, because `SessionRow` is `memo`ised and this is one of its props: an inline arrow is a new
+    identity on every render of this component, which would make every row's shallow compare fail
+    and undo the memo. It happens to be safe today -- this component does not subscribe to session
+    state, so it does not re-render during a title storm -- but a prop that only works because its
+    owner is currently quiet is a memo waiting to be silently switched off.
+  */
+  const openSession = useCallback((id: string) => {
+    controller.openSession(id);
+    void openSessionEditor(id).catch((error: unknown) => {
+      // The reader clicked a chat and no tab appeared. Reported for the reason `AppShell`
+      // reports the same failure: nothing else on screen would say why.
+      reportWorkbenchProblem("Could not open the session", error);
+    });
+  }, [controller]);
   return (
     <ChatList
       /*
@@ -172,14 +188,7 @@ function ChatsView() {
         heading: it is the component that knows which machines the active project has.
       */
       heading={false}
-      onOpenSession={(id) => {
-        controller.openSession(id);
-        void openSessionEditor(id).catch((error: unknown) => {
-          // The reader clicked a chat and no tab appeared. Reported for the reason `AppShell`
-          // reports the same failure: nothing else on screen would say why.
-          reportWorkbenchProblem("Could not open the session", error);
-        });
-      }}
+      onOpenSession={openSession}
     />
   );
 }
