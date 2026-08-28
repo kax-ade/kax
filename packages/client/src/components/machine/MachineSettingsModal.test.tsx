@@ -7,6 +7,7 @@ import type {
   ProjectInfo,
   SessionSummary,
 } from "@cadre/protocol";
+import { useState } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -270,22 +271,36 @@ function snapshot(over: Partial<MachineProvidersSnapshot> = {}): MachineProvider
   };
 }
 
+/**
+ * The menu, already open where a right-click put it, with the state that closing it needs.
+ *
+ * `MachineRowMenu` is a *controlled* menu now: it is the row's context menu, so the row owns the
+ * position and the closing (see `MachineSection`). This harness is that owner in miniature -- and it
+ * has to be a real `useState` rather than a fixed prop, because the case below is precisely about
+ * the menu content unmounting while the modal it opened stays.
+ */
+function OpenMenu({ machineId = "m-1", name = "Studio" }: { machineId?: string; name?: string }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>({ x: 40, y: 60 });
+  return (
+    <MachineRowMenu machineId={machineId} name={name} sessionCount={0} at={at} onClose={() => setAt(null)} />
+  );
+}
+
 describe("MachineRowMenu -> machine settings", () => {
   /*
-    The route to this modal is now a menu item rather than a gear (design 2026-08-28), so the case is
-    two clicks: open the `...`, then select the item. Kept here rather than in `MachineRowMenu`'s own
-    suite because what it proves is about the *modal* -- that it opens, and that it survives the menu
-    content unmounting underneath it, which is the failure the open state living on the menu's owner
-    exists to prevent.
+    The route to this modal is a menu item rather than a gear (design 2026-08-28), and the menu is the
+    row's right-click menu -- so the case starts with it open. Kept here rather than in
+    `MachineRowMenu`'s own suite because what it proves is about the *modal*: that it opens, and that
+    it survives the menu content unmounting underneath it, which is the failure the open state living
+    on the menu's owner exists to prevent.
   */
   it("opens machine settings, and the modal outlives the menu", async () => {
     const store = seed();
     render(
       <AppProvider value={{ store, controller: stubController() }}>
-        <MachineRowMenu machineId="m-1" name="Studio" known sessionCount={0} />
+        <OpenMenu />
       </AppProvider>,
     );
-    await userEvent.click(screen.getByLabelText("more actions for Studio"));
     await userEvent.click(await screen.findByLabelText("settings for Studio"));
     // The rail, not the section heading: "Local folders" is both, and asserting on the text alone
     // would match twice.
@@ -293,7 +308,7 @@ describe("MachineRowMenu -> machine settings", () => {
     expect(screen.getByText("The folders you work in on Studio.")).toBeTruthy();
     // The menu itself is gone - which is the point. A `useState` held inside the menu's content
     // would have been destroyed with it, and the modal above would never have appeared.
-    expect(screen.queryByLabelText("more actions for Studio")?.getAttribute("data-state")).not.toBe("open");
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 

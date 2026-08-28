@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { StoreApi } from "zustand/vanilla";
@@ -257,6 +257,23 @@ describe("MachineSection's view controls", () => {
     );
   }
 
+  /** The header row, reached through the one control on it that carries the machine's name. */
+  function row(): HTMLElement {
+    const header = screen.getByLabelText("new chat on box-m-1").closest("h3");
+    if (header === null) throw new Error("the `+` is not on a header row");
+    return header;
+  }
+
+  /**
+   * Open the machine's menu, which is the row's **context menu**: no `...` to click.
+   *
+   * `fireEvent` rather than `userEvent`, which has no right-click of its own that jsdom honours here.
+   * The event is what matters: it is the same one the <kbd>Menu</kbd> key produces.
+   */
+  function openMenu(): void {
+    fireEvent.contextMenu(row(), { clientX: 40, clientY: 60 });
+  }
+
   it("offers a sort and a horizon inside the row's menu", async () => {
     const user = userEvent.setup();
     renderSection(createSessionStore());
@@ -264,8 +281,9 @@ describe("MachineSection's view controls", () => {
     // controls creeping back onto a line this suite would otherwise still pass with.
     expect(screen.queryByLabelText(SORT)).toBeNull();
 
-    await user.click(screen.getByLabelText(MENU));
+    openMenu();
 
+    expect(await screen.findByRole("menu", { name: MENU })).toBeTruthy();
     expect(await screen.findByLabelText(SORT)).toBeTruthy();
     expect(screen.getByLabelText(HORIZON)).toBeTruthy();
     // Both current answers are readable straight away, which is what the labels on the old second
@@ -291,16 +309,19 @@ describe("MachineSection's view controls", () => {
       intent worth preserving.
     */
     expect(screen.queryByLabelText(GLYPH)).not.toBeNull();
-    expect(screen.queryByLabelText(MENU)).not.toBeNull();
+    // ...and the menu is still reachable, which is the other half of "the fold takes nothing away":
+    // it is the row's own context menu, and a folded row is still the row.
+    openMenu();
+    expect(await screen.findByRole("menu", { name: MENU })).toBeTruthy();
   });
 
-  /** Two submenus over an empty list say nothing the machine's own row does not already say. */
+  /** Two groups over an empty list say nothing the machine's own row does not already say. */
   it("offers no ordering on a machine with no sessions", async () => {
-    const user = userEvent.setup();
     renderSection(createSessionStore(), 0);
 
-    await user.click(screen.getByLabelText(MENU));
+    openMenu();
 
+    await screen.findByRole("menu", { name: MENU });
     expect(screen.queryByLabelText(SORT)).toBeNull();
     expect(screen.queryByLabelText(HORIZON)).toBeNull();
   });

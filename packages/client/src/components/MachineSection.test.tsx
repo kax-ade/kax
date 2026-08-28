@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
@@ -65,6 +66,12 @@ function mount(group: HostGroup, access?: Map<string, "none" | "read" | "write">
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
   if (access !== undefined) store.getState().setMachineAccess(access, SERVER_ID);
+  /*
+    Explicitly unfolded, because the fold is *persisted*: `setMachineCollapsed` writes through
+    `saveSettings`, and a fresh `createSessionStore()` hydrates from the same jsdom `localStorage` --
+    so a case that folds this machine would silently fold it for every case after it in the file.
+  */
+  store.getState().setMachineCollapsed(group.machineId, false);
   return render(
     <AppProvider value={{ store, controller: {} as Controller }}>
       <MachineSection host={group}>
@@ -72,6 +79,34 @@ function mount(group: HostGroup, access?: Map<string, "none" | "read" | "write">
       </MachineSection>
     </AppProvider>,
   );
+}
+
+/** A store with this machine folded and writable, for the cases that want the count on screen. */
+function collapsedStore() {
+  const store = createSessionStore();
+  store.getState().addServer(RELAY_USER);
+  store.getState().ensureContextForServer(RELAY_USER);
+  store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+  store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID);
+  store.getState().setMachineCollapsed("m-1", true);
+  return store;
+}
+
+/**
+ * The header's direct children in DOM order, each reduced to what a reader would call it.
+ *
+ * Names come from `aria-label` where there is one and from the text otherwise, which is the point:
+ * anything in this row that is neither labelled nor legible would show up here as an empty string
+ * and fail the assertion, rather than sliding in unnoticed between two glyphs.
+ */
+function rowOrder(header: HTMLElement): string[] {
+  return [...header.children].map((child) => {
+    /* The two deliberately unspoken children: the flex gap, and the 0x0 anchor the context menu
+       positions against. Both are `aria-hidden`, so neither is in the order a screen reader walks --
+       they are named here only so that a *third* one appearing would be visible in the diff. */
+    if (child.getAttribute("aria-hidden") === "true") return child.tagName === "BUTTON" ? "menu anchor" : "spacer";
+    return child.getAttribute("aria-label") ?? child.textContent ?? "";
+  });
 }
 
 /** The header, and whatever the component put after it inside the same block. */
@@ -161,36 +196,191 @@ describe("MachineSection - what the header says", () => {
     expect(screen.queryByRole("img", { name: "this machine" })).toBeNull();
   });
 
-  it("offers one menu, and no gear or `+` beside it", () => {
-    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
-    const { header } = headerAndSiblings();
-    expect(within(header).getByLabelText("more actions for Studio")).toBeTruthy();
-    // The two controls the menu absorbed. Their labels are reused *inside* it, so the assertion is
-    // about the header specifically.
-    expect(within(header).queryByLabelText("settings for Studio")).toBeNull();
-    expect(within(header).queryByLabelText("new chat on Studio")).toBeNull();
+  /*
+    Reading order, which is the whole of this change: identity on the left, then state and the one
+    action on the right, with the spacer holding the two apart. Asserted as the header's direct
+    children rather than as pixels -- jsdom has no layout, so the DOM order *is* the claim, and it is
+    the order a screen reader walks regardless of how flexbox arranges it.
+  */
+  it("orders the row: dot, name, fold | count, permission, plus", () => {
+    const store = collapsedStore();
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <MachineSection host={host({ sessions: [session("s-1"), session("s-2")] })}>
+          <li>a session row</li>
+        </MachineSection>
+      </AppProvider>,
+    );
+    expect(rowOrder(headerAndSiblings().header)).toEqual([
+      "machine online",
+      "Studio",
+      "expand Studio",
+      "spacer",
+      "2",
+      "You can run and type here",
+      "new chat on Studio",
+      "menu anchor",
+    ]);
   });
 
   /*
-    The slot the pending row uses. `ChatList` decides *when* to fill it -- a machine that is not
-    enrolled has no sessions to order and no settings to open, so it gets the enrol button and no
-    menu -- and this pins the half `MachineSection` owns: a filled slot replaces the menu rather than
-    joining it, so the header never carries both.
+    Expanded, the count goes: a machine whose rows you can see does not need to be told how many
+    there are. Everything else keeps its slot, so the `+` does not slide under the cursor when a fold
+    opens -- which is why the count is the innermost thing on the right and the `+` the outermost.
   */
-  it("lets the caller replace the menu, rather than adding to it", () => {
+  it("keeps the plus in the same slot when the count is gone", () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    const order = rowOrder(headerAndSiblings().header);
+    expect(order).toEqual([
+      "machine online",
+      "Studio",
+      "collapse Studio",
+      "spacer",
+      "You can run and type here",
+      "new chat on Studio",
+      "menu anchor",
+    ]);
+  });
+
+  /* One trailing control, and it is the `+`. The `...` that used to hold this slot is gone. */
+  it("offers a plus and no `...`", () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    const { header } = headerAndSiblings();
+    expect(within(header).getByLabelText("new chat on Studio")).toBeTruthy();
+    expect(within(header).queryByRole("button", { name: "more actions for Studio" })).toBeNull();
+    // The gear's label is reused *inside* the menu, so this assertion is about the header specifically.
+    expect(within(header).queryByLabelText("settings for Studio")).toBeNull();
+  });
+});
+
+describe("MachineSection - right-click is the rest of the row", () => {
+  /*
+    The menu has no visible trigger, so this is the only way in -- and the only test that says the
+    row is wired to one at all. `contextmenu` rather than a click, because that is the event the
+    <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd> also produce.
+  */
+  it("opens the machine's menu, naming the machine", async () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
+    expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
+    expect(screen.getByLabelText("settings for Studio")).toBeTruthy();
+  });
+
+  /*
+    Nothing renders until the row is asked. `MachineRowMenu` itself *is* mounted on every non-pending
+    row -- it has to be, since it holds the open state and outlives the content that opens the
+    settings modal -- so what this pins is that its content is not: no menu, and therefore none of
+    the view controls that read `useMachineSessionView`. That hook lives in `MachineViewControls`,
+    inside the content, so a sidebar of twenty machines carries no view subscriptions at all until
+    one of them is right-clicked.
+  */
+  it("draws no menu before the right-click", () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  /*
+    Escape puts focus back on the control it was taken from -- **not** on the menu's own trigger,
+    which is where Radix would put it and which here is a 0x0 `aria-hidden` anchor. Focus parked
+    there is invisible, unclickable, and the point Tab resumes from, so this is the assertion that
+    the `onCloseAutoFocus` override is still wired: without it `document.activeElement` is the anchor
+    (verified by reverting it).
+  */
+  it("hands focus back to the row on Escape, not to the hidden anchor", async () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    const fold = screen.getByLabelText("collapse Studio");
+    fold.focus();
+    fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
+    await screen.findByRole("menu", { name: "more actions for Studio" });
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(fold);
+  });
+
+  /*
+    ...and a mouse right-click, where nothing in the row had focus to record, falls back to the fold.
+
+    Asserted as a *concrete* element rather than as "not the hidden anchor", which the `<body>` would
+    also satisfy -- and the `<body>` is the failure this is about: it is where Tab resumes from, so
+    focus left there sends the reader's next keystroke to the top of the document.
+  */
+  it("falls back to the fold when the menu came from a click", async () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
+    await screen.findByRole("menu", { name: "more actions for Studio" });
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(screen.getByLabelText("collapse Studio"));
+  });
+
+  /*
+    And the recorded control is re-checked before it is used, because `focus()` on a node that has
+    left the document is silently a no-op -- which would land on the `<body>` while looking like a
+    restore. Removing the node stands in for a re-render that drops it; what matters is that the
+    fallback runs rather than that this particular path is reachable from the UI today.
+  */
+  it("falls back to the fold when the control it recorded has gone", async () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    const plus = screen.getByLabelText("new chat on Studio");
+    plus.focus();
+    fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
+    await screen.findByRole("menu", { name: "more actions for Studio" });
+
+    plus.remove();
+    await userEvent.keyboard("{Escape}");
+
+    expect(document.activeElement).toBe(screen.getByLabelText("collapse Studio"));
+  });
+
+  /*
+    And it stops the browser's own menu, which in the packaged app is `Reload`/`Inspect` -- the wrong
+    answer to a right-click on a machine, and it would appear beside ours rather than instead of it.
+  */
+  it("prevents the browser's menu", () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    headerAndSiblings().header.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+});
+
+describe("MachineSection - the pending row", () => {
+  function mountPending() {
     const store = createSessionStore();
     store.getState().addServer(RELAY_USER);
     store.getState().ensureContextForServer(RELAY_USER);
     store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
     render(
       <AppProvider value={{ store, controller: {} as Controller }}>
-        <MachineSection host={host({ pending: true })} addSlot={<button type="button">enrol</button>}>
+        <MachineSection host={host({ pending: true, known: false })} addSlot={<button type="button">enrol</button>}>
           <li>a session row</li>
         </MachineSection>
       </AppProvider>,
     );
+  }
+
+  /*
+    The slot the pending row uses is the `+`'s slot, which is why it is one node and not two
+    controls: a box that is not enrolled has no id to spawn against, so offering both would offer an
+    action that cannot work.
+  */
+  it("replaces the plus with the caller's enrol button", () => {
+    mountPending();
     const { header } = headerAndSiblings();
     expect(within(header).getByRole("button", { name: "enrol" })).toBeTruthy();
-    expect(within(header).queryByLabelText("more actions for Studio")).toBeNull();
+    expect(within(header).queryByLabelText("new chat on Studio")).toBeNull();
+  });
+
+  /* ...and no menu either: nothing to order, and no settings for a machine the relay has not got. */
+  it("has no context menu", () => {
+    mountPending();
+    fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  /* Which also means the browser's own menu is left alone -- there is nothing of ours to put there. */
+  it("leaves the browser's menu to the browser", () => {
+    mountPending();
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    headerAndSiblings().header.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
   });
 });

@@ -3,7 +3,7 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **The two view controls in a machine's `...`, and the rows they govern.**
+ * **The two view controls in a machine's context menu, and the rows they govern.**
  *
  * The hook, the persistence and the filter each have their own unit coverage; what is only true in
  * a browser is the pair of things below. The first is that the controls are *reachable* -- they live
@@ -22,13 +22,19 @@ import { gotoScenario } from "./_ready";
  * Its own file rather than a case in `scenarios.spec.ts`, which CI already shards as one worker.
  */
 test.describe("machine session horizon", () => {
-  const MENU = "more actions for Studio Workstation";
   const HORIZON = "how far back Studio Workstation's sessions go";
   const SORT = "sort Studio Workstation's sessions";
+  /** The header row, located by the one control on it that carries the machine's name. */
+  const ROW = "h3:has([aria-label='new chat on Studio Workstation'])";
 
-  /** Open the machine's `...`. Every control below is behind it now. */
+  /**
+   * Open the machine's menu, which is the row's **context menu**: right-click it.
+   *
+   * There is no `...` to click any more -- it gave its slot back to the `+` -- so this is also the
+   * one case in the file that would notice if the row stopped listening for `contextmenu` at all.
+   */
   async function openMenu(page: Page): Promise<void> {
-    await page.getByLabel(MENU).first().click();
+    await page.locator(ROW).first().click({ button: "right" });
     await expect(page.getByRole("menu").first()).toBeVisible();
   }
 
@@ -114,18 +120,59 @@ test.describe("machine session horizon", () => {
   });
 
   /**
+   * **The keyboard route in, asserted in a browser rather than assumed.**
+   *
+   * The design rests on one claim: a menu with no trigger is still reachable, because browsers fire
+   * `contextmenu` for <kbd>Shift+F10</kbd> and the <kbd>Menu</kbd> key at whatever has focus, and the
+   * row listens for it. Nothing under jsdom can check that -- a unit test dispatches the event
+   * itself, which assumes the very thing in question. If Chromium ever stopped doing it, the sort,
+   * the horizon and the settings would be mouse-only and every existing case would still pass.
+   *
+   * Escape is the second half, and it is why `onCloseAutoFocus` is overridden: Radix returns focus to
+   * its trigger, and this trigger is a 0x0 `aria-hidden` anchor. Focus parked there is where Tab
+   * would resume from, so a reader who opened the menu on the fold and closed it would find their
+   * next Tab starting from nowhere visible.
+   */
+  test("opens on Shift+F10 and hands focus back on Escape", async ({ page }) => {
+    await gotoScenario(page, "sidebar-session-horizon");
+    const fold = page.getByRole("button", { name: /collapse Studio Workstation/i });
+    await fold.focus();
+
+    await page.keyboard.press("Shift+F10");
+
+    await expect(page.getByRole("menu").first()).toBeVisible();
+    await expect(page.getByRole("menuitemradio", { name: "Last 7 days" })).toBeVisible();
+
+    await page.keyboard.press("Escape");
+
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(fold).toBeFocused();
+
+    /*
+      And a mouse-opened menu closes onto the fold too, rather than onto the `<body>`. That is the
+      half a unit test cannot really check: in a browser, focus on the body is the point sequential
+      navigation restarts from, so the next Tab would leave the sidebar entirely.
+    */
+    await page.locator(ROW).first().click({ button: "right" });
+    await expect(page.getByRole("menu").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await expect(fold).toBeFocused();
+  });
+
+  /**
    * A machine is one row **either way**, which is the claim that replaced "the second line goes away
    * when it folds".
    *
    * The controls used to vanish with the fold because they lived on a line that only existed while
    * expanded. They no longer do, and that is the better behaviour rather than a leftover: setting an
-   * order before unfolding a machine is a reasonable thing to want, and the menu is the same one
-   * control in both states. What is asserted instead is the height -- unchanged by folding, because
-   * there was never anything under the heading to take away.
+   * order before unfolding a machine is a reasonable thing to want, and a right-click on the row
+   * reaches them in both states. What is asserted instead is the height -- unchanged by folding,
+   * because there was never anything under the heading to take away.
    */
   test("is one row folded and unfolded alike", async ({ page }) => {
     await gotoScenario(page, "sidebar-session-horizon");
-    const header = page.locator("h3:has([aria-label='more actions for Studio Workstation'])").first();
+    const header = page.locator(ROW).first();
     const expanded = (await header.boundingBox())!.height;
 
     await page.getByRole("button", { name: /collapse Studio Workstation/i }).click();

@@ -1,29 +1,23 @@
+import { useState } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { MachineRowMenu } from "./MachineRowMenu.js";
 
-/*
-  The draft pane is a workbench module: it reaches into `@codingame/monaco-vscode-api` and has no
-  business loading in jsdom. `openDraftPane` already defers that behind a dynamic import, so mocking
-  it here is about *observing* the call rather than about avoiding a crash.
-*/
-const openDraftPane = vi.fn(async (_machineId: string) => {});
-vi.mock("../workbench/openDraft.js", () => ({
-  openDraftPane: (machineId: string) => openDraftPane(machineId),
-  closeDraftPane: async () => {},
-}));
-
 /**
- * The machine row's `...`: the four things a machine can do, now that its row has no room for them.
+ * The machine row's context menu: what is left after the row took its `+` back.
  *
  * What is worth pinning here is not that a menu renders. It is that the two controls folded into it
- * still *write the store* (a submenu bound to nothing would look identical), that the refusable item
- * refuses **reachably**, and that the ordering/horizon pair stays out of a menu where they would act
- * on an empty list.
+ * still *write the store* (a group bound to nothing would look identical), that they stay out of a
+ * menu where they would act on an empty list, and that the menu says **which machine** it is about --
+ * which is a harder claim now than when a labelled `...` opened it, because the anchor a right-click
+ * positions is `aria-hidden` and nameless by design.
+ *
+ * Driven through a controlled harness rather than a trigger, for the same reason: there is no trigger.
+ * `MachineSection`'s suite covers the right-click that produces the position.
  */
 
 const RELAY_URL = "http://relay.test";
@@ -39,69 +33,56 @@ const RELAY_USER = {
   relayOnly: true,
 };
 
-function mount(over: { known?: boolean; sessionCount?: number } = {}) {
+/** The menu as the row hands it over: open at a point, with somewhere for `onClose` to go. */
+function OpenMenu({ sessionCount }: { sessionCount: number }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>({ x: 12, y: 34 });
+  return (
+    <MachineRowMenu machineId="m-1" name="Studio" sessionCount={sessionCount} at={at} onClose={() => setAt(null)} />
+  );
+}
+
+function mount(over: { sessionCount?: number } = {}) {
   const store = createSessionStore();
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+  /*
+    Back to the defaults first. This view is *persisted* -- the setter writes through `saveSettings`
+    and a fresh store hydrates from the same jsdom `localStorage` -- so the cases below that choose an
+    order would otherwise choose it for every case after them. Writing the default deletes the entry.
+  */
+  store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d" });
   render(
     <AppProvider value={{ store, controller: {} as Controller }}>
-      <MachineRowMenu
-        machineId="m-1"
-        name="Studio"
-        known={over.known ?? true}
-        sessionCount={over.sessionCount ?? 3}
-      />
+      <OpenMenu sessionCount={over.sessionCount ?? 3} />
     </AppProvider>,
   );
   return store;
 }
 
-/** Open the `...`. Every case starts here, because every item is behind it. */
-async function openMenu(): Promise<void> {
-  await userEvent.click(screen.getByLabelText("more actions for Studio"));
-}
-
-beforeEach(() => {
-  openDraftPane.mockClear();
-});
-
 describe("MachineRowMenu", () => {
-  it("names itself the way a chat row's menu does", () => {
+  /*
+    The one thing that says which machine these answers govern. The `...` used to carry it, and the
+    0x0 anchor that replaced it is `aria-hidden` -- so if this name were dropped, the menu would be
+    an unattributed list of radio items and nothing on screen would fix that.
+  */
+  it("names the machine on the menu itself, now that no trigger does", async () => {
     mount();
-    const trigger = screen.getByLabelText("more actions for Studio");
-    expect(trigger.getAttribute("title")).toBe("More actions");
-  });
-
-  it("starts a chat on this machine, creating the draft once", async () => {
-    const store = mount();
-    await openMenu();
-    await userEvent.click(await screen.findByLabelText("new chat on Studio"));
-    expect(openDraftPane).toHaveBeenCalledWith("m-1");
-    expect(store.getState().drafts["m-1"]).toBeTruthy();
+    expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
   });
 
   /*
-    The one refusal. `aria-disabled` plus a reachable sentence, **not** Radix's `disabled` -- that
-    removes the item from roving focus and kills its pointer events, so the reason it is refused
-    becomes the one thing on screen nobody can get to.
+    And no `...`: the anchor the menu positions against is not a control. `queryByRole` rather than
+    `queryByLabelText`, because the label the `...` used to wear is now on the menu -- so the claim is
+    that nothing *focusable* answers to it, which is also what keeps it out of the row's tab order.
   */
-  it("refuses a machine the roster does not name, reachably", async () => {
-    const store = mount({ known: false });
-    await openMenu();
-    const item = await screen.findByLabelText("new chat on Studio");
-    expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.getAttribute("data-disabled")).toBeNull();
-    expect(item.getAttribute("title")).toBe("Studio is not in this workspace's machine list");
-    const describedBy = item.getAttribute("aria-describedby");
-    expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
-      "Studio is not in this workspace's machine list",
-    );
-
-    await userEvent.click(item);
-    expect(openDraftPane).not.toHaveBeenCalled();
-    expect(store.getState().drafts["m-1"]).toBeUndefined();
+  it("renders no reachable trigger", () => {
+    mount();
+    expect(screen.queryByRole("button", { name: "more actions for Studio" })).toBeNull();
+    expect(screen.queryByTitle("More actions")).toBeNull();
+    const anchor = document.querySelector("[aria-haspopup='menu']");
+    expect(anchor?.getAttribute("tabindex")).toBe("-1");
+    expect(anchor?.getAttribute("aria-hidden")).toBe("true");
   });
 
   /*
@@ -111,7 +92,6 @@ describe("MachineRowMenu", () => {
   */
   it("marks the current sort and horizon, without a hover", async () => {
     mount();
-    await openMenu();
     expect((await screen.findByRole("menuitemradio", { name: "Last response" })).getAttribute("aria-checked"))
       .toBe("true");
     expect(screen.getByRole("menuitemradio", { name: "Date created" }).getAttribute("aria-checked")).toBe("false");
@@ -122,14 +102,12 @@ describe("MachineRowMenu", () => {
   // landing on "Date created" can still find out what it orders.
   it("names the machine on each group of answers", async () => {
     mount();
-    await openMenu();
     expect(await screen.findByLabelText("sort Studio's sessions")).toBeTruthy();
     expect(screen.getByLabelText("how far back Studio's sessions go")).toBeTruthy();
   });
 
   it("writes the sort through to the store in one click", async () => {
     const store = mount();
-    await openMenu();
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "Date created" }));
     expect(store.getState().machineSessionViews["m-1"]?.sort).toBe("created");
   });
@@ -137,25 +115,21 @@ describe("MachineRowMenu", () => {
   it("writes the horizon through to the store, leaving the sort alone", async () => {
     const store = mount();
     store.getState().setMachineSessionView("m-1", { sort: "created", window: "7d" });
-    await openMenu();
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "All time" }));
     expect(store.getState().machineSessionViews["m-1"]).toEqual({ sort: "created", window: "all" });
   });
 
   /*
-    Nothing to order and no horizon worth naming on a machine with no sessions: the two submenus
-    would be menus over an empty list. This is the gate the second line carried, kept rather than
-    dropped -- a menu of dead controls is worse than a short one.
+    Nothing to order and no horizon worth naming on a machine with no sessions: the two groups would
+    act on an empty list. This is the gate the second line carried, kept rather than dropped -- a menu
+    of dead controls is worse than a short one.
   */
   it("omits ordering and horizon on a machine with no sessions", async () => {
     mount({ sessionCount: 0 });
-    await openMenu();
-    expect(await screen.findByLabelText("new chat on Studio")).toBeTruthy();
+    expect(await screen.findByLabelText("settings for Studio")).toBeTruthy();
     expect(screen.queryByLabelText("sort Studio's sessions")).toBeNull();
     expect(screen.queryByLabelText("how far back Studio's sessions go")).toBeNull();
     expect(screen.queryAllByRole("menuitemradio")).toEqual([]);
-    // The other two survive: a machine with no sessions is exactly one you want to start one on.
-    expect(screen.getByLabelText("settings for Studio")).toBeTruthy();
   });
 
   /*
@@ -165,7 +139,6 @@ describe("MachineRowMenu", () => {
   */
   it("keeps them when the horizon is what emptied the list", async () => {
     mount({ sessionCount: 4 });
-    await openMenu();
     expect(await screen.findByRole("menuitemradio", { name: "All time" })).toBeTruthy();
   });
 });
