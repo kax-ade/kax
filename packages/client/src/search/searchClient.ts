@@ -46,7 +46,16 @@ export type SearchQuery = Omit<SessionSearchCmdMsg, "type" | "machineId" | "requ
 
 /** What this module needs from the engine. Structural, so a test supplies a few lines. */
 export interface SearchWire {
-  send(command: ClientCommandMsg): void;
+  /**
+   * Put a command on the wire, reporting whether it left.
+   *
+   * `void` is allowed because a wire with no opinion has always meant "as far as anyone here knows,
+   * it went" - the engine's own `send` documents that convention, and only an explicit `false` is a
+   * drop the transport actually observed. `MultiMachineTransport` returns exactly that for a
+   * `session.search` naming a machine it has no client for, which is the case this signature exists
+   * to carry: see the fast-fail in {@link SearchClient.searchOne}.
+   */
+  send(command: ClientCommandMsg): void | boolean;
   onEvent(handler: (event: DaemonEventMsg) => void): () => void;
   /** Connection state. Only `"disconnected"` refuses up front, as in `DaemonFsClient`. */
   status?(): string;
@@ -233,7 +242,22 @@ export class SearchClient {
         fail(new Error(`machine "${machineId}" did not answer the search within ${this.timeoutMs} ms`));
       }, this.timeoutMs);
       try {
-        this.wire.send(command);
+        /*
+         * `=== false`, not falsiness, matching the engine's own convention: a wire that returns
+         * `void` has said nothing, and treating that as a drop would fail every search.
+         *
+         * Failing here rather than letting the deadline do it is the whole point. A pool routes a
+         * search by `machineId`, so a machine that has left - a relay key refused, a daemon gone
+         * since the roster was read - has no client to take the frame and `send` says so
+         * immediately. Waiting the full timeout for a fact already in hand costs 15 seconds of
+         * spinner per departed machine, and a fan-out is where several of them arrive at once: the
+         * coverage banner cannot say "no answer from Buildbox" until the slowest row settles, so
+         * one absent machine delays the report about every other one.
+         */
+        if (this.wire.send(command) === false) {
+          fail(new Error(`machine "${machineId}" could not be reached: the search was not delivered`));
+          return;
+        }
       } catch (err) {
         // The pending entry, the timer and the abort listener are already installed; rejecting
         // without `done()` would leave all three behind for a request that never left.

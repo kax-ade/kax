@@ -7,11 +7,17 @@ function fakeWire(options: { status?: () => string } = {}) {
   const events = new Set<(event: DaemonEventMsg) => void>();
   const statuses = new Set<(status: string) => void>();
   let failSends: string | undefined;
+  let undeliverable = false;
   const wire = {
     sent,
     send(command: ClientCommandMsg) {
       if (failSends !== undefined) throw new Error(failSends);
+      // A pool that has no client for the addressed machine returns `false` rather than throwing:
+      // nothing is broken, the frame simply had nowhere to go. See `route()` in
+      // `@cadre/transport`'s `multi-machine.ts`.
+      if (undeliverable) return false;
       sent.push(command);
+      return true;
     },
     onEvent(handler: (event: DaemonEventMsg) => void) {
       events.add(handler);
@@ -30,6 +36,14 @@ function fakeWire(options: { status?: () => string } = {}) {
     },
     breakSends(message: string) {
       failSends = message;
+    },
+    /** Report every subsequent send as not delivered, the way an unrouted machine does. */
+    dropSends() {
+      undeliverable = true;
+    },
+    /** Deliver again, so a later frame is observable after an undeliverable one. */
+    restoreSends() {
+      undeliverable = false;
     },
     /** The `session.search` frames only, in order. */
     searches() {
@@ -138,6 +152,33 @@ describe("SearchClient.searchOne", () => {
       wire.breakSends("socket closed");
       await expect(client.searchOne("m-1", query)).rejects.toThrow(/socket closed/);
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails at once when the wire says the search was not delivered", async () => {
+    vi.useFakeTimers();
+    try {
+      const wire = fakeWire();
+      const client = createSearchClient(wire);
+      wire.dropSends();
+
+      // No timer advance anywhere in this case: the rejection has to be the send's answer, not the
+      // deadline's. A machine that has left the pool is a fact already in hand, and spending the
+      // full timeout to restate it holds the coverage banner - and every other machine's row with
+      // it - for 15 seconds of nothing.
+      await expect(client.searchOne("m-gone", query)).rejects.toThrow(/could not be reached/);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // And the request left nothing behind in the pending map. Asserted through `dispose`, which
+      // cancels everything still in flight: a leaked entry would put a `request.cancel` on a wire
+      // that is delivering again, for a search that was never sent in the first place. The timer
+      // count above cannot see this - clearing the timer and forgetting the map entry is exactly
+      // the half-cleanup a regression would produce.
+      wire.restoreSends();
+      client.dispose();
+      expect(wire.sent.filter((command) => command.type === "request.cancel")).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
