@@ -67,8 +67,30 @@ function renderSignedIn(joined: JoinedServer, injected: AccountSettingsProps = {
   jsdom has neither half of the object-URL API, and both are on the path a picture takes here: the
   read ends in `createObjectURL` and replacing one ends in `revokeObjectURL`.
 */
-URL.createObjectURL ??= () => "blob:stub";
-URL.revokeObjectURL ??= () => {};
+/*
+  Defined **unconditionally**, and as configurable own properties, rather than with `??=`.
+
+  `??=` assumes the runtime does not already have these, which is a claim about jsdom that the
+  process outside jsdom can falsify: Node has had `URL.createObjectURL` since v16, so whether the
+  name is already taken -- and by what -- varies with the Node the suite happens to run under. When
+  the native survives, `vi.spyOn` below is spying on a function that expects a `node:buffer` Blob and
+  is handed a jsdom one, so it throws; `fetchAvatarBlobUrl` catches, returns `undefined`, and the
+  failures read as "no picture was drawn" rather than as "this stub did not take".
+
+  That is precisely what happened: green on Node 26 locally, four failures on Node 22 in CI, same
+  commit. `defineProperty` makes the spy target a plain, configurable, writable own property in
+  every runtime, so the test depends on nothing the environment supplies.
+*/
+Object.defineProperty(URL, "createObjectURL", {
+  value: () => "blob:stub",
+  writable: true,
+  configurable: true,
+});
+Object.defineProperty(URL, "revokeObjectURL", {
+  value: () => {},
+  writable: true,
+  configurable: true,
+});
 
 /** The status probe, injected: see `Injected` in the component for why not via `fetchImpl`. */
 /*
@@ -228,7 +250,8 @@ describe("AccountSettings", () => {
     expect(await screen.findByText("saved")).toBeDefined();
   });
 });
-
+
+
 
 /*
   The profile picture, which shares this section because it is the other thing that is true of an
