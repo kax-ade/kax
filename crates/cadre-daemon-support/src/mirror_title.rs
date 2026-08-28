@@ -264,7 +264,7 @@ impl MirrorTitleSet {
         let mut ids: Vec<String> = self
             .titles
             .values()
-            .filter(|record| !record.cwd.as_deref().is_some_and(|cwd| publishable(cwd)))
+            .filter(|record| !record.cwd.as_deref().is_some_and(publishable))
             .map(|record| record.session_id.clone())
             .collect();
         ids.sort_unstable();
