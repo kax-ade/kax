@@ -49,6 +49,7 @@ import { readMachinePermissions } from "../../relay/permissions.js";
 import { listUsers, NotOwnerError, type RelayUserInfo } from "../../relay/shares.js";
 import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.js";
 import { Button } from "../ui/button.js";
+import { UserCard } from "../UserCard.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
 import { workspaceRoleCapabilities } from "../workspace/roleCapabilities.js";
 
@@ -276,12 +277,20 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 className="flex items-start gap-2 rounded-md bg-background px-2 py-1.5"
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm" title={member.userId}>
-                    {member.displayName}
-                    {member.userId === server?.userId ? (
-                      <span className="ml-1 text-[10px] text-muted-foreground">you</span>
-                    ) : null}
-                  </span>
+                  {/* The name opens the person's profile, the same card every other place that
+                      names somebody opens - see `UserCard`. */}
+                  <UserCard
+                    userId={member.userId}
+                    label={`about ${member.displayName}`}
+                    className="block min-w-0 max-w-full"
+                  >
+                    <span className="block truncate text-sm" title={member.userId}>
+                      {member.displayName}
+                      {member.userId === server?.userId ? (
+                        <span className="ml-1 text-[10px] text-muted-foreground">you</span>
+                      ) : null}
+                    </span>
+                  </UserCard>
                   {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
                       a column of timestamps to the second is unscannable. */}
                   <span
