@@ -8,7 +8,13 @@ import type {
   SessionSummary,
   VcsHealth,
 } from "@cadre/protocol";
-import { NO_DIRECTORY_KEY, groupSessionsByMachine, normalizePath, type ProjectGroup } from "./machine-overview.js";
+import {
+  NO_DIRECTORY_KEY,
+  groupSessionsByMachine,
+  normalizePath,
+  registrableFolder,
+  type ProjectGroup,
+} from "./machine-overview.js";
 import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
 import { t } from "../i18n/index.js";
 
@@ -127,6 +133,7 @@ export interface HostGroup {
  */
 export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 
+
 /**
  * What the client knows about a local machine that is not on this relay yet.
  *
@@ -198,6 +205,10 @@ export interface ChatListModel {
    * Every unclaimed folder sessions are running in, in every context - including the relay one
    * where none of them is an entry. See {@link DiscoveredFolder} for why this is a field rather
    * than "the inferred entries, filtered".
+   *
+   * **Busiest first**, then by path. The order is part of the answer rather than an implementation
+   * detail: this is a candidate list a reader picks from, and `LocalFoldersSection` shows only the
+   * head of it before asking, so a folder's position decides whether it is seen at all.
    */
   discovered: DiscoveredFolder[];
   /**
@@ -850,7 +861,9 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           folder discovered on one could never be acted on.
         */
         const cwd = project.sessions[0]?.cwd;
-        if (cwd && group.known) {
+        // `registrableFolder` drops the paths that can never be a project however many sessions ran
+        // there -- see its own note on why the filter stops at filesystem roots.
+        if (cwd && group.known && registrableFolder(cwd)) {
           const key = `${group.machine.machineId}:${project.key}`;
           const held = discovered.get(key);
           if (held) held.sessionCount += project.sessions.length;
@@ -985,7 +998,20 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     ...(contextKind === "relay" ? [] : inferred.values()),
     ...(none ? [none] : []),
   ];
-  const found = [...discovered.values()];
+  /*
+    Ordered, not insertion-ordered.
+
+    Insertion order here is "whichever machine group `groupSessionsByMachine` emitted first, then
+    whichever project bucket came out of `byProject` first" -- arbitrary from the reader's side, and
+    the settings page renders the whole list. On a machine with any mirror history that is a dozen or
+    more folders in no order at all, with the one the reader actually works in as likely to be
+    fourteenth as first. Busiest first is the closest thing to "the folders you work in" that the
+    data can actually support; the path breaks ties so the order is stable across renders rather than
+    reshuffling as counts move.
+  */
+  const found = [...discovered.values()].sort(
+    (a, b) => b.sessionCount - a.sessionCount || normalizePath(a.path).localeCompare(normalizePath(b.path)),
+  );
   const active = entries.find((entry) => entry.key === activeKey) ?? entries[0];
   // The persisted key named nothing (a project was removed, or this is a first run): the model
   // falls back to the first entry, so re-run the pass to collect its sessions. Only `hosts` is taken

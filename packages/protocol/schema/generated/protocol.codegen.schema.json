@@ -1430,6 +1430,9 @@
           "items": {
             "$ref": "#/$defs/DaemonBindingInfo"
           }
+        },
+        "machineId": {
+          "type": "string"
         }
       },
       "required": [
