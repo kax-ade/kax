@@ -20,9 +20,11 @@
  */
 
 import { useMemo } from "react";
-import { useSessionState } from "../react/context.js";
+import type { PresenceViewer } from "@cadre/protocol";
+import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
+import { Avatar } from "./Avatar.js";
 
 /** A relay role as the share roster spells it, narrowed to what this surface prints. */
 function roleLabel(t: ReturnType<typeof useT>, effective: string | undefined): string | undefined {
@@ -30,9 +32,13 @@ function roleLabel(t: ReturnType<typeof useT>, effective: string | undefined): s
   return t(`session.profile.role.${effective}` as never);
 }
 
+/** The roles a session owner may hand out, in the order the control offers them. */
+const GRANTABLE_ROLES = ["owner", "collaborator", "observer"] as const;
+
 export function UserProfile({
   userId,
   fallbackName,
+  sessionId,
 }: {
   userId: string;
   /**
@@ -44,14 +50,59 @@ export function UserProfile({
    * beats any snapshot.
    */
   fallbackName?: string;
+  /**
+   * The conversation this card was opened from, if any - which decides whether it is a description
+   * or a control.
+   *
+   * A relay role is per session, so without one there is nothing `grantRole` could be called with
+   * and the Access row stays the read-only text it has always been. See {@link UserCard}.
+   */
+  sessionId?: string;
 }) {
   const t = useT();
+  const controller = useController();
   const presence = useSessionState((s) => s.presence);
   const knownUsers = useSessionState((s) => s.knownUsers);
   const me = useSessionState((s) => s.userId);
   const mentions = useSessionState((s) => s.mentions);
 
+  /*
+    The named session's roster first, when there is one, and every session's after it.
+
+    The two can disagree: somebody can be an owner here and an observer next door, and the card was
+    opened from *this* conversation - so answering from whichever roster happened to be first in a
+    Map's iteration order would print a role for a session the reader is not looking at, and offer a
+    control that changed a different one.
+  */
   const found = useMemo(() => {
+    const fromViewers = (viewers: readonly PresenceViewer[]) => {
+      const viewer = viewers.find((candidate) => candidate.userId === userId);
+      if (viewer === undefined) return undefined;
+      return {
+        name: viewer.name,
+        online: true,
+        effective: viewer.role,
+        verified: viewer.verified === true,
+        avatar: viewer.avatar,
+        /**
+         * Whether this came from the roster the card was opened from - which is the only roster
+         * whose *role* may be shown or changed here.
+         *
+         * The fallback below deliberately keeps answering the name/online questions from any
+         * roster, because those are the same answer everywhere. A role is not: somebody can be an
+         * owner here and an observer next door, so printing the neighbour's role under a heading
+         * that says "Access" - or worse, offering a control whose current value came from one
+         * session and whose `grantRole` targets another - is the exact confusion the ordering above
+         * was written to avoid, left open on the path where they are no longer in this session at
+         * all.
+         */
+        inThisSession: false,
+      };
+    };
+    if (sessionId !== undefined) {
+      const here = fromViewers(presence.get(sessionId) ?? []);
+      if (here !== undefined) return { ...here, inThisSession: true };
+    }
     /*
       Presence first, and it answers two questions at once: whether they are attached *right now*,
       and their name as a live client reports it. `knownUsers` is the fallback and is where somebody
@@ -59,13 +110,18 @@ export function UserProfile({
       hour-old mention still nameable.
     */
     for (const viewers of presence.values()) {
-      const viewer = viewers.find((candidate) => candidate.userId === userId);
-      if (viewer !== undefined) return { name: viewer.name, online: true, effective: viewer.role };
+      const elsewhere = fromViewers(viewers);
+      if (elsewhere !== undefined) return elsewhere;
     }
     const known = knownUsers.get(userId);
-    if (known !== undefined) return { name: known.name, online: false, effective: undefined };
+    if (known !== undefined) {
+      return {
+        name: known.name, online: false, effective: undefined, verified: false,
+        avatar: undefined, inThisSession: false,
+      };
+    }
     return undefined;
-  }, [userId, presence, knownUsers]);
+  }, [userId, sessionId, presence, knownUsers]);
 
   /** How many chats this person is currently owed an answer in, as far as this client has been told. */
   const owed = useMemo(() => {
@@ -74,7 +130,25 @@ export function UserProfile({
     return total;
   }, [mentions, userId]);
 
-  const role = roleLabel(t, found?.effective);
+  // Only ever the role held *here*. A person visible through the elsewhere-fallback has an
+  // `effective` from another conversation, and this surface has no honest way to caption it.
+  const role = found?.inThisSession === true || sessionId === undefined
+    ? roleLabel(t, found?.effective)
+    : undefined;
+  /*
+    Whether this card may *change* the role rather than only print it - the same three-part condition
+    the deleted `Viewing:` strip applied inline, moved here with the control it guards.
+
+    The self-exclusion is not politeness: an owner who demoted themselves would be the last owner
+    gone from a session nobody else can grant on, and the strip has always refused it for that
+    reason.
+  */
+  const mayGrant = sessionId !== undefined
+    && userId !== me
+    // `inThisSession` and not merely `found !== undefined`: a control fed by a neighbouring
+    // roster would show a role from one session and grant into another.
+    && found?.inThisSession === true
+    && (presence.get(sessionId) ?? []).find((viewer) => viewer.userId === me)?.role === "owner";
   // The heading only. A snapshot says nothing about status or access, so it deliberately does not
   // become a `found` -- the "not in this relay" panel still has to appear beneath it.
   const heading = found?.name ?? fallbackName ?? userId;
@@ -82,12 +156,13 @@ export function UserProfile({
   return (
     <div className="flex flex-col gap-3" data-cadre-profile={userId}>
       <header className="flex items-center gap-2.5">
-        <span
-          aria-hidden
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium"
-        >
-          {heading.slice(0, 2).toUpperCase()}
-        </span>
+        <Avatar
+          userId={userId}
+          name={heading}
+          {...(found?.avatar === undefined ? {} : { avatar: found.avatar })}
+          size={36}
+          letters={2}
+        />
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium">{heading}</h2>
           {/* The id, always, and not only as a fallback. Two people can share a display name, and
@@ -112,10 +187,44 @@ export function UserProfile({
               {found.online ? t("session.profile.online") : t("session.profile.offline")}
             </dd>
           </div>
-          {role !== undefined ? (
+          {mayGrant && sessionId !== undefined ? (
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-muted-foreground">{t("session.profile.access")}</dt>
+              <dd>
+                <select
+                  aria-label={t("session.sessionPanel.roleSelectAria", { name: heading })}
+                  // `bg-accent` rather than `bg-background`: inside a popover the background token is
+                  // the card's own colour, and the control would lose its shape against it.
+                  className="rounded bg-accent px-1 py-0.5 text-xs font-medium"
+                  value={found.effective ?? "collaborator"}
+                  onChange={(e) =>
+                    controller.grantRole(sessionId, userId, e.target.value as (typeof GRANTABLE_ROLES)[number])
+                  }
+                >
+                  {/* The `value` is the wire enum and never moves; only the label is translated. */}
+                  {GRANTABLE_ROLES.map((option) => (
+                    <option key={option} value={option}>
+                      {t(`session.profile.role.${option}` as never)}
+                    </option>
+                  ))}
+                </select>
+              </dd>
+            </div>
+          ) : role !== undefined ? (
             <div className="flex items-baseline justify-between gap-4">
               <dt className="text-muted-foreground">{t("session.profile.access")}</dt>
               <dd className="font-medium">{role}</dd>
+            </div>
+          ) : null}
+          {/*
+            The tick the strip carried, now a labelled fact. It drew a bare check beside a name and
+            meant "this relay authenticated them, rather than a daemon merely reporting them" - a
+            security-relevant distinction nobody could have read off the glyph.
+          */}
+          {found.verified ? (
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-muted-foreground">{t("session.sessionPanel.verifiedAria")}</dt>
+              <dd className="font-medium text-ok">{t("session.sessionPanel.verifiedTitle")}</dd>
             </div>
           ) : null}
           {owed > 0 ? (

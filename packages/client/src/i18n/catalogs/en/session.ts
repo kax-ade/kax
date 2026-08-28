@@ -7,10 +7,10 @@
  *
  * Two conventions this area leans on repeatedly:
  *
- * - **An `aria-label` is its own key even when it reads like the visible text.** `viewers` names a
- *   region and `Viewing:` is what the region says; `owner` names an icon and `owner` is also an
- *   option in a `<select>`. Folding them together would make one editorial decision govern two
- *   surfaces that tests select on separately.
+ * - **An `aria-label` is its own key even when it reads like the visible text.** `viewers` names
+ *   the presence region and `Viewing: {{names}}` is what that region says; `verified` labels a row
+ *   and `relay-verified` is its value. Folding them together would make one editorial decision
+ *   govern two surfaces that tests select on separately.
  * - **A whole sentence is one key.** The compact relative times (`{{count}}m ago`) interpolate the
  *   number rather than concatenating it onto a fragment, and the two `tooLarge` variants repeat
  *   their shared tail instead of splitting "is at least" / "reports itself as" out as a clause --
@@ -136,13 +136,23 @@ export const session = {
       "Running in a terminal - this transcript updates only when a whole block finishes, so the terminal can be well ahead of it.",
     openTerminal: "Open the terminal",
     viewersAria: "viewers",
-    viewersLabel: "Viewing:",
-    viewerTitle: "{{name}} - {{role}}",
-    roleOwner: "owner",
-    roleCollaborator: "collaborator",
-    roleObserver: "observer",
-    ownerIconAria: "owner",
-    observerIconAria: "observer",
+    /*
+      What a screen reader is told when somebody joins or leaves, and the reason the avatars are a
+      status region at all. The faces themselves are `aria-hidden` and each is wrapped in a trigger
+      labelled "about <name>" -- fine to reach, useless to be *notified* with, since a change would
+      announce a button rather than a sentence. So the names are also carried in text.
+    */
+    viewersAnnounce: "Viewing: {{names}}",
+    /*
+      The overflow trigger, which is a control rather than a decorative "+2".
+
+      Past three faces the header has no room, and for one release the remainder was an inert span --
+      which quietly removed the only way to reach those people's cards, and with it the only role
+      control in the app. A session owner with five viewers could not change the fifth one's role at
+      all. So the count opens a list of the rest.
+    */
+    viewersMoreAria_one: "1 more viewer",
+    viewersMoreAria_other: "{{count}} more viewers",
     verifiedAria: "verified",
     verifiedTitle: "relay-verified",
     roleSelectAria: "role for {{name}}",
