@@ -343,36 +343,82 @@ export function InlineMentionMenu({
   }, [composer, disabled]);
 
   /*
-    The combobox wiring, applied to a node this component does not render.
+    The autocomplete wiring, applied to a node this component does not render.
 
-    Focus stays in the textarea while the highlight moves, so `aria-activedescendant` is the pattern
-    the ARIA authoring practices call for — without it a screen-reader user hears nothing as they
-    arrow through the list, and no announcement that a list appeared at all. Set imperatively because
-    the textarea belongs to assistant-ui, and torn down on cleanup so a closed menu leaves no
-    `aria-controls` pointing at an element that is gone. Raised by an independent review.
+    Focus stays in the textarea while the highlight moves, so `aria-activedescendant` is what
+    announces the change — without it a screen-reader user hears nothing as they arrow through the
+    list. Set imperatively because the textarea belongs to assistant-ui.
+
+    # Why there is no `role="combobox"` here
+
+    There was, and it was a defect: it was set unconditionally, so **every session** left its
+    composer claiming a role that `<textarea>` may not have. [ARIA in HTML] is explicit — for
+    `textarea` the allowed roles are "no `role` other than `textbox`, which is NOT RECOMMENDED",
+    and the allowed attributes are "global `aria-*` attributes and any `aria-*` attributes
+    applicable to the `textbox` role". So the conforming choice is to set no `role` at all and let
+    the implicit `textbox` stand.
+
+    That is not spec pedantry, and it was measured rather than assumed. In Chromium's accessibility
+    tree a `<textarea role="combobox">` loses the `multiline` property outright, while the same
+    textarea left alone keeps `multiline: true` — a screen-reader user stops being told the field
+    takes more than one line, and loses the by-line navigation that goes with it. Under the old code
+    that cost was paid permanently, in sessions where nobody ever typed an `@`.
+
+    Nothing is given up by dropping it. Every attribute the menu needs is supported on `textbox`:
+    `aria-activedescendant`, `aria-autocomplete` and `aria-haspopup` are in its Supported States and
+    Properties, and `aria-controls` is inherited (WAI-ARIA 1.2 and 1.3, §`textbox`). And the
+    remote-highlight mechanism is specified for this role by name: §4.3.2 requires a user agent to
+    fire a focus event on the referenced element when `aria-activedescendant` changes, for an
+    element "owned by an element that is controlled by an element with role of `combobox`,
+    **`textbox`** or `searchbox` with an `aria-activedescendant` attribute". Chromium bears that
+    out — it resolves the `activedescendant` relation to the remote option identically for the two
+    roles; `multiline` is the only thing that differs.
+
+    `aria-haspopup` and `aria-controls` are not decoration: `aria-autocomplete="list"` carries a MUST
+    that the element also specify `aria-controls` for the collection and an `aria-haspopup` matching
+    that collection's role. The old code set `aria-autocomplete` unconditionally while
+    `aria-controls` came and went, and never set `aria-haspopup` at all, so it breached that
+    requirement in both states.
+
+    The one attribute with no `textbox` equivalent is `aria-expanded`, which is not in that role's
+    supported or inherited lists in either 1.2 or 1.3 (its "Used in Roles" is `application`,
+    `button`, `checkbox`, `combobox`, `gridcell`, `link`, `listbox`, `menuitem`, `row`, `rowheader`,
+    `tab`, `treeitem`). Its job — telling the reader a list just appeared — is done instead by the
+    polite status region below, which also carries the count `aria-expanded` never could. A
+    focus-time property could not have done that job anyway: focus never moves when this menu opens.
+
+    Split in two so arrowing through the list rewrites only `aria-activedescendant`, rather than
+    tearing down and reinstating the controls relation on every keystroke.
+
+    [ARIA in HTML]: https://www.w3.org/TR/html-aria/#el-textarea
   */
+  const open = matches.length > 0;
+  const activeId = open ? matches[selected]?.userId : undefined;
+
   useEffect(() => {
     const node = composer();
-    if (node === null) return;
-    const open = matches.length > 0;
-    node.setAttribute("role", "combobox");
+    if (node === null || !open) return;
     node.setAttribute("aria-autocomplete", "list");
-    node.setAttribute("aria-expanded", String(open));
-    if (open) {
-      node.setAttribute("aria-controls", listId);
-      const person = matches[selected];
-      if (person !== undefined) {
-        node.setAttribute("aria-activedescendant", `${listId}-${person.userId}`);
-      }
-    } else {
-      node.removeAttribute("aria-controls");
-      node.removeAttribute("aria-activedescendant");
-    }
+    node.setAttribute("aria-haspopup", "listbox");
+    node.setAttribute("aria-controls", listId);
+    /*
+      All of it comes off again when the menu closes — including on unmount, so a torn-down panel
+      leaves no `aria-controls` pointing at an element that is gone. A closed composer is a plain
+      multiline textbox with nothing of this component's on it at all.
+    */
     return () => {
-      node.removeAttribute("aria-activedescendant");
-      node.setAttribute("aria-expanded", "false");
+      node.removeAttribute("aria-autocomplete");
+      node.removeAttribute("aria-haspopup");
+      node.removeAttribute("aria-controls");
     };
-  }, [composer, matches, selected, listId]);
+  }, [composer, open, listId]);
+
+  useEffect(() => {
+    const node = composer();
+    if (node === null || activeId === undefined) return;
+    node.setAttribute("aria-activedescendant", `${listId}-${activeId}`);
+    return () => node.removeAttribute("aria-activedescendant");
+  }, [composer, activeId, listId]);
 
   return (
     /*
@@ -384,6 +430,21 @@ export function InlineMentionMenu({
       the text it was completing.
     */
     <div ref={anchor} className="contents">
+      {/*
+        What `aria-expanded` used to say, said in a way a `textbox` is allowed to say it.
+
+        Rendered **always**, with only its text changing: a live region inserted into the DOM at the
+        same moment as its first content is routinely missed, because assistive technology has to
+        have been watching the node already.
+
+        Keyed on the count alone, deliberately. Arrowing through the list is announced by
+        `aria-activedescendant`, and a region that also changed with the highlight would say every
+        name twice. Emptying it on close announces nothing, which is right — a list going away is
+        not news worth interrupting for.
+      */}
+      <div role="status" className="sr-only">
+        {open ? t("session.mentions.pickerAvailable", { count: matches.length }) : ""}
+      </div>
       {matches.length === 0 ? null : (
         <ul
           id={listId}

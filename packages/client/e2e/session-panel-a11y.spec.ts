@@ -191,15 +191,17 @@ test.describe("primary button contrast", () => {
     /*
       The composer by its own attribute, not by role.
 
-      `getByRole("textbox", { name: "Message" })` stopped matching: `InlineMentionMenu` puts
-      `role="combobox"` on the session composer for the `@`-menu's `aria-activedescendant` wiring
-      (#472), and ARIA's `combobox` is not a `textbox`. The role is therefore a live product
-      decision that this case has no opinion about - it is measuring the *Send button's* contrast,
-      and only needs something in the field so the button is enabled - and `data-cadre-composer` is
-      what every other part of the app already uses to mean "the composer", from the workbench's
-      tab-focus handler to the mention menu itself (`transcript/Transcript.tsx`). It is also the
-      same element in a draft pane, where the composer is still a plain textbox, and it does not go
-      through a translated label.
+      `data-cadre-composer` is what every other part of the app already uses to mean "the composer",
+      from the workbench's tab-focus handler to the mention menu itself
+      (`transcript/Transcript.tsx`). It is the same element in a draft pane, and it does not go
+      through a translated label - which matters here because this case is measuring the *Send
+      button's* contrast and only needs something in the field so the button is enabled.
+
+      It used to be written this way for a worse reason: `InlineMentionMenu` put `role="combobox"` on
+      the session composer permanently (#472), so `getByRole("textbox", { name: "Message" })` stopped
+      matching. That role is gone - a `<textarea>` may not carry it - and the composer is a `textbox`
+      again, which the case below asserts on purpose. This locator stays regardless, on its own
+      merits.
     */
     await page.locator("textarea[data-cadre-composer]").fill("a message, so Send is enabled");
     await send.hover();

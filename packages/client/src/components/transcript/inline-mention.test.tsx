@@ -10,7 +10,7 @@
 
 import { emptyConfigStore } from "../../store/configStore.js";
 import { emptyCredentialStore } from "../../store/credentials.js";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -425,13 +425,20 @@ describe("inline @-menu", () => {
     expect(onSubmit).toHaveBeenCalled();
   });
 
-  it("tells assistive technology which option is highlighted", async () => {
-    // Focus stays in the textarea while the highlight moves, so `aria-activedescendant` is the only
-    // thing that announces the change. Raised by an independent review.
+  it("tells assistive technology that a list appeared and which option is highlighted", async () => {
+    /*
+      Focus stays in the textarea while the highlight moves, so `aria-activedescendant` is the only
+      thing that announces the change. Raised by an independent review.
+
+      The "a list appeared" half used to be `aria-expanded`, which this composer may not carry: a
+      `<textarea>` is a `textbox`, and `aria-expanded` is in neither that role's supported nor its
+      inherited properties in WAI-ARIA 1.2 or 1.3. A polite status region does that job instead, and
+      carries the count as well.
+    */
     const { box } = mount();
     await userEvent.click(box);
     await userEvent.type(box, "@");
-    await waitFor(() => expect(box.getAttribute("aria-expanded")).toBe("true"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("2 names available"));
 
     const options = screen.getAllByRole("option");
     expect(box.getAttribute("aria-activedescendant")).toBe(options[0]?.id);
@@ -439,9 +446,83 @@ describe("inline @-menu", () => {
     await waitFor(() =>
       expect(box.getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[1]?.id));
 
+    // The region must *not* follow the highlight, or every name is spoken twice -- once by the live
+    // region and once by the activedescendant focus event.
+    expect(screen.getByRole("status").textContent).toBe("2 names available");
+
+    // ...but it must follow the filter, which is the count changing under the reader.
+    await userEvent.type(box, "ca");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("1 name available"));
+
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(box.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     expect(box.getAttribute("aria-activedescendant")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("leaves the composer a plain multiline textbox, and only borrows it while open", async () => {
+    /*
+      **The `<textarea>` keeps its own role.** `role="combobox"` was set here unconditionally, so
+      every session's composer carried it whether or not anybody typed an `@` -- and [ARIA in HTML]
+      allows `textarea` "no `role` other than `textbox`". The cost is not notional: in Chromium's
+      accessibility tree a `<textarea role="combobox">` loses `multiline` outright, so a
+      screen-reader user stops being told the field takes more than one line.
+
+      This asserts the whole round trip rather than just the closed state. A test that only checked
+      that the attributes were absent would pass just as well if the menu's wiring were deleted
+      altogether, which would leave a blind reader with a list they are never told about.
+
+      [ARIA in HTML]: https://www.w3.org/TR/html-aria/#el-textarea
+    */
+    const borrowed = [
+      "role",
+      "aria-expanded",
+      "aria-autocomplete",
+      "aria-haspopup",
+      "aria-controls",
+      "aria-activedescendant",
+    ];
+    const { box } = mount();
+
+    // By role, not by attribute: this is the thing a screen reader actually resolves.
+    expect(screen.getByRole("textbox", { name: "Message" })).toBe(box);
+    expect(borrowed.filter((name) => box.hasAttribute(name))).toEqual([]);
+
+    await userEvent.click(box);
+    await userEvent.type(box, "@");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+
+    // Open: everything the list needs, all of it legal on a `textbox`. `aria-autocomplete="list"`
+    // carries a MUST that the element also name the collection through `aria-controls` and match
+    // its role through `aria-haspopup`, so those two are load-bearing rather than decorative.
+    expect(box.getAttribute("aria-autocomplete")).toBe("list");
+    expect(box.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(box.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+    expect(box.getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0]?.id);
+    // Still a textbox with the menu *open* -- the role never appears, not even briefly.
+    expect(box.hasAttribute("role")).toBe(false);
+    expect(box.hasAttribute("aria-expanded")).toBe(false);
+    expect(screen.getByRole("textbox", { name: "Message" })).toBe(box);
+
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(borrowed.filter((name) => box.hasAttribute(name))).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "Message" })).toBe(box);
+  });
+
+  it("hands the composer back when the menu unmounts", async () => {
+    // An `aria-controls` outliving the list it points at is a dangling reference, and the panel
+    // being torn down mid-menu is exactly when that happens.
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@");
+    await waitFor(() => expect(box.getAttribute("aria-controls")).not.toBeNull());
+
+    cleanup();
+    expect(box.hasAttribute("aria-controls")).toBe(false);
+    expect(box.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(box.hasAttribute("aria-haspopup")).toBe(false);
+    expect(box.hasAttribute("aria-autocomplete")).toBe(false);
   });
 
   it("offers nothing while disabled, however much is typed", async () => {
