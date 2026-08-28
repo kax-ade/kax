@@ -1871,3 +1871,46 @@ async fn publishes_everything_when_no_scope_is_supplied() {
         Some("b1")
     );
 }
+
+/// **new.** A shard that panics costs its own slice and nothing else.
+///
+/// The branch exists because a `spawn_blocking` join can fail, and it must not take the sweep with
+/// it: the surviving shards' paths still have to arrive, in order, and the panic must not propagate
+/// into the sweep's own task. What is *lost* is one pass over that slice, which the next sweep redoes.
+///
+/// It cannot cause a wrong retirement, and that is the property worth stating plainly here because it
+/// is the one a reader will worry about: [`MirrorDiscovery::sweep`] fills `seen` from the walk, before
+/// it stats anything, and `seen` is retirement's only input — so a path whose shard died is still
+/// known to exist. `a_full_sweep_retires_a_mirror_whose_file_is_gone` covers the other direction.
+#[tokio::test]
+async fn a_panicking_stat_shard_loses_its_own_slice_and_no_other() {
+    let dir = TempDir::new("mirror-shard-panic");
+    let kept: Vec<PathBuf> = (0..3)
+        .map(|index| dir.write(format!("k-{index}.jsonl"), "x"))
+        .collect();
+
+    let good = {
+        let kept = kept.clone();
+        tokio::task::spawn_blocking(move || {
+            kept.into_iter()
+                .filter_map(|path| {
+                    let info = std::fs::metadata(&path).ok().as_ref().and_then(stat_info)?;
+                    Some((path, info))
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let doomed = tokio::task::spawn_blocking(|| -> Vec<(PathBuf, StatInfo)> {
+        panic!("a shard died");
+    });
+
+    // Doomed first, so a naive implementation that stopped at the first error would drop the good
+    // shard behind it and this would catch that rather than the panic alone.
+    let got = collect_shards(vec![doomed, good], 3).await;
+
+    assert_eq!(
+        got.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(),
+        kept,
+        "the surviving shard's paths must arrive, in order"
+    );
+}

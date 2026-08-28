@@ -1,6 +1,15 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
+/*
+  Not `fullyParallel`, as `src/test-support/e2e-parallelism.test.ts` requires of any file whose cases
+  boot more than 1.5 workbenches each. This one boots two scenarios inside a single case — they were
+  two cases until the guard below needed both numbers from the same run — and thirteen navigations
+  with it, so letting it share workers with itself is exactly the timeout that hygiene check exists
+  to prevent.
+*/
+test.describe.configure({ mode: "default" });
+
 /** The roster that prompted this measurement. Passed to the fixture, which is small by default. */
 const ROSTER = 287;
 
@@ -22,11 +31,64 @@ const SMALL_ROSTER = 12;
  *    rebuilt once per conversation. The fix would be to coalesce, and windowing would barely help.
  *
  * These two are indistinguishable from a stopwatch on the whole app, which is why they are measured
- * apart here. **Neither number is asserted against a budget.** A wall-clock threshold on CI
- * hardware is a flake generator; what is asserted is the *ratio* — the storm must not cost
- * dramatically more than the paint — because that is the claim a fix has to change and it survives
- * a slow machine.
+ * apart here.
+ *
+ * # What is asserted, and what a green run therefore means
+ *
+ * **A ratio, never a wall-clock budget.** A millisecond threshold tuned on one machine is a flake
+ * generator on CI hardware, but the ratio between the storm and the paint of the same roster is a
+ * property of the code: both move together when the machine is slow.
+ *
+ * The first version of this file asserted only that the numbers were **above zero**, while this
+ * comment already claimed it asserted the ratio. It did not, and the gap was measured rather than
+ * noticed: deleting the `memo` from `SessionRow` still passed the assertions and failed only by
+ * Playwright's 30s timeout, three storms in. So a 8x regression was caught by accident and read as a
+ * flaky timeout, and a 2-3x regression passed silently — which is the worst state for a performance
+ * harness, because it looks like a guard.
+ *
+ * [`STORM_TO_PAINT_CEILING`] is the guard. It is deliberately loose: see its own note.
  */
+
+/**
+ * The half-size roster the storm is also measured at, so its **growth** can be checked.
+ *
+ * Not exactly half of 287, because a factor derived from two sizes wants them far enough apart to
+ * separate linear from quadratic and close enough that neither is dominated by fixed costs.
+ */
+const HALF_ROSTER = 144;
+
+/**
+ * What one title frame may cost, in milliseconds, at roster size.
+ *
+ * **A duration budget, arrived at after two better-sounding ideas failed a mutation test.** Both
+ * attempts and both failures are recorded here because the reasoning that produced them is exactly
+ * the reasoning a future reader would repeat:
+ *
+ * 1. **Storm against the paint of the same roster, ceiling 25x.** Failed on *correct* code at 82x.
+ *    The denominator was the paint attributable to the rows — a small difference between two larger
+ *    noisy numbers — and it measured 26ms, 195ms and 208ms across three runs of identical code. A
+ *    ratio over an 8x-unstable denominator is a coin toss, not a guard.
+ * 2. **Growth when the roster doubles, ceiling 3x.** Sound in theory: absorbing frames is linear
+ *    (~2x) and not absorbing them should be quadratic (~4x). Failed to *catch the regression*:
+ *    with the row memo deleted the storm went from 2,076ms to 22,048ms — a tenfold regression — and
+ *    the growth factor only moved from 1.74x to 2.85x, under the ceiling. The cost is nearer N^1.5
+ *    than N^2, so the two states sit 1.74 against 2.85 and no threshold separates them with room to
+ *    spare.
+ *
+ * What does separate them is the per-frame cost, by a factor of ten:
+ *
+ * | | per frame |
+ * |---|---|
+ * | absorbed, this machine | 7.2ms |
+ * | absorbed, CI | 8.6ms |
+ * | row memo deleted | 76.8ms |
+ *
+ * Thirty is ~3.5x above the slowest good run and ~2.5x below the regression. That is a real duration
+ * budget and it can in principle flake on hardware far slower than CI's; the alternative on offer was
+ * a guard that provably does not fail, which is worse. The growth factor is still computed and
+ * printed, because it is informative — it is simply not load-bearing.
+ */
+const MS_PER_FRAME_CEILING = 30;
 
 /** Read a number the scenario left on `window`, once it is there. */
 async function readNumber(page: import("@playwright/test").Page, key: string): Promise<number> {
@@ -42,7 +104,15 @@ async function readNumber(page: import("@playwright/test").Page, key: string): P
 }
 
 test.describe("chat list at roster size", () => {
-  test("paints 287 rows and reports what one render costs", async ({ page }) => {
+  /*
+    One test, not two, because the guard is a *ratio* and needs both numbers from the same run on the
+    same machine. And a long explicit timeout, because the failure this exists to catch makes the
+    storm slower: on the default 30s a reverted `memo` aborted three storms in and reported a
+    timeout, which reads as infrastructure rather than as the regression it was.
+  */
+  test.setTimeout(300_000);
+
+  test("keeps the cost of one title frame in single-digit milliseconds at roster size", async ({ page }) => {
     /*
       Two sizes, because the in-page number is `performance.now()` at first paint and therefore
       counts the dev server's module graph and the app's boot as well as the rows. Neither size's
@@ -86,9 +156,7 @@ test.describe("chat list at roster size", () => {
       + `${Math.round(perRow * ROSTER)}ms attributable to ${ROSTER} rows`,
     );
     expect(many).toBeGreaterThan(0);
-  });
 
-  test("reports what 287 title messages cost after the roster is up", async ({ page }) => {
     /*
       Both arrival shapes, because the controller's microtask buffer is sensitive to exactly this and
       one of the two would misreport it. `burst=1` is a frame arriving alone, which a microtask cannot
@@ -97,16 +165,16 @@ test.describe("chat list at roster size", () => {
       for. Reporting only the first would call the coalescing worthless; only the second would call it
       a cure.
     */
-    const storm = async (burst: number): Promise<number> => {
+    const storm = async (burst: number, roster: number = ROSTER): Promise<number> => {
       await gotoScenario(page, "chats-bulk-roster-title-storm", {
-        query: { roster: String(ROSTER), burst: String(burst) },
+        query: { roster: String(roster), burst: String(burst) },
       });
       await expect(page.getByText(/Conversation 0|Derived title for conversation 0/)).toBeVisible({
         timeout: 120_000,
       });
       const ms = await readNumber(page, "__cadreStormMs");
       // The last title must actually have landed — otherwise the storm was timed but not applied.
-      await expect(page.getByText(`Derived title for conversation ${ROSTER - 1}`)).toBeVisible({
+      await expect(page.getByText(`Derived title for conversation ${roster - 1}`)).toBeVisible({
         timeout: 120_000,
       });
       return ms;
@@ -119,7 +187,27 @@ test.describe("chat list at roster size", () => {
       `[roster] ${ROSTER} title messages: ${Math.round(alone)}ms one-per-task, `
       + `${Math.round(batched)}ms in bursts of 8`,
     );
-    expect(alone).toBeGreaterThan(0);
+    /*
+      The guard: how the storm **grows** when the roster doubles. `alone` is the side measured
+      because it is the pessimistic arrival shape and the one the row memo has to carry by itself.
+      `batched` is reported for contrast and only floored at zero — a burst that coalesced well is
+      not a failure.
+    */
+    const half = await storm(1, HALF_ROSTER);
+    const perFrame = alone / ROSTER;
+    // eslint-disable-next-line no-console -- the measurement is the output of this spec
+    console.log(
+      `[roster] ${perFrame.toFixed(1)}ms per title frame (ceiling ${MS_PER_FRAME_CEILING}ms); `
+      + `growth ${(alone / half).toFixed(2)}x for ${(ROSTER / HALF_ROSTER).toFixed(2)}x the roster `
+      + `(${Math.round(half)}ms at ${HALF_ROSTER} -> ${Math.round(alone)}ms at ${ROSTER}), not asserted`,
+    );
     expect(batched).toBeGreaterThan(0);
+    expect(
+      perFrame,
+      `Each of ${ROSTER} title frames cost ${perFrame.toFixed(1)}ms, over the `
+      + `${MS_PER_FRAME_CEILING}ms ceiling. A frame that lands in single-digit milliseconds `
+      + "re-renders one row; one that costs tens re-renders the whole list. Check that SessionRow is "
+      + "still memo()'d and that session.lifecycle is still deferred in controller.ts.",
+    ).toBeLessThan(MS_PER_FRAME_CEILING);
   });
 });

@@ -1565,7 +1565,19 @@ async fn stat_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, StatInfo)> {
                 .collect::<Vec<_>>()
         }));
     }
-    let mut out = Vec::with_capacity(paths.len());
+    collect_shards(handles, per).await
+}
+
+/// Join the shards, in order, keeping what finished and reporting what did not.
+///
+/// Split out of [`stat_all`] so the failure branch below is reachable from a test: nothing in the
+/// closure `stat_all` spawns can panic, so a test that went through it could only ever exercise the
+/// success path.
+async fn collect_shards(
+    handles: Vec<tokio::task::JoinHandle<Vec<(PathBuf, StatInfo)>>>,
+    per: usize,
+) -> Vec<(PathBuf, StatInfo)> {
+    let mut out = Vec::new();
     for handle in handles {
         match handle.await {
             Ok(mut part) => out.append(&mut part),
