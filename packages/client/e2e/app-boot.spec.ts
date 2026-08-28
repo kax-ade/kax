@@ -23,6 +23,25 @@ import type {
 } from "@cadre/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import { newChatOnAnyMachine } from "./_newChat.js";
+import { minutesAgo } from "../src/scenarios/seed.js";
+
+/**
+ * **When these sessions last moved, relative to the run — never a date written in the source.**
+ *
+ * The sidebar narrows every machine to the last seven days by default
+ * (`DEFAULT_MACHINE_SESSION_VIEW`, `store/machineSessionView.ts`), and the horizon is measured on
+ * `lastActivityAt`, which is `modifiedAt` when the daemon supplies one. So a fixture stamped
+ * `2026-08-10` is not a fixed input at all: it is an input that decays, silently, into a session the
+ * list is *right* to hide. These four cases were written when that literal was inside the window and
+ * went red a week later — with `the daemon's session never reached the chat list`, the one thing
+ * that had not happened — and the pane underneath them said so all along:
+ * `No sessions in the last 7 days`, beside a `Show all` button.
+ *
+ * `minutesAgo` is the same helper the scenario fixtures already date themselves with
+ * (`src/scenarios/seed.ts`), for the same reason.
+ */
+const STARTED_AT = minutesAgo(120);
+const MODIFIED_AT = minutesAgo(90);
 
 let server: DistServer;
 let origin: string;
@@ -102,8 +121,8 @@ const SESSION: SessionSummary = {
   name: "Fix the boot ordering",
   projectId: "project-boot",
   status: "running",
-  startedAt: "2026-08-10T12:00:00.000Z",
-  modifiedAt: "2026-08-10T12:30:00.000Z",
+  startedAt: STARTED_AT,
+  modifiedAt: MODIFIED_AT,
   lastSeq: 1,
   state: "alive" as const,
 };
@@ -144,8 +163,8 @@ const PTY_SESSION: SessionSummary = {
   name: "Run it in a terminal",
   projectId: "project-boot",
   status: "running",
-  startedAt: "2026-08-10T12:05:00.000Z",
-  modifiedAt: "2026-08-10T12:31:00.000Z",
+  startedAt: minutesAgo(115),
+  modifiedAt: minutesAgo(89),
   lastSeq: 0,
   state: "alive" as const,
   mode: "pty",
@@ -203,7 +222,9 @@ function stubDaemonHost(received: ClientCommandMsg[] = []): SessionHost {
           type: "session.event",
           sessionId: command.sessionId,
           seq: 1,
-          ts: "2026-08-10T12:30:00.000Z",
+          // The summary's own stamp, for the reason `MODIFIED_AT` gives: a literal here would be a
+          // second thing in this file that rots with the calendar.
+          ts: MODIFIED_AT,
           event: { kind: "assistant_text", data: { text: TRANSCRIPT_LINE } },
         } satisfies DaemonEventMsg);
         /**

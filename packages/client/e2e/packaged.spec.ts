@@ -56,6 +56,7 @@ import type {
   ProjectInfo,
   SessionSummary,
 } from "@cadre/protocol";
+import { minutesAgo } from "../src/scenarios/seed.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const TAURI_CONF = resolve(here, "..", "src-tauri", "tauri.conf.json");
@@ -204,6 +205,18 @@ async function waitForAppPage(browser: Browser, deadlineMs: number): Promise<Pag
 // The daemon behind the window
 // ---------------------------------------------------------------------------
 
+/**
+ * **When this session last moved, relative to the run — never a date written in the source.**
+ *
+ * Same trap as `app-boot.spec.ts` and `session-mode-badge-layer.spec.ts`, and this file is the one
+ * where it would have been hardest to notice: the sidebar's default horizon is the last seven days
+ * (`DEFAULT_MACHINE_SESSION_VIEW`), so the literal `2026-08-13` here had *already* expired — but
+ * this spec is excluded from the default suite (it needs an installed application), so nothing had
+ * yet run it to find out.
+ */
+const STARTED_AT = minutesAgo(120);
+const MODIFIED_AT = minutesAgo(90);
+
 const SESSION: SessionSummary = {
   sessionId: "packaged-session",
   machineId: "local",
@@ -212,8 +225,8 @@ const SESSION: SessionSummary = {
   name: "Ship an installer",
   projectId: "project-packaged",
   status: "running",
-  startedAt: "2026-08-13T12:00:00.000Z",
-  modifiedAt: "2026-08-13T12:30:00.000Z",
+  startedAt: STARTED_AT,
+  modifiedAt: MODIFIED_AT,
   lastSeq: 1,
   state: "alive",
 };
@@ -265,7 +278,7 @@ function stubDaemonHost(): SessionHost {
           type: "session.event",
           sessionId: command.sessionId,
           seq: 1,
-          ts: "2026-08-13T12:30:00.000Z",
+          ts: MODIFIED_AT,
           event: { kind: "assistant_text", data: { text: TRANSCRIPT_LINE } },
         } satisfies DaemonEventMsg);
       }
