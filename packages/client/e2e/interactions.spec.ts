@@ -295,17 +295,22 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
  */
 test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
-  // The pair lives on the Connection page of workspace settings now, reached the way a user reaches
-  // it: through the sidebar dropdown that names the workspace.
+  // The pair lives in the Connection section of the workspace settings page now, reached the way a
+  // user reaches it: through the sidebar dropdown that names the workspace. No section nav to press
+  // on the way - the page stacks all of its sections at once.
   await page.getByLabel("active workspace").click();
   await page.getByRole("menuitem", { name: "workspace settings" }).click();
-  await page
-    .getByRole("navigation", { name: "workspace sections" })
-    .getByRole("button", { name: "Connection" })
-    .click();
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
 
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  /*
+   * Scoped to the Connection section. The page stacks Machines below it, and a machine row offers a
+   * Connect of its own - two buttons with the same name, which the section nav used to keep apart by
+   * showing only one of them at a time. The transport claim below is about the workspace-level one.
+   */
+  await page
+    .locator("[data-workspace-section='connection']")
+    .getByRole("button", { name: "Connect", exact: true })
+    .click();
 
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Connected");
   await expect(page.getByLabel("transport", { exact: true })).toContainText("Relay");

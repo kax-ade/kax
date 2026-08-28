@@ -30,10 +30,11 @@ const SECTIONS = [
 /**
  * Per-project settings, opened from `Project settings…` in the switcher's menu.
  *
- * The same box as `SettingsModal`, `WorkspaceSettingsModal` and `MachineSettingsModal` -- same
- * `Modal`, same 560x820, same navigation column with `aria-current="page"` -- because they are one
- * kind of thing seen at four scopes: this client, the workspace it is looking at, one machine in it,
- * and one project of it. Somebody who has opened any of the others should not have to learn this one.
+ * The same box as `SettingsModal` and `MachineSettingsModal` -- same `Modal`, same 560x820, same
+ * navigation column with `aria-current="page"` -- because they are one kind of thing seen at three
+ * scopes: this client, one machine in it, and one project of it. Somebody who has opened either of
+ * the others should not have to learn this one. (The workspace scope is a *page* now, not a box:
+ * see `workspacePages/WorkspaceSettingsPage`.)
  *
  * ## The project arrives as a prop, and that is what keeps it fresh
  *

@@ -526,9 +526,15 @@ const INERT: SessionPaneApi = {
 /**
  * Register the session editor pane, its input type and its serializer.
  *
- * Must run after `initialize()`; without a workbench it resolves to an inert API
- * rather than importing the service graph, which is what lets `AppShell` call
- * `openSessionEditor` unconditionally and still render in a jsdom unit test.
+ * Must be **started before `initialize()`** - see the call in `services.ts`, which
+ * starts it there and awaits it afterwards. The registrations below are registry
+ * writes and a deferred `withReadyServices` callback, so none of them needs a
+ * service graph; what does need the ordering is the editor part's layout restore,
+ * which drops a persisted session tab whose serializer is not registered yet.
+ *
+ * Without a workbench it resolves to an inert API rather than importing the
+ * service graph, which is what lets `AppShell` call `openSessionEditor`
+ * unconditionally and still render in a jsdom unit test.
  *
  * The class bodies live inside the async body because their base classes only
  * exist once the (dynamically imported) VS Code module has loaded - a static

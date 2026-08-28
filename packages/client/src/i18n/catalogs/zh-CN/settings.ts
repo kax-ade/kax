@@ -50,6 +50,7 @@ export const settings = {
   keybindings: {
     navBack: "后退",
     navForward: "前进",
+    openSearch: "搜索全部会话",
     rejection: "该按键会输入文本。请加上 Ctrl、Alt 或 Meta —— 单独的按键会被从所有文本框中夺走。",
     listeningAria: "为{{label}}按下按键",
     rebindAria: "重新绑定{{label}}，当前为 {{combo}}",

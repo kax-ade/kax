@@ -44,6 +44,7 @@ import type { DaemonStatus, LocalDaemon } from "./platform/localDaemon.js";
 function noopController(): Controller {
   return {
     connect: vi.fn(async () => {}),
+    searchSessions: vi.fn(async () => ({ hits: [], coverage: [], done: true })),
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     connectActive: vi.fn(async () => {}),
@@ -155,7 +156,7 @@ describe("App mount", () => {
       <AppProvider value={{ store: createSessionStore(), controller: noopController() }}><App /></AppProvider>,
     );
     // The switcher, not a Connect button: the header that carried one was deleted, and connecting is
-    // a page of `WorkspaceSettingsModal` now. This asserts the shell still has chrome of its own.
+    // a section of `WorkspaceSettingsPage` now. This asserts the shell still has chrome of its own.
     expect(screen.getByLabelText("active workspace")).toBeDefined();
     expect(container.querySelector("[data-workbench-part='sidebar']")).not.toBeNull();
     expect(container.querySelector("[data-workbench-part='editor']")).not.toBeNull();

@@ -3,6 +3,8 @@ import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
 import { useT } from "../i18n/index.js";
+import { requestSearch } from "../search/intent.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * What the file previewer shows before there is a file in it.
@@ -57,6 +59,25 @@ export async function openPickedFile(machineId: string, path: string, deps: Prev
   await deps.openFile(machineId, path);
 }
 
+/**
+ * Asking for global search, injected for the same reason {@link PreviewOpen} is.
+ *
+ * It opens the search page over this column and focuses its box - the same pair `Ctrl+Shift+F`
+ * sends, for the same reason: the page has to be on screen and the box has to be told what to do.
+ * The button stays because this empty column is where a user with no chat open goes looking, and a
+ * pointer to the feature costs a row.
+ *
+ * Unscoped deliberately, even though this component knows the active chat: the button says *all
+ * chats*, and quietly prefilling `in:<this session>` would make it do the narrower thing its label
+ * denies. Scoping is what the `in:` token is for, and the bar offers it by completion.
+ */
+export type PreviewSearch = () => Promise<void>;
+
+const workbenchSearch: PreviewSearch = async () => {
+  openWorkspacePage("search");
+  requestSearch({ query: "", run: false });
+};
+
 /** The real pair, imported lazily so a jsdom test of this component never loads the workbench. */
 const workbenchOpen: PreviewOpen = {
   async registerRoot(machineId, root) {
@@ -69,7 +90,13 @@ const workbenchOpen: PreviewOpen = {
   },
 };
 
-export function PreviewEmpty({ open = workbenchOpen }: { open?: PreviewOpen }) {
+export function PreviewEmpty({
+  open = workbenchOpen,
+  search = workbenchSearch,
+}: {
+  open?: PreviewOpen;
+  search?: PreviewSearch;
+}) {
   const t = useT();
   const session = useSessionState((state) =>
     state.activeSessionId === undefined ? undefined : state.sessions.get(state.activeSessionId),
@@ -123,6 +150,23 @@ export function PreviewEmpty({ open = workbenchOpen }: { open?: PreviewOpen }) {
       {machineId === undefined ? (
         <p className="text-[10px] text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
       ) : null}
+      {/*
+        The other thing this column can hold, advertised where the column is empty. Search needs no
+        machine and no open chat - it asks every reachable daemon - so it stays enabled in exactly
+        the cold-start state that disables the picker above, which is when a way out is worth most.
+      */}
+      <Button
+        variant="ghost"
+        size="sm"
+        data-cadre-preview-search
+        onClick={() =>
+          void search().catch((failure: unknown) => {
+            setError(failure instanceof Error ? failure.message : String(failure));
+          })
+        }
+      >
+        {t("search.panel.title")}
+      </Button>
       {error ? (
         <p role="alert" className="max-w-[36ch] text-[10px] text-destructive">
           {error}

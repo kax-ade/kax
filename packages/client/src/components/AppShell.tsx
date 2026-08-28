@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { WorkspaceNav } from "./WorkspaceNav.js";
+import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
@@ -426,6 +428,16 @@ export function AppShell() {
         */}
         <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <ProjectSwitcher />
+          {/*
+            Under the workspace title, above everything that lists conversations.
+
+            These three open pages in the editor area rather than panels in this column: the
+            column is 288px and each of them - a query box with a syntax card, a settings form, a
+            roster with a machine-access line per person - wants a page. Putting them here and the
+            page there is also what keeps the chat list visible beside an open page, so Search and
+            Members are somewhere you go rather than a mode that covers the app.
+          */}
+          <WorkspaceNav />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}
@@ -440,6 +452,9 @@ export function AppShell() {
         {/* Same, and for the same reason - see the sidebar above. */}
         <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
+          {/* Before the two notices below, deliberately: a settings page you cannot use because
+              the relay is unreachable must not cover the notice that says so. */}
+          <WorkspacePageHost />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />
