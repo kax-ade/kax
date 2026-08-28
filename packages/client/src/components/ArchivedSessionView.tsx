@@ -318,10 +318,16 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    * disabled deliberately, because browser anchoring defeats the transcript's own tail-following.
    *
    * *A residual, named rather than papered over:* `saved.scrollHeight` is still measured at capture,
-   * so a reflow **during** the round trip leaves the restore off by that reflow's own height. That
-   * is bounded by the reflow (tens of pixels) where the defect above was bounded by the page
-   * (hundreds), and closing it needs a live re-measure of the kind `Transcript.tsx`'s `Anchor.awaited`
-   * carries. Not worth a second mechanism here until something shows the jitter mattering.
+   * so a reflow **during** the round trip is added to the correction and leaves the restore off by
+   * that reflow's own height. Measured while building the regression test: on a cold browser
+   * `Hanken Grotesk` settles under this fixture at 22px per assistant bubble, 364px across the
+   * transcript. So it is bounded by *the reflow* where the defect above was bounded by *the page*
+   * (2,878px in the same run - an eighth of the error, and only when a reflow coincides with a step
+   * rather than on every step that one ever raced). Closing it needs a live re-measure of the kind
+   * `Transcript.tsx`'s `Anchor.awaited` carries, and the case that would justify one is a reflow
+   * landing strictly *inside* the round trip; the one measured here landed in the same frame as the
+   * prepend, which no re-measure can be in front of. Left as one mechanism until something poses
+   * that case.
    *
    * The observer is the awkward half and it is not optional: `useExternalStoreRuntime` republishes
    * its adapter from a passive effect *inside* the transcript, so the commit that carries the new

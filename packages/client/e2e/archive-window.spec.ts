@@ -64,6 +64,16 @@ test("a windowed archive renders its tail, its seam, and the step above it", asy
  * made the original defect read as flake. It is applied to **one** box and adds a bounded amount of
  * height, which is what lets the tolerance below be much smaller than the prepend it has to
  * distinguish itself from.
+ *
+ * **And the real font has to be out of the way before any of that starts**, which was not obvious
+ * until it was measured. On a cold browser `Hanken Grotesk` was still settling when the step landed,
+ * and it takes every assistant bubble in this fixture from 244px to 266px - one wrapped line each,
+ * 364px across the transcript, arriving in the same frame as the prepend. That is the *product's*
+ * residual (the anchor remembers the height it was captured at; see the restore effect in
+ * `ArchivedSessionView`) and it is real, but it is not what this case is about, and a case that
+ * sometimes measured it would be the flake the injected stylesheet exists to avoid. So `fonts.ready`
+ * is awaited first, and the exact size of the injected reflow is asserted below - a font landing
+ * anywhere in between fails *that* line, by name, instead of the arithmetic at the end.
  */
 const REFLOW_PX = 16;
 
@@ -104,13 +114,18 @@ test("a window step keeps the reader's place even when the content reflowed whil
     clientHeight: el.clientHeight,
   }));
 
+  // Before anything is measured: the transcript's own webfont must have stopped changing the layout,
+  // or the case races it instead of the stylesheet it injects on purpose. See the header.
+  await page.evaluate(async () => { await document.fonts.ready; });
+  await frame(page);
+
   /*
     Precondition 1, and precondition 2's headroom in the same measurement. Past `SEAM_LOOKAHEAD_PX`
     rather than merely past `READER_AT`, so the reader's initial position - the end of the transcript -
     is itself outside the fetching band and no step is asked for before the gate is closed.
   */
   await expect
-    .poll(async () => (await metrics()).scrollHeight - (await metrics()).clientHeight)
+    .poll(async () => { const at = await metrics(); return at.scrollHeight - at.clientHeight; })
     .toBeGreaterThan(SEAM_LOOKAHEAD_PX + AT_BOTTOM_PX);
 
   await page.evaluate(() => window.__cadreArchiveGate!.hold());
@@ -140,6 +155,9 @@ test("a window step keeps the reader's place even when the content reflowed whil
   await page.addStyleTag({ content: LATE_REFLOW });
   await expect.poll(async () => (await metrics()).scrollHeight).toBeGreaterThan(parked.scrollHeight);
   const reflowed = await metrics();
+  // Exactly the height that was injected and nothing else - which is also the guard against the real
+  // font settling in here after all, since that arrives 22px per bubble rather than 16px once.
+  expect(reflowed.scrollHeight - parked.scrollHeight).toBe(REFLOW_PX);
   expect(reflowed.clientHeight).toBe(parked.clientHeight);
 
   expect(await page.evaluate(() => window.__cadreArchiveGate!.release())).toBeGreaterThanOrEqual(1);
