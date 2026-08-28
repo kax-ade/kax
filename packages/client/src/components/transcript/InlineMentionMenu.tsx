@@ -48,9 +48,20 @@ function writeComposer(node: HTMLTextAreaElement, text: string, caret: number): 
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   if (setter === undefined) return;
   setter.call(node, text);
-  node.dispatchEvent(new Event("input", { bubbles: true }));
+  /*
+    **The caret is restored before the event, not after.** Assigning `value` parks the caret at the
+    end of the text, and the `input` listeners run synchronously inside `dispatchEvent` -- so
+    dispatching first let `sync` read a caret nobody had put there and compute a query out of the
+    whole tail. Completing `@Ca` to `@Cara, look` produced the bogus query `Cara, look`, whose key
+    did not match the latch just set and therefore *cleared* it; the keyup that followed then
+    reopened the menu on a mention that had already been made.
+
+    Invisible whenever the caret ends up at the end of the text anyway, which is every case except
+    the one where the name lands against punctuation -- the case whose test caught it.
+  */
   node.focus();
   node.setSelectionRange(caret, caret);
+  node.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 export function InlineMentionMenu({
@@ -99,10 +110,21 @@ export function InlineMentionMenu({
   */
   const matchesRef = useRef<MentionCandidate[]>([]);
   const selectedRef = useRef(0);
+  const peopleRef = useRef<readonly MentionCandidate[]>(people);
   useLayoutEffect(() => {
     matchesRef.current = matches;
     selectedRef.current = selected;
-  }, [matches, selected]);
+    peopleRef.current = people;
+  }, [matches, selected, people]);
+
+  /**
+   * The `@` of a run the reader dismissed with Escape.
+   *
+   * Separate from {@link dismissed}, which is keyed on the exact query and so lets go the moment
+   * another letter is typed. Suppressing *completion* has to outlast that: dismissing says "this is
+   * not a mention", and a space typed afterwards must not overrule it.
+   */
+  const dismissedRun = useRef<number | undefined>(undefined);
 
   /** This menu's own composer — never the document's first one. See the header. */
   const composer = useCallback((): HTMLTextAreaElement | null => {
@@ -125,6 +147,14 @@ export function InlineMentionMenu({
       const found = findMentionQuery(node.value, caret);
       if (found === undefined) return;
       const next = replaceMentionQuery(node.value, found, caret, person.name);
+      /*
+        Latched **before** the write, not after. `writeComposer` dispatches an `input`, so the sync it
+        triggers runs re-entrantly *inside* this call -- and with the latch set afterwards that sync
+        saw an unlatched, freshly-completed run and completed it again, without end.
+      */
+      const completed = findMentionQuery(next.text, next.caret);
+      dismissed.current =
+        completed === undefined ? undefined : `${completed.start}:${completed.query}`;
       writeComposer(node, next.text, next.caret);
       /*
         **Latch the run we just completed, or it reopens the menu on itself.**
@@ -142,9 +172,6 @@ export function InlineMentionMenu({
         Typing on clears it -- `dismissed` is compared against the *current* query, so backspacing to
         `@Car` or adding a letter reopens the menu, which is what those edits should do.
       */
-      const completed = findMentionQuery(next.text, next.caret);
-      dismissed.current =
-        completed === undefined ? undefined : `${completed.start}:${completed.query}`;
       onPick({ userId: person.userId, name: person.name });
       setQuery(undefined);
       setActive(0);
@@ -163,7 +190,32 @@ export function InlineMentionMenu({
     }
     let node: HTMLTextAreaElement | null = null;
 
-    const sync = (): void => {
+    /**
+     * Whether a space just typed finishes a name outright.
+     *
+     * **Exact and unique, or nothing.** `@Bob ` is exactly "Bob" *and* the start of "Bob Chen", so
+     * completing it would take the choice away mid-word — the one case where a trailing space is
+     * genuinely ambiguous. Requiring that nobody's name continues past the space is what tells the
+     * two apart.
+     *
+     * Only ever from a **typed space**, which is narrower than "an input happened" and deliberately
+     * so. Two things fire `input` and must not complete anything: the write this component performs
+     * when a name *is* chosen — which otherwise re-enters and completes again, forever, measured at
+     * ~950 iterations before the test gave up — and a paste, where the reader supplied a finished
+     * string rather than pressing space. `inputType`/`data` tell all three apart.
+     */
+    const completion = (query: string): MentionCandidate | undefined => {
+      const trimmed = query.trimEnd();
+      if (trimmed === "" || trimmed === query) return undefined;
+      const needle = trimmed.toLowerCase();
+      const exact = peopleRef.current.filter((person) => person.name.toLowerCase() === needle);
+      if (exact.length !== 1) return undefined;
+      const continues = peopleRef.current.some((person) =>
+        person.name.toLowerCase().startsWith(query.toLowerCase()));
+      return continues ? undefined : exact[0];
+    };
+
+    const sync = (typedSpace = false): void => {
       if (node === null) return;
       const caret = node.selectionStart ?? 0;
       const found = findMentionQuery(node.value, caret);
@@ -175,6 +227,13 @@ export function InlineMentionMenu({
       const key = `${found.start}:${found.query}`;
       if (dismissed.current === key) return;
       dismissed.current = undefined;
+      if (typedSpace && dismissedRun.current !== found.start) {
+        const finished = completion(found.query);
+        if (finished !== undefined) {
+          chooseRef.current(finished);
+          return;
+        }
+      }
       setQuery((previous) => {
         // `active` resets only when the query changes. `sync` also runs on `keyup`, which fires
         // after the arrow key that moved the selection — resetting unconditionally put the highlight
@@ -183,6 +242,13 @@ export function InlineMentionMenu({
         return found.query;
       });
     };
+
+    // Two entry points, because only one of them may complete a name. See `completion`.
+    const onInput = (event: Event): void => {
+      const typed = event as InputEvent;
+      sync(typed.inputType === "insertText" && /^\s$/u.test(typed.data ?? ""));
+    };
+    const onMove = (): void => sync(false);
 
     const onKeyDown = (event: KeyboardEvent): void => {
       /*
@@ -219,7 +285,10 @@ export function InlineMentionMenu({
         case "Escape": {
           const current =
             node === null ? undefined : findMentionQuery(node.value, node.selectionStart ?? 0);
-          if (current !== undefined) dismissed.current = `${current.start}:${current.query}`;
+          if (current !== undefined) {
+            dismissed.current = `${current.start}:${current.query}`;
+            dismissedRun.current = current.start;
+          }
           // Dismiss the menu without dismissing anything behind it — the reader is still writing.
           event.preventDefault();
           event.stopPropagation();
@@ -232,10 +301,10 @@ export function InlineMentionMenu({
 
     const detach = (): void => {
       node?.removeEventListener("keydown", onKeyDown, true);
-      node?.removeEventListener("input", sync);
-      node?.removeEventListener("keyup", sync);
-      node?.removeEventListener("click", sync);
-      node?.removeEventListener("select", sync);
+      node?.removeEventListener("input", onInput);
+      node?.removeEventListener("keyup", onMove);
+      node?.removeEventListener("click", onMove);
+      node?.removeEventListener("select", onMove);
     };
 
     const attach = (): void => {
@@ -248,10 +317,10 @@ export function InlineMentionMenu({
       // `input` catches typing and paste; the rest catch a caret moved without changing the text,
       // which changes which mention — if any — the caret is inside. `select` is here because a
       // drag-selection produces one and no `click`.
-      node.addEventListener("input", sync);
-      node.addEventListener("keyup", sync);
-      node.addEventListener("click", sync);
-      node.addEventListener("select", sync);
+      node.addEventListener("input", onInput);
+      node.addEventListener("keyup", onMove);
+      node.addEventListener("click", onMove);
+      node.addEventListener("select", onMove);
     };
 
     attach();

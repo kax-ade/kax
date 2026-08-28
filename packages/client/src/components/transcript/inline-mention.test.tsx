@@ -195,23 +195,25 @@ describe("inline @-menu", () => {
     await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
   });
 
-  it("closes when a space is typed after a complete name, with no selection made", async () => {
+  it("closes on a space that finishes nobody's name", async () => {
     /*
-      The reported case, driven the way it was hit: type the whole name and then a space, never
-      touching the menu. It stayed open because the query was trimmed before matching, so `@Cara `
-      still named Cara -- and nothing but deleting the space would shut it.
+      **This reverses an earlier decision, and the earlier one was wrong.** A space used to close the
+      menu unconditionally, which fixed a menu that lingered over finished text but silently dropped
+      the reader's intent: typing a whole name and a space is how people finish a name, and it left
+      them with prose and no mention.
 
-      Distinct from choosing a name, which the latch in `choose` handles. This one never chooses.
+      What survives is this half. `@Car ` finishes nobody -- there is no "Car", and nobody's name
+      continues past the space -- so there is nothing to complete and the menu closes.
     */
     const { box, onPick } = mount();
     await userEvent.click(box);
-    await userEvent.type(box, "@Cara");
+    await userEvent.type(box, "@Car");
     await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
 
     await userEvent.type(box, " ");
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     expect(onPick).not.toHaveBeenCalled();
-    expect(box.value).toBe("@Cara ");
+    expect(box.value).toBe("@Car ");
   });
 
   it("keeps offering a two-word name across its own space", async () => {
@@ -221,6 +223,93 @@ describe("inline @-menu", () => {
     await userEvent.type(box, "@Bob ");
     await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
     expect(screen.getByRole("option").textContent).toContain("Bob Chen");
+  });
+
+  it("a space after an exact, unique name completes the mention", async () => {
+    /*
+      Typing the whole name and then a space is how people finish a name, and it used to drop the
+      intent on the floor: the menu closed, nothing was picked, and the text went to the agent as
+      prose. An exact and unique match is not ambiguous -- it is the picker agreeing with what was
+      typed -- so the space completes it.
+    */
+    const store = createSessionStore();
+    const onPick = vi.fn();
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller: {} as unknown as Controller }}>
+          <div data-cadre-composer-root>
+            <textarea data-cadre-composer="" aria-label="Message" />
+            <InlineMentionMenu
+              people={[{ userId: "u-r1b", name: "r1b", online: true }]}
+              onPick={onPick}
+            />
+          </div>
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    const box = screen.getByLabelText("Message") as HTMLTextAreaElement;
+
+    await userEvent.click(box);
+    await userEvent.type(box, "@r1b ");
+    await waitFor(() => expect(onPick).toHaveBeenCalledWith({ userId: "u-r1b", name: "r1b" }));
+    expect(box.value).toBe("@r1b ");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  it("does NOT complete while a longer name could still be being typed", async () => {
+    // `@Bob ` is exactly "Bob" *and* the start of "Bob Chen". Completing it would take the choice
+    // away mid-word, which is the one case where a space is genuinely ambiguous.
+    const store = createSessionStore();
+    const onPick = vi.fn();
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller: {} as unknown as Controller }}>
+          <div data-cadre-composer-root>
+            <textarea data-cadre-composer="" aria-label="Message" />
+            <InlineMentionMenu
+              people={[
+                { userId: "u-bob", name: "Bob", online: true },
+                { userId: "u-chen", name: "Bob Chen", online: true },
+              ]}
+              onPick={onPick}
+            />
+          </div>
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    const box = screen.getByLabelText("Message") as HTMLTextAreaElement;
+
+    await userEvent.click(box);
+    await userEvent.type(box, "@Bob ");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.getByRole("option").textContent).toContain("Bob Chen");
+  });
+
+  it("does not complete a draft that merely already contains a finished name", async () => {
+    // Only *typing* the space completes. Clicking into an old draft holding `@Cara ` must not
+    // silently turn it into a mention -- that would change where the message goes, without the
+    // reader having touched a key.
+    const { box, onPick } = mount();
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(box, "@Cara ");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await userEvent.click(box);
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("respects Escape: a space after dismissing does not complete", async () => {
+    // Dismissing says "not a mention". A space must not overrule that.
+    const { box, onPick } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@Cara");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.type(box, " ");
+    expect(onPick).not.toHaveBeenCalled();
+    expect(box.value).toBe("@Cara ");
   });
 
   it("Enter sends normally once the menu is shut", async () => {
