@@ -578,12 +578,12 @@ export interface SessionState {
    * reconnect, or one whose window overlapped its predecessor's, costs a comparison rather than a
    * duplicated message.
    *
-   * `cursor`/`hasMore`/`seam` are taken from **this** page, since they describe the oldest thing
-   * held -- which is exactly what a page prepended at the front becomes.
+   * `cursor`/`hasMore` are taken from **this** page, since they describe the oldest thing held --
+   * which is exactly what a page prepended at the front becomes.
    */
   applyHistoryPage(
     sessionId: string,
-    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean; seam: boolean },
+    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean },
     contextId?: ContextId,
   ): void;
 
@@ -2082,13 +2082,13 @@ export function createSessionStore(options: {
           ctx.transcripts.delete(sessionId);
           /*
             The paged-in history goes with the live stream, and forgetting it is not tidiness.
-            `SessionHistorySlice` carries three things that outlive their session badly: `seam`,
-            which `SessionPanel` reads to draw the "earlier history is above this line" bar, so a
-            machine that leaves and comes back with the same `sessionId` -- which is the ordinary
-            case, the id is the transcript's, not the connection's -- would mark a seam on a
-            transcript no page had been fetched for; `hasMore`, which `Controller.loadOlderHistory`
-            short-circuits on, so a stale `false` makes scroll-up paging resolve without ever asking;
-            and the events themselves, which `joinHistory` concatenates in front of the live ones.
+            `SessionHistorySlice` carries two things that outlive their session badly: `hasMore`,
+            which `SessionPanel` reads to draw the "earlier history is above this line" bar *and*
+            which `Controller.loadOlderHistory` short-circuits on -- so a machine that leaves and
+            comes back with the same `sessionId` (the ordinary case: the id is the transcript's, not
+            the connection's) would mark a seam on a transcript no page had been fetched for, or
+            resolve scroll-up without ever asking; and the events themselves, which `joinHistory`
+            concatenates in front of the live ones.
 
             **It closes the standing leak and not the in-flight one.** A `session.history` reply
             already on the wire when the machine goes will still reach `applyHistoryPage`, which asks
@@ -2384,7 +2384,6 @@ export function createSessionStore(options: {
           events: fresh.length === 0 ? (held?.events ?? []) : [...fresh, ...(held?.events ?? [])],
           cursor: page.cursor,
           hasMore: page.hasMore,
-          seam: page.seam,
         };
         // An empty page whose flags say nothing new is a publish with nothing to publish, and a
         // publish notifies every mounted selector synchronously. That is the shape of the last page
@@ -2394,7 +2393,6 @@ export function createSessionStore(options: {
           && fresh.length === 0
           && held.cursor === next.cursor
           && held.hasMore === next.hasMore
-          && held.seam === next.seam
         ) {
           return UNCHANGED;
         }

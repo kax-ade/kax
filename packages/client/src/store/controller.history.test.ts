@@ -91,7 +91,6 @@ describe("controller session.history", () => {
       events: page([4000, 4100]),
       cursor: "4000:s-1",
       hasMore: true,
-      seam: true,
     });
     await expect(p).resolves.toEqual({ fetched: 2, hasMore: true });
 
@@ -99,7 +98,6 @@ describe("controller session.history", () => {
     expect(held?.events.map((e) => e.seq)).toEqual([4000, 4100]);
     expect(held?.cursor).toBe("4000:s-1");
     expect(held?.hasMore).toBe(true);
-    expect(held?.seam).toBe(true);
   });
 
   /**
@@ -122,7 +120,6 @@ describe("controller session.history", () => {
       events: page([4000, 4100]),
       cursor: "4000:s-1",
       hasMore: true,
-      seam: true,
     });
     await first;
 
@@ -136,7 +133,6 @@ describe("controller session.history", () => {
       sessionId: "s-1",
       events: page([0, 900]),
       hasMore: false,
-      seam: false,
     });
     await expect(second).resolves.toEqual({ fetched: 2, hasMore: false });
 
@@ -144,7 +140,6 @@ describe("controller session.history", () => {
     expect(held?.events.map((e) => e.seq)).toEqual([0, 900, 4000, 4100]);
     expect(held?.cursor).toBeUndefined();
     expect(held?.hasMore).toBe(false);
-    expect(held?.seam).toBe(false);
   });
 
   /**
@@ -166,7 +161,6 @@ describe("controller session.history", () => {
       sessionId: "s-1",
       events: page([0]),
       hasMore: false,
-      seam: false,
     });
     await first;
 
@@ -196,7 +190,6 @@ describe("controller session.history", () => {
       events: page([4000, 4100]),
       cursor: "4000:s-1",
       hasMore: true,
-      seam: true,
     });
     await first;
 
@@ -209,7 +202,6 @@ describe("controller session.history", () => {
       events: page([3000, 4000]),
       cursor: "3000:s-1",
       hasMore: true,
-      seam: true,
     });
     await second;
 
@@ -235,7 +227,6 @@ describe("controller session.history", () => {
       sessionId: "s-1",
       events: [],
       hasMore: false,
-      seam: false,
       error: "no transcript on this machine for that session",
     });
     await expect(p).rejects.toThrow(/no transcript/);
@@ -261,7 +252,6 @@ describe("controller session.history", () => {
       sessionId: "s-1",
       events: page([1]),
       hasMore: true,
-      seam: true,
     });
     await expect(p).rejects.toThrow(/timeout/);
     expect(store.getState().history.get("s-1")).toBeUndefined();

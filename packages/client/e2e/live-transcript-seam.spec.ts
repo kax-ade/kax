@@ -5,7 +5,7 @@ import { gotoScenario } from "./_ready.js";
  * The seam on a **live** transcript, driven through the real `SessionPanel` and the real store.
  *
  * The unit tests hand `TranscriptThread` a prop; nothing there proves the panel finds the flag. This
- * is the wiring: `applyHistoryPage` puts a page in `SessionState.history` with `seam: true`, and the
+ * is the wiring: `applyHistoryPage` puts a page in `SessionState.history` with `hasMore: true`, and the
  * bar has to appear inside the transcript's own scroll box - which needs a viewport with a height,
  * and a runtime that has actually published its window. jsdom has neither.
  *

@@ -35,15 +35,12 @@ export interface SessionHistorySlice {
   events: SessionEventMsg[];
   /** Opaque; feed back as `session.history`'s `before`. Absent once the start is reached. */
   cursor?: string;
-  /** More transcript remains below what is held. */
-  hasMore: boolean;
   /**
-   * The oldest event held opens mid-conversation, so what precedes it is not loaded.
-   *
-   * Held so a marker has something to read. Nothing renders it yet -- see the design's Track C,
-   * which needs the same marker for a tail-first archive read and is where the two meet.
+   * More transcript remains below what is held -- **and therefore the oldest event held opens
+   * mid-conversation**, which is what the seam bar reads. See `SessionPanel`'s `historySeam` for
+   * why one field answers both questions and what would split them again.
    */
-  seam: boolean;
+  hasMore: boolean;
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";

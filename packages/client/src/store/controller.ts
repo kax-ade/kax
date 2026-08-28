@@ -3095,7 +3095,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
               events,
               ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
               hasMore: result.hasMore,
-              seam: result.seam,
             });
             resolve({ fetched: events.length, hasMore: result.hasMore });
           },

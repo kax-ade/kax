@@ -173,8 +173,8 @@ describe("session store", () => {
     store.getState().applyEvent({ type: "presence", sessionId: "s-2", viewers: [{ userId: "u-2", name: "Bob" }] });
     store.getState().applyEvent({ type: "turn", sessionId: "s-1", holder: { userId: "u-1", name: "Alice" }, expiresAt: "2026-06-09T00:01:00.000Z" });
     store.getState().applyEvent({ type: "turn", sessionId: "s-2", holder: { userId: "u-2", name: "Bob" }, expiresAt: "2026-06-09T00:01:00.000Z" });
-    store.getState().applyHistoryPage("s-1", { events: [], cursor: "c-1", hasMore: true, seam: true });
-    store.getState().applyHistoryPage("s-2", { events: [], cursor: "c-2", hasMore: true, seam: true });
+    store.getState().applyHistoryPage("s-1", { events: [], cursor: "c-1", hasMore: true });
+    store.getState().applyHistoryPage("s-2", { events: [], cursor: "c-2", hasMore: true });
 
     store.getState().removeMachineSessions("m-1");
 
@@ -200,35 +200,35 @@ describe("session store", () => {
    *
    * A `sessionId` belongs to the transcript, not to the connection, so a machine that drops off the
    * pool and comes back brings its sessions back under the same ids. With the slice still in the
-   * store, the first render of the returned session read a `seam` no page had reported -- so
+   * store, the first render of the returned session read a `hasMore` no page had reported -- so
    * `SessionPanel` drew "earlier history is above this line" over a transcript nothing had been
-   * fetched for -- and `Controller.loadOlderHistory` short-circuits on a stale `hasMore: false`,
-   * which turns scroll-up paging into a no-op that never sends a frame.
+   * fetched for, or `Controller.loadOlderHistory` short-circuited on a stale `false` and turned
+   * scroll-up paging into a no-op that never sends a frame.
    *
-   * Asserted on the two flags a returning session would be misled by, not on `has`, because that is
+   * Asserted on the flags a returning session would be misled by, not on `has`, because that is
    * the state the reader would have seen.
    */
-  it("does not hand a returning session the seam its predecessor was paged with", () => {
+  it("does not hand a returning session the history its predecessor was paged with", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
     store.getState().applyHistoryPage("s-1", {
       // `seq` counts transcript bytes on this path, not ring positions - see `SessionHistorySlice`.
       events: [ev(4000, "paged in from the file") as SessionEventMsg],
       cursor: "4000:s-1",
-      hasMore: false,
-      seam: true,
+      hasMore: true,
     });
-    expect(store.getState().history.get("s-1")?.seam).toBe(true);
+    expect(store.getState().history.get("s-1")?.hasMore).toBe(true);
 
     store.getState().removeMachineSessions("m-1");
     // The machine comes back with the same session, as it does: nothing has paged history for it.
     store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
 
     const held = store.getState().history.get("s-1");
-    expect(held?.seam).toBeUndefined();
     expect(held?.hasMore).toBeUndefined();
+    expect(held?.cursor).toBeUndefined();
     expect(held?.events).toBeUndefined();
   });
+
 
   /**
    * An event's provenance is settled when it arrives (#206).
