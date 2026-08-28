@@ -91,6 +91,12 @@ function formatBytes(bytes: number): string {
 const VIEWPORT_ATTR = "data-transcript-viewport";
 const WINDOW_MARKER_ATTR = "data-transcript-window";
 const HOLDING_BACK_ATTR = "data-holding-back";
+/**
+ * The id of the first message the transcript has mounted. `Transcript.tsx` publishes it on the same
+ * marker; see the constant of the same name there for why it exists, and the restore layout effect
+ * below for what this view does with it.
+ */
+const HEAD_ATTR = "data-transcript-head";
 
 /**
  * How close to the top of the loaded history the reader gets before the next window step is
@@ -159,8 +165,12 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
   const held = useRef<ArchiveReadResult | undefined>(undefined);
   /** One step in flight at a time; a scroll listener fires far faster than a network round trip. */
   const stepping = useRef(false);
-  /** Where the reader was when a step was asked for, so the prepended history does not move them. */
-  const anchor = useRef<{ scrollTop: number; scrollHeight: number } | undefined>(undefined);
+  /**
+   * Where the reader was when a step was asked for, so the prepended history does not move them.
+   *
+   * `head` is the arrival signal and the reason this is not two numbers. See the restore effect.
+   */
+  const anchor = useRef<{ scrollTop: number; scrollHeight: number; head: string | null } | undefined>(undefined);
   const [extending, setExtending] = useState(false);
   /** Why the last step did not happen. Never replaces the transcript - see `loadEarlier`. */
   const [stepProblem, setStepProblem] = useState<string>();
@@ -235,7 +245,13 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     setStepProblem(undefined);
     setExtending(true);
     const viewport = pane.current?.querySelector<HTMLElement>(`[${VIEWPORT_ATTR}]`);
-    if (viewport) anchor.current = { scrollTop: viewport.scrollTop, scrollHeight: viewport.scrollHeight };
+    if (viewport) {
+      anchor.current = {
+        scrollTop: viewport.scrollTop,
+        scrollHeight: viewport.scrollHeight,
+        head: transcriptHead(pane.current),
+      };
+    }
     try {
       const next = await more();
       if (held.current !== asked) return;
@@ -276,17 +292,43 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
   /**
    * Put the reader back where they were once the prepended history has actually rendered.
    *
+   * **The arrival signal is the first mounted message's id, and it may not be a height.** This used
+   * to fire on the first `viewport.scrollHeight !== saved.scrollHeight`, and a height is something
+   * anything can forge. The anchor is captured *before* the `await` in `loadEarlier`, so every late
+   * reflow in the round trip that follows satisfied that test - a webfont settling is the known one,
+   * and it changes the content's height while mutating no DOM and leaving the scroll box's own
+   * border box alone (which is exactly the shape #498 fixed one layer down, in `Transcript.tsx`).
+   * The anchor was spent on the reflow, `anchor.current` was cleared, and the page it was taken for
+   * then landed with nothing to compensate it: the reader was pushed down by the *whole* prepended
+   * page having asked to read the thing at the top of it.
+   *
+   * The worst interleaving needs no MutationObserver at all to reach. `setState` with the new window
+   * re-runs this effect one commit *before* the runtime republishes the messages, so the synchronous
+   * `restore()` below runs against a viewport that has grown by the reflow and not by the page - the
+   * one moment at which a height difference is guaranteed to be a lie.
+   *
+   * `data-transcript-head` is the transcript's own signal, published on the window marker for
+   * exactly this reader (see `HEAD_ATTR` in `Transcript.tsx`). It changes when, and only when,
+   * messages are prepended: a reflow cannot move it, and a step that decodes to no new events
+   * correctly fails to fire rather than restoring against a growth that was somebody else's.
+   *
    * The arithmetic preserves distance from the *bottom*, which is what makes a late restore
    * harmless: applied to a viewport whose height has not changed it restores the offset to itself.
    * `[overflow-anchor:none]` on the viewport means the browser will not do this for us - it is
    * disabled deliberately, because browser anchoring defeats the transcript's own tail-following.
    *
+   * *A residual, named rather than papered over:* `saved.scrollHeight` is still measured at capture,
+   * so a reflow **during** the round trip leaves the restore off by that reflow's own height. That
+   * is bounded by the reflow (tens of pixels) where the defect above was bounded by the page
+   * (hundreds), and closing it needs a live re-measure of the kind `Transcript.tsx`'s `Anchor.awaited`
+   * carries. Not worth a second mechanism here until something shows the jitter mattering.
+   *
    * The observer is the awkward half and it is not optional: `useExternalStoreRuntime` republishes
    * its adapter from a passive effect *inside* the transcript, so the commit that carries the new
-   * messages never re-renders this component. Waiting for the scroll box to actually get taller is
-   * the only signal available from out here. The timeout is a leash rather than a fallback - a step
-   * whose content never lands should give the anchor up rather than pounce on an unrelated mutation
-   * minutes later.
+   * messages never re-renders this component. `attributes` with `subtree`, because the marker the id
+   * is published on is a descendant of the scroll box. The timeout is a leash rather than a fallback
+   * - a step whose content never lands should give the anchor up rather than pounce on an unrelated
+   * prepend minutes later.
    */
   useLayoutEffect(() => {
     const saved = anchor.current;
@@ -297,7 +339,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
       return undefined;
     }
     const restore = (): boolean => {
-      if (viewport.scrollHeight === saved.scrollHeight) return false;
+      if (transcriptHead(pane.current) === saved.head) return false;
       anchor.current = undefined;
       viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
       return true;
@@ -306,7 +348,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     const observer = new MutationObserver(() => {
       if (restore()) observer.disconnect();
     });
-    observer.observe(viewport, { childList: true, subtree: true, characterData: true });
+    observer.observe(viewport, { subtree: true, attributes: true, attributeFilter: [HEAD_ATTR] });
     const leash = setTimeout(() => {
       observer.disconnect();
       anchor.current = undefined;
@@ -458,6 +500,19 @@ export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[])
     ts: occurredAt ?? new Date(0).toISOString(),
     event,
   }));
+}
+
+/**
+ * The id of the transcript's first mounted message, or `null` while there is no transcript to ask.
+ *
+ * `null` for both "no marker yet" and "a marker carrying no id" on purpose: the only thing the
+ * restore does with this value is compare it with the one captured beside the anchor, and both of
+ * those states mean the same thing there - nothing has been prepended since. A marker that later
+ * gains the attribute compares unequal and is a real arrival, which is the case a mounting
+ * transcript actually produces.
+ */
+function transcriptHead(pane: HTMLElement | null): string | null {
+  return pane?.querySelector(`[${WINDOW_MARKER_ATTR}]`)?.getAttribute(HEAD_ATTR) ?? null;
 }
 
 function loadLocalKeys(server: ArchiveServer | undefined): { uskB64?: string; deviceSecretKeyB64?: string } {
