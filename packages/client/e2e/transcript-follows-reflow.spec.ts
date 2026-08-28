@@ -60,10 +60,17 @@ test.describe("the transcript's end", () => {
     // And the end is still under the reader.
     await expect.poll(distanceFromEnd).toBeLessThan(2);
 
-    // Said the other way round too, because "at the end" is a number and "the last thing in the
-    // conversation is on screen" is the reason anybody cares. The last message rather than the
-    // activity row: this scenario is idle, which is what keeps the elapsed counter from masking the
-    // defect - see the header.
+    /*
+     * Said the other way round too, because "at the end" is a number and "the last thing in the
+     * conversation is on screen" is the reason anybody cares.
+     *
+     * The last *message*, and there is deliberately no interrupt button to look for here: this
+     * scenario is idle, which is exactly what stops the activity row's elapsed counter from masking
+     * the defect (see the header). That the interrupt itself stays reachable is
+     * `agent-thinking-line.spec.ts`'s claim, in three cases, one of which measures the button with
+     * `toBeInViewport({ ratio: 1 })`. Restating it here would need a running turn and would
+     * therefore pass against the bug, which is worse than not stating it.
+     */
     const last = viewport.locator("> div").last();
     await expect(async () => {
       const band = (await last.boundingBox())!;

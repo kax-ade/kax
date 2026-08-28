@@ -906,10 +906,14 @@ function WindowedMessages() {
         watched.add(child);
         sizes.observe(child);
       }
-      // Pruned rather than left: a detached node reports nothing, so this is about not holding a
-      // growing set of dead references for the life of a long session, not about correctness.
+      // Pruned by *parentage*, not by `isConnected`. A node that has left the viewport is usually
+      // detached and reports nothing either way, so this is mostly about not holding a growing set
+      // of dead references for the life of a long session - but a node moved somewhere else in the
+      // document is still connected, and one of those left observed would go on pinning this
+      // viewport to its end from outside it. Codex caught that; the condition is the cheaper and
+      // stricter of the two regardless.
       for (const child of Array.from(watched)) {
-        if (child.isConnected) continue;
+        if (child.parentNode === viewport) continue;
         sizes.unobserve(child);
         watched.delete(child);
       }
