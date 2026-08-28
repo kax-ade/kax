@@ -229,6 +229,47 @@ describe("session store", () => {
     expect(held?.events).toBeUndefined();
   });
 
+  /**
+   * **The in-flight half of the same leak: a page that lands *after* the machine has gone.**
+   *
+   * `removeMachineSessions` cannot reach into the future. `Controller.loadOlderHistory` files its
+   * pending request under a `requestId` and records no machine, so a `session.history.result`
+   * already on the wire when the pool drops the machine still arrives, still correlates, and still
+   * calls `applyHistoryPage`. Before the roster guard that resurrected the slice into the map the
+   * removal had just emptied - and the same `sessionId` coming back is the *ordinary* case, so the
+   * returning session adopted it.
+   *
+   * Three assertions, because "the key is absent" alone is satisfied by too many implementations:
+   *
+   * 1. nothing is held for the session, and
+   * 2. **nothing published** - the guard returns before any draft is taken, which a write-then-
+   *    delete would not, and a publish notifies every mounted selector synchronously; and
+   * 3. the session coming back on the next `session.list.result` still holds nothing, which is the
+   *    state the reader would actually have seen.
+   *
+   * Delete the `sessions.has` guard in `applyHistoryPage` and 1 and 3 go red; move it inside the
+   * `patchContext` mutator and 2 does.
+   */
+  it("drops a history page that lands after its machine left the pool", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
+    store.getState().removeMachineSessions("m-1");
+
+    let publishes = 0;
+    const stop = store.subscribe(() => { publishes += 1; });
+    store.getState().applyHistoryPage("s-1", {
+      events: [ev(4000, "paged in from the file") as SessionEventMsg],
+      cursor: "4000:s-1",
+      hasMore: true,
+    });
+    stop();
+
+    expect(store.getState().history.has("s-1")).toBe(false);
+    expect(publishes).toBe(0);
+
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
+    expect(store.getState().history.get("s-1")).toBeUndefined();
+  });
 
   /**
    * An event's provenance is settled when it arrives (#206).

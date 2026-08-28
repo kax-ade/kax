@@ -580,6 +580,8 @@ export interface SessionState {
    *
    * `cursor`/`hasMore` are taken from **this** page, since they describe the oldest thing held --
    * which is exactly what a page prepended at the front becomes.
+   *
+   * **Dropped for a session that is not on the roster.** See the guard in the implementation.
    */
   applyHistoryPage(
     sessionId: string,
@@ -2090,12 +2092,11 @@ export function createSessionStore(options: {
             resolve scroll-up without ever asking; and the events themselves, which `joinHistory`
             concatenates in front of the live ones.
 
-            **It closes the standing leak and not the in-flight one.** A `session.history` reply
-            already on the wire when the machine goes will still reach `applyHistoryPage`, which asks
-            nothing about the roster, and write the slice back. That is general rather than particular
-            to history -- no pending-request map in `controller.ts` is cancelled when a machine leaves
-            the pool; every one of them relies on its own `fsTimeoutMs` deadline -- so cancelling them
-            is a change of its own, with its own review, rather than a line here.
+            **The in-flight reply is closed by `applyHistoryPage`'s roster guard**, not here: a
+            `session.history` answer already on the wire when the machine goes still arrives, and a
+            deletion cannot reach into the future. `controller.ts`'s `failPendingForMachine` is the
+            general form of the same fix, giving up on the request itself - and on the four other
+            pending maps that were waiting on the same machine, which this loop cannot reach.
           */
           ctx.history.delete(sessionId);
           ctx.liveEventAt.delete(sessionId);
@@ -2376,6 +2377,28 @@ export function createSessionStore(options: {
     },
     applyHistoryPage: (sessionId, page, contextId) => {
       const target = contextId ?? get().active.contextId;
+      /*
+        **A page for a session that is not on the roster is dropped, before any draft is taken.**
+
+        `Controller.loadOlderHistory` records its pending request under a `requestId` and nothing
+        else, so a reply already on the wire when `removeMachineSessions` runs still arrives and
+        still resolves. Without this it wrote the slice back into the map that had just been emptied
+        -- and a machine that comes back brings its sessions under the *same* ids (the id is the
+        transcript's, not the connection's), so the returning session adopted its predecessor's
+        scrollback, its cursor, and a seam bar over transcript nothing had fetched.
+
+        Safe because a page cannot legitimately arrive *before* its roster entry: `loadOlderHistory`
+        rejects outright when `sessions.get(sessionId)` has no `machineId`, so the entry exists at
+        send time. Both paths that could remove it afterwards were checked -- `ctx.sessions.delete`
+        is reached from exactly one place in this file, `removeMachineSessions`, which is the case
+        this guard is for; `session.list.result` and `session.lifecycle` only ever `set`, and the
+        reconnect path re-seeds the roster from `session.list` before any command goes out.
+
+        Read off the live context rather than inside the mutator so a dropped page costs nothing:
+        `patchContext`'s proxy copies each Map it is asked for, and a page that publishes nothing
+        should not pay for one.
+      */
+      if (get().contexts.get(target)?.sessions.has(sessionId) !== true) return;
       get().patchContext(target, (ctx) => {
         const held = ctx.history.get(sessionId);
         const known = new Set((held?.events ?? []).map((event) => event.seq));
