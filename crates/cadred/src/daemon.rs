@@ -598,6 +598,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             &manager,
             bindings.first().map_or_else(|| "local".to_string(), |b| b.machine_id.clone()),
             bindings.first().map(|b| b.binding_id.clone()),
+            // The publishing boundary: only conversations inside a registered folder are stamped
+            // with the binding, so only those cross the relay. See `MirrorDiscoveryOptions::
+            // publish_scope` — discovery still scans the whole vendor root, and the local list is
+            // unchanged.
+            Some(Arc::clone(&projects)),
             mirror_config.tuning(),
         );
         discovery.start().await;

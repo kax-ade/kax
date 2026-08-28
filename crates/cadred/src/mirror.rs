@@ -224,6 +224,7 @@ pub fn create_discovery(
     manager: &SessionManager,
     machine_id: String,
     binding_id: Option<String>,
+    projects: Option<Arc<cadre_daemon_support::projects::ProjectManager>>,
     tuning: cadre_daemon_support::mirror::MirrorTuning,
 ) -> Arc<MirrorDiscovery<Tail>> {
     Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
@@ -234,9 +235,44 @@ pub fn create_discovery(
         ],
         machine_id,
         binding_id,
+        /*
+          What may leave this machine: a conversation running inside a folder somebody registered.
+
+          Read from `ProjectManager` on **every** call rather than snapshotted, because the answer
+          moves while the daemon runs — a folder registered after boot must start publishing its
+          conversations without a restart, and a folder removed must stop.
+
+          `None` when there is no registry to ask, which keeps the permissive previous behaviour for
+          an embedder. A local-only daemon has no binding to publish over anyway.
+        */
+        publish_scope: projects.map(|projects| {
+            Arc::new(move |cwd: &str| {
+                projects.list_projects().iter().any(|project| within(&project.path, cwd))
+            }) as cadre_daemon_support::mirror::PublishScope
+        }),
         tuning,
         now_ms: None,
     }))
+}
+
+/// Whether `cwd` is `root` or sits underneath it.
+///
+/// Compared **component-wise on normalized paths**, not as a string prefix, for `source_for`'s
+/// reason: `C:/work/cadre-old` starts with `C:/work/cadre` as a string and is a different folder.
+/// Case-insensitively, because Windows paths are and a registered `C:/Work/Cadre` has to claim a
+/// session the vendor recorded as `c:/work/cadre`.
+fn within(root: &str, cwd: &str) -> bool {
+    let split = |p: &str| {
+        p.replace('\\', "/")
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let (root, cwd) = (split(root), split(cwd));
+    // An empty root would otherwise claim every directory on the machine, which is the failure this
+    // whole change exists to remove.
+    !root.is_empty() && cwd.len() >= root.len() && cwd[..root.len()] == root[..]
 }
 
 #[cfg(test)]
@@ -269,6 +305,7 @@ mod tests {
             sources: vec![source(Vendor::Claude, dir.join("projects"))],
             machine_id: "local".into(),
             binding_id: None,
+            publish_scope: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -303,6 +340,7 @@ mod tests {
             sources: vec![source(Vendor::Claude, dir.join("projects"))],
             machine_id: "local".into(),
             binding_id: None,
+            publish_scope: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -340,6 +378,7 @@ mod tests {
             sources: vec![source(Vendor::Claude, dir.join("projects"))],
             machine_id: "local".into(),
             binding_id: None,
+            publish_scope: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -417,6 +456,7 @@ mod tests {
             sources: vec![source(Vendor::Claude, dir.join("projects"))],
             machine_id: "local".into(),
             binding_id: None,
+            publish_scope: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -514,6 +554,7 @@ mod tests {
             sources: vec![source(Vendor::Codex, dir.join("sessions"))],
             machine_id: "local".into(),
             binding_id: None,
+            publish_scope: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -526,5 +567,50 @@ mod tests {
             .collect();
         assert_eq!(ids, vec![kept.to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::within;
+
+    /// The whole point: a registered folder claims itself and its subtree, and nothing else.
+    #[test]
+    fn claims_the_folder_and_its_subtree() {
+        assert!(within("C:/work/cadre", "C:/work/cadre"));
+        assert!(within("C:/work/cadre", "C:/work/cadre/packages/client"));
+        assert!(!within("C:/work/cadre", "C:/work"));
+        assert!(!within("C:/work/cadre", "D:/other"));
+    }
+
+    /// **A sibling whose name merely begins with the root is not inside it.** The failure a string
+    /// `starts_with` would produce, and the same one `source_for` documents for the vendor roots —
+    /// here it would publish a folder nobody registered, which is the defect this exists to fix.
+    #[test]
+    fn does_not_claim_a_sibling_with_a_shared_prefix() {
+        assert!(!within("C:/work/cadre", "C:/work/cadre-old"));
+        assert!(!within("C:/work/cadre", "C:/work/cadre2/src"));
+    }
+
+    /// Separators and case both vary between what a person registers and what a vendor records, and
+    /// neither difference means a different folder on Windows.
+    #[test]
+    fn ignores_separator_and_case_differences() {
+        assert!(within(r"C:\work\cadre", "C:/work/cadre/crates"));
+        assert!(within("C:/Work/Cadre", "c:/work/cadre"));
+        assert!(within("C:/work/cadre/", "C:/work/cadre"));
+    }
+
+    /// An empty root claims **nothing**, rather than everything.
+    ///
+    /// The dangerous direction: a project row with a blank path would otherwise publish every
+    /// conversation on the machine and look exactly like the bug being fixed.
+    #[test]
+    fn an_empty_root_claims_nothing() {
+        assert!(!within("", "C:/work/cadre"));
+        // A bare separator normalizes to no components at all, so it is the empty root in disguise
+        // and must claim nothing for the same reason.
+        assert!(!within("/", "C:/work/cadre"));
+        assert!(!within(r"\", "C:/work/cadre"));
     }
 }
