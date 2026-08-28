@@ -60,7 +60,7 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    * the card's own colour, exactly as this token was. They are left here because they are a
    * different question: a code block flush with its card is a defensible design, an invisible
    * dropdown is not, and deciding what those two fills should be is not something to settle inside a
-   * popover fix. Tracked separately; do not read their absence from this list as a measurement.
+   * popover fix. Tracked in #513; do not read their absence from this list as a measurement.
    * (`--muted-foreground` is unaffected either way - it is a *different* palette field, `p.muted`,
    * and `PALETTE_PAIRS` already audits it on both surfaces.)
    */

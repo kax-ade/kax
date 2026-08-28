@@ -584,8 +584,14 @@ export type PopoverPalette = AccentPalette;
  * lightens - which is elevation in the conventional sense, and the same rule produced it.
  *
  * That is the property worth naming: nothing here branches on light versus dark. The direction falls
- * out of *the palette's own layering*, because `fg` is by construction the colour furthest from the
- * surfaces, so a wash of it is the step with the most room in whichever direction the palette left.
+ * out of *the palette's own layering*, because for a **sane** palette `fg` is the colour with the
+ * most room away from both surfaces - it is the one already guaranteed legible on them - so a wash
+ * of it is the largest step in whichever direction the palette left. "Sane" is doing real work in
+ * that sentence and is not enforced anywhere: `ThemePalette` accepts any non-empty string per field,
+ * so `fg` may sit *on* `surface`, and then a wash of it moves nothing. That is not a hypothetical -
+ * it is the palette `escalates when a foreground wash at the base alpha would leave the panel
+ * invisible` is built from. It is what the rest of the ladder is for; `fg` is the preferred source,
+ * never a relied-upon one.
  *
  * ## What this does not buy, and what still has to
  *
@@ -616,12 +622,23 @@ export type PopoverPalette = AccentPalette;
  * ladder for a palette that was already near 4.5 and hand back the invisible panel this replaces -
  * trading a working menu for a hundredth of a contrast point. As a preference it can only help.
  *
+ * ## The unreadable-palette fallback, and exactly what it promises
+ *
  * With an unreadable surface there is nothing to measure, so the base wash is emitted as a
  * `color-mix()` against `var(--card)` and the engine does the mixing. Note the second operand: the
  * accent's fallback mixes with `transparent` because a wash is what it wants, and this one must not -
- * mixing into the card keeps the result opaque, which is the whole point of the token. A palette
- * whose `surface` is itself translucent would carry that alpha through, and `builtins/builtins.test.ts`
- * is what holds the shipped palettes to opaque surfaces so this stays theoretical.
+ * mixing into the card is what keeps the result solid.
+ *
+ * **It is as opaque as its operands, not unconditionally opaque, and the difference is worth
+ * stating.** `color-mix()` interpolates alpha along with the channels, so the result carries
+ * `0.08 * alpha(fg) + 0.92 * alpha(card)`. Both opaque - every shipped palette, held there by
+ * `builtins/builtins.test.ts` - gives exactly 1. A translucent `fg` costs at most 8% of it, which is
+ * imperceptible. A translucent `surface` is the case that actually bites: at `alpha(surface) = 0.2`
+ * the panel lands near 0.26 and is see-through. That is not repaired here on purpose - `--card`
+ * *is* that same translucent value, so the card the panel floats over is equally see-through, and a
+ * popover forced opaque over a deliberately translucent surface would be the odd one out rather than
+ * the fixed one. What matters is that the guarantee is written down: this path is reached only for a
+ * notation {@link parseColor} cannot read, and the measured path above is unconditional.
  */
 export function resolvePopover(palette: PopoverPalette): string {
   /**

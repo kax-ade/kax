@@ -545,17 +545,41 @@ describe("resolvePopover", () => {
   });
 
   /**
-   * The fallback is opaque too, and that is the whole difference from `resolveAccent`'s.
+   * The fallback mixes into the **card**, where `resolveAccent`'s mixes into `transparent`.
    *
-   * That one mixes with `transparent`, which is right for a wash and would be a transparent *panel*
-   * here. Mixing into `var(--card)` keeps an unreadable palette's dropdowns solid instead of trading
-   * an invisible panel for a see-through one.
+   * That is the whole difference, and it is the difference between an unreadable palette getting
+   * solid dropdowns and getting see-through ones. Asserting the string alone would be close to
+   * vacuous, so the alpha the engine will compute is asserted too - `color-mix()` interpolates alpha
+   * with the channels, so what this promises is `0.08*alpha(fg) + 0.92*alpha(card)` rather than an
+   * unconditional 1. Restated here because vitest has no CSS engine to ask.
    */
-  it("falls back to an opaque mix, not a transparent one, for a palette it cannot read", () => {
+  it("falls back to a mix into the card, not into transparent, for a palette it cannot read", () => {
+    // `lab()` is valid CSS and deliberately outside what `parseColor` reads, so this is the real
+    // trigger rather than a malformed string.
     const palette = { bg: "lab(20% 5 -10)", surface: "#15151a", fg: "#ededf3", accent: "#4f6bff", muted: "#8a8a97" };
-    const popover = resolvePopover(palette);
-    expect(popover).toBe("color-mix(in srgb, var(--foreground) 8%, var(--card))");
-    expect(popover).not.toContain("transparent");
+    expect(resolvePopover(palette)).toBe("color-mix(in srgb, var(--foreground) 8%, var(--card))");
+    expect(resolvePopover(palette)).not.toContain("transparent");
+
+    const mixedAlpha = (fg: number, card: number) => ACCENT_ALPHA * fg + (1 - ACCENT_ALPHA) * card;
+    expect(mixedAlpha(1, 1)).toBe(1); // every shipped palette
+    expect(mixedAlpha(0.5, 1)).toBeCloseTo(0.96, 5); // a translucent label costs at most 8%
+    // And the case that does bite, recorded rather than repaired: `--card` is this same translucent
+    // value, so the surface the panel floats over is equally see-through. See `resolvePopover`.
+    expect(mixedAlpha(1, 0.2)).toBeLessThan(0.3);
+  });
+
+  /**
+   * The measured path is the one with the real guarantee, so the guarantee is only worth as much as
+   * the shipped palettes staying on it. Nothing else checks that: every assertion above would hold
+   * just as well if a built-in silently started taking the fallback, because the fallback returns a
+   * plausible-looking string rather than throwing.
+   */
+  it("never reaches that fallback for a shipped palette", () => {
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        expect(resolvePopover(theme[mode]), `${theme.id} ${mode}`).not.toContain("color-mix");
+      }
+    }
   });
 
   it("reads the notations a hand-written palette actually uses", () => {
