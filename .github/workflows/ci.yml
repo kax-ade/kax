@@ -849,7 +849,65 @@ jobs:
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
 
+      # `timeout-minutes` on the **step**, not only on the job, for the reason the `node` job's
+      # `Test` step records from two 30-minute cancellations of its own: when the job's limit fires
+      # the run is *cancelled*, and a cancelled job is not guaranteed to publish the output that
+      # would name the hang — both of those logs came back `BlobNotFound`, and an `if: failure()`
+      # artifact step does not run at all. A step that dies first *fails*, and a failed step keeps
+      # what it printed.
+      #
+      # **30 minutes, and that number is a policy margin rather than a measurement.** What is
+      # measured, over the 56 most recent runs of this job (2026-08-27T07:41Z .. 2026-08-28T08:15Z),
+      # is the warm case: every green `Test` step ran **68-80s** (n=11, median 74s; whole job
+      # 1m34s-1m55s) with the `rust-cache` restore hitting in 12-27s. The **cold** case is not
+      # measured here at all — a toolchain or cache-key change compiles ~250 crates and links
+      # seventeen test binaries — and a bound tight enough to kill that first run would make this
+      # line the thing that breaks CI, which is the mistake the `node` comment records at 20 minutes
+      # against a healthy 19m40s run. So 30 is chosen to be far above the only figure there is
+      # (24x) and to leave the job's remaining 15 minutes for the steps either side of this one,
+      # chiefly the `rust-cache` save. If a cold run ever reaches 30, measure it and raise both
+      # numbers together rather than deleting the bound.
+      #
+      # # What this does *not* catch, stated so nobody spends a day expecting it to
+      #
+      # The failure this job was actually red with is **not** a timeout of any kind. 43 consecutive
+      # runs from 2026-08-27T07:41Z to 2026-08-28T05:19Z died at exactly **10m01s** — not 45 — with
+      # the `Test` step at `conclusion: null`, `BlobNotFound` for the log, and this annotation
+      # (verbatim, via `/check-runs/{id}/annotations`, identical in 9 of 9 sampled):
+      #
+      #   The self-hosted runner lost communication with the server. Verify the machine is running
+      #   and has a healthy network connection. Anything in your workflow that terminates the runner
+      #   process, starves it for CPU/Memory, or blocks its network access can cause this error.
+      #
+      # That is GitHub's own heartbeat watchdog failing the job, and it fired at ten minutes — a
+      # third of this bound and a quarter of the job's. So a step timeout is always *behind* it and
+      # can never be what acts first on this mode. It is not that the timer could not fire: a runner
+      # worker that is alive but unreachable would still cancel `cargo test` locally. It is that by
+      # then the job is already terminally failed, and the log upload is runner-side too, so the
+      # evidence is gone either way. This bound is here for the other mode — the agent alive and
+      # talking, `cargo test` hung — which is the one the job's 45 would otherwise turn into a
+      # cancellation.
+      #
+      # One candidate cause is **refuted** and one is merely **unsupported**, and the difference
+      # matters:
+      #
+      # - *not one bad machine* — refuted. All three agents failed and all three have since passed:
+      #   fuji-runner-01 5 ok/18 fail, -02 3/12, -03 1/15, plus hnd-runner-01 1/0.
+      # - *host contention* — no signal in this sample. Compared over a **fixed** 115s window from
+      #   job start, so that a 601s corpse cannot accrue overlaps a 100s success never had the time
+      #   for, concurrent heavy jobs on the sibling agents came out at 1.00 (green) against 1.13
+      #   (failed). Eleven greens against forty-five failures with no variance quoted is not a test;
+      #   it is a reason not to spend the next hour here.
+      #
+      # What does discriminate is the clock. 43 failures in a row, the last failure at
+      # 2026-08-28T06:30Z, and nothing but greens since — first green per agent -01 06:01Z,
+      # hnd-runner-01 07:11Z, -02 07:53Z, -03 08:02Z — while the repository merged many unrelated
+      # PRs across the whole window to no effect either way. That points at the runner fleet rather
+      # than at anything in this repository; it does not distinguish host, network and runner-service
+      # among themselves, and nothing available here can. The value of writing it down is that the
+      # next reader starts from a mechanism instead of from "it fails on `main` too".
       - name: Test
+        timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
         run: cargo test --workspace --locked --no-fail-fast
@@ -913,7 +971,20 @@ jobs:
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
 
+      # Bounded on the **step** for the reason the Linux job above gives at length, and at the same
+      # 30 rather than at something closer to the job's 45.
+      #
+      # "Under 45" is *not* on its own enough to make the step fire first, which is the whole point
+      # of a diagnosis bound: the job's budget covers checkout, the toolchain, the cache restore, the
+      # Go build, this step, **and** the post-steps — and on a hosted Windows image the `rust-cache`
+      # save is the expensive one of those. A 40-minute step would have left five minutes for all of
+      # it, so a slow save would be cancelled by the job and take the log with it. 30 leaves fifteen.
+      #
+      # This job has no measured baseline at all — it is `workflow_dispatch`-gated, so it runs rarely
+      # and its first run after a toolchain bump is always cold. If a dispatch run ever reaches 30
+      # while making progress, measure it and raise this and the job's 45 together.
       - name: Test
+        timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
         run: cargo test --workspace --locked --no-fail-fast
