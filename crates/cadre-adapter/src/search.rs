@@ -508,8 +508,10 @@ impl SearchOutcome {
 ///   ahead" from "was always ahead and already scanned" needs the set of what was scanned, not a
 ///   number. What the watermark can do is *notice* — a target newer than the whole list was at issue
 ///   time is new activity — and set `truncated`, so a client is told the paging was not exhaustive
-///   instead of being handed a hole. Zero on a quiet corpus, which is what keeps the signal worth
-///   reading.
+///   instead of being handed a hole. A corpus nobody has written to since the cursor was issued trips
+///   nothing, which is what keeps the signal worth reading; the field itself is an ordinary
+///   timestamp, and only `0` (an empty list, or a cursor from before this field existed) means
+///   "unknown".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Cursor {
     target: usize,
@@ -613,8 +615,18 @@ impl Cursor {
     /// truncation on every second page of an unchanged corpus would make the flag mean nothing.
     /// `head_mtime == 0` is "unknown" (a first page, or a cursor from before this field), and an
     /// unknown watermark accuses nobody.
-    fn corpus_moved(&self, targets: &[SearchTarget]) -> bool {
-        self.head_mtime != 0 && targets.iter().any(|t| t.modified_ms > self.head_mtime)
+    ///
+    /// `wanted` is the query's own `session_ids` filter, and it has to be applied here too. A search
+    /// restricted to session `A` cannot acquire a hole because unrelated session `B` was written to:
+    /// `B` is skipped by the scan regardless of where it sorts. Without this the flag would fire on
+    /// ordinary activity anywhere on the machine, which is a false claim of incompleteness and, worse,
+    /// a common one. (Raised by an independent review.)
+    fn corpus_moved(&self, targets: &[SearchTarget], wanted: Option<&[&str]>) -> bool {
+        self.head_mtime != 0
+            && targets
+                .iter()
+                .filter(|t| wanted.is_none_or(|ids| ids.contains(&t.session_id.as_str())))
+                .any(|t| t.modified_ms > self.head_mtime)
     }
 }
 
@@ -687,7 +699,7 @@ pub fn search_transcripts_from(
       this, and paging will not reach it". No cursor is suppressed — the remaining pages are still
       worth reading, they are just not exhaustive.
     */
-    if resume.corpus_moved(targets) {
+    if resume.corpus_moved(targets, wanted.as_deref()) {
         out.truncated = true;
     }
 
@@ -729,16 +741,41 @@ pub fn search_transcripts_from(
         }
     }
 
+    /*
+      **A page that overshot must not advance the cursor past what it is about to drop.**
+
+      `finish` ranks and *then* truncates, while the cursor records where the scan stopped. If those
+      disagree — the page holds more than `limit` and some of the surplus is a hit the cursor already
+      moved past — that hit is on no page and reachable by no later request. `ring_seed_cap` keeps the
+      arithmetic out of reach for `limit >= 2`, but it cannot for `limit == 1`, where one seeded hit
+      already fills the page. (Raised by an independent review, which was right that a documented
+      exception is not a fix.)
+
+      So the general guard is here rather than in the cap: when the page overshot, resume from where
+      this scan *began* instead of where it stopped. Nothing consumed is lost; the cost is that a hit
+      already shown may be shown again, which is the trade this file makes everywhere else — see
+      `Cursor::resume`, "a repeat the user can see beats a silent hole in the results".
+
+      It cannot loop. An overshoot needs a seed, and `cadred` seeds the live rings on the **first**
+      page only (`cmd.cursor.is_none()`), so the retried page has no seed, cannot overshoot, and makes
+      ordinary progress.
+    */
+    let overshot = out.hits.len() > query.limit;
     if let Some((target, next)) = stopped_at {
         out.truncated = true;
+        let at = if overshot {
+            (resume_target, resume_within)
+        } else {
+            (target, next)
+        };
         out.next_cursor = Some(
             Cursor {
-                target,
-                line: next.lines,
-                event: next.events,
-                offset: next.offset,
+                target: at.0,
+                line: at.1.lines,
+                event: at.1.events,
+                offset: at.1.offset,
                 head_mtime: head_mtime_of(targets),
-                session: targets.get(target).map(|t| t.session_id.clone()).unwrap_or_default(),
+                session: targets.get(at.0).map(|t| t.session_id.clone()).unwrap_or_default(),
             }
             .encode(),
         );
@@ -840,22 +877,65 @@ fn scan_target(
       the loop counts lines from zero exactly as before.
     */
     if skip_offset > 0 {
-        let long_enough = reader
-            .get_ref()
-            .metadata()
-            .map(|meta| meta.len() >= skip_offset)
-            .unwrap_or(false);
-        // On the `BufReader`, not on the file underneath it: `BufReader`'s own `Seek` discards the
-        // buffer, and seeking the inner handle behind its back would leave it serving bytes from
-        // wherever it had already read to. Nothing has been read yet here, so the two happen to
-        // agree today — which is exactly the kind of accident that stops being true.
-        if long_enough
-            && std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(skip_offset)).is_ok()
-        {
+        /*
+          **The byte before the offset must be a newline**, and checking it is what makes a cursor
+          safe to take from a caller.
+
+          A length check alone is not validation, it is a bounds test: `offset = 1` passes for any
+          non-empty transcript, seeks into the middle of the first JSON object, and the scan then
+          reports hits from a file it started reading mid-record. The cursor is opaque *by contract*,
+          not by construction — it arrives in the command — so "the daemon only ever issues aligned
+          offsets" is a statement about one of the two writers. (Raised by an independent review.)
+
+          One byte read per resumed target, and it is exact rather than heuristic: a record boundary
+          in a JSONL file is precisely a position preceded by `\n`. Anything else falls back to
+          counting lines, which is slower and always correct.
+        */
+        let long_enough =
+            reader.get_ref().metadata().map(|meta| meta.len() >= skip_offset).unwrap_or(false);
+        // Reading the probe byte **moves the file position**, so both outcomes have to put it back
+        // deliberately — the reposition below is not tidiness. Without it a *rejected* offset left
+        // the reader sitting at `skip_offset`, and the fallback then counted lines from the middle
+        // of the file: the exact silent-skip the check exists to prevent, arrived at by refusing it.
+        // Caught by `an_offset_that_is_not_a_record_boundary_falls_back_to_counting_lines`.
+        let aligned = long_enough && {
+            let mut byte = [0u8; 1];
+            std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(skip_offset - 1)).is_ok()
+                && std::io::Read::read_exact(&mut reader, &mut byte).is_ok()
+                && byte[0] == b'\n'
+        };
+        let start_at = if aligned { skip_offset } else { 0 };
+        if std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(start_at)).is_err() {
+            // The handle opened and will not seek. That is a file this search did not read, which is
+            // what `truncated` is for; carrying on from an unknown position would be worse.
+            out.truncated = true;
+            return ScanStop::Finished;
+        }
+        // Seeking is done on the `BufReader` throughout, never on the file underneath it: its own
+        // `Seek` discards the buffer, whereas moving the inner handle behind its back would leave it
+        // serving bytes from wherever it had already read to.
+        if aligned {
             index = skip_lines;
             pos = skip_offset;
         }
     }
+
+    /*
+      **A quota filled by the very last event of a line does not yet know whether the file is over.**
+
+      Returning `Stopped` there — which is what this did — makes an exact-fit search report
+      `truncated: true` and hand back a cursor whose only page is empty. Two lines, `limit: 2`: the
+      second hit fills the quota, the scan stops without ever reaching EOF, and the reply claims it
+      could not show you everything it had just shown you in full. (Raised by an independent review,
+      and the case the issue described; an earlier pass here fixed only the seeded variant of it.)
+
+      So the stop is *deferred* by one read. If the next read is EOF the file really is finished and
+      the answer is `Finished`; otherwise this is a genuine truncation and the recorded position is
+      returned. The lookahead line is charged to the byte budget and not searched — the resume offset
+      is its own start, so it is read again on the next page, which is the same double-charge the
+      byte-ceiling stop already documents and accepts.
+    */
+    let mut pending: Option<Skip> = None;
 
     loop {
         raw.clear();
@@ -875,8 +955,17 @@ fn scan_target(
             }
         };
         out.scanned_bytes += i64::try_from(read).unwrap_or(0);
-        pos = pos.saturating_add(read as u64);
-        index += 1;
+        pos = pos.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        // Saturating, because `skip_lines` comes off a caller-supplied cursor and `usize::MAX` is a
+        // value it will happily parse: a plain `+= 1` panics in debug and wraps in release, and a
+        // wrapped line counter mis-applies every skip below it.
+        index = index.saturating_add(1);
+
+        // The deferred stop above: a line was read, so the file was *not* over, and the quota-full
+        // position recorded on the previous iteration is a real truncation after all.
+        if let Some(next) = pending {
+            return ScanStop::Stopped { next };
+        }
 
         if index <= skip_lines {
             continue;
@@ -981,12 +1070,24 @@ fn scan_target(
                     None,
                 ));
                 if out.hits.len() >= query.limit {
-                    // Back to *this* line, past the events already returned. `lines: index - 1`
-                    // because it counts lines to skip and this line must be read again — which the
-                    // offset makes a seek to `line_start` rather than a re-read of the whole prefix.
-                    return ScanStop::Stopped {
-                        next: Skip { lines: index - 1, events: offset + 1, offset: line_start },
-                    };
+                    if offset + 1 < events.len() {
+                        // More events in this very line, so the truncation is certain and needs no
+                        // lookahead. Back to *this* line, past the events already returned:
+                        // `lines: index - 1` counts lines to skip and this line must be read again —
+                        // which the offset makes a seek to `line_start` rather than a re-read.
+                        return ScanStop::Stopped {
+                            next: Skip {
+                                lines: index.saturating_sub(1),
+                                events: offset + 1,
+                                offset: line_start,
+                            },
+                        };
+                    }
+                    // The last event of this line. Whether that is a truncation depends on whether
+                    // anything follows, which only the next read can say — see `pending` above. The
+                    // resume is the *next* line, so no events need skipping.
+                    pending = Some(Skip { lines: index, events: 0, offset: pos });
+                    break;
                 }
             }
         }
@@ -1199,10 +1300,21 @@ fn str_field(data: &Value, key: &str) -> Option<String> {
 fn collect_strings(value: Option<&Value>, out: &mut String, depth: usize, complete: &mut bool) {
     const MAX_DEPTH: usize = 6;
     const MAX_CHARS: usize = 8 * 1024;
-    // Distinguished from "nothing to do": an absent value is a complete reading of nothing, while a
-    // present value refused for depth or size is text that exists and was skipped.
+    // Refused for depth or size — but only *text* that was skipped counts as a truncation.
+    //
+    // `value.is_some()` was too broad: a deeply nested `null`, number or boolean carries nothing
+    // searchable, so reporting it would raise `truncated` on a reply that had in fact read every word
+    // of the input. `has:` filters and numeric tool arguments make those common, so the flag would
+    // have been close to permanently on. A string is text; an array or object *may* contain text and
+    // was not looked at, so both are counted. (Raised by an independent review.)
     if depth > MAX_DEPTH || out.len() >= MAX_CHARS {
-        if value.is_some() {
+        let skipped_text = match value {
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Array(items)) => !items.is_empty(),
+            Some(Value::Object(map)) => !map.is_empty(),
+            _ => false,
+        };
+        if skipped_text {
             *complete = false;
         }
         return;
@@ -2114,7 +2226,10 @@ mod tests {
         assert_eq!(page_one.hits.len(), 1);
         assert_eq!(page_one.hits[0].session_id, "s1");
         let cursor = page_one.next_cursor.clone().expect("a resume point");
-        assert_eq!(cursor, "0:0:1:0:1787313600000:s1", "it stopped inside `s1`, one event in");
+        // Line one of `s1` is fully consumed, so the resume is line two — expressed as "skip one
+        // line, seek to byte 104" rather than the older "re-read line one, skip its first event".
+        // Same position; the seek is what stops a resume paying for the prefix again.
+        assert_eq!(cursor, "0:1:0:104:1787313600000:s1", "it finished line one of `s1`");
 
         // `s1` is deleted between the two pages — swept, archived, or its machine unshared — and
         // `s2` slides into index 0 with a cursor pointing at line one of a file it never had.
@@ -2302,6 +2417,59 @@ mod tests {
         assert_eq!(out.hits[0].excerpt, "deploy two", "and it is the right line, not a half-record");
     }
 
+    /// **A misaligned offset is refused, not seeked to.** The cursor arrives from the caller.
+    ///
+    /// A length check is a bounds test, not validation: `offset = 1` is in range for any non-empty
+    /// transcript and lands in the middle of the first JSON object. What follows is not a crash — the
+    /// half-record fails to parse and is skipped — it is a scan that *silently starts a line late*,
+    /// losing every hit on the record it landed inside. The cursor is opaque by contract rather than
+    /// by construction, so "the daemon only issues aligned offsets" describes one of its two writers.
+    ///
+    /// A record boundary in JSONL is exactly a position preceded by `\n`, so the check is one byte
+    /// and is exact. Anything else falls back to counting lines. (Raised by an independent review.)
+    #[test]
+    fn an_offset_that_is_not_a_record_boundary_falls_back_to_counting_lines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[
+                claude_user(T_2026_08_20, "deploy one"),
+                claude_user(T_2026_08_20 + 1, "deploy two"),
+                claude_user(T_2026_08_20 + 2, "deploy three"),
+            ],
+        );
+        // Five bytes into line two — in range, and squarely mid-record.
+        let text = std::fs::read_to_string(&path).expect("fixture");
+        let line_two_starts = u64::try_from(text.find('\n').expect("a newline")).unwrap() + 1;
+        let targets = vec![target(path, "s1", T_2026_08_20)];
+
+        let mut command = cmd(&["deploy"]);
+        command.cursor = Some(
+            Cursor {
+                target: 0,
+                line: 1, // line one is genuinely done
+                event: 0,
+                offset: line_two_starts + 5,
+                head_mtime: 0,
+                session: "s1".into(),
+            }
+            .encode(),
+        );
+        let out =
+            search_transcripts(&targets, &command, &SearchBudget::default(), T_2026_08_20 + DAY);
+
+        let found: Vec<&str> = out.hits.iter().map(|h| h.excerpt.as_str()).collect();
+        assert_eq!(
+            found.len(),
+            2,
+            "lines two and three, both searched: taking the offset would have started inside line \
+             two and lost it entirely, leaving only {found:?}"
+        );
+        assert!(found.contains(&"deploy two"), "{found:?}");
+        assert!(found.contains(&"deploy three"), "{found:?}");
+    }
+
     /// A scan that **finishes its last target** with a full page issues no cursor.
     ///
     /// `stopped_at = Some((index + 1, ..))` was set whenever a target finished with the quota full,
@@ -2365,6 +2533,50 @@ mod tests {
             "and the cursor names it: {:?}",
             out.next_cursor
         );
+    }
+
+    /// **An exact-fit search reports no truncation and offers no page.** The ordinary case.
+    ///
+    /// Two hits, `limit: 2`: the second fills the quota on the last event of the last line of the
+    /// only file, and `scan_target` used to return `Stopped` there — so the reply claimed it could
+    /// not show everything it had in fact just shown in full, and handed back a cursor whose only
+    /// page was empty. The stop is now deferred by one read, and EOF turns it into a clean finish.
+    ///
+    /// This is the shape the issue described. An earlier pass fixed only the seeded variant and left
+    /// this one, which an independent review caught — so both halves are fenced here: the exact fit,
+    /// and one hit fewer, where the truncation is real and must still be reported.
+    #[test]
+    fn a_search_that_exactly_fills_its_page_from_the_last_line_is_not_truncated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_claude(
+            dir.path(),
+            "s1.jsonl",
+            &[claude_user(T_2026_08_20, "deploy one"), claude_user(T_2026_08_20 + 1, "deploy two")],
+        );
+        let targets = vec![target(path, "s1", T_2026_08_20)];
+
+        let mut exact = cmd(&["deploy"]);
+        exact.limit = Some(2); // exactly the number of hits in the only file
+        let out = run(&targets, &exact);
+        assert_eq!(out.hits.len(), 2);
+        assert!(!out.truncated, "the corpus was read in full, so nothing was truncated");
+        assert!(out.next_cursor.is_none(), "and there is no further page to offer");
+
+        // One short, where the truncation is genuine: the flag and the cursor must both appear, or
+        // the deferral above would have turned a real stop into a silent loss.
+        let mut short = cmd(&["deploy"]);
+        short.limit = Some(1);
+        let out = run(&targets, &short);
+        assert_eq!(out.hits.len(), 1);
+        assert!(out.truncated, "the second hit was not shown, and the reply says so");
+        let cursor = out.next_cursor.expect("and names where to pick it up");
+
+        let mut rest = cmd(&["deploy"]);
+        rest.cursor = Some(cursor);
+        let page_two = run(&targets, &rest);
+        assert_eq!(page_two.hits.len(), 1, "the page it promised is not empty");
+        assert_eq!(page_two.hits[0].excerpt, "deploy two");
+        assert!(!page_two.truncated, "and that page finishes the corpus");
     }
 
     /// A list that **moved** under a paging read says so, because the hole cannot be seen otherwise.

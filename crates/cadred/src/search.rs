@@ -412,10 +412,13 @@ impl SearchService {
     /// wrong in the flattering direction: the loop below already does
     /// `event.event.data.clone()` for **every event it reaches**, matched or not, because
     /// `NormalizedEvent::new` takes the payload by value. The cloning is paid either way. What a copy
-    /// pass would actually save is only the *lock hold*, and what it would cost is a second copy of
-    /// the same data plus its allocation. That is a smaller and more arguable trade than the one
-    /// claimed, so it is recorded as it is rather than dressed up: the lock is held because the walk
+    /// pass would actually save is only the *lock hold*. Nor would it cost a second clone of the
+    /// payload — the copy taken under the lock can be **moved** into `NormalizedEvent::new`
+    /// afterwards, since that takes it by value — so the real cost is the intermediate `Vec` and its
+    /// allocation, which is smaller again. That is a much narrower trade than the original comment
+    /// claimed, and it is recorded as it is rather than dressed up: the lock is held because the walk
     /// is short and bounded, and the honest reason to revisit it would be contention someone measured.
+    /// (Both corrections raised by independent review passes.)
     fn ring_hits(
         &self,
         cmd: &SessionSearchCmd,
