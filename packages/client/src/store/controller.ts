@@ -516,6 +516,20 @@ export interface Controller {
   createWorkspaceInvite(workspaceId: string, role: RedeemableRole): Promise<WorkspaceInviteResponse>;
   /** A read, so it refreshes nothing: a settings pane calling this on render must not loop. */
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberInfo[]>;
+  /**
+   * Make sure this client can put a name to the people it may @-mention, without waiting for one of
+   * them to show up in a presence roster.
+   *
+   * **The gap this closes.** `knownUsers` was fed by presence and by whoever happened to open the
+   * workspace members page, so on a fresh start the only mentionable people were those *currently
+   * attached* — which is the exact opposite of what the feature is for. You @ somebody precisely
+   * because they are not watching (design D2), and a colleague who had simply not been seen since
+   * the app launched could not be named at all.
+   *
+   * Idempotent per workspace: the roster is a directory, not live state, and re-reading it on every
+   * panel that mounts would be one HTTP call per chat opened.
+   */
+  ensureDirectory(): Promise<void>;
   addWorkspaceMember(workspaceId: string, userId: string, role: WorkspaceRole): Promise<void>;
   setWorkspaceMemberRole(workspaceId: string, userId: string, role: WorkspaceRole): Promise<void>;
   removeWorkspaceMember(workspaceId: string, userId: string): Promise<void>;
@@ -872,6 +886,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * (a daemon too old to echo the id, a connection that dropped mid-command) would otherwise be
    * retained for the life of the app.
    */
+  /**
+   * Workspaces whose member roster has already been folded into `knownUsers`.
+   *
+   * A directory rather than live state, so it is read once: without this, every chat opened would be
+   * another HTTP call for a list that had not changed. Cleared for a workspace whose read failed, so
+   * the next switch retries.
+   */
+  const directoryFetched = new Set<string>();
   const sentText = new Map<string, { sessionId: string; text: string }>();
   const MAX_REMEMBERED_SENDS = 64;
 
@@ -3267,6 +3289,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     async createWorkspaceInvite(workspaceId, role) {
       const server = requireActiveServer();
       return createRelayWorkspaceInvite(server, workspaceId, role, fetchImpl);
+    },
+    async ensureDirectory() {
+      const workspaceId = store.getState().active.workspaceId;
+      // Nothing to read against: a direct daemon connection has no relay roster, and a context with
+      // no workspace chosen has no list to ask for. Presence still fills the directory in both.
+      const server = selectActiveServer(store.getState());
+      if (workspaceId === undefined || server === undefined) return;
+      if (directoryFetched.has(workspaceId)) return;
+      directoryFetched.add(workspaceId);
+      try {
+        // Folded into `knownUsers` here rather than by the reader, so every caller of the roster
+        // enriches the directory whether or not it remembers to.
+        const members = await listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
+        store.getState().rememberUsers(
+          members.map((member) => ({ userId: member.userId, name: member.displayName })),
+        );
+      } catch {
+        /*
+          Swallowed, and the reason is what it costs: nothing the reader asked for is missing. The
+          picker falls back to whoever is attached — exactly the behaviour that shipped before this
+          existed — and a banner saying a background name lookup failed would be noise on a path
+          nobody initiated. Retried on the next workspace switch, since the guard is per workspace.
+        */
+        directoryFetched.delete(workspaceId);
+      }
     },
     async listWorkspaceMembers(workspaceId) {
       const server = requireActiveServer();
