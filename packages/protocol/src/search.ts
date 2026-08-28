@@ -65,6 +65,29 @@ export type SearchHas = OpenEnum<(typeof SEARCH_HAS)[number]>;
 export const SEARCH_LIMIT_MAX = 200;
 export const SEARCH_LIMIT_DEFAULT = 50;
 
+/**
+ * The most terms one query may carry, and the longest any one of them may be.
+ *
+ * Bounds on the **cost of matching**, not on what a person could plausibly type. The matcher
+ * (`cadre-adapter/src/search.rs`, `find_all`) is a naive O(n·m) scan over char slices, chosen
+ * deliberately for a human-typed word against one message — and its worst case is a needle that
+ * *never matches*, because a miss walks the whole haystack. The haystack is capped at
+ * `MATCH_MAX_CHARS` (65,536), so one term is bounded; the product of terms was not, and the
+ * deadline is only consulted between transcript lines. So a query of many long non-matching terms
+ * could spend an unbounded amount of one core on a single line — and in the live-ring path that
+ * work runs under the daemon's state mutex.
+ *
+ * Declared here rather than only in Rust because a refusal belongs at the edge: an over-long query
+ * is rejected by schema validation with the field named, instead of being silently truncated three
+ * layers in by a matcher that cannot explain itself.
+ *
+ * The numbers are generous against real use — the query bar sends one entry per bare word and one
+ * per quoted phrase, so 32 terms is a sentence nobody types and 512 chars is longer than any phrase
+ * that fits the bar. They exist to make the cost finite, not to referee taste.
+ */
+export const SEARCH_TERMS_MAX = 32;
+export const SEARCH_TERM_CHARS_MAX = 512;
+
 export const SessionSearchCmd = z.object({
   type: z.literal("session.search"),
   machineId: MachineId,
@@ -82,7 +105,7 @@ export const SessionSearchCmd = z.object({
    * which is why there is no `min(1)`: a filter-only browse is a legitimate request, and
    * refusing it would only push the client into inventing a term.
    */
-  terms: z.array(z.string().min(1)),
+  terms: z.array(z.string().min(1).max(SEARCH_TERM_CHARS_MAX)).max(SEARCH_TERMS_MAX),
   /** Restrict to these sessions. Absent means every session this caller may read. */
   sessionIds: z.array(SessionId).optional(),
   /** Restrict to these author classes. Absent means all four. */
