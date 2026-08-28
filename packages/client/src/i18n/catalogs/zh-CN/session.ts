@@ -300,7 +300,6 @@ export const session = {
     placeholder: "输入消息…",
     sendAria: "发送消息",
     attachAria: "附加文件",
-    send: "发送",
     modelAria: "下一条消息使用的模型",
     modelPlaceholder: "模型",
     modelBusyWhy: "请等待当前回合结束后再更改模型。",

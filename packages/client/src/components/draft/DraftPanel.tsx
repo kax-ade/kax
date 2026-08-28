@@ -4,7 +4,12 @@ import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
+import {
+  COMPOSER_CARD,
+  COMPOSER_FIELD,
+  COMPOSER_SEND,
+  COMPOSER_TOOLBAR,
+} from "../composer-chrome.js";
 import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
@@ -435,8 +440,14 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           block rather than the field: the card *is* the input, which is what stops four dropdowns
           under a text box from reading as a form. `max-w-2xl` is the same measure the transcript
           gives a message, so the two composers line up.
+
+          `COMPOSER_CARD` rather than the classes written out here, because the live session's
+          composer is now this same card and the two must not drift; see `composer-chrome.ts`. It also
+          carries the ring that this line only *claimed* to: `FOCUS_RING_ALWAYS` is a `focus:` variant
+          and a `div` is not focusable, so the card had been drawing no ring at all while the field
+          inside it held focus.
         */}
-        <div className={cn("w-full max-w-2xl rounded-xl border border-border bg-card", FOCUS_RING_ALWAYS)}>
+        <div className={cn("w-full max-w-2xl", COMPOSER_CARD)}>
           <AttachmentChips
             attachments={attachments.attachments}
             disabled={inFlight}
@@ -481,11 +492,13 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               event.preventDefault();
               if (sendable) void send();
             }}
-            // No ring of its own: the card carries it, and two would be two boxes.
-            className="max-h-48 w-full resize-none bg-transparent px-3 pb-1 pt-3 text-sm outline-none placeholder:text-muted-foreground disabled:opacity-60"
+            // No ring of its own: the card carries it, and two would be two boxes. `max-h-48` on top
+            // of the shared field shape because this is a plain `<textarea>` with a fixed `rows`
+            // rather than an autosizing one, so nothing else bounds how far a long paste grows it.
+            className={cn(COMPOSER_FIELD, "max-h-48")}
           />
 
-          <div className="flex items-end gap-1 px-2 pb-2">
+          <div className={COMPOSER_TOOLBAR}>
             {draft !== undefined ? (
               <DraftControls
                 draft={draft}
@@ -524,10 +537,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               aria-label={t("spawn.draft.sendAria")}
               disabled={!sendable}
               onClick={() => void send()}
-              className={cn(
-                "flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-40",
-                FOCUS_RING,
-              )}
+              className={COMPOSER_SEND}
             >
               <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
             </button>

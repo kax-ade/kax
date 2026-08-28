@@ -138,6 +138,73 @@
 }
 
 /* ---------------------------------------------------------------------------
+   VS Code's keyboard-focus outline, un-applied inside the composer.
+
+   `vs/workbench/browser/media/style.css` ships, verbatim:
+
+       .monaco-workbench-part textarea:focus,
+       .monaco-workbench-part button:focus,
+       .monaco-workbench-part input[type="text"]:focus, ... {
+         outline-width: 1px; outline-style: solid; outline-offset: -1px;
+         outline-color: var(--vscode-focusBorder);
+       }
+
+   Three facts make that our problem rather than the library's. `monaco-workbench-part`
+   is added to every Part (`part.classList.add("part", "monaco-workbench-part", ...)`),
+   so it is an ancestor of every React pane we render into the editor part.
+   `--vscode-focusBorder` is mapped from `--primary` in `workbench/theme.ts`, i.e. the
+   palette accent, i.e. blue. And at (0,2,1) it outranks both Tailwind's `.outline-none`
+   (0,1,0) and our own `FOCUS_RING` (0,2,0) - so in the desktop shell it, not
+   `composer-chrome.ts`, decided what the composer did on focus.
+
+   What that painted: a 1px blue rectangle on the *textarea's* own box, which carries no
+   radius (the card holds the `rounded-xl`), inset 1px. Square corners inside a rounded
+   card, in the accent colour, on every click into the field - and unreachable from any
+   class on the card, which is why three passes over the composer's styles did not shift
+   it.
+
+   It is also invisible to the test suites: scenarios mount components with no workbench
+   part above them, so nothing here reproduces in Playwright or vitest. Treat a screenshot
+   from the running app as the only evidence about this rule.
+
+   Three rules, because "un-apply the vendor outline" and "leave a focus indicator on
+   every control" are not the same instruction, and an earlier pass here conflated them.
+
+   (1) The field. Its outline goes for good, mouse *and* keyboard - the indicator moved to
+   the card, which is the box that carries the radius. `COMPOSER_CARD` draws `--ring` at
+   `has-[textarea:focus]`, so this rule takes the square rectangle away from something that
+   is still indicated; it is not a suppression on its own. Removing the card's ring without
+   also removing this rule leaves the field with no indicator in the shell.
+
+   (2) Plain buttons - the paperclip and Send, which carry `FOCUS_RING`, i.e. a
+   `:focus-visible` variant. On a mouse click `:focus-visible` does not match, our ring does
+   not draw, and the vendor's does; this quiets that. `:not([data-state])` keeps it off the
+   Radix triggers, which is what (3) is for.
+
+   (3) The Radix triggers - `COMPOSER_PILL`'s `SelectTrigger`, which carries
+   `FOCUS_RING_ALWAYS` precisely because a closing menu hands focus back without setting
+   `:focus-visible` (see `ui/focus.ts`). A blanket `:focus:not(:focus-visible)` reset -
+   which is what stood here - is (0,4,0) and cancels exactly the case that variant exists
+   to cover, so the control that had just taken focus showed nothing. This restores our own
+   measured ring instead of merely deleting the vendor's.
+
+   It is also invisible to the test suites: scenarios mount components with no workbench
+   part above them, so nothing here reproduces in Playwright or vitest. Treat a screenshot
+   from the running app as the only evidence about this rule, and note that
+   `composer-focus.test.ts` pins these selectors as *strings* for that reason.
+   --------------------------------------------------------------------------- */
+.monaco-workbench-part .cadre-composer-card textarea:focus {
+  outline: none;
+}
+.monaco-workbench-part .cadre-composer-card button:focus:not(:focus-visible):not([data-state]) {
+  outline: none;
+}
+.monaco-workbench-part .cadre-composer-card [data-state]:focus {
+  outline: 2px var(--ring-style, solid) var(--ring, currentColor);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------------------
    Restyle: rounded chrome (buddy-mode spec §3).
 
    Corners only. **Tab height is not here on purpose** - it is a JavaScript

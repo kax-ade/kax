@@ -549,7 +549,6 @@ export const session = {
     placeholder: "Type a message...",
     sendAria: "Send message",
     attachAria: "Attach a file",
-    send: "Send",
     /**
      * The model picker on the composer's footer row. `spawn.draft.model*` says the same words for
      * the new-chat card and is deliberately *not* reused: these belong to a live session, the
