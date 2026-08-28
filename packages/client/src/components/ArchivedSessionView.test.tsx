@@ -322,7 +322,19 @@ describe("ArchivedSessionView", () => {
     const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
     const marker = document.querySelector<HTMLElement>("[data-transcript-window]")!;
     let scrollTop = 4000;
-    Object.defineProperty(viewport, "scrollTop", { configurable: true, get: () => scrollTop });
+    /*
+      Writable, and it has to be: the last scroll below really does fetch, the step really does land,
+      and the restore then writes the offset back. A getter-only stub made that write a `TypeError`
+      thrown inside a `MutationObserver` callback - which no assertion here catches, because it is
+      raised outside the test's own stack, and which vitest reports as an unhandled error that fails
+      the run while every case still reads green. Nothing about this case turns on the value; what it
+      needs is somewhere for the product to put it.
+    */
+    Object.defineProperty(viewport, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => { scrollTop = value; },
+    });
 
     // Nowhere near the top: nothing to ask for.
     fireEvent.scroll(viewport);

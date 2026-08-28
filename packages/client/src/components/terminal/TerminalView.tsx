@@ -411,6 +411,23 @@ export function TerminalView({
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
+    /*
+      **Watches `frame`, reads `sink.naturalSize()` — a box inside it.** That pairing is the #498
+      shape: a descendant that changes size without changing its ancestor's border box is invisible
+      to an observer on the ancestor, so `cell` can go stale under a `frame` that never resizes and
+      the grid stops matching the screen. Same for the letterbox observer below.
+
+      It is unreachable today, and this note is here so that whoever makes it reachable finds the
+      warning rather than the bug. Two things hold it shut, and *either* one being undone opens it:
+
+        - `AVAILABLE_FONTS.mono` (`src/theme/fonts.ts`) has exactly one entry, so no setting can
+          change the terminal's cell metrics;
+        - `applyTheme` above is keyed on `[ready, themeId, themeMode]`, not on the font selection, so
+          even a second mono family would not reach xterm from here.
+
+      Add a mono font, or wire `applyTheme` to the font selection, and the fix is to observe what is
+      actually measured - the renderer's own element - rather than only its container.
+    */
     const observer = new ResizeObserver(fit);
     observer.observe(frame);
     return () => observer.disconnect();
@@ -453,6 +470,8 @@ export function TerminalView({
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
+    // The same descendant-vs-container blind spot as the fitting observer above: `natural` comes
+    // from the renderer, this watches `frame`. See the note there for what makes it reachable.
     const observer = new ResizeObserver(measure);
     observer.observe(frame);
     return () => observer.disconnect();

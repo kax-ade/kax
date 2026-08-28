@@ -759,6 +759,36 @@ export function renderComponent(
   );
 }
 
+/**
+ * Like {@link renderComponent}, but a host a `flex-1` pane can actually **fill**.
+ *
+ * `renderComponent`'s wrapper is a plain block box, so a component whose root is `min-h-0 flex-1`
+ * has no flex parent to take a share of and resolves to the height of its own content. For most
+ * scenarios that is harmless and even desirable - a shot of a panel wants to be as tall as the panel.
+ * For a scroll box it is fatal, and *silently* so: the pane renders, everything is visible, and
+ * `scrollHeight === clientHeight`, so every scroll-position behaviour in it is unreachable and every
+ * test of one passes without executing it. `archive-windowed` measured 170/170 for exactly this
+ * reason, which is how `e2e/archive-window.spec.ts` came to exercise no restore at all.
+ *
+ * A column with a definite height is the whole of the difference. Kept as a separate host rather
+ * than applied to `renderComponent`, because turning ~100 existing scenarios into flex items to fix
+ * one is a change to every screenshot in the suite in exchange for a property only a scrolling
+ * scenario needs. Ask for it where the component under test expects a parent that has a height -
+ * which, in the app, it always has.
+ */
+function renderPane(
+  store: StoreApi<SessionState>,
+  controller: Controller,
+  node: ReactNode,
+  daemon: LocalDaemon | null = null,
+): ReactElement {
+  return withDaemon(
+    { store, controller },
+    daemon,
+    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">{node}</div>,
+  );
+}
+
 function seedActiveTranscript(
   store: StoreApi<SessionState>,
   sessionId = "session-claude",
@@ -4573,6 +4603,138 @@ function windowedArchiveScenario(mode: "light" | "dark"): ReactElement {
 }
 
 /**
+ * A handle on the scenario's archive **chunk** fetches, so a test can hold a window step open.
+ *
+ * The twin of {@link HistoryGate}, and here for a sharper reason than that one. The behaviour under
+ * test is what `ArchivedSessionView` does between capturing its scroll anchor and the step landing:
+ * the anchor is taken *before* the `await`, so anything that changes the content's height inside that
+ * window is a chance to spend it on the wrong growth. A test cannot pose "inside that window" against
+ * an in-memory fetch that settles in a microtask - there is nothing to interleave with. Holding the
+ * chunk turns the interleaving into an ordering the test writes down.
+ *
+ * **Open by default**, unlike {@link HistoryGate}: the first window is fetched during the scenario's
+ * own load, and a gate that started closed would hang the page before it was ready rather than
+ * holding the step the test cares about. A case calls {@link hold} once it is on screen.
+ */
+export interface ArchiveGate {
+  /** How many chunk fetches the scenario has served or held. */
+  readonly asks: number;
+  /** How many fetches are held, unanswered. */
+  readonly pending: number;
+  /** Hold every chunk fetch from now on. */
+  hold(): void;
+  /**
+   * Answer everything held and re-open the gate, returning how many were waiting.
+   *
+   * Re-opening is what lets one call release a whole step: `loadOlder` fetches chunks in sequence
+   * (`archive-reader.ts`), so a step spanning several chunks would otherwise need one release each
+   * and the test would be describing the reader's chunking rather than its scroll behaviour.
+   */
+  release(): number;
+}
+
+declare global {
+  interface Window {
+    __cadreArchiveGate?: ArchiveGate;
+  }
+}
+
+/**
+ * A long archive: dozens of records, each one a chunk, whose **tail alone** overflows a full-height
+ * pane with room left over to scroll up through.
+ *
+ * `OLD_ARCHIVE_JSONL` cannot do this job and should not be made to - it is the day-separator fixture,
+ * with hand-written stamps that three other scenarios and two unit tests read. What is needed here is
+ * bulk: enough wrapped text in the *first* window that the reader can sit several hundred pixels above
+ * the end, which is the only place the anchoring under test is observable at all.
+ *
+ * The filler is doubled per record because the count is the expensive axis, not the length: 48
+ * messages of two paragraphs lay out in one pass, where the 200 short ones that would measure the
+ * same are 200 more assistant-ui messages to build.
+ */
+function tallArchiveJsonl(records: number): string {
+  return Array.from({ length: records }, (_, i) => {
+    const shared = {
+      uuid: `t${i}`,
+      timestamp: new Date(Date.parse("2026-06-15T09:00:00.000Z") + i * 60_000).toISOString(),
+      ...(i === 0 ? {} : { parentUuid: `t${i - 1}` }),
+    };
+    return i % 2 === 0
+      ? { type: "user", ...shared, message: { role: "user", content: `Where did the chat list regress? (${i})` } }
+      : {
+        type: "assistant",
+        ...shared,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: `Earlier in the same conversation. ${transcriptFiller(i)} ${transcriptFiller(i + 1)}` }],
+        },
+      };
+  }).map((record) => `${JSON.stringify(record)}\n`).join("");
+}
+
+/**
+ * The windowed archive again, but in a pane with a **height** and with its step under the test's
+ * control - which together are what make the scroll restore reachable.
+ *
+ * Both halves are the point. `archive-windowed` renders through `renderComponent`, whose block-box
+ * host leaves the transcript's scroll box exactly as tall as its content (measured: 170px of both
+ * `scrollHeight` and `clientHeight`), so there is no scroll offset to lose and nothing about
+ * anchoring can be either right or wrong in it. And its step settles in a microtask, so a case has
+ * nowhere to stand between the anchor and the answer. See {@link ArchiveGate}.
+ *
+ * Deliberately a second scenario rather than a change to the first: that one is a **screenshot** of
+ * the seam and is referenced as such, and stretching it to several screens of filler would replace a
+ * legible picture with a wall of lorem to serve a test that wants no picture at all.
+ */
+function tallWindowedArchiveScenario(): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: "light" });
+  // 48 records with 16 in the first window: the tail overflows a full-height pane by well over the
+  // 900px `SEAM_LOOKAHEAD_PX` the case has to scroll into, and 32 records still above it leave two
+  // further steps, so `loadMore` is still offered after the one under test.
+  const fixture = chunkedArchiveFixture(tallArchiveJsonl(48), 16);
+  activateServer(store, fixture.server);
+  store.getState().patchContext(fixture.server.serverId, (ctx) => {
+    if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+  });
+
+  let holding = false;
+  let asks = 0;
+  const held: (() => void)[] = [];
+  if (typeof window !== "undefined") {
+    window.__cadreArchiveGate = {
+      get asks() { return asks; },
+      get pending() { return held.length; },
+      hold() { holding = true; },
+      release() {
+        holding = false;
+        const delivered = held.length;
+        for (const answer of held.splice(0)) answer();
+        return delivered;
+      },
+    };
+  }
+
+  const archiveFetch: typeof fetch = async (input) => {
+    const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+    if (new URL(rawUrl).pathname === `/archives/${fixture.sessionId}/contents`) {
+      return jsonResponse(fixture.contents);
+    }
+    const bytes = fixture.cipherByUrl.get(rawUrl);
+    if (bytes === undefined) return jsonResponse({ error: "not found" }, 404);
+    asks += 1;
+    const answer = (): Response => new Response(arrayBufferOf(bytes), { status: 200 });
+    if (!holding) return answer();
+    return new Promise<Response>((resolve) => { held.push(() => resolve(answer())); });
+  };
+
+  return renderPane(
+    store,
+    controller,
+    <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} windowBytes={fixture.windowBytes} />,
+  );
+}
+
+/**
  * A server you can actually join, for looking at rather than for testing.
  *
  * Every other scenario here poses a state; this one poses a *machine* and lets someone walk it.
@@ -4889,6 +5051,18 @@ export const SCENARIOS: Scenario[] = [
     description: "The same seam under the dark tokens.",
     render() {
       return windowedArchiveScenario("dark");
+    },
+  },
+  {
+    id: "archive-windowed-scrollback",
+    title: "Archive - a window step landing under a reader in the scrollback",
+    description:
+      "The same windowed archive, in a pane that actually has a height and with its chunk fetches "
+      + "held until a test releases them. Several screens of tail, so the reader can stand in the "
+      + "middle of it while a step is in flight. Gates `e2e/archive-window.spec.ts`, which reflows "
+      + "the content mid-step and measures whether their place survives the prepend.",
+    render() {
+      return tallWindowedArchiveScenario();
     },
   },
   {
