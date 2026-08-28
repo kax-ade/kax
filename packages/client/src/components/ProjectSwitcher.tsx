@@ -11,7 +11,7 @@ import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
 import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
-import { WorkspaceSettingsModal, type WorkspaceSection } from "./workspace/WorkspaceSettingsModal.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 import type { ProjectEntry } from "./session-list.js";
 
 /**
@@ -52,7 +52,7 @@ import type { ProjectEntry } from "./session-list.js";
  *
  * The retired `ConnectionBar` header arrived the same way and for the same reason: connect,
  * disconnect, the machine roster and per-machine sharing had no other home, so they became pages of
- * `WorkspaceSettingsModal`, opened from `Workspace settings…` below.
+ * the workspace settings page, opened from `Workspace settings…` below.
  *
  * Merge and discard did **not** come here: they act on a worktree, not on a project, and
  * `SessionHeader` offers both on the session that holds one.
@@ -80,12 +80,7 @@ export function ProjectSwitcher() {
   // that replaced it, and so reopening always gets fresh form state rather than the last attempt's.
   const [pending, setPending] = useState<{ id: number; target: AddProjectTarget } | undefined>();
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  // A boolean rather than a section, unlike `settingsSection` below: project settings has one page, so
-  // "which page" has no second answer to disagree with "is it open".
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
-  // Which page the settings modal opens on, and `undefined` for closed - one piece of state rather
-  // than two, so "is it open" and "which page" cannot disagree.
-  const [settingsSection, setSettingsSection] = useState<WorkspaceSection | undefined>();
   // Held here rather than in `ProjectActions`, which renders *inside* the menu content: Radix
   // unmounts that content the moment an item is selected, so state owned there is destroyed in
   // the same tick it is set and the dialog never appears. Same for the two above.
@@ -234,12 +229,12 @@ export function ProjectSwitcher() {
                 <span className="text-sm">{t("project.projectSwitcher.projectSettings")}</span>
               </DropdownMenuItem>
             ) : null}
-            <DropdownMenuItem aria-label={t("project.projectSwitcher.workspaceSettingsAria")} onSelect={() => setSettingsSection("general")}>
+            <DropdownMenuItem aria-label={t("project.projectSwitcher.workspaceSettingsAria")} onSelect={() => openWorkspacePage("settings")}>
               <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
               <span className="text-sm">Workspace settings…</span>
             </DropdownMenuItem>
             {canInvite ? (
-              <DropdownMenuItem aria-label={t("project.projectSwitcher.invitePeopleAria")} onSelect={() => setSettingsSection("invite")}>
+              <DropdownMenuItem aria-label={t("project.projectSwitcher.invitePeopleAria")} onSelect={() => openWorkspacePage("settings", "invite")}>
                 <UserPlus className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="text-sm">Invite people…</span>
               </DropdownMenuItem>
@@ -292,13 +287,6 @@ export function ProjectSwitcher() {
       */}
       {projectSettingsOpen && active ? (
         <ProjectSettingsModal open entry={active} onClose={() => setProjectSettingsOpen(false)} />
-      ) : null}
-      {settingsSection ? (
-        <WorkspaceSettingsModal
-          open
-          initialSection={settingsSection}
-          onClose={() => setSettingsSection(undefined)}
-        />
       ) : null}
       {permissionsMachine ? (
         <MachineSettingsModal

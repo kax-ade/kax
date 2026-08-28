@@ -1,0 +1,147 @@
+/**
+ * The frame a workspace page renders in: an overlay over the editor area.
+ *
+ * # Why an overlay and not a workbench editor
+ *
+ * `buddyLayout.workbench.ts`'s `roleOf` files any editor input without a `sessionId` under
+ * `reference`, which is the *right split column* - beside the chat rather than where the chat was.
+ * That is where the first attempt at a search pane landed, and it is the wrong shape for a settings
+ * page. An overlay puts the page where the conversation is, which is what was asked for, and it has
+ * two siblings in `AppShell` already (`RelayAuthRequired`, `DaemonUnavailable`).
+ *
+ * It is mounted *before* those two so they paint on top of it: a page you cannot use because the
+ * relay is unreachable must not hide the notice that says so.
+ *
+ * The chat underneath is never unmounted, so going back to it costs nothing and keeps its scroll.
+ *
+ * # Dismissal
+ *
+ * Three ways out, and the third is the interesting one:
+ *
+ * - the close button,
+ * - `Escape`,
+ * - **the active session changing.** One rule covering every route into a conversation - a chat-list
+ *   row, a search hit, a restored session - rather than a close call at each of those call sites,
+ *   which is a list that would go out of date the first time a fourth route was added.
+ */
+
+import { useEffect, useRef } from "react";
+import { X } from "lucide-react";
+import { useT, type MessageKey } from "../../i18n/index.js";
+import { useSessionState } from "../../react/context.js";
+import { closeWorkspacePage, useWorkspaceRoute, type WorkspacePageId } from "./route.js";
+import { MembersPage } from "./MembersPage.js";
+import { SearchPage } from "./SearchPage.js";
+import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
+
+const TITLES: Record<WorkspacePageId, MessageKey> = {
+  search: "workspace.page.searchTitle",
+  settings: "workspace.page.settingsTitle",
+  members: "workspace.page.membersTitle",
+};
+
+export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
+  const t = useT();
+  const route = useWorkspaceRoute();
+  const activeSessionId = useSessionState((s) => s.activeSessionId);
+
+  /*
+   * Close when the user goes to a conversation - and *only* then.
+   *
+   * Compared against a remembered value rather than skipped with a `hasRun` flag, because the app
+   * mounts under `React.StrictMode` (`main.tsx`), which sets an effect up, tears it down and sets it
+   * up again while refs survive the rehearsal. A boolean guard is already spent by the second setup,
+   * so the close path would run on a page nobody navigated away from - a page opened before this
+   * mounted, which the module-level route makes reachable. Development only, and therefore easy to
+   * ship. `SearchBar.tsx:181` documents the same trap.
+   *
+   * The ref is seeded with the id at mount, so opening a page while a session is already active is
+   * not read as a change. It is updated even when nothing is open - and updated on *every* change,
+   * including the ones that do not close - which is what keeps a session switch made before the page
+   * opened from being reported to it afterwards.
+   *
+   * Only an id that is *defined* closes it. Going to `undefined` is leaving a conversation, not
+   * arriving at one: ending a session, or a store reset, puts the user on the empty editor, which is
+   * precisely where a page belongs. Closing there would take away the page they were reading for a
+   * reason they could not name.
+   */
+  const lastSession = useRef(activeSessionId);
+  useEffect(() => {
+    const previous = lastSession.current;
+    lastSession.current = activeSessionId;
+    if (activeSessionId === undefined || activeSessionId === previous) return;
+    closeWorkspacePage();
+  }, [activeSessionId]);
+
+  /*
+   * Move the caret into the page when one opens, so the keyboard follows the eye. Without it the
+   * focus stays on the sidebar row that was pressed: the first Tab starts back in the sidebar, and
+   * Escape works only by the accident of the listener being on the window.
+   *
+   * Search is excluded, and the exclusion is load-bearing: `SearchPage`'s box asks for the caret in
+   * its own effect, and a child's effects run before its parent's, so focusing the region here would
+   * take the caret straight back off the box that was just given it.
+   */
+  const region = useRef<HTMLDivElement>(null);
+  const page = route?.page;
+  useEffect(() => {
+    if (page === undefined || page === "search") return;
+    region.current?.focus?.();
+  }, [page]);
+
+  useEffect(() => {
+    if (!route) return;
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== "Escape") return;
+      /*
+       * Not `preventDefault`: Escape is also how the query box clears itself and how a completion
+       * list closes, and this listener is on the window, so swallowing the key would make one press
+       * do two things - closing the page out from under someone who meant to close a dropdown.
+       * `defaultPrevented` is the signal a nearer handler has already claimed it.
+       */
+      if (event.defaultPrevented) return;
+      closeWorkspacePage();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [route]);
+
+  if (!route) return null;
+  const title = t(TITLES[route.page]);
+
+  return (
+    <div
+      ref={region}
+      role="region"
+      aria-label={title}
+      // Focusable but not tabbable: the page is a destination for the focus move above, never a stop
+      // on the way through.
+      tabIndex={-1}
+      // A stable handle for the scenario driver and the e2e specs, which need to wait for *a* page
+      // rather than for one page's translated title.
+      data-cadre-workspace-page={route.page}
+      className="absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
+    >
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
+        <button
+          type="button"
+          aria-label={t("workspace.page.closeAria", { page: title })}
+          className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          onClick={() => closeWorkspacePage()}
+        >
+          <X className="h-4 w-4" aria-hidden />
+        </button>
+      </div>
+      {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
+          the flex item and pushes the header off the top of the panel. */}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {route.page === "search" ? <SearchPage /> : null}
+        {route.page === "settings" ? (
+          <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
+        ) : null}
+        {route.page === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
+      </div>
+    </div>
+  );
+}

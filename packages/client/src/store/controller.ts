@@ -34,6 +34,13 @@ import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "
 import type { KeyAccessFailure } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
+import {
+  createSearchClient,
+  type SearchClient,
+  type SearchProgress,
+  type SearchQuery,
+  type SearchRunOptions,
+} from "../search/searchClient.js";
 /**
  * `t`, not `useT()`: this module is not a component, so there is no hook to call.
  *
@@ -372,6 +379,24 @@ export interface Controller {
     bytes: Uint8Array,
     opts?: { signal?: AbortSignal; create?: boolean; overwrite?: boolean },
   ): Promise<void>;
+  /**
+   * Search conversation history across machines.
+   *
+   * On the controller rather than in the search panel because the panel is React and this is a
+   * correlator with a lifetime: one `requestId` map and one set of deadlines belong to the
+   * connection, not to whichever component happens to be mounted. It is also the seam a scenario
+   * needs - the mock transport answers `session.search` like any other command, so the pane is
+   * screenshot-able with no daemon and no injected fake.
+   *
+   * Resolves even when every machine failed; a machine's failure is a row in
+   * `SearchProgress.coverage`, because a partial answer that reads as a complete one is the one
+   * outcome this feature must never produce.
+   */
+  searchSessions(
+    machineIds: readonly string[],
+    query: SearchQuery,
+    opts?: SearchRunOptions,
+  ): Promise<SearchProgress>;
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
   /**
    * One machine's whole model advertisement: the vendor-harvested entries and the user-added ids
@@ -626,6 +651,11 @@ export interface ControllerOptions {
    * browse over the protocol while the file tree browsed over Tauri.
    */
   fsClient?: DaemonFsClient;
+  /**
+   * The search correlator. Defaults to one built on this controller's engine, beside `fsClient`
+   * and for the same reason: a test that wants to watch the wire supplies its own.
+   */
+  searchClient?: SearchClient;
 }
 
 /**
@@ -747,6 +777,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   // not disposed here.
   const ownedFsClient = options.fsClient ? undefined : createDaemonFsClient(engine, { timeoutMs: fsTimeoutMs, idPrefix: "cli-fs" });
   const fsClient = options.fsClient ?? ownedFsClient!;
+  const ownedSearchClient = options.searchClient ? undefined : createSearchClient(engine, { idPrefix: "cli-search" });
+  const searchClient = options.searchClient ?? ownedSearchClient!;
   // Deadlined, so a relay that accepts the socket and never answers fails instead of hanging.
   // Wrapped here rather than in each relay helper: this is the one value every one of them is
   // handed, so a helper written tomorrow inherits the bound without knowing about it.
@@ -3107,6 +3139,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     browseRoots(machineId, opts = {}) {
       return fsClient.roots(machineId, opts);
     },
+    searchSessions(machineIds, query, opts = {}) {
+      return searchClient.searchAll(machineIds, query, opts);
+    },
     browseDir(machineId, path, opts = {}) {
       // `stat: false`: a directory picker shows names, and asking the daemon to stat every entry of
       // a directory nobody will read is the N+1 in reverse - paid for nothing.
@@ -3402,6 +3437,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingPtyResume.clear();
       disposeFanoutReconciler();
       ownedFsClient?.dispose();
+      ownedSearchClient?.dispose();
     },
   };
 }

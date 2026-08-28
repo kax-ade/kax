@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -38,7 +38,8 @@ import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
-import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
+import { MembersPage } from "../components/workspacePages/MembersPage.js";
+import { WorkspaceSettingsPage } from "../components/workspacePages/WorkspaceSettingsPage.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
@@ -1563,6 +1564,9 @@ function WorkbenchBoot({
   markdownScrollLine,
   pressSplitEditor = false,
   chooseFile = false,
+  openSearch = false,
+  searchQuery,
+  workspacePage,
 }: {
   machineId: string;
   openPath?: string;
@@ -1582,6 +1586,20 @@ function WorkbenchBoot({
   pressSplitEditor?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
   chooseFile?: boolean;
+  /**
+   * Open the search page from the sidebar's workspace nav and land the caret in its query box.
+   *
+   * Independent of `pressSplitEditor`: search is a page in the editor area, not the split
+   * previewer column the first attempt put it in.
+   */
+  openSearch?: boolean;
+  /** With `openSearch`, put this query in the box and run it before the page is called ready. */
+  searchQuery?: string;
+  /**
+   * Open one of the workspace nav's other two pages, so a shot can show the sidebar, the chat list
+   * and a page side by side - which is the layout claim the nav makes.
+   */
+  workspacePage?: "settings" | "members";
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -1815,6 +1833,58 @@ function WorkbenchBoot({
           await nextFrame();
           await nextFrame();
         }
+      }
+      if (openSearch) {
+        /*
+          Search is a page in the editor area now, opened from the sidebar's workspace nav. Driven
+          through the module route rather than by clicking the row, because the row is what
+          `WorkspaceNav.test.tsx` covers and a screenshot that failed on the row's label would be
+          reporting the wrong thing.
+        */
+        const { openWorkspacePage } = await import("../components/workspacePages/route.js");
+        openWorkspacePage("search");
+        const boxOf = (): HTMLInputElement | null =>
+          document.querySelector<HTMLInputElement>("[data-cadre-search-input]");
+        for (let attempts = 0; attempts < 200 && !boxOf(); attempts += 1) await sleep(25);
+        const box = boxOf();
+        if (!box) throw new Error("openSearch: the search page carried no query box");
+        // Focused for the caret, not for a fold: on a page the syntax card is simply visible.
+        box.focus();
+        await nextFrame();
+        if (searchQuery !== undefined) {
+          /*
+            Published as an intent rather than typed into the box, because the box is controlled:
+            assigning `input.value` would move the DOM and leave React's state behind it, so the
+            chips, the completion list and the request would all still be built from "".
+
+            This is the same mailbox `Ctrl+Shift+F` and the scoped action use, and the page is
+            already mounted here - which is precisely the `onSearchIntent` half of it.
+          */
+          const { requestSearch } = await import("../search/intent.js");
+          requestSearch({ query: searchQuery, run: true });
+          // The fixture answers in a microtask per machine, but React still has to paint them.
+          const answered = (): boolean =>
+            document.querySelector("[data-cadre-search-hit]") !== null
+            || document.querySelector("[data-cadre-search-coverage]") !== null;
+          for (let attempts = 0; attempts < 200 && !answered(); attempts += 1) await sleep(25);
+          if (!answered()) throw new Error("openSearch: the search was run and nothing answered");
+        }
+        await nextFrame();
+        await nextFrame();
+      }
+      if (workspacePage) {
+        /*
+          Same module route the nav row presses, and the same reason as `openSearch`: the row's
+          label is `WorkspaceNav.test.tsx`'s business, and a screenshot that failed on it would be
+          reporting the wrong thing.
+        */
+        const { openWorkspacePage } = await import("../components/workspacePages/route.js");
+        openWorkspacePage(workspacePage);
+        const framed = (): boolean => document.querySelector("[data-cadre-workspace-page]") !== null;
+        for (let attempts = 0; attempts < 200 && !framed(); attempts += 1) await sleep(25);
+        if (!framed()) throw new Error("workspacePage: the page never framed itself");
+        await nextFrame();
+        await nextFrame();
       }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
@@ -2124,6 +2194,19 @@ function workbenchScenario(
     pressSplitEditor?: boolean;
     /** With `pressSplitEditor`, go on to press **Choose a file...** and shoot the picker. */
     chooseFile?: boolean;
+    /**
+     * With `pressSplitEditor`, go on to press **Search all chats** and shoot global search.
+     *
+     * Seeds all three machines rather than the usual one, which is the point: search fans out, and
+     * a one-machine roster could show neither a cross-machine answer nor an offline box left alone.
+     */
+    openSearch?: boolean;
+    /** With `openSearch`, run this query and shoot the results. Absent leaves the empty state. */
+    searchQuery?: string;
+    /** With `openSearch`, make the laptop refuse, so the coverage banner is the subject. */
+    searchPartial?: boolean;
+    /** Open Settings or Members from the workspace nav, beside a chat list that stays put. */
+    workspacePage?: "settings" | "members";
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -2170,8 +2253,11 @@ function workbenchScenario(
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
   if (options.chooseFile) answerBrowse(mock);
+  if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
-  seedMachines(store, [MACHINES[0]]);
+  // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
+  // store says is awake, and the offline one has to be present to be visibly *not* asked.
+  seedMachines(store, options.openSearch ? MACHINES : [MACHINES[0]]);
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
@@ -2321,6 +2407,9 @@ function workbenchScenario(
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
             chooseFile={options.chooseFile}
+            openSearch={options.openSearch}
+            searchQuery={options.searchQuery}
+            workspacePage={options.workspacePage}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -3481,6 +3570,64 @@ const shareFetch: typeof fetch = async (input, init) => {
   return jsonResponse({ error: "not found" }, 404);
 };
 
+/**
+ * The relay as the Members page sees it: one permissions read per seeded machine, pivoted per person.
+ *
+ * `laptop` is the whole point of the pair of shots this serves. `"ok"` answers for both machines, so
+ * every row's `machines:` line is complete. `"refused"` gives the Travel Laptop the relay's uniform
+ * owner-only 401, which is the ordinary state of a fleet with more than one owner in it - and the
+ * page must then say that a machine was not shown rather than silently render access it could not
+ * read as access nobody has.
+ */
+function membersFetch(laptop: "ok" | "refused"): typeof fetch {
+  const users = (studio: boolean) => [
+    {
+      userId: "gui-scenario",
+      displayName: "Scenario User",
+      workspaceRole: "owner" as const,
+      grant: null,
+      effective: "write" as const,
+    },
+    {
+      userId: "user-bea",
+      displayName: "Bea",
+      workspaceRole: "admin" as const,
+      grant: studio ? "write" : null,
+      effective: studio ? ("write" as const) : ("read" as const),
+    },
+    // Cal reaches neither machine, which is why no row says "(none)": a list of places somebody
+    // cannot go is every machine they were never granted.
+    ...(studio
+      ? [
+          {
+            userId: "user-cal",
+            displayName: "Cal",
+            workspaceRole: "viewer" as const,
+            grant: "none" as const,
+            effective: "none" as const,
+          },
+        ]
+      : []),
+  ];
+  return async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+    const machine = /^\/machines\/([^/]+)\/permissions$/.exec(url.pathname);
+    if (machine) {
+      const machineId = machine[1]!;
+      if (machineId === "machine-laptop" && laptop === "refused") {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      return jsonResponse({
+        machineId,
+        workspaceId: "workspace-core",
+        roles: { owner: "write", admin: "write", member: "read", viewer: "read" },
+        users: users(machineId === "machine-studio"),
+      });
+    }
+    return shareFetch(input, init);
+  };
+}
+
 interface ArchivedScenarioFixture {
   server: JoinedServer & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
   chunkBytes: Uint8Array;
@@ -4046,6 +4193,169 @@ function focusRingScenario(theme: Theme, mode: "light" | "dark"): ReactElement {
  * Windows-shaped because `EDITOR_CWD` is - `machine-studio` is a Windows machine, and a picker
  * showing `/home/u` over it would be a picture of the wrong path rules.
  */
+/**
+ * The transcript history the fixture daemon pretends to hold, for global search.
+ *
+ * Spread across two awake machines and four sessions on purpose: the one thing a screenshot of
+ * this feature has to show is that the answer *crosses machines*, and the one thing an e2e test
+ * has to be able to assert is that the offline third machine was never asked. `ranges` are absent
+ * because {@link answerSessionSearch} computes them per query, the way a daemon does.
+ */
+const SEARCH_CORPUS: Omit<SessionSearchHitMsg, "ranges">[] = [
+  {
+    sessionId: "session-editor",
+    machineId: "machine-studio",
+    vendor: "claude",
+    sessionName: "Relay reconnect handshake",
+    cwd: EDITOR_CWD,
+    ts: "2026-06-15T09:04:12.000Z",
+    author: "user",
+    kind: "user_message",
+    has: [],
+    excerpt: "before we deploy the relay, can you check the TURN credential refresh path?",
+    score: 9.5,
+  },
+  {
+    sessionId: "session-editor",
+    machineId: "machine-studio",
+    vendor: "claude",
+    sessionName: "Relay reconnect handshake",
+    cwd: EDITOR_CWD,
+    ts: "2026-06-15T09:06:40.000Z",
+    author: "agent",
+    kind: "assistant_text",
+    has: ["code"],
+    excerpt: "The deploy script rotates the credential first, so the handshake sees the new one: cadre relay deploy --rotate-turn",
+    score: 6.2,
+  },
+  {
+    sessionId: "s-mirror-index",
+    machineId: "machine-studio",
+    vendor: "codex",
+    sessionName: "Mirror index rebuild",
+    cwd: WORKTREE_CWD,
+    ts: "2026-06-14T16:22:01.000Z",
+    author: "tool",
+    kind: "tool_result",
+    has: ["tool", "error"],
+    excerpt: "deploy.sh exited 1: the mirror index is stale, reindex before shipping",
+    score: 4.8,
+  },
+  {
+    sessionId: "s-nightly",
+    machineId: "machine-laptop",
+    vendor: "codex",
+    sessionName: "Nightly build triage",
+    cwd: "C:/work/nightly",
+    ts: "2026-06-15T02:11:55.000Z",
+    author: "user",
+    kind: "user_message",
+    has: [],
+    excerpt: "why did the nightly deploy skip the codex adapter tests?",
+    score: 8.1,
+  },
+  {
+    sessionId: "s-nightly",
+    machineId: "machine-laptop",
+    vendor: "codex",
+    sessionName: "Nightly build triage",
+    cwd: "C:/work/nightly",
+    ts: "2026-06-15T02:13:30.000Z",
+    author: "agent",
+    kind: "assistant_text",
+    has: ["file"],
+    excerpt: "The deploy job filters by changed path, and nothing under crates/cadre-adapter changed.",
+    score: 5.4,
+  },
+  {
+    sessionId: "s-turn-costs",
+    machineId: "machine-laptop",
+    vendor: "claude",
+    sessionName: "TURN egress budget",
+    cwd: "C:/work/nightly",
+    ts: "2026-06-12T11:47:09.000Z",
+    author: "system",
+    kind: "status",
+    has: ["link"],
+    excerpt: "Budget note: a deploy in relay-only mode bills every frame as egress - see DESIGN.md section 12.",
+    score: 3.1,
+  },
+];
+
+/** What each machine claims it read, so the coverage banner has a plausible cost to report. */
+const SEARCH_SCAN: Record<string, { scannedSessions: number; scannedBytes: number }> = {
+  "machine-studio": { scannedSessions: 42, scannedBytes: 5_242_880 },
+  "machine-laptop": { scannedSessions: 11, scannedBytes: 917_504 },
+};
+
+/** One range per term, at its first occurrence. Absent when the excerpt does not carry the term. */
+function searchRanges(excerpt: string, terms: readonly string[]): { start: number; len: number }[] {
+  const haystack = excerpt.toLowerCase();
+  const found: { start: number; len: number }[] = [];
+  for (const term of terms) {
+    const start = haystack.indexOf(term.toLowerCase());
+    if (start >= 0) found.push({ start, len: term.length });
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Answer `session.search` out of SEARCH_CORPUS, so the pane can be photographed and driven with no
+ * daemon and no transcripts on disk.
+ *
+ * **Filtered, not canned.** The reply honours the command's `machineId`, `terms`, `authors` and
+ * `sessionIds`, because a screenshot of `from:me deploy` that answers with an agent's message about
+ * something else is a picture of the feature *not working* - and an e2e test written against a
+ * fixture that ignores its query proves only that the fixture returns rows. Terms AND together, as
+ * the daemon's do: a row survives only if every one of them is in its excerpt.
+ *
+ * With `partial`, the laptop answers with `error` set rather than with hits. That is the coverage
+ * banner's whole reason for existing (`summarizeCoverage`), and a stated refusal is a different
+ * thing from silence - so it is worth a fixture of its own rather than a timeout nobody can wait
+ * out in a screenshot.
+ */
+function answerSessionSearch(mock: MockSessionTransport, options: { partial?: boolean } = {}): void {
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    if (command.type !== "session.search") return;
+    const machineId = String(command.machineId);
+    const terms = Array.isArray(command.terms) ? (command.terms as string[]) : [];
+    const authors = Array.isArray(command.authors) ? (command.authors as string[]) : undefined;
+    const sessionIds = Array.isArray(command.sessionIds) ? (command.sessionIds as string[]) : undefined;
+    queueMicrotask(() => {
+      if (options.partial && machineId === "machine-laptop") {
+        mock.emit({
+          type: "session.search.result",
+          requestId: command.requestId,
+          machineId,
+          hits: [],
+          scannedSessions: 0,
+          scannedBytes: 0,
+          truncated: false,
+          error: "the scan stopped at its 3s deadline",
+        } as never);
+        return;
+      }
+      const scan = SEARCH_SCAN[machineId] ?? { scannedSessions: 0, scannedBytes: 0 };
+      const hits = SEARCH_CORPUS.filter((row) => row.machineId === machineId)
+        .filter((row) => authors === undefined || authors.includes(row.author))
+        .filter((row) => sessionIds === undefined || sessionIds.includes(row.sessionId))
+        .map((row) => ({ ...row, ranges: searchRanges(row.excerpt, terms) }))
+        .filter((row) => row.ranges.length === terms.length);
+      mock.emit({
+        type: "session.search.result",
+        requestId: command.requestId,
+        machineId,
+        hits,
+        scannedSessions: scan.scannedSessions,
+        scannedBytes: scan.scannedBytes,
+        truncated: false,
+      } as never);
+    });
+  };
+}
+
 function answerBrowse(mock: MockSessionTransport): void {
   const cwd = EDITOR_CWD;
   const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
@@ -7017,37 +7327,47 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    Workspace settings, the home the shell grew when the `ConnectionBar` header was deleted.
+    Workspace settings, the home the shell grew when the `ConnectionBar` header was deleted - now a
+    page in the editor area rather than a 560x820 dialog, reached from the sidebar's workspace nav.
 
     Three shots because the page is *role-dependent* and that is the whole point of it: an owner sees
-    live controls, a member sees the same controls disabled with a reason, and the invite page has a
-    before and an after. A screenshot of the owner alone would prove nothing about the gate, which is
-    the part a relay 401 would otherwise be the first to tell anybody about.
+    live controls, a member sees the same controls disabled with a reason, and the invite section has
+    a before and an after. A screenshot of the owner alone would prove nothing about the gate, which
+    is the part a relay 401 would otherwise be the first to tell anybody about.
   */
   {
     id: "workspace-settings-owner",
     title: "Workspace Settings — owner",
-    description: "General page for a workspace owner: rename enabled, role explained, created date.",
+    description:
+      "All four sections stacked for a workspace owner: rename enabled, invite live, and the "
+      + "connection and machine rosters below them. Members is not here - it is its own page now.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "owner");
-      return renderComponent(store, controller, <WorkspaceSettingsModal open onClose={() => {}} />);
+      return renderComponent(store, controller, <WorkspaceSettingsPage />);
     },
   },
   {
     id: "workspace-settings-member",
     title: "Workspace Settings — member",
-    description: "The same page for a plain member: rename disabled, with the reason on the control.",
+    description:
+      "The same page for a plain member: rename and invite disabled, each with the reason on the "
+      + "control rather than hidden, so a member can see what to ask for and the roster beside it "
+      + "says whom to ask.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "member");
-      return renderComponent(store, controller, <WorkspaceSettingsModal open onClose={() => {}} />);
+      return renderComponent(store, controller, <WorkspaceSettingsPage />);
     },
   },
   {
-    id: "workspace-settings-members",
-    title: "Workspace Settings — members",
-    description: "The roster: an owner row that cannot be edited, two rows that can, and the add picker.",
+    id: "workspace-members",
+    title: "Members — the roster and what each role can do",
+    description:
+      "The page that answers *who can do what here*, split out of workspace settings because it "
+      + "is a roster rather than a setting. An owner row that cannot be edited, two rows that can, "
+      + "the add-someone picker, and under each name the `can:` line that spells out what the role "
+      + "in the control beside it actually permits.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "owner");
@@ -7064,7 +7384,33 @@ export const SCENARIOS: Scenario[] = [
             { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
           ],
         },
-        <WorkspaceSettingsModal open initialSection="members" onClose={() => {}} fetchImpl={shareFetch} />,
+        <MembersPage fetchImpl={membersFetch("ok")} />,
+      );
+    },
+  },
+  {
+    id: "workspace-members-permissions",
+    title: "Members — a machine the viewer does not own",
+    description:
+      "The same roster with the Travel Laptop answering the relay's owner-only 401. This is the "
+      + "shot the machines column exists for: absent machines would read as *this person has no "
+      + "access there*, which is a different claim and usually a false one, so the refusal is "
+      + "counted and said out loud above the list while the machine that did answer is still "
+      + "reported in full.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          listWorkspaceMembers: async () => [
+            { userId: "gui-scenario", displayName: "Scenario User", role: "owner" as const, createdAt: "2026-06-25T00:00:00.000Z" },
+            { userId: "user-bea", displayName: "Bea", role: "admin" as const, createdAt: "2026-07-02T00:00:00.000Z" },
+            { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
+          ],
+        },
+        <MembersPage fetchImpl={membersFetch("refused")} />,
       );
     },
   },
@@ -7090,7 +7436,7 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         <AutoPress label="create invite">
-          <WorkspaceSettingsModal open initialSection="invite" onClose={() => {}} />
+          <WorkspaceSettingsPage anchor="invite" />
         </AutoPress>,
       );
     },
@@ -8760,6 +9106,79 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         pressSplitEditor: true,
         chooseFile: true,
+      });
+    },
+  },
+  {
+    id: "workspace-nav",
+    title: "The workspace nav, with a page open beside the chat list",
+    description:
+      "**Settings** pressed in the nav between the workspace title and the conversations. The point "
+      + "of the shot is what did *not* move: the chat list is still there and still readable, so a "
+      + "page is somewhere you go rather than a mode that covers the app - which is what the modal "
+      + "it replaced could not offer. The open row carries `aria-current`, and pressing it again "
+      + "puts the conversation back. This is the local (direct-daemon) shell, which is also why the "
+      + "page holds Connection and Machines and no workspace sections: there is no workspace here "
+      + "to rename or invite anyone to.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        workspacePage: "settings",
+      });
+    },
+  },
+  {
+    id: "buddy-search-empty",
+    title: "Buddy - global search, before a query",
+    description:
+      "**Search** pressed in the workspace nav, opening as a page in the editor area with the "
+      + "chat list beside it untouched. Nothing is folded: the syntax card is readable on arrival, "
+      + "which is the one thing a user who has never searched here needs and the state with no "
+      + "history to offer instead. In the 288px sidebar this cost the conversations all but two "
+      + "rows, which is why it is not there any more.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openSearch: true,
+      });
+    },
+  },
+  {
+    id: "buddy-search-results",
+    title: "Buddy - global search across two machines",
+    description:
+      "`from:me deploy` answered by the Studio Workstation and the Travel Laptop at once. The two "
+      + "things to read here are that the cards name *which machine* each conversation is on - a "
+      + "hit from the wrong host is otherwise invisible - and that the offline Lab Box is absent "
+      + "rather than reported as a gap: a machine known to be asleep is not a coverage hole, it is "
+      + "a machine the sidebar already says is off. The results scroll with the page rather than "
+      + "inside a capped box - the chat list is in the other column now and is owed no floor.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        openSearch: true,
+        searchQuery: "from:me deploy",
+      });
+    },
+  },
+  {
+    id: "buddy-search-partial",
+    title: "Buddy - global search when a machine does not answer",
+    description:
+      "The same query with the laptop refusing. This is the state the whole feature is built "
+      + "around: three hits from one machine look exactly like three hits from every machine, and "
+      + "a user reads a short list as *it is not there* and stops looking. So the banner names the "
+      + "machine that went dark rather than counting it, and says what was actually scanned.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openSearch: true,
+        searchQuery: "deploy",
+        searchPartial: true,
       });
     },
   },

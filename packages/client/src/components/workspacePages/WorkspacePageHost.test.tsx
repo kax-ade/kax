@@ -1,0 +1,181 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AppProvider } from "../../react/context.js";
+import type { Controller } from "../../store/controller.js";
+import { createSessionStore } from "../../store/store.js";
+import { openWorkspacePage, resetWorkspacePage, useWorkspacePage } from "./route.js";
+import { WorkspacePageHost } from "./WorkspacePageHost.js";
+
+vi.mock("./SearchPage.js", () => ({ SearchPage: () => <div>search body</div> }));
+vi.mock("./WorkspaceSettingsPage.js", () => ({
+  WorkspaceSettingsPage: () => <div>settings body</div>,
+}));
+vi.mock("./MembersPage.js", () => ({ MembersPage: () => <div>members body</div> }));
+
+beforeEach(() => {
+  resetWorkspacePage();
+});
+
+function Probe() {
+  return <span data-testid="page">{useWorkspacePage() ?? "none"}</span>;
+}
+
+const page = () => screen.getByTestId("page").textContent;
+
+function mount({ strict = false }: { strict?: boolean } = {}) {
+  const store = createSessionStore();
+  const tree = (
+    <AppProvider value={{ store, controller: {} as unknown as Controller }}>
+      <WorkspacePageHost />
+      <Probe />
+    </AppProvider>
+  );
+  render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+  return store;
+}
+
+describe("WorkspacePageHost", () => {
+  it("renders nothing at all until a page is asked for", () => {
+    mount();
+    expect(screen.queryByText("members body")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it.each([
+    ["search", "Search all chats", "search body"],
+    ["settings", "Workspace settings", "settings body"],
+    ["members", "Members", "members body"],
+  ] as const)("frames the %s page with its own title", (id, title, body) => {
+    mount();
+    act(() => openWorkspacePage(id));
+
+    expect(screen.getByRole("region", { name: title })).toBeDefined();
+    expect(screen.getByText(body)).toBeDefined();
+  });
+
+  it("closes on the close button", async () => {
+    mount();
+    act(() => openWorkspacePage("members"));
+
+    await userEvent.setup().click(screen.getByLabelText("close Members"));
+
+    expect(page()).toBe("none");
+  });
+
+  it("closes on Escape", () => {
+    mount();
+    act(() => openWorkspacePage("settings"));
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+
+    expect(page()).toBe("none");
+  });
+
+  /*
+   * Escape is also how the query box clears itself and how a completion list closes. A nearer
+   * handler that has already acted on the press marks it, and this listener must respect that or one
+   * key would do two things - closing the page out from under someone shutting a dropdown.
+   */
+  it("leaves Escape alone once a nearer handler has claimed it", () => {
+    mount();
+    act(() => openWorkspacePage("settings"));
+
+    act(() => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      event.preventDefault();
+      window.dispatchEvent(event);
+    });
+
+    expect(page()).toBe("settings");
+  });
+
+  /** Every route into a conversation goes through the active session, so one rule covers them all. */
+  it("closes when the user goes to a conversation", () => {
+    const store = mount();
+    act(() => openWorkspacePage("members"));
+
+    act(() => store.getState().setActiveSession("s-1"));
+
+    expect(page()).toBe("none");
+  });
+
+  /*
+   * Leaving a conversation is not arriving at one. Ending a session, or a store reset that clears
+   * `activeSessionId`, moves the user *to* the empty editor - which is exactly where a page belongs
+   * - so closing there would take away the page they had just been reading for no reason they could
+   * name. The rule the header states is "goes to a conversation", and `undefined` is not one.
+   */
+  it("stays open when the active session merely goes away", () => {
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
+    act(() => openWorkspacePage("members"));
+
+    act(() => store.getState().setActiveSession(undefined));
+
+    expect(page()).toBe("members");
+  });
+
+  /* And the remembered value still moves, so the *next* real arrival closes it. */
+  it("still closes on the next conversation after one went away", () => {
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
+    act(() => openWorkspacePage("members"));
+    act(() => store.getState().setActiveSession(undefined));
+
+    act(() => store.getState().setActiveSession("s-2"));
+
+    expect(page()).toBe("none");
+  });
+
+  /*
+   * Opening Settings or Members puts a page on screen with nothing focused, so the first Tab starts
+   * from wherever the caret was left - usually the sidebar row that was just pressed - and Escape
+   * works only because the listener is on the window. Focusing the region moves the user *into* the
+   * page, which is what a keyboard user needs and what a screen reader announces.
+   *
+   * Search is excluded on purpose: its own box asks for the caret, and a child's focus effect runs
+   * before the parent's, so focusing the region here would take it straight back off the box.
+   */
+  it.each([
+    ["settings", true],
+    ["members", true],
+    ["search", false],
+  ] as const)("moves focus into the %s page: %s", (id, focused) => {
+    mount();
+    act(() => openWorkspacePage(id));
+
+    const region = screen.getByRole("region");
+    expect(document.activeElement === region).toBe(focused);
+  });
+
+  it("stays open when a page is opened while a session is already active", () => {
+    const store = mount();
+    act(() => store.getState().setActiveSession("s-1"));
+
+    act(() => openWorkspacePage("members"));
+
+    expect(page()).toBe("members");
+  });
+
+  /*
+   * A page open *before* the host mounts, which is reachable because the route is module state that
+   * outlives any one mount - and is the ordering that catches the guard this effect must not use.
+   *
+   * `StrictMode` sets an effect up, tears it down and sets it up again while refs survive the
+   * rehearsal, so a `hasRun` boolean is already spent by the second setup and the close path runs on
+   * a page nobody navigated away from. Comparing a remembered *value* cannot be fooled that way,
+   * because the session did not change. Development-only, and therefore easy to ship.
+   */
+  it("keeps an already-open page through StrictMode's replayed effects", () => {
+    openWorkspacePage("search");
+
+    mount({ strict: true });
+
+    expect(page()).toBe("search");
+    expect(screen.getByText("search body")).toBeDefined();
+  });
+});

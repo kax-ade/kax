@@ -4,11 +4,13 @@ import { connection } from "./connection.js";
 import { machine } from "./machine.js";
 import { misc } from "./misc.js";
 import { project } from "./project.js";
+import { search } from "./search.js";
 import { session } from "./session.js";
 import { settings } from "./settings.js";
 import { signin } from "./signin.js";
 import { spawn } from "./spawn.js";
 import { workbench } from "./workbench.js";
+import { workspace } from "./workspace.js";
 
 /**
  * The `: Catalog` annotation is the drift guard, and it is the whole reason this file is worth
@@ -31,9 +33,11 @@ export const zhCN: Catalog = {
   machine,
   misc,
   project,
+  search,
   session,
   settings,
   signin,
   spawn,
   workbench,
+  workspace,
 };

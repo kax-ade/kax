@@ -673,6 +673,30 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     });
 
     /**
+     * The session panes: **started here, before `initialize()`, and awaited far below.**
+     *
+     * The editor part restores its persisted layout while `initialize()` runs, and a restored
+     * session tab whose serializer is not registered yet does not merely arrive late - it arrives
+     * as an unknown editor labelled `session-editor`, or not at all. `initSessionPanes` registers
+     * that serializer (and, through the two registrations it starts, the markdown and previewer
+     * ones) a single microtask into its body, so starting it on this line wins that race *by
+     * construction*.
+     *
+     * It used to be started after `initialize()` had resolved and to win by being quick, which is
+     * not the same thing: six of `e2e/workbench.spec.ts`'s restore cases fail the moment the boot
+     * it races is a little slower - a loaded CI machine, eight Playwright workers, or simply a few
+     * more modules in the graph. Nothing about the fix is speed; the registration is now earlier
+     * than the restore rather than usually earlier.
+     *
+     * It cannot move above `markWorkbenchStarted()`, which is what makes it more than an inert
+     * stub. The `catch` marks the rejection handled for the window in which `initialize` may throw
+     * before the `await` below has observed it - the await is still what reports the failure, and
+     * `initSessionPanes` still drops its own memo so a retry re-registers.
+     */
+    const sessionPanes = initSessionPanes();
+    void sessionPanes.catch(() => undefined);
+
+    /**
      * The one call that may happen **once per page**, and the one step a retry cannot recover.
      *
      * `initialize()` installs the service graph and *then* awaits `startup()`, so a rejection does
@@ -769,18 +793,16 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     await workbenchStartStep("themes", registerCadreThemes);
     await workbenchStartStep("file-icon-theme", registerFileIconTheme);
     await workbenchStartStep("persist-on-hide", persistWorkbenchStateOnHide);
-    // After initialize, and before any editor is opened: the pane registration
-    // is what makes a SessionEditorInput openable at all, and the serializer is
-    // what makes a restored session tab come back as a session rather than an
-    // unknown editor.
-    //
-    // These last three are not wrapped in `step`: each memoizes its own result and each already
-    // drops that memo when it fails, so re-entering them on a retry is what *should* happen - the
-    // registration they own is the thing that did not happen.
+    // Not wrapped in `step`: each of these memoizes its own result and each already drops that memo
+    // when it fails, so re-entering them on a retry is what *should* happen - the registration they
+    // own is the thing that did not happen.
     await registerSidebarViews();
     // The dirty-file badges on the roots' contents, which reach the eye on editor tabs.
     await registerFileDecorations();
-    await initSessionPanes();
+    // Started before `initialize()` and only *collected* here: the editor part's layout restore
+    // cannot be allowed to race the session serializer, and awaiting it here is what makes a
+    // failure to register report itself instead of surfacing later as a tab that will not open.
+    await sessionPanes;
     // A start that got all the way here is not a failed one, whatever the previous attempt said.
     startFailed = false;
     startFailure = undefined;

@@ -518,11 +518,11 @@ export interface ActiveWorkspace {
 
 /**
  * The workspace the window is in - the thing the sidebar's dropdown is titled with, and the scope
- * every management control in `WorkspaceSettingsModal` acts on.
+ * every management control on `WorkspaceSettingsPage` and `MembersPage` acts on.
  *
  * The `find(workspaceId) ?? workspaces[0]` fallback is **deliberately the same rule** `indexOrg`
  * (`components/session-list.ts`) resolves the active workspace by. Two rules would let the sidebar
- * name one workspace while the chat list below it listed another's projects, and the settings modal
+ * name one workspace while the chat list below it listed another's projects, and the settings page
  * would then rename or invite into whichever of the two it happened to read.
  *
  * `role` is the caller's *effective* role as the relay computed it (`OrgWorkspaceNode.role`), so the
