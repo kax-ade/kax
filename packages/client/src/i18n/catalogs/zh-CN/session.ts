@@ -150,6 +150,8 @@ export const session = {
     heldNotice: "等待回复 —— 此消息尚未发送给智能体。",
     composerNotice: "这条消息发给你提及的人，而不是智能体。",
     pickerAria: "提及某人",
+    pickerAvailable_one: "有 {{count}} 个名字可选",
+    pickerAvailable_other: "有 {{count}} 个名字可选",
     pickerOnline: "在线",
     pickerOffline: "离线",
     draftUnavailable: "会话开始后才能提及他人。",

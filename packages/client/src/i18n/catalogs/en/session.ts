@@ -339,6 +339,14 @@ export const session = {
     heldNotice: "Waiting for a reply - the agent has not been sent this.",
     composerNotice: "This goes to the people you named, not to the agent.",
     pickerAria: "mention somebody",
+    /*
+      Spoken, never seen. The composer keeps its own `textbox` role — `<textarea>` is allowed no
+      other — and `aria-expanded` is not a thing a `textbox` may carry, so this is what tells a
+      screen-reader user that a list just appeared under what they are typing. Short on purpose: it
+      is re-announced every time the filter changes the count.
+    */
+    pickerAvailable_one: "1 name available",
+    pickerAvailable_other: "{{count}} names available",
     pickerOnline: "online",
     pickerOffline: "offline",
     draftUnavailable: "You can mention people once the chat has started.",

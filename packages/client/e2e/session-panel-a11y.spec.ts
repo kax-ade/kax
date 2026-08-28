@@ -191,15 +191,17 @@ test.describe("primary button contrast", () => {
     /*
       The composer by its own attribute, not by role.
 
-      `getByRole("textbox", { name: "Message" })` stopped matching: `InlineMentionMenu` puts
-      `role="combobox"` on the session composer for the `@`-menu's `aria-activedescendant` wiring
-      (#472), and ARIA's `combobox` is not a `textbox`. The role is therefore a live product
-      decision that this case has no opinion about - it is measuring the *Send button's* contrast,
-      and only needs something in the field so the button is enabled - and `data-cadre-composer` is
-      what every other part of the app already uses to mean "the composer", from the workbench's
-      tab-focus handler to the mention menu itself (`transcript/Transcript.tsx`). It is also the
-      same element in a draft pane, where the composer is still a plain textbox, and it does not go
-      through a translated label.
+      `data-cadre-composer` is what every other part of the app already uses to mean "the composer",
+      from the workbench's tab-focus handler to the mention menu itself
+      (`transcript/Transcript.tsx`). It is the same element in a draft pane, and it does not go
+      through a translated label - which matters here because this case is measuring the *Send
+      button's* contrast and only needs something in the field so the button is enabled.
+
+      It used to be written this way for a worse reason: `InlineMentionMenu` put `role="combobox"` on
+      the session composer permanently (#472), so `getByRole("textbox", { name: "Message" })` stopped
+      matching. That role is gone - a `<textarea>` may not carry it - and the composer is a `textbox`
+      again, which the case below asserts on purpose. This locator stays regardless, on its own
+      merits.
     */
     await page.locator("textarea[data-cadre-composer]").fill("a message, so Send is enabled");
     await send.hover();
@@ -253,5 +255,118 @@ test.describe("primary button contrast", () => {
     });
 
     expect(ratio, `hovered Send label measured ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+/**
+ * The composer's own semantics, measured on the **real** assistant-ui field.
+ *
+ * `InlineMentionMenu` writes the `@`-menu's ARIA onto a node it does not render, and it used to
+ * write `role="combobox"` there unconditionally - outside the branch guarding the rest, and never
+ * removed. So every session's `<textarea>` carried it, whether or not anybody typed an `@`.
+ *
+ * [ARIA in HTML] allows `textarea` "no `role` other than `textbox`", and the cost of overriding it
+ * is not notional: a `<textarea role="combobox">` is exposed with **no `multiline` property at
+ * all**, so a screen-reader user stops being told the field takes more than one line. That is what
+ * the assertions below read - out of the browser's own accessibility tree rather than off an
+ * attribute, because the attribute is only the cause and `multiline` is the thing the reader loses.
+ *
+ * The unit suite covers this too, but against a stand-in `<textarea>` in jsdom. This drives the
+ * composer assistant-ui actually renders, in a browser that actually computes roles.
+ *
+ * [ARIA in HTML]: https://www.w3.org/TR/html-aria/#el-textarea
+ */
+test.describe("the composer's role", () => {
+  /** Everything the `@`-menu borrows. Empty means the composer has been handed back intact. */
+  const BORROWED = [
+    "role",
+    "aria-expanded",
+    "aria-autocomplete",
+    "aria-haspopup",
+    "aria-controls",
+    "aria-activedescendant",
+  ];
+
+  const borrowed = async (page: Page): Promise<string[]> =>
+    page.evaluate((names) => {
+      const el = document.querySelector("textarea[data-cadre-composer]");
+      return names.filter((name) => el?.hasAttribute(name) === true);
+    }, BORROWED);
+
+  test("stays a multiline textbox, and hands itself back when the @-menu closes", async ({ page }) => {
+    await gotoScenario(page, "multi-human-presence");
+    const composer = page.locator("textarea[data-cadre-composer]");
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Accessibility.enable");
+    /** The composer as the browser exposes it, not as its attributes claim it. */
+    const exposed = async (): Promise<{ role?: string; multiline?: unknown }> => {
+      const tree = (await cdp.send("Accessibility.getFullAXTree")) as unknown as {
+        nodes: {
+          role?: { value?: string };
+          name?: { value?: string };
+          properties?: { name: string; value?: { value?: unknown } }[];
+        }[];
+      };
+      // The composer is the only *widget* named "Message"; its own label contributes a StaticText
+      // node with the same name, which is why the role is filtered rather than just the name.
+      const node = tree.nodes.find(
+        (n) => n.name?.value === "Message" && n.role?.value !== "StaticText" && n.role?.value !== "InlineTextBox",
+      );
+      return {
+        role: node?.role?.value,
+        multiline: node?.properties?.find((p) => p.name === "multiline")?.value?.value,
+      };
+    };
+
+    // Before the menu has ever been near it.
+    expect(await exposed()).toEqual({ role: "textbox", multiline: true });
+    expect(await borrowed(page)).toEqual([]);
+
+    /*
+      The status region is already mounted and empty, which is the half of it that is easy to lose.
+      A live region created at the same moment as its first content is routinely missed - assistive
+      technology has to have been watching the node already - so "it appears when the menu opens"
+      would be a regression that every other assertion here still passes. Scoped to the composer's
+      own subtree, because the presence strip and the turn-lock notice are `role="status"` as well.
+    */
+    const announced = page.locator("[data-cadre-composer-root] [role=status]");
+    await expect(announced).toHaveCount(1);
+    await expect(announced).toHaveText("");
+
+    /*
+      Open the menu. Everything it needs is legal on a `textbox`: `aria-activedescendant`,
+      `aria-autocomplete` and `aria-haspopup` are in that role's supported properties and
+      `aria-controls` is inherited. The latter two are load-bearing rather than decorative -
+      `aria-autocomplete="list"` carries a MUST that the element also name its collection through
+      `aria-controls` and match that collection's role through `aria-haspopup`.
+    */
+    await composer.click();
+    await composer.pressSequentially("@");
+    const list = page.getByRole("listbox", { name: "mention somebody" });
+    await expect(list).toBeVisible();
+    const listId = await list.getAttribute("id");
+    const firstOption = await list.getByRole("option").first().getAttribute("id");
+    await expect(composer).toHaveAttribute("aria-autocomplete", "list");
+    await expect(composer).toHaveAttribute("aria-haspopup", "listbox");
+    await expect(composer).toHaveAttribute("aria-controls", listId ?? "");
+    await expect(composer).toHaveAttribute("aria-activedescendant", firstOption ?? "");
+
+    /*
+      What `aria-expanded` used to say, said the way a `textbox` is allowed to say it: that property
+      is in neither the role's supported nor its inherited list in WAI-ARIA 1.2 or 1.3, so the
+      region mounted above carries the announcement instead - with the count `aria-expanded` never
+      could.
+    */
+    await expect(announced).toHaveText("2 names available");
+
+    // Still a textbox with the menu **open** - the role never appears, not even for that window.
+    expect(await exposed()).toEqual({ role: "textbox", multiline: true });
+
+    await page.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    expect(await borrowed(page)).toEqual([]);
+    await expect(announced).toHaveText("");
+    expect(await exposed()).toEqual({ role: "textbox", multiline: true });
   });
 });
