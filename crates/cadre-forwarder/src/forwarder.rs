@@ -419,6 +419,8 @@ struct Inner {
     fence: ClaimOptions,
     on_fenced: Option<Arc<dyn Fn(MachineFencedEvent) + Send + Sync>>,
     grantee_refresh_interval: std::time::Duration,
+    /// This uplink is over: `stop` was called, or the event driver returned. See `serve`.
+    uplink_finished: AtomicBool,
     log: LogSink,
     relay_client_options: RelayClientOptions,
 
@@ -562,6 +564,7 @@ impl RelayForwarder {
                 owned_sessions: Mutex::new(HashSet::new()),
                 lease: Mutex::new(None),
                 fenced: AtomicBool::new(false),
+                uplink_finished: AtomicBool::new(false),
                 client: Mutex::new(None),
                 events: Mutex::new(None),
                 channels: Mutex::new(HashMap::new()),
@@ -649,6 +652,8 @@ impl RelayForwarder {
     /// left to deliver them on. `forwarder.ts` does exactly this (`for (const path of
     /// this.dataPaths.values()) path.close()`, then `socket.disconnect()`).
     pub async fn stop(&self) {
+        // Before anything is torn down, so a grantee poll in flight sees it on its next tick.
+        self.inner.uplink_finished.store(true, Ordering::SeqCst);
         // First, so the daemon stops broadcasting into a forwarder whose client is about to be
         // gone. `send_event` would drop those frames anyway, but a stopped uplink that is still
         // subscribed keeps this object alive inside the manager's handler list.
@@ -892,7 +897,18 @@ impl RelayForwarder {
 
     // ---------------------------------------------------------------- connection lifecycle
 
-    async fn serve(self, mut events: RelayEvents) {
+    async fn serve(self, events: RelayEvents) {
+        self.clone().serve_events(events).await;
+        // The driver has returned, and that is terminal. `RelayEvent::Closed` returns from the loop
+        // *without* going through `stop`, so `inner.client` stays `Some` and cannot tell a live
+        // uplink from a dead one. The grantee poll needs that distinction: without it, it would run
+        // for the life of the daemon against a client whose every `fire` fails — and, worse, would
+        // record each newly enrolled device in `Grantees` as published-to while the grants it sealed
+        // went nowhere, so the device stays dark even if the uplink is later revived.
+        self.inner.uplink_finished.store(true, Ordering::SeqCst);
+    }
+
+    async fn serve_events(self, mut events: RelayEvents) {
         while let Some(event) = events.recv().await {
             match event {
                 RelayEvent::Ready(_) => {
@@ -1445,9 +1461,14 @@ impl RelayForwarder {
                 self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
             self.inner.host.set_machine_owner(&owner.user_id);
             // Only on a change, so a poll over an unmoved directory publishes nothing. `start`
-            // reads the owner once before calling this, so the first refresh compares equal and
-            // republishes nothing — `announce` is what publishes the initial grants, exactly once
-            // per connect, and doing it here as well would double every one of them.
+            // reads the owner once before calling this, so its refresh compares equal and
+            // republishes nothing — `announce` is what publishes the initial grants there.
+            //
+            // The `Ready` arm is the exception and is left alone: an owner who enrolled a device
+            // while this uplink was down makes `changed` true, so these grants go out and
+            // `announce` then repeats them. The relay upserts on the same primary key, so the cost
+            // is duplicate traffic on one reconnect rather than a wrong result — and suppressing it
+            // would mean not publishing on the one path that most needs to.
             //
             // Published here rather than deferred to the end: the share fetch below can fail and
             // return early, and the owner's own devices must not be collateral to that. Safe on
@@ -1524,15 +1545,19 @@ impl RelayForwarder {
                 tokio::time::sleep(interval).await;
                 let Some(inner) = inner.upgrade() else { return };
                 let forwarder = RelayForwarder { inner };
-                // A fenced uplink must not publish: the surviving writer holds the lease and every
-                // grant from here is refused anyway. Terminal, so the loop ends rather than idles.
+                // A fenced uplink must not publish, and nothing downstream will stop it: the relay's
+                // `upsertKeyGrant` authorizes on `grant.machineId` alone, and a fenced loser carries
+                // the same machine id, so its grants are accepted and upserted. What actually ends it
+                // is the relay closing the socket and `on_fenced` calling `stop`. This check is the
+                // reason a tick in between publishes nothing. Terminal, so the loop ends.
                 if forwarder.inner.fenced.load(Ordering::SeqCst) {
                     return;
                 }
-                // `stop` takes the client, which is what "finished" looks like from here. Checked
-                // rather than assumed, so a stopped-but-not-yet-dropped forwarder stops polling
-                // instead of re-authenticating against a relay nobody is listening to.
-                if forwarder.inner.client.lock().expect("client mutex poisoned").is_none() {
+                // Set by `stop` and by `serve` returning, which together are every way this uplink
+                // ends. Deliberately **not** `inner.client.is_none()`: a terminal `Closed` leaves
+                // the client in place, so that test would keep this loop alive forever on a dead
+                // uplink. See the note on `serve`.
+                if forwarder.inner.uplink_finished.load(Ordering::SeqCst) {
                     return;
                 }
                 forwarder.refresh_grantees().await;
@@ -1616,6 +1641,17 @@ impl RelayForwarder {
         }
         for (session_id, key) in self.inner.keys.entries() {
             if !self.owns_session(&session_id) {
+                continue;
+            }
+            // The same hold-back `publish_grant` applies, because this reaches `publish_grant_to`
+            // directly and would otherwise skip it. `key_id_of` answers 0 for a session whose epoch
+            // is not yet claimed, and the relay's grant table is keyed on `keyId` — so publishing
+            // here would write a `keyId: 0` row carrying the *new* key over the one that opens
+            // everything the old key sealed. `republish_session_key` publishes once the epoch lands.
+            //
+            // This bypass predates the extraction (it was `admit_sharee`'s), but the extraction
+            // turned one caller into three, which is the divergence this function exists to prevent.
+            if self.inner.defer_session_grants && !self.inner.keys.has_key_id(&session_id) {
                 continue;
             }
             for device in devices {
