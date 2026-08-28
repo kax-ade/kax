@@ -531,8 +531,36 @@ impl ForwarderHost for RelaySearchHost {
                 caller.reply(DaemonEvent::SessionSearchResult(search_refusal(cmd)));
                 return;
             }
-            let result = self.search.search(cmd).await;
-            caller.reply(DaemonEvent::SessionSearchResult(result));
+            /*
+              **Spawned, not awaited — and this arm is the one that must be.**
+
+              `ForwarderHost::handle` is awaited by `dispatch_frame`, which is awaited inside
+              `RelayForwarder`'s single `serve` loop. That loop's own comment states the consequence:
+              "every relay command for this machine is strictly serialised — the next frame is not
+              even decoded until this one has been answered." A search's documented cost is up to 3s
+              of file sweep, plus up to 64 vendor-root walks, plus ring matching under the manager's
+              state lock. Awaited, one search stalled every *other* relay client's `session.input`,
+              approvals, presence and WebRTC signalling for that whole duration — and any machine
+              role, `Observer` included, could ask for one on every keystroke of a type-ahead.
+
+              The local socket has spawned from the start, with the reason spelled out there:
+              "Ordering is not a search's property — it changes nothing and answers only its own
+              caller." That argument is *stronger* here, where one loop serialises all users, and it
+              had simply been applied to the surface where it mattered least.
+
+              Only this arm changes. The passthrough above stays awaited, because ordering is real
+              for the commands that mutate a session — a `session.input` after an `attach` must not
+              overtake it. `Caller` is `Clone` precisely so an answer can be produced outside the
+              dispatch, and a clone answers the same caller: both halves carry the same
+              `targetUserId`, so an owned copy cannot become a broadcast by being kept.
+            */
+            let cmd = cmd.clone();
+            let caller = caller.clone();
+            let search = Arc::clone(&self.search);
+            tokio::spawn(async move {
+                let result = search.search(&cmd).await;
+                caller.reply(DaemonEvent::SessionSearchResult(result));
+            });
         })
     }
 
@@ -699,6 +727,23 @@ mod tests {
             )
         }
 
+        /// Wait for a search reply, which the relay surface now produces **after** `handle`
+        /// returns.
+        ///
+        /// Polling rather than a channel because the seam under test is precisely that the answer
+        /// is no longer bound to the dispatch: a helper that awaited a oneshot handed to the host
+        /// would re-couple the two and pass against the awaiting version this replaced.
+        async fn await_result(&self) -> Vec<SessionSearchResult> {
+            for _ in 0..600 {
+                let found = self.results();
+                if !found.is_empty() {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("no search result within 3s");
+        }
+
         fn results(&self) -> Vec<SessionSearchResult> {
             self.events
                 .lock()
@@ -757,7 +802,8 @@ mod tests {
         let wire = Arc::new(Wire::default());
         host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.local_caller()).await;
 
-        let results = wire.results();
+        // Spawned here too — this is the `RelaySearchHost`, whichever caller shape reaches it.
+        let results = wire.await_result().await;
         assert_eq!(results.len(), 1, "{results:?}");
         assert!(results[0].error.is_none(), "the owner is not refused: {:?}", results[0]);
         assert_eq!(results[0].hits.len(), 1, "the mirrored transcript matched: {:?}", results[0]);
@@ -785,10 +831,77 @@ mod tests {
         host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("guest"))
             .await;
 
-        let results = wire.results();
+        // Awaited separately: the relay surface spawns the search, so `handle` returns before the
+        // answer exists. That is the point of the change, not an inconvenience of the test.
+        let results = wire.await_result().await;
         assert_eq!(results.len(), 1, "{results:?}");
         assert!(results[0].error.is_none(), "an observer reads: {:?}", results[0]);
         assert_eq!(results[0].hits.len(), 1);
+    }
+
+    /// The spawned search still answers the caller that asked for it.
+    ///
+    /// **What this does not assert, deliberately: that `handle` returns before the search does.**
+    /// That is the property the change is for — `ForwarderHost::handle` is awaited inside
+    /// `RelayForwarder`'s single `serve` loop, whose comment records that "every relay command for
+    /// this machine is strictly serialised" — but it cannot be read honestly from here. The search
+    /// does synchronous `std::fs` I/O, so it never yields: on a current-thread runtime the spawned
+    /// task runs to completion the moment awaiting `handle` hands the scheduler control, and a
+    /// timing assertion would measure the fixture rather than the ordering. An earlier draft of
+    /// this test asserted "no result yet" and failed for exactly that reason.
+    ///
+    /// So the non-blocking property is structural (the arm spawns) and belongs to the `serve`
+    /// loop's own integration coverage, not to a unit test that would have to lie to pass. What is
+    /// pinned here is the half that *can* be: a spawned answer still reaches its own caller, with
+    /// the same identity, rather than being dropped or broadcast.
+    #[tokio::test]
+    async fn a_spawned_search_still_answers_its_caller() {
+        let dir = tempdir("nonblocking");
+        let manager = manager();
+        // A role, as `a_machine_sharee_searches_it_too` sets one: without it the resolver refuses
+        // and the reply is an error with no hits, which would pass `results.len() == 1` while
+        // proving nothing about the spawned search.
+        manager.set_default_role("owner", Role::Observer);
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            &manager,
+        );
+
+        let wire = Arc::new(Wire::default());
+        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("owner"))
+            .await;
+
+        let results = wire.await_result().await;
+        assert_eq!(results.len(), 1, "the spawned search answered: {results:?}");
+        assert_eq!(results[0].hits.len(), 1);
+    }
+
+    /// A **refusal stays synchronous**, and is not spawned with everything else.
+    ///
+    /// It costs a map lookup and reads no file, so deferring it would add a task hop to the one
+    /// answer that has nothing to wait for. Pinned because the obvious refactor — spawn the whole
+    /// arm — passes every other test here.
+    #[tokio::test]
+    async fn a_refusal_is_answered_without_leaving_the_dispatch() {
+        let dir = tempdir("refusal-sync");
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        let host = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            service(&manager, claude_transcript(&dir, "the deploy is wedged")),
+            &manager,
+        );
+        // No machine role for this caller: `machine_role_resolver` answers `None`.
+        let host = RelaySearchHost { role_for: Arc::new(|_| None), ..host };
+
+        let wire = Arc::new(Wire::default());
+        host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.relay_caller("nobody"))
+            .await;
+
+        let results = wire.results();
+        assert_eq!(results.len(), 1, "the refusal was already on the wire when handle returned");
+        assert!(results[0].error.is_some(), "and it is a refusal: {:?}", results[0]);
     }
 
     /// Everything this decorator does not own still reaches the host beneath it.
