@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { KeyBindings } from "../store/store.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
+import { requestSearch } from "../search/intent.js";
 
 /** Serialize a keyboard event to a combo string, e.g. "Ctrl+Shift+K". */
 export function eventToCombo(e: KeyboardEvent): string {
@@ -103,16 +104,15 @@ export function useKeybindings(bindings: KeyBindings): void {
       } else if (combo === bindings.openSearch) {
         e.preventDefault();
         /*
-         * Imported lazily, and the whole hook is the reason: `useKeybindings` runs in jsdom unit
-         * tests that never start a workbench, and a top-level import of `searchPane.js` would pull
-         * `monaco-vscode-views-service-override` into every one of them.
+         * Published to the intent mailbox, which the always-mounted `SearchPanel` in the sidebar
+         * subscribes to. This used to lazily import a workbench pane to dodge pulling
+         * `monaco-vscode-views-service-override` into every jsdom test; the panel is a plain
+         * component in the sidebar now, so there is no workbench on this path to avoid.
          *
          * `run: false` deliberately. The user asked for the search box, not for a fan-out across
          * every machine using whatever query happened to be left in it.
          */
-        void import("../workbench/searchPane.js").then(({ openGlobalSearch }) =>
-          openGlobalSearch({ query: "", run: false }),
-        );
+        requestSearch({ query: "", run: false });
       }
     }
     window.addEventListener("keydown", onKey);

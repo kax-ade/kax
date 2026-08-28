@@ -29,7 +29,6 @@ import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { sessionRefFromResource } from "./panes.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
-import { SEARCH_PANE_TYPE_ID } from "./searchColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { installPreviewSplit } from "./splitGuard.js";
 
@@ -146,20 +145,6 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // file and has no provider - with the flag that tells `planBuddyLayout` to close it once a real
     // file has taken its place. See `previewColumn.ts`.
     if (editor.typeId === PREVIEW_PLACEHOLDER_TYPE_ID) return { key, placeholder: true, ...dirty };
-    /*
-     * Global search: a reference like any other, and deliberately **neither** of the two special
-     * cases above.
-     *
-     * No `resource`, for the same reason a session editor has none - `cadre-search:/global` names
-     * no file and has no provider, so an entry in I4's memory would have `openReference` trying to
-     * read it as one on the next session switch.
-     *
-     * And no `placeholder`, which is the load-bearing half: `planBuddyLayout` closes placeholders
-     * the moment a real reference is open, so flagging this would make opening search close search.
-     * Being an unflagged reference is also what makes search *replace* the "Choose a file..."
-     * placeholder rather than stacking beside it, with no extra machinery at all.
-     */
-    if (editor.typeId === SEARCH_PANE_TYPE_ID) return { key, ...dirty };
     return { key, ...(resource === undefined ? {} : { resource }), ...dirty };
   }
 

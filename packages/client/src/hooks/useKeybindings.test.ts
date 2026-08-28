@@ -2,17 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from "./useKeybindings.js";
 import { navigateBack, navigateForward } from "../workbench/history.js";
-import { openGlobalSearch } from "../workbench/searchPane.js";
+import { onSearchIntent, resetSearchIntent, type SearchIntent } from "../search/intent.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
   navigateForward: vi.fn(async () => {}),
-}));
-
-// Mocked rather than imported for real: the module pulls in the workbench editor registry, which is
-// the whole reason the hook reaches it through a dynamic `import()` instead of a top-level one.
-vi.mock("../workbench/searchPane.js", () => ({
-  openGlobalSearch: vi.fn(async () => {}),
 }));
 
 describe("eventToCombo", () => {
@@ -94,7 +88,9 @@ describe("useKeybindings", () => {
   beforeEach(() => {
     vi.mocked(navigateBack).mockClear();
     vi.mocked(navigateForward).mockClear();
-    vi.mocked(openGlobalSearch).mockClear();
+    // The mailbox is a module global, so an intent left parked by one case would be handed to
+    // the next component that mounts in another.
+    resetSearchIntent();
   });
 
   function press(target: EventTarget, init: KeyboardEventInit): void {
@@ -143,18 +139,36 @@ describe("useKeybindings", () => {
     input.remove();
   });
 
-  it("opens global search on its own binding, and not while typing", async () => {
+  /*
+   * Asserted through the mailbox rather than through a mocked pane, because there is no longer a
+   * pane to mock: the panel lives in the sidebar and is already mounted, so the chord's whole job
+   * is to publish an intent that the mounted subscriber picks up.
+   */
+  it("asks for global search on its own binding, from a text field included", () => {
+    const seen: SearchIntent[] = [];
+    const stop = onSearchIntent((intent) => seen.push(intent));
     renderHook(() =>
       useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F" }),
     );
     const button = document.body.appendChild(document.createElement("button"));
 
     press(button, { key: "F", ctrlKey: true, shiftKey: true });
-    // The pane is reached through a dynamic import, so the call lands a microtask later.
-    await vi.waitFor(() => expect(openGlobalSearch).toHaveBeenCalledTimes(1));
-    // Opened empty and idle: the chord asks for the box, not for a fan-out across every machine.
-    expect(vi.mocked(openGlobalSearch).mock.calls[0]?.[0]).toEqual({ query: "", run: false });
+    // Empty and idle: the chord asks for the box, not for a fan-out across every machine using
+    // whatever query happened to be left in it.
+    expect(seen).toEqual([{ query: "", run: false }]);
 
+    /*
+     * And from inside a text field too, which is the deliberate half. `isBindableCombo` gates the
+     * typing guard, so a chord that types nothing keeps working where it is used most - the box
+     * this chord *focuses* is itself a text input, and suppressing it there would make a second
+     * press a no-op. Only a bare printable key left on disk by an older build is swallowed.
+     */
+    const input = document.body.appendChild(document.createElement("input"));
+    press(input, { key: "F", ctrlKey: true, shiftKey: true });
+    expect(seen).toHaveLength(2);
+
+    stop();
+    input.remove();
     button.remove();
   });
 

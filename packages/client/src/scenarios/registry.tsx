@@ -1584,7 +1584,12 @@ function WorkbenchBoot({
   pressSplitEditor?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
   chooseFile?: boolean;
-  /** With `pressSplitEditor`, press the previewer's own **Search all chats** and open that pane. */
+  /**
+   * Focus the sidebar's always-mounted search panel, the way a user clicking into the box does.
+   *
+   * Independent of `pressSplitEditor` now: search moved out of the split column and into the
+   * sidebar above the workspace title, so photographing it no longer involves the editor area.
+   */
   openSearch?: boolean;
   /** With `openSearch`, put this query in the box and run it before the page is called ready. */
   searchQuery?: string;
@@ -1821,42 +1826,38 @@ function WorkbenchBoot({
           await nextFrame();
           await nextFrame();
         }
-        if (openSearch) {
-          // Our own markup, and pressed rather than opened through `openGlobalSearch`: what this
-          // boot is evidence for is that the *empty split column advertises search*, so reaching
-          // the pane by the API would photograph the panel while proving nothing about the route
-          // a person takes to it.
-          const start = document.querySelector<HTMLButtonElement>("[data-cadre-preview-search]");
-          if (!start) throw new Error("openSearch: the previewer offered no search action");
-          start.click();
-          // The pane registers its editor lazily and then opens it, so several awaits separate the
-          // press from the panel. Polled rather than assumed, as above.
-          const panel = (): boolean => document.querySelector("[data-cadre-search-panel]") !== null;
-          for (let attempts = 0; attempts < 200 && !panel(); attempts += 1) await sleep(25);
-          if (!panel()) throw new Error("openSearch: search was pressed and no panel opened");
-          const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
-          await buddyLayoutSettled();
-          if (searchQuery !== undefined) {
-            /*
-              Published as an intent rather than typed into the box, because the box is controlled:
-              assigning `input.value` would move the DOM and leave React's state behind it, so the
-              chips, the completion list and the request would all still be built from "".
+      }
+      if (openSearch) {
+        /*
+          The panel is mounted for the whole session now, so there is nothing to open - what
+          there is to do is *focus the box*, which is what reveals the syntax card and the recent
+          searches beneath it. Focused through the real input rather than by setting state, so
+          what the shot shows is the state a user's click produces.
+        */
+        const box = document.querySelector<HTMLInputElement>("[data-cadre-search-input]");
+        if (!box) throw new Error("openSearch: the sidebar carried no search box");
+        box.focus();
+        await nextFrame();
+        if (searchQuery !== undefined) {
+          /*
+            Published as an intent rather than typed into the box, because the box is controlled:
+            assigning `input.value` would move the DOM and leave React's state behind it, so the
+            chips, the completion list and the request would all still be built from "".
 
-              This is the same mailbox `Ctrl+Shift+F` and the scoped action use, and the panel is
-              already mounted here - which is precisely the `onSearchIntent` half of it.
-            */
-            const { requestSearch } = await import("../search/intent.js");
-            requestSearch({ query: searchQuery, run: true });
-            // The fixture answers in a microtask per machine, but React still has to paint them.
-            const answered = (): boolean =>
-              document.querySelector("[data-cadre-search-hit]") !== null
-              || document.querySelector("[data-cadre-search-coverage]") !== null;
-            for (let attempts = 0; attempts < 200 && !answered(); attempts += 1) await sleep(25);
-            if (!answered()) throw new Error("openSearch: the search was run and nothing answered");
-          }
-          await nextFrame();
-          await nextFrame();
+            This is the same mailbox `Ctrl+Shift+F` and the scoped action use, and the panel is
+            already mounted here - which is precisely the `onSearchIntent` half of it.
+          */
+          const { requestSearch } = await import("../search/intent.js");
+          requestSearch({ query: searchQuery, run: true });
+          // The fixture answers in a microtask per machine, but React still has to paint them.
+          const answered = (): boolean =>
+            document.querySelector("[data-cadre-search-hit]") !== null
+            || document.querySelector("[data-cadre-search-coverage]") !== null;
+          for (let attempts = 0; attempts < 200 && !answered(); attempts += 1) await sleep(25);
+          if (!answered()) throw new Error("openSearch: the search was run and nothing answered");
         }
+        await nextFrame();
+        await nextFrame();
       }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
@@ -8988,16 +8989,15 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-search-empty",
     title: "Buddy - global search, before a query",
     description:
-      "**Search all chats** pressed in the empty previewer. Search is a non-session editor, so it "
-      + "needs no layout exception at all: `planBuddyLayout` files anything without a `sessionId` "
-      + "under `reference`, and retires the previewer's placeholder the moment a real reference is "
-      + "open - which is why this replaces *Choose a file...* rather than stacking beside it. The "
-      + "cold state has to teach the grammar, so the empty panel is the syntax card.",
+      "The search box clicked into, at the top of the sidebar above **Local / cadre**. Idle it is "
+      + "a box and nothing else - a panel that reserved room for results it does not have would "
+      + "push the chat list down the column for the whole session in exchange for a heading. "
+      + "Focusing it is what unfolds the syntax card, which is the one thing a user who has never "
+      + "searched here needs and the one state with no history to offer instead.",
     render() {
       return workbenchScenario({
         themeMode: "light",
         layoutMode: "buddy",
-        pressSplitEditor: true,
         openSearch: true,
       });
     },
@@ -9010,12 +9010,12 @@ export const SCENARIOS: Scenario[] = [
       + "things to read here are that the cards name *which machine* each conversation is on - a "
       + "hit from the wrong host is otherwise invisible - and that the offline Lab Box is absent "
       + "rather than reported as a gap: a machine known to be asleep is not a coverage hole, it is "
-      + "a machine the sidebar already says is off.",
+      + "a machine the sidebar already says is off. The results scroll inside a capped box, which "
+      + "is the promise the column makes to the chat list still visible below them.",
     render() {
       return workbenchScenario({
         themeMode: "dark",
         layoutMode: "buddy",
-        pressSplitEditor: true,
         openSearch: true,
         searchQuery: "from:me deploy",
       });
@@ -9033,7 +9033,6 @@ export const SCENARIOS: Scenario[] = [
       return workbenchScenario({
         themeMode: "light",
         layoutMode: "buddy",
-        pressSplitEditor: true,
         openSearch: true,
         searchQuery: "deploy",
         searchPartial: true,

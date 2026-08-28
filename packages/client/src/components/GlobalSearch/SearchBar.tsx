@@ -48,6 +48,28 @@ export interface SearchBarProps {
   roster: SearchRoster;
   /** Tokens the planner could not use, so the bar can mark the offending chip. */
   unresolved: readonly UnresolvedToken[];
+  /**
+   * The box was focused. Reported, but its opposite deliberately is not.
+   *
+   * The panel reveals its syntax card and recent searches under a focused, empty box, and in the
+   * sidebar that reveal is the only way to reach them - the column is too narrow to hold a help
+   * panel open permanently beside the chat list, which is what the user came to this column for.
+   *
+   * There is no `onBlur` half because *blur is the wrong moment to fold it away again*. Blur fires
+   * on mousedown, so a reveal that closed here would shorten the column while the button the user
+   * is pressing is still under their finger: the mouseup lands somewhere else and the click never
+   * happens. The panel closes on a completed click elsewhere instead - see `SearchPanel`.
+   */
+  onFocused?(): void;
+  /**
+   * Bumped to ask for focus. Any change focuses the box and selects what is in it.
+   *
+   * A signal rather than a `focus()` handle because the bar *stays mounted*: it lives above the
+   * workspace title for the whole session, so there is no mount to hang a one-off focus on and
+   * `Ctrl+Shift+F` would otherwise land on a box the user cannot see the cursor in. Selecting the
+   * existing text is what makes a second press retype rather than append.
+   */
+  focusSignal?: number;
 }
 
 const AUTHORS = ["me", "agent", "tool", "system"];
@@ -119,6 +141,8 @@ export function SearchBar({
   running,
   roster,
   unresolved,
+  onFocused,
+  focusSignal,
 }: SearchBarProps) {
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
@@ -134,20 +158,35 @@ export function SearchBar({
   const [caret, setCaret] = useState<number | undefined>(undefined);
   const [active, setActive] = useState(0);
 
-  /**
-   * Focus the box on mount, caret behind whatever was prefilled.
+  /*
+   * Focus whenever the signal changes - the keybinding, or the "Search all chats" action.
    *
-   * The pane is opened by a keybinding as often as by a click, and a search panel that opens
-   * without the cursor in its one input makes the chord a two-step. Deliberately does *not* set
-   * `caret` above: focus is not a caret the user placed, and see that field for what happens when
-   * the two are conflated.
+   * There is deliberately no focus-on-mount beside this. The bar used to be an editor pane that a
+   * chord opened, so grabbing the caret on mount was the whole point; it now mounts once, with the
+   * app, above a chat list nobody asked to leave - and a box that took the keyboard at boot would
+   * swallow the first thing typed anywhere else. It would also unfold the syntax card over the chat
+   * list on every cold start, which is exactly the height this panel promised not to take.
+   *
+   * The first run is therefore skipped rather than honoured: `focusSignal` starts at a value nobody
+   * sent. Deliberately does not set `caret` either - focus is not a caret the user placed, and see
+   * that field for what happens when the two are conflated.
+   *
+   * Skipped by *comparing the signal*, not by counting how many times this effect has run. The app
+   * mounts under `React.StrictMode` (`main.tsx`), which sets an effect up, tears it down and sets
+   * it up again while refs survive the rehearsal - so a `hasRun` boolean is already false by the
+   * second setup, and the box would grab the caret at boot in development on the very value this
+   * is meant to ignore. A remembered value cannot be fooled that way: the signal has not changed,
+   * so there is nothing to honour however many times the effect is replayed.
    */
+  const lastSignal = useRef(focusSignal);
   useEffect(() => {
+    if (focusSignal === lastSignal.current) return;
+    lastSignal.current = focusSignal;
     const node = input.current;
     if (!node) return;
     node.focus();
-    node.setSelectionRange(node.value.length, node.value.length);
-  }, []);
+    node.select();
+  }, [focusSignal]);
 
   const parsed = useMemo(() => parseQuery(value), [value]);
   const token = useMemo(
@@ -233,8 +272,10 @@ export function SearchBar({
           }}
           onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
           onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+          onFocus={() => onFocused?.()}
           // Leaving the box takes the caret with it, so a panel the user has clicked away from is
-          // not still holding a completion list open over its results.
+          // not still holding a completion list open over its results. The *reveal* below the box
+          // is not closed here; see `onFocused` for why blur is the wrong moment for that.
           onBlur={() => setCaret(undefined)}
           onKeyDown={onKeyDown}
         />

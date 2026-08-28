@@ -3,6 +3,7 @@ import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
 import { useT } from "../i18n/index.js";
+import { requestSearch } from "../search/intent.js";
 
 /**
  * What the file previewer shows before there is a file in it.
@@ -58,7 +59,11 @@ export async function openPickedFile(machineId: string, path: string, deps: Prev
 }
 
 /**
- * Opening global search, injected for the same reason {@link PreviewOpen} is.
+ * Asking for global search, injected for the same reason {@link PreviewOpen} is.
+ *
+ * It no longer *opens* anything: the panel lives permanently in the sidebar above the workspace
+ * title, so this publishes an intent that focuses it. The button stays because this empty column
+ * is still where a user with no chat open goes looking, and a pointer to the feature costs a row.
  *
  * Unscoped deliberately, even though this component knows the active chat: the button says *all
  * chats*, and quietly prefilling `in:<this session>` would make it do the narrower thing its label
@@ -67,8 +72,7 @@ export async function openPickedFile(machineId: string, path: string, deps: Prev
 export type PreviewSearch = () => Promise<void>;
 
 const workbenchSearch: PreviewSearch = async () => {
-  const { openGlobalSearch } = await import("../workbench/searchPane.js");
-  await openGlobalSearch();
+  requestSearch({ query: "", run: false });
 };
 
 /** The real pair, imported lazily so a jsdom test of this component never loads the workbench. */

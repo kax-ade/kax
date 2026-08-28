@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { SearchPanel } from "./GlobalSearch/SearchPanel.js";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
@@ -425,6 +426,19 @@ export function AppShell() {
           6px gap and the radius doing the rest.
         */}
         <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
+          {/*
+            Above the workspace title, and permanently mounted rather than opened.
+
+            Search spans every machine, so it is the one thing in this column that is not *about*
+            the workspace named below it - which is the argument for putting it above that name
+            rather than under it, where it would read as scoped to the current project.
+
+            Staying mounted is what lets `Ctrl+Shift+F` be a focus rather than an open, and it is
+            also what keeps a result set alive while the user clicks through hits into chats: an
+            editor pane would have been closed by the first conversation they opened. Idle it is
+            just a box (see `SearchPanel`), so the cost to the chat list is one row of height.
+          */}
+          <SearchPanel />
           <ProjectSwitcher />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
