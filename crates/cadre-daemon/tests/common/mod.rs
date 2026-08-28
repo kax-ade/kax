@@ -218,6 +218,12 @@ pub struct HarnessOptions {
     pub mirror_title_store: Option<Arc<dyn cadre_daemon_support::mirror_title::MirrorTitleStore>>,
     /// How many sessions the metadata set keeps. `None` is the shipped cap.
     pub session_meta_cap: Option<usize>,
+    /// How many remembered transcript titles the set keeps. `None` is the shipped cap.
+    ///
+    /// Exposed so a test can make the table longer than the set on purpose, which is the only way to
+    /// reach the eviction branch in `MirrorTitleSet::from_records` — the shipped cap is 8,192 and
+    /// writing that many rows to prove one branch is not a test anybody would run.
+    pub mirror_title_cap: Option<usize>,
 }
 
 impl Default for HarnessOptions {
@@ -240,6 +246,7 @@ impl Default for HarnessOptions {
             session_meta_store: None,
             mirror_title_store: None,
             session_meta_cap: None,
+            mirror_title_cap: None,
         }
     }
 }
@@ -279,6 +286,9 @@ impl Harness {
         deps.mirror_title_store = options.mirror_title_store.clone();
         if let Some(cap) = options.session_meta_cap {
             deps.session_meta_cap = cap;
+        }
+        if let Some(cap) = options.mirror_title_cap {
+            deps.mirror_title_cap = cap;
         }
         let manager = SessionManager::new(deps);
         let out = Sink::new();
