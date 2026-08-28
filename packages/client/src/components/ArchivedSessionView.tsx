@@ -332,9 +332,12 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    * The observer is the awkward half and it is not optional: `useExternalStoreRuntime` republishes
    * its adapter from a passive effect *inside* the transcript, so the commit that carries the new
    * messages never re-renders this component. `attributes` with `subtree`, because the marker the id
-   * is published on is a descendant of the scroll box. The timeout is a leash rather than a fallback
-   * - a step whose content never lands should give the anchor up rather than pounce on an unrelated
-   * prepend minutes later.
+   * is published on is a descendant of the scroll box - and `childList` **as well**, which is not
+   * belt-and-braces: an attribute set on a node at the moment it is created records no attribute
+   * mutation, so a marker that was replaced rather than updated would be missed by the filter alone.
+   * Every extra wake-up costs one string comparison, which is the whole of `restore`'s first line.
+   * The timeout is a leash rather than a fallback - a step whose content never lands should give the
+   * anchor up rather than pounce on an unrelated prepend minutes later.
    */
   useLayoutEffect(() => {
     const saved = anchor.current;
@@ -354,7 +357,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     const observer = new MutationObserver(() => {
       if (restore()) observer.disconnect();
     });
-    observer.observe(viewport, { subtree: true, attributes: true, attributeFilter: [HEAD_ATTR] });
+    observer.observe(viewport, { childList: true, subtree: true, attributes: true, attributeFilter: [HEAD_ATTR] });
     const leash = setTimeout(() => {
       observer.disconnect();
       anchor.current = undefined;
