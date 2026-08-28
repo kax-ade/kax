@@ -339,6 +339,26 @@ export const MIN_ACCENT_CONTRAST = 1.1;
 export const MIN_ACCENT_FG_CONTRAST = 4.5;
 
 /**
+ * How far a floating panel must sit from the surface it is opened over.
+ *
+ * **1.1, and the number is the same measurement {@link MIN_ACCENT_CONTRAST} rests on.** VS Code's
+ * dark `menu.background` / `editorSuggestWidget.background` (`#252526`) over the editor it floats on
+ * (`#1e1e1e`) measures **1.089**, and the hand-picked one-step-off-the-card values this app shipped
+ * before the accent calibration (`#f0f0f3` / `#1e1e26`, recorded in `styles.css`) measured 1.062 and
+ * 1.089 against their cards. So 1.1 sits a hair above what a mature editor draws for exactly this
+ * job, which is the right place for a floor that has to hold for palettes nobody has looked at.
+ *
+ * Named separately from {@link MIN_ACCENT_CONTRAST} despite sharing the value, because it answers a
+ * different question - a panel's whole fill against the surface behind it, rather than a hover fill
+ * against the row it lands on - and the two are free to diverge without one silently dragging the
+ * other. Not {@link MIN_UI_COMPONENT_CONTRAST}: 3:1 between a menu and its card would be a slab of
+ * unrelated colour, which no shipped application draws and SC 1.4.11 does not ask for. What the
+ * specification wants identified here is the *panel*, and a panel is identified by its boundary -
+ * see `resolvePopover` on why the fill is only half of that.
+ */
+export const MIN_POPOVER_CONTRAST = 1.1;
+
+/**
  * The strength of the hover fill, as a wash of a palette colour.
  *
  * 0.08 is not a fresh judgement: it is the alpha `workbench/theme.ts` calibrated for
@@ -522,6 +542,161 @@ export function resolveAccent(palette: AccentPalette): string {
     candidates.find((candidate) => candidate.visible) ??
     // Nothing separates from both surfaces at any strength from any source, neutrals included. The
     // strongest mid-grey is the best available answer and is at least visible on one of them.
+    candidates[candidates.length - 1]!;
+  return chosen.color;
+}
+
+/**
+ * The five palette fields {@link resolvePopover} reads - structurally identical to
+ * {@link AccentPalette}, and identical for the same reason: two surfaces a derived token has to be
+ * distinguishable on, and three palette colours it may be derived *from*, best first.
+ */
+export type PopoverPalette = AccentPalette;
+
+/**
+ * The value `--popover` is set to: the fill of a floating panel, **measured** against the surfaces
+ * it is opened over.
+ *
+ * ## The defect this replaces
+ *
+ * `--popover` was `p.surface`, the string `--card` also gets, so a dropdown opened over a `bg-card`
+ * surface painted the card's own colour - 1.000 against what was behind it, in all six built-in
+ * theme/mode pairs. The panel existed only as its shadow. That is the same pathology `resolveAccent`
+ * was written for and the same family of tokens; the accent was fixed and this one was left, which
+ * `resolve.ts`'s own comment recorded without closing.
+ *
+ * ## Why opaque, when `--accent` is a wash
+ *
+ * A hover fill *wants* to be translucent: it is painted on three different surfaces and one
+ * translucent value is right on all of them. A popover wants the opposite. Its job is to **occlude**
+ * - a menu you can read the transcript through is not a menu - so the token has to resolve to an
+ * opaque colour rather than something that composites with whatever it was opened over. So this
+ * derivation washes internally and emits the *result*: `toHex` of the composite, fully opaque.
+ *
+ * ## Which direction, and why the palette chooses it rather than the mode
+ *
+ * The wash source ladder is `fg` first, exactly as in {@link resolveAccent}, and for a popover that
+ * turns out to be forced rather than preferred. Consider the built-in light palettes: `bg` is
+ * `#ffffff` and `surface` is `#f7f7f8`, so the *card is already darker than the page*. A panel
+ * lightened off the card lands on or past `#ffffff` and is then invisible against the window - and
+ * popovers do open over the window, not only over cards. Darker is the only direction with room in
+ * both. In the dark palettes `fg` is light and `surface` sits above `bg`, so a wash of `fg`
+ * lightens - which is elevation in the conventional sense, and the same rule produced it.
+ *
+ * That is the property worth naming: nothing here branches on light versus dark. The direction falls
+ * out of *the palette's own layering*, because for a **sane** palette `fg` is the colour with the
+ * most room away from both surfaces - it is the one already guaranteed legible on them - so a wash
+ * of it is the largest step in whichever direction the palette left. "Sane" is doing real work in
+ * that sentence and is not enforced anywhere: `ThemePalette` accepts any non-empty string per field,
+ * so `fg` may sit *on* `surface`, and then a wash of it moves nothing. That is not a hypothetical -
+ * it is the palette `escalates when a foreground wash at the base alpha would leave the panel
+ * invisible` is built from. It is what the rest of the ladder is for; `fg` is the preferred source,
+ * never a relied-upon one.
+ *
+ * ## What this does not buy, and what still has to
+ *
+ * A fill that clears {@link MIN_POPOVER_CONTRAST} makes the panel *distinguishable*; it does not make
+ * it *delineated*. 1.1 is a boundary you can find when you look for it, not one that announces
+ * itself, which is why VS Code pairs its 1.089 widget with a `menu.border` and why the primitives in
+ * `ui/` pair this token with a `border` and a shadow. Both halves are load-bearing, so do not read a
+ * green measurement here as licence to drop the border - `styles.test.ts` pins the token wiring, and
+ * the border is the reason this floor can stay at what shipped software actually uses instead of
+ * escalating to a colour nobody wants.
+ *
+ * ## The ladder
+ *
+ * Every (source, scale) pair is measured on the value that would actually be **emitted** - channels
+ * quantized to bytes, since a pair that clears a floor by a hair before rounding can fall under it
+ * after - and judged on two questions:
+ *
+ * - **visible**: the opaque result differs from *both* `surface` and `bg` by at least
+ *   {@link MIN_POPOVER_CONTRAST}. Both, because a dropdown may be opened over either, and a panel
+ *   that is visible on a card and invisible on the window has merely moved the bug.
+ * - **legible**: `p.fg`, which stays `--popover-foreground`, keeps {@link MIN_BODY_TEXT_CONTRAST}
+ *   against the result. Menu labels are 10-12px body text, so this is the real floor for them.
+ *
+ * The first candidate that is both wins; failing that, the first that is visible; failing that, the
+ * strongest neutral. Legibility is a **preference, not a veto**, for the reason it is one in
+ * `resolveAccent` and one more specific to this token: the winning direction is *towards* `fg`, so
+ * every step necessarily spends some of the label's contrast. Vetoing on it would reject the whole
+ * ladder for a palette that was already near 4.5 and hand back the invisible panel this replaces -
+ * trading a working menu for a hundredth of a contrast point. As a preference it can only help.
+ *
+ * ## The unreadable-palette fallback, and exactly what it promises
+ *
+ * With an unreadable surface there is nothing to measure, so the base wash is emitted as a
+ * `color-mix()` against `var(--card)` and the engine does the mixing. Note the second operand: the
+ * accent's fallback mixes with `transparent` because a wash is what it wants, and this one must not -
+ * mixing into the card is what keeps the result solid.
+ *
+ * **It is as opaque as its operands, not unconditionally opaque, and the difference is worth
+ * stating.** `color-mix()` interpolates alpha along with the channels, so the result carries
+ * `0.08 * alpha(fg) + 0.92 * alpha(card)`. Both opaque - every shipped palette, held there by
+ * `builtins/builtins.test.ts` - gives exactly 1. A translucent `fg` costs at most 8% of it, which is
+ * imperceptible. A translucent `surface` is the case that actually bites: at `alpha(surface) = 0.2`
+ * the panel lands near 0.26 and is see-through. That is not repaired here on purpose - `--card`
+ * *is* that same translucent value, so the card the panel floats over is equally see-through, and a
+ * popover forced opaque over a deliberately translucent surface would be the odd one out rather than
+ * the fixed one. What matters is that the guarantee is written down: this path is reached only for a
+ * notation {@link parseColor} cannot read, and the measured path above is unconditional.
+ */
+export function resolvePopover(palette: PopoverPalette): string {
+  /**
+   * `parseColor`, the wide parser, for `resolveAccent`'s reason: this token has no user-agent
+   * fallback to defer to, so an `oklch()` palette silently losing panel fills is a wrong answer
+   * rather than a degraded-but-correct one. A surface's own alpha is ignored - what a translucent
+   * card composites over is not knowable here.
+   */
+  const surfaces = [parseColor(palette.bg), parseColor(palette.surface)].map(quantize);
+  if (surfaces.some((surface) => surface === undefined)) {
+    // `var(--card)` rather than the palette string, as `resolveAccent` uses `var(--foreground)`:
+    // `theme/resolve.ts` writes both onto the same element, so this stays correct if the palette
+    // changes, and the raw string only has to be valid CSS once.
+    return `color-mix(in srgb, var(--foreground) ${ACCENT_ALPHA * 100}%, var(--card))`;
+  }
+  const [bg, surface] = surfaces as [Rgba, Rgba];
+  const fg = quantize(parseColor(palette.fg));
+  const sources = ACCENT_SOURCES.map((key) => quantize(parseColor(palette[key]))).filter(
+    (color): color is Rgba => color !== undefined,
+  );
+  // The two neutrals, and the same argument as `resolveAccent`'s: the extreme is the source that
+  // cannot itself have collapsed for surfaces that sit near each other, and mid-grey is what the
+  // geometry leaves when they sit at opposite ends of the range and both extremes therefore land on
+  // one of them.
+  const black: Rgba = { r: 0, g: 0, b: 0, a: 1 };
+  const white: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+  const grey: Rgba = { r: 128, g: 128, b: 128, a: 1 };
+  const worst = (color: Rgb) => Math.min(contrastRatio(color, bg), contrastRatio(color, surface));
+  const extreme = worst(black) >= worst(white) ? black : white;
+
+  const candidates = [...sources, extreme, grey].flatMap((source) =>
+    ACCENT_SCALES.map((scale) => {
+      // The source's own alpha **multiplies**, as in `resolveAccent`: an already-translucent
+      // foreground has to move the surface less than an opaque one, not the same.
+      const alpha = Math.round(Math.min(ACCENT_ALPHA * scale, 1) * source.a * 255) / 255;
+      // Composited over the *card* and then emitted opaque. The card is what a popover is usually
+      // opened over, so deriving from it keeps the panel a recognisable relative of the surface it
+      // came from rather than an unrelated colour; `bg` is a constraint below, not the base.
+      const fill = quantize(composite(source, alpha, surface))!;
+      return {
+        color: toHex(fill),
+        visible: [bg, surface].every((behind) => contrastRatio(fill, behind) >= MIN_POPOVER_CONTRAST),
+        /**
+         * The label **as painted**, which for a translucent `p.fg` is not `p.fg`: it is emitted
+         * verbatim as `--popover-foreground`, so a half-transparent one composites over this fill
+         * before anyone reads it. Identity for the opaque foreground every built-in has. An
+         * unmeasurable foreground gets no opinion rather than a veto on every candidate.
+         */
+        legible:
+          fg === undefined || contrastRatio(composite(fg, fg.a, fill), fill) >= MIN_BODY_TEXT_CONTRAST,
+      };
+    }),
+  );
+  const chosen =
+    candidates.find((candidate) => candidate.visible && candidate.legible) ??
+    candidates.find((candidate) => candidate.visible) ??
+    // Nothing clears the floor against both surfaces at any strength from any source, neutrals
+    // included. The strongest mid-grey is the best available answer and is at least visible on one.
     candidates[candidates.length - 1]!;
   return chosen.color;
 }
