@@ -5,7 +5,7 @@
 //! [`FileTailer::prime`](crate::mirror::tail::FileTailer) already seeks to `size - backfill_bytes`,
 //! drops the line it landed inside, and feeds what remains to [`ClaudeThread::flush`]. Everything
 //! this module adds is the ability for a *caller* to move that window's size and position, plus the
-//! bookkeeping a client needs to page with it: an ordering key, a cursor, and a seam flag.
+//! bookkeeping a client needs to page with it: an ordering key and a cursor.
 //!
 //! Nothing here walks Claude's `parentUuid` graph backwards. That was measured and rejected — a
 //! tip-walk reaches 62.11% of records across a 40-transcript corpus because `/compact` starts a
@@ -123,10 +123,14 @@ pub struct HistoryWindow {
     pub events: Vec<SessionHistoryEvent>,
     /// The absolute offset this window's first kept line begins at — the next page's `before`.
     pub start: u64,
-    /// There is transcript below `start` that another call would reach.
+    /// There is transcript below `start` that another call would reach — **and therefore this
+    /// window opens mid-conversation**, which is what the client's seam marker reads.
+    ///
+    /// One field and not two. A `seam: bool` shipped beside this in #479 computed from the same
+    /// expression, so it carried no information and advertised a `!has_more && seam` state that
+    /// cannot occur. See `packages/protocol/src/history.ts` for the two candidate divergences that
+    /// were checked and rejected.
     pub has_more: bool,
-    /// This window opens mid-conversation, so a client must render a seam marker.
-    pub seam: bool,
 }
 
 /// Why a window could not be read at all. Everything softer than this is absorbed: an unparseable
@@ -265,7 +269,7 @@ pub fn read_window(
         Vendor::Codex => resolve_codex(&lines, modified_ms),
         Vendor::Gemini => Vec::new(),
     };
-    Ok(HistoryWindow { events, has_more: start > floor, seam: start > floor, start })
+    Ok(HistoryWindow { events, has_more: start > floor, start })
 }
 
 /// One line of a transcript and where it sits in the file.
@@ -352,7 +356,7 @@ impl SeqCursor {
 /// Fresh per call and idempotent: there is no incremental thread state to keep correct across
 /// pages, which is the property that makes re-resolving a suffix cheap to reason about. The cost is
 /// the documented residual — a rewind whose winning sibling lies above the window yields the loser
-/// — and that is what `seam` exists to declare.
+/// — and that is what [`HistoryWindow::has_more`] exists to declare.
 fn resolve_claude(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryEvent> {
     let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
     let mut thread = ClaudeThread::default();
@@ -594,10 +598,8 @@ mod tests {
             page.extend(seen);
             seen = page;
             if !window.has_more {
-                assert!(!window.seam, "the last page reaches the start, so there is no seam");
                 break;
             }
-            assert!(window.seam, "a window that opens mid-file must say so");
             assert!(
                 window.start < before.unwrap_or(u64::MAX),
                 "a page must move: {} vs {before:?}",
@@ -634,7 +636,7 @@ mod tests {
         // A budget that lands inside the first record.
         let mid = read_window(&path, Vendor::Claude, &req(size - 10)).expect("a window");
         assert_eq!(texts(&mid), vec!["second"], "the straddled record goes whole");
-        assert!(mid.seam, "and the reader is told history is missing");
+        assert!(mid.has_more, "and the reader is told history is missing");
         assert_eq!(
             mid.start, second_begins,
             "the cursor names the first whole record, not the byte the budget happened to reach"
@@ -643,7 +645,6 @@ mod tests {
         // The same file read from 0 keeps both — a one-line transcript would otherwise vanish.
         let whole = read_window(&path, Vendor::Claude, &req(size * 4)).expect("a window");
         assert_eq!(texts(&whole), vec!["first", "second"]);
-        assert!(!whole.seam);
         assert!(!whole.has_more);
     }
 
@@ -835,8 +836,8 @@ mod tests {
      * The DAG
      * -------------------------------------------------------------- */
 
-    /// A rewind resolved **inside** the window prunes exactly, which is what makes the seam an
-    /// honest bound rather than an excuse.
+    /// A rewind resolved **inside** the window prunes exactly, which is what makes the seam the
+    /// `has_more` bar draws an honest bound rather than an excuse.
     #[test]
     fn a_rewind_inside_the_window_is_pruned_exactly() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -973,7 +974,6 @@ mod tests {
         let window = read_window(&path, Vendor::Claude, &req(1024)).expect("a window");
         assert!(window.events.is_empty());
         assert!(!window.has_more);
-        assert!(!window.seam);
     }
 
     /// A corrupt line costs that line, not the window.

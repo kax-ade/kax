@@ -1331,6 +1331,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function forgetMachine(transport: MultiMachineTransport, machineId: string): void {
     transport.removeMachine(machineId);
     store.getState().setMachineKeyRefusal(machineId, undefined);
+    // And what this client was still waiting to hear from it. See `failPendingForMachine`.
+    failPendingForMachine(machineId);
   }
 
   function reconcileFanout() {
@@ -1545,7 +1547,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return server;
   }
 
-  interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
+  /**
+   * One request waiting for the machine it was addressed to.
+   *
+   * **`machineId` is on the base type and not on the two entries that happened to need it**, and
+   * that is the fix for a whole class of leak rather than a convenience. Every pending map here
+   * used to rely solely on its own {@link fsTimeoutMs} deadline, so a machine leaving the fan-out
+   * pool left its requests in flight - and an answer that arrived afterwards was applied as though
+   * the machine were still there. For `session.history` that was not merely a stale promise: the
+   * resolve path writes into `SessionState.history`, `removeMachineSessions` had just emptied that
+   * map, and a machine coming back brings its sessions under the **same** `sessionId` (the id is the
+   * transcript's, not the connection's) - so the returning session adopted its predecessor's
+   * scrollback. `applyHistoryPage` now guards the write too; this closes the request.
+   *
+   * See {@link failPendingForMachine} for what happens to one when its machine goes.
+   */
+  interface Pending<T> {
+    resolve: (value: T) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+    /** The machine this request was addressed to. */
+    machineId: string;
+  }
   const pendingAdd = new Map<string, Pending<any>>();
   let reqCounter = 0;
   /**
@@ -1605,12 +1628,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * Reads and writes share the map because they share an answer -- `machine.models.result` is sent
    * for both, and a write is answered with the state after it, so the two settle identically.
    */
-  const pendingModels = new Map<
-    string,
-    // Carries its `machineId` because the result does not: `machine.models.result` is `{requestId,
-    // models}`, so the only record of which machine answered is the request this client made.
-    Pending<MachineModelsSnapshot> & { machineId: string; seq: number }
-  >();
+  // `machineId` comes off {@link Pending} - the result does not carry one (`machine.models.result`
+  // is `{requestId, models}`), so the request this client made is the only record of which machine
+  // answered.
+  const pendingModels = new Map<string, Pending<MachineModelsSnapshot> & { seq: number }>();
 
   /**
    * Issue order for `machine.models` commands, and the newest order already written to the roster.
@@ -1705,6 +1726,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * machine under fan-out, so settling the oldest entry would answer a scroll-up in one
    * conversation with another conversation's history -- silently, and prepended as though it
    * belonged there.
+   *
+   * The `machineId` {@link Pending} carries is what lets {@link failPendingForMachine} give up on a
+   * page whose machine has left the pool, rather than resolving it into a store that has already
+   * forgotten the session. This map had no machine at all until then, and that was the bug.
    */
   const pendingHistory = new Map<string, Pending<SessionHistoryResultMsg>>();
 
@@ -1759,10 +1784,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * both families carry a model list onto the roster, so a providers read that started before a
    * models write must not be allowed to put the pre-write list back merely because it landed second.
    */
-  const pendingProviders = new Map<
-    string,
-    Pending<MachineProvidersSnapshot> & { machineId: string; seq: number }
-  >();
+  const pendingProviders = new Map<string, Pending<MachineProvidersSnapshot> & { seq: number }>();
 
   /** Correlated strictly, with no positional fallback — see {@link settleModels}. */
   function settleProviders(requestId: string | undefined, snapshot: MachineProvidersSnapshot) {
@@ -1839,6 +1861,55 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         reject(new Error(`${what} was not sent: no connection to this machine`));
       }
     });
+  }
+
+  /**
+   * Give up on every request still waiting for a machine that has left the fan-out pool.
+   *
+   * Called from {@link forgetMachine}, which is where "this machine is gone" is decided, and it is
+   * the general form of the leak `applyHistoryPage`'s roster guard closes from the other side. Five
+   * maps park a promise here and none of them used to be cancellable: each relied solely on its own
+   * {@link fsTimeoutMs} deadline, so a departed machine cost the caller ten seconds of spinner and
+   * then a *timeout* - which is the one thing the failure was not.
+   *
+   * `session.history` is the case that made this urgent rather than tidy. Its resolve path writes
+   * into `SessionState.history`, and `removeMachineSessions` had just deleted that session's slice;
+   * a reply already on the wire wrote it back, and a machine returning under the same `sessionId`
+   * (the ordinary case - the id is the transcript's) adopted it.
+   *
+   * ## Why not a generation counter compared at resolve
+   *
+   * That was the shape this was specified as, and it is weaker in two ways. Compared *at resolve* it
+   * cannot reject early, so the caller still waits out the deadline for an answer already known to
+   * be dead. And the only generation that avoids recording a `machineId` is a **global** one, which
+   * cancels requests to machines that never left; `machineId` is in lexical scope at all five `set`
+   * sites, so recording it costs one property and removes the false positive outright. With the
+   * sweep in place a resolve-time check would also be unreachable: a `requestId` is unique per
+   * controller ({@link reqTag}), so a reply for a swept entry finds no entry and is dropped one map
+   * lookup earlier than a generation could have dropped it.
+   *
+   * `pendingFirstMessages` holds no promise - it holds the words a failed spawn should put back in
+   * the composer - so its entries are forgotten rather than rejected, exactly as the connection-drop
+   * path already forgets all of them.
+   */
+  function failPendingForMachine(machineId: string): void {
+    const reason = `${machineId} left the machine pool before it answered`;
+    const maps: Map<string, Pending<any>>[] =
+      [pendingAdd, pendingModels, pendingProviders, pendingDiscovery, pendingHistory];
+    for (const map of maps) {
+      // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
+      // defined behaviour for a `Map`, so this is not fixing a bug - it removes the need for the
+      // reader to know that rule, at the cost of one array of at most a handful of entries.
+      for (const [requestId, entry] of [...map]) {
+        if (entry.machineId !== machineId) continue;
+        map.delete(requestId);
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+      }
+    }
+    for (const [requestId, held] of [...pendingFirstMessages]) {
+      if (held.machineId === machineId) pendingFirstMessages.delete(requestId);
+    }
   }
 
   /**
@@ -2956,7 +3027,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => { pendingAdd.delete(requestId); reject(new Error(`project.add timeout: ${path}`)); }, fsTimeoutMs);
-        pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer });
+        pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer, machineId });
         // Checked, exactly as `askModels` checks it. A frame that never left cannot be answered, so
         // waiting out {@link fsTimeoutMs} to say so leaves the caller with ten seconds of nothing --
         // which is indistinguishable from "selecting a folder did nothing at all".
@@ -3037,7 +3108,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           pendingDiscovery.delete(requestId);
           reject(new Error(`${what} timeout`));
         }, discoveryTimeoutMs);
-        pendingDiscovery.set(requestId, { resolve, reject, timer });
+        pendingDiscovery.set(requestId, { resolve, reject, timer, machineId });
         const sent = engine.send({
           type: "machine.providers.discover",
           machineId,
@@ -3075,6 +3146,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingHistory.set(requestId, {
           timer,
           reject,
+          machineId,
           resolve: (result) => {
             /*
               Converted to `session.event` frames on the way in, so everything downstream of the
@@ -3095,7 +3167,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
               events,
               ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
               hasMore: result.hasMore,
-              seam: result.seam,
             });
             resolve({ fetched: events.length, hasMore: result.hasMore });
           },

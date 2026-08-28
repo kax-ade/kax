@@ -4262,11 +4262,11 @@ function joinServerScenario(mode: "light" | "dark"): ReactElement {
  *
  * The archive scenarios below pose the other half of the same policy. This is the half the daemon
  * feeds: the reader scrolled to the top of what the replay ring held, a page of older transcript came
- * back, and the page reported `seam` - the window it resolved began mid-file, so the record on screen
- * does not start where the conversation did.
+ * back, and the page reported `hasMore` - the window it resolved began mid-file, so the record on
+ * screen does not start where the conversation did.
  *
  * `applyHistoryPage` rather than a hand-built store patch, because the flag has to arrive the way a
- * real page delivers it - the slice is the store's own and its `seam` is what the bar reads. The
+ * real page delivers it - the slice is the store's own and its `hasMore` is what the bar reads. The
  * page's events are stamped **before** the live ones on purpose: `joinHistory` cuts the overlap by
  * timestamp, so history stamped after the ring's oldest event would be discarded and the scenario
  * would show a seam above nothing.
@@ -4295,7 +4295,6 @@ function liveTranscriptSeamScenario(mode: "light" | "dark"): ReactElement {
     ],
     cursor: "scenario-cursor",
     hasMore: true,
-    seam: true,
   });
   return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
 }
@@ -4386,7 +4385,7 @@ declare global {
  * does not have. What differs is *when*: the reply is queued rather than sent, and
  * {@link HistoryGate.release} is what sends it. See {@link HistoryGate}.
  *
- * The second and later answers repeat the first reply's `cursor`, `hasMore` and `seam` with no events,
+ * The second and later answers repeat the first reply's `cursor` and `hasMore` with no events,
  * which `applyHistoryPage` recognizes as a page with nothing to publish and drops without notifying a
  * single selector. Two things need that. The reader's own restored scroll offset can put them back
  * inside {@link WINDOW_LOOKAHEAD_PX} of the top, which asks again, and a scenario that answered every
@@ -4425,7 +4424,6 @@ function answerSessionHistory(mock: MockSessionTransport, sessionId: string): vo
         events: first ? historyPage() : [],
         cursor: "scenario-cursor",
         hasMore: true,
-        seam: true,
       } as never);
     });
   };

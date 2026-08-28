@@ -170,25 +170,28 @@ export const SessionHistoryResult = z.object({
    * Separate from `cursor` being present for the reason `session.search` keeps `truncated`
    * separate from `nextCursor`: they answer different questions, and a client that infers
    * "there is more" from a cursor it otherwise ignores has to parse the cursor to say so.
+   *
+   * ## This is the seam flag too, because there is exactly one fact here
+   *
+   * A window with transcript below it opens **mid-conversation**, so what precedes it is not
+   * loaded and the client renders a marker saying so. A separate `seam` boolean shipped beside
+   * this one in #479 and was removed the day after: the daemon computed both from the same
+   * expression (`start > floor` in `crates/cadre-adapter/src/history.rs`), so the pair
+   * advertised a `!hasMore && seam` state the system could never deliver, and the seam bar
+   * could never appear on a fully-paged session. Two candidate divergences were checked and
+   * neither exists — Codex's always-read line 0 is *contiguous* with the tail once the floor is
+   * reached, because the floor **is** the byte after line 0; and a forked session's transcript
+   * is written whole by `crates/cadre-archive/src/fork.rs` before the fork spawns, so its first
+   * byte is the conversation's first message.
+   *
+   * The marker this drives is honest about a real defect rather than only about missing
+   * scrollback: Claude's thread reconstruction prunes a rewind's abandoned branch exactly when
+   * the winning sibling is *inside* the window. A fork whose winner lies above the seam yields
+   * the loser (`crates/cadre-adapter/src/claude_tail/mod.rs`). Corpus exposure is small —
+   * abandoned drafts are ~1.3% of records — and the objection it answers is not "some history
+   * is missing" but "the UI cannot tell a truncation from a short session".
    */
   hasMore: z.boolean(),
-  /**
-   * This window opens **mid-conversation**, so what precedes it is not loaded and the client
-   * must render a marker saying so.
-   *
-   * The honest half of a bounded window, and it is honest about a real defect rather than only
-   * about missing scrollback: Claude's thread reconstruction prunes a rewind's abandoned
-   * branch exactly when the winning sibling is *inside* the window. A fork whose winner lies
-   * above the seam yields the loser (`crates/cadre-adapter/src/claude_tail/mod.rs`). Corpus
-   * exposure is small — abandoned drafts are ~1.3% of records — and the objection this
-   * answers is not "some history is missing" but "the UI cannot tell a truncation from a short
-   * session", which a marker resolves.
-   *
-   * For Codex this is also where the window is **discontiguous**: line 0 is the `session_meta`
-   * record and is always read, whatever the window covers, so a seam sits between it and the
-   * tail.
-   */
-  seam: z.boolean(),
   /** Flattened failure summary, in the manner of the `fs.*` and `session.search` replies. */
   error: z.string().optional(),
 });

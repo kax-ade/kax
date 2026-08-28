@@ -322,8 +322,26 @@ export function SessionPanel({
    * not on every page's array identity. `false` until a page has come back at all -- an unattached or
    * short session has no seam to mark, and marking one before the daemon has said so would put the
    * bar on every transcript in the app.
+   *
+   * **`hasMore` and not a `seam` field of its own**, because the daemon has only ever had one fact
+   * to report: `crates/cadre-adapter/src/history.rs` computed both from `start > floor`, so the
+   * second name advertised a `!hasMore && seam` state that could not occur. "There is transcript
+   * below what is held" and "what is held opens mid-conversation" are the same statement as long as
+   * the file's first byte is the conversation's first message.
+   *
+   * That last clause is the one that could fail, and a real `seam` field comes back the day it
+   * does. Three ways it might, none observed:
+   *
+   * - a vendor that **rotates or truncates its own transcript** in place, so byte 0 is mid-thread.
+   *   Neither Claude nor Codex does today -- checked across a 2,396-file local corpus.
+   * - a mirror attached to an **already-trimmed file**, e.g. a transcript copied or restored by
+   *   something outside CADRE that kept only a suffix.
+   * - a **resume that writes a new file** without materializing the old one. The fork path does
+   *   materialize it -- `crates/cadre-archive/src/fork.rs` writes the whole decrypted archive to the
+   *   new session's path before the fork spawns -- so a future resume path that does not is the
+   *   case to watch.
    */
-  const historySeam = useSessionState((s) => s.history.get(sessionId)?.seam ?? false);
+  const historySeam = useSessionState((s) => s.history.get(sessionId)?.hasMore ?? false);
   const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
   /*
     Memoized on the two primitives, not rebuilt per render: `TranscriptThread` takes it as a prop and

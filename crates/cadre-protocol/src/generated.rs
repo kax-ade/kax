@@ -5288,7 +5288,6 @@ pub struct SessionHistoryResult {
     pub machine_id: MachineId,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
-    pub seam: bool,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub r#type: String,
