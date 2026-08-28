@@ -1421,6 +1421,16 @@ function sameSummary(held: SessionSummary | undefined, incoming: SessionSummary)
   if (held === incoming) return true;
   const keys = new Set([...Object.keys(held), ...Object.keys(incoming)]);
   for (const key of keys) {
+    /*
+      Presence before value, so `{}` and `{ mode: undefined }` are *not* equal.
+
+      By value alone they are, and calling them equal would keep the held object and with it the old
+      *shape* — visible to `Object.keys`, `"mode" in summary`, and anything that spreads a summary.
+      No frame off the wire can carry an explicit `undefined` (JSON has no such value), so this is
+      unreachable from the socket today; it is reachable from a test or a future in-process producer,
+      and it is one comparison. (Raised by an independent review.)
+    */
+    if (Object.hasOwn(held, key) !== Object.hasOwn(incoming, key)) return false;
     const a = (held as unknown as Record<string, unknown>)[key];
     const b = (incoming as unknown as Record<string, unknown>)[key];
     // Every field of a `SessionSummary` is a primitive or absent, so `!==` is the whole comparison.

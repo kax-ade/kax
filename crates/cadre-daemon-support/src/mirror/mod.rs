@@ -1567,10 +1567,24 @@ async fn stat_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, StatInfo)> {
     }
     let mut out = Vec::with_capacity(paths.len());
     for handle in handles {
-        // A panicking shard loses its slice and no more: the sweep that follows treats the missing
-        // paths as unstat'able, which is the same answer a vanished file gets.
-        if let Ok(mut part) = handle.await {
-            out.append(&mut part);
+        match handle.await {
+            Ok(mut part) => out.append(&mut part),
+            /*
+              A shard that panicked or was cancelled loses its slice and no more.
+
+              **It cannot cause a wrong retirement**, which is the failure that would matter:
+              `sweep` inserts every walked path into `seen` *before* calling this, and `seen` is
+              retirement's only input — so the paths in a lost shard are still known to exist. What
+              is lost is one pass of refreshing and adopting them, which the next sweep redoes 15
+              seconds later.
+
+              Reported rather than swallowed because it is otherwise invisible: the sweep would
+              still call itself complete and simply do less. Nothing in the closure above can
+              panic today — `std::fs::metadata(...).ok()` and `stat_info`'s `?` have no unwrap
+              between them — so this line is a tripwire for a future edit that introduces one.
+              (Raised by an independent review.)
+            */
+            Err(err) => eprintln!("[cadred] a mirror stat shard did not finish ({err}); {} paths go unrefreshed this pass", per),
         }
     }
     out

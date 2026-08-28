@@ -192,9 +192,16 @@ pub async fn download_and_decrypt(
             .then_with(|| key_of(a.index).cmp(&key_of(b.index)))
     });
 
-    // Every chunk's key is resolved **before** any network I/O. A chunk naming an epoch with no
-    // grant is fatal, and discovering it after spending the requests would be a slower route to the
-    // same error — one that now costs concurrent requests rather than sequential ones.
+    // Every chunk's key is resolved **before** any network I/O, and that changes which error a
+    // doomed archive reports.
+    //
+    // The sequential loop resolved each key immediately before fetching that chunk, so a chunk 0
+    // whose object returns 500 reported `chunk 0:0 returned 500` even when chunk 1 had no grant at
+    // all. Planning first reports the missing grant instead, and sends no requests. Both are fatal
+    // and neither restores anything, so this is a choice rather than a regression — and it is the
+    // better of the two: a missing grant is a structural fact about the archive that no retry can
+    // change, whereas which of N concurrent fetches fails first is not reproducible. Raised by an
+    // independent review, which was right that the precedence moved.
     let mut planned = Vec::with_capacity(sorted.len());
     for chunk in sorted {
         let key_id = key_of(chunk.key_id);

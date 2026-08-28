@@ -1932,9 +1932,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the events rather than in a queue of their own.
    *
    * Why they are buffered: titles arrive behind the roster, one frame per conversation, and each one
-   * applied on its own clones the whole `sessions` map and rebuilds the chat list. At 287
-   * conversations that was 19.0s (`e2e/chat-list-roster-size.spec.ts`). A run of frames off one
-   * socket read now costs one publish instead of 287.
+   * applied on its own rebuilds the chat list. At 287 conversations that was 19.0s
+   * (`e2e/chat-list-roster-size.spec.ts`); a run of eight frames off one socket read now costs 1.4s
+   * where one-frame-per-task still costs 3.4s.
+   *
+   * **It does not collapse the publishes, and an earlier version of this comment wrongly said it
+   * did.** Each lifecycle still goes through `applyEvent`, so a burst of 287 is still 287
+   * `patchContext` calls and 287 zustand notifications — every non-React subscriber and every
+   * selector still runs that many times. What the buffer buys is that the *renders* those
+   * notifications would each have triggered collapse into one, because React 18 batches updates
+   * within a single task. Collapsing the writes as well would mean merging consecutive lifecycle
+   * frames into one `patchContext`, which is a further change and not this one. (Raised by an
+   * independent review, which was right.)
    *
    * Why one ordered buffer and not two: the ordering this file already documented must survive. A
    * `session.lifecycle` that overtook the events preceding it would end a session before its last
