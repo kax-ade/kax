@@ -88,6 +88,15 @@ export interface DaemonOptions {
    * independent of the developer's `~/.claude`.
    */
   home?: string;
+  /**
+   * Reuse a state directory instead of getting a fresh one.
+   *
+   * The state directory holds `cadre.db`, and with it everything the daemon remembers *between*
+   * runs — derived mirror titles among it. A fresh one per start is right for almost every test,
+   * and is exactly wrong for the one question that needs two boots over the same corpus: whether
+   * work done on the first boot is repeated on the second.
+   */
+  stateDir?: string;
   /** The turn lease, so a test about the idle auto-release does not wait a minute for it. */
   turnTimeoutMs?: number;
   env?: Record<string, string>;
@@ -224,7 +233,7 @@ export function observationsOf(path: string): FakeObservation[] {
 export async function startDaemon(options: DaemonOptions = {}): Promise<RunningDaemon> {
   const binary = resolveCadreBinary();
   const root = mkdtempSync(join(tmpdir(), "cadre-e2e-"));
-  const stateDir = join(root, "state");
+  const stateDir = options.stateDir ?? join(root, "state");
   const home = options.home ?? join(root, "home");
   mkdirSync(home, { recursive: true });
 
