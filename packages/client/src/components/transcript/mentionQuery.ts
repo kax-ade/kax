@@ -69,13 +69,28 @@ export interface MentionCandidate {
  * **An empty result is the signal to close the menu.** That is what keeps a space-tolerant query
  * from swallowing a sentence: `@Bob ` still matches "Bob Chen", and `@Bob can` matches nobody, so
  * the menu closes and ordinary typing resumes.
+ *
+ * # Whitespace is compared, not trimmed
+ *
+ * The query is matched **as typed**. Trimming it first was a bug people actually hit: `@r1b ` -- the
+ * space typed by hand, no selection made -- still matched `r1b`, so the menu sat open over a mention
+ * the reader had plainly finished writing, and no keystroke short of deleting the space would shut
+ * it.
+ *
+ * Comparing the space means a trailing one only continues a query when a candidate's name *actually*
+ * continues that way. `@Cara ` names nobody and closes; `@Bob ` is still on its way to "Bob Chen"
+ * and stays open. That single rule covers both, where a special case for "the name is complete"
+ * would have had to decide what "complete" means when one name is a prefix of another.
+ *
+ * An all-whitespace query is the one exception, treated as no query: `@` followed by a space should
+ * offer everybody rather than everybody whose name happens to contain a space.
  */
 export function matchPeople(
   query: string,
   people: readonly MentionCandidate[],
 ): MentionCandidate[] {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return [...people];
+  const needle = query.toLowerCase();
+  if (needle.trim() === "") return [...people];
   const prefix: MentionCandidate[] = [];
   const contains: MentionCandidate[] = [];
   for (const person of people) {
