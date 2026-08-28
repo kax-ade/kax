@@ -188,7 +188,13 @@ test.describe("primary button contrast", () => {
   test("the label stays above the body-text floor while the button is hovered", async ({ page }) => {
     await gotoScenario(page, "session-transcript");
     const send = page.getByRole("button", { name: "Send message" });
-    await page.getByRole("textbox", { name: "Message" }).fill("a message, so Send is enabled");
+    /*
+      `combobox`, not `textbox`: the field carries `role="combobox"` so that typing `@` can offer the
+      list of people (#487). The role is the composer's, not this test's business -- but a locator
+      that names the old one fails here as a 30s timeout on a missing field, which reads like the
+      scenario never mounted rather than like a renamed role.
+    */
+    await page.getByRole("combobox", { name: "Message", exact: true }).fill("a message, so Send is enabled");
     await send.hover();
 
     const ratio = await send.evaluate((el) => {

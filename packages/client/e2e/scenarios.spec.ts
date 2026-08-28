@@ -799,7 +799,13 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // Bounded, though - measured rather than asserted from the class name, because a clamp that a
   // stylesheet change stopped applying keeps the class and stops clipping. `scrollHeight` past
   // `clientHeight` is the direct statement that content is being withheld.
-  const thinkingBody = viewport.locator("[aria-expanded] + div");
+  /*
+    The header's own next sibling, not "some `[aria-expanded] + div` in the viewport". The bare
+    selector matched two elements once `@`-mention support put `aria-expanded` on a second thing in
+    here (#487) -- and the extra match was a message bubble, so the failure arrived as a strict-mode
+    violation on `boundingBox` rather than as anything about thinking blocks.
+  */
+  const thinkingBody = thinkingHeader.locator("xpath=following-sibling::div[1]");
   const clamped = (await thinkingBody.boundingBox())!;
   const withheld = await thinkingBody.evaluate((el) => el.scrollHeight - el.clientHeight);
   expect(withheld).toBeGreaterThan(0);
