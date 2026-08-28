@@ -75,6 +75,26 @@ describe("matchPeople", () => {
     expect(matchPeople("bob ch", PEOPLE).map((p) => p.userId)).toEqual(["u-bob"]);
   });
 
+  it("stops matching once a complete name is followed by a space", () => {
+    /*
+      The bug the screenshot showed. `@r1b ` -- the space typed by hand, no selection made -- kept
+      matching `r1b`, because the query was trimmed before comparing. So the menu sat open over a
+      mention the reader had already finished writing.
+
+      A trailing space may only continue a query when some candidate's name *actually* continues
+      that way: `@Cara ` is finished, while `@Bob ` is still on its way to "Bob Chen".
+    */
+    const solo: MentionCandidate[] = [{ userId: "u-r1b", name: "r1b", online: true }];
+    expect(matchPeople("r1b ", solo)).toEqual([]);
+    // ...but a two-word name is still reachable across its own space.
+    expect(matchPeople("Bob ", PEOPLE).map((p) => p.userId)).toEqual(["u-bob"]);
+  });
+
+  it("treats an all-whitespace query as no query at all", () => {
+    // `@` then a space. Offering everyone whose name merely contains a space would be arbitrary.
+    expect(matchPeople(" ", PEOPLE)).toHaveLength(3);
+  });
+
   it("returns nothing once the query stops naming anybody", () => {
     // **The signal that closes the menu.** It is what keeps a space-tolerant query from swallowing
     // a sentence: `@Bob ` still matches, `@Bob can` does not.

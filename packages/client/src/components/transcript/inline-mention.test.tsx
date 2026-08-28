@@ -195,6 +195,34 @@ describe("inline @-menu", () => {
     await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
   });
 
+  it("closes when a space is typed after a complete name, with no selection made", async () => {
+    /*
+      The reported case, driven the way it was hit: type the whole name and then a space, never
+      touching the menu. It stayed open because the query was trimmed before matching, so `@Cara `
+      still named Cara -- and nothing but deleting the space would shut it.
+
+      Distinct from choosing a name, which the latch in `choose` handles. This one never chooses.
+    */
+    const { box, onPick } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@Cara");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+
+    await userEvent.type(box, " ");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(onPick).not.toHaveBeenCalled();
+    expect(box.value).toBe("@Cara ");
+  });
+
+  it("keeps offering a two-word name across its own space", async () => {
+    // The other side of the same rule: `@Bob ` is not finished, it is on its way to "Bob Chen".
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@Bob ");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+    expect(screen.getByRole("option").textContent).toContain("Bob Chen");
+  });
+
   it("Enter sends normally once the menu is shut", async () => {
     // The intercept is scoped to an open menu; ordinary typing must be unaffected.
     const { box, onSubmit } = mount();
