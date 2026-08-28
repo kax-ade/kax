@@ -33,6 +33,7 @@ import { cn } from "../lib/utils.js";
 export function UserCard({
   userId,
   fallbackName,
+  sessionId,
   children,
   className,
   label,
@@ -46,6 +47,15 @@ export function UserCard({
    * so it passes nothing and {@link UserProfile} resolves the live name.
    */
   fallbackName?: string;
+  /**
+   * The conversation this card was opened from, when it was opened from one.
+   *
+   * Only presence has it, and it is what turns the card from a description into a control: a role
+   * is held *per session*, so granting one needs to know which. Optional because the mention and
+   * machine-list callers are naming somebody outside any particular conversation - they get the
+   * read-only card, which is what they had before this prop existed.
+   */
+  sessionId?: string;
   /** Whatever named the person: an `@mention` run, an author heading, an avatar, a table row. */
   children: ReactNode;
   className?: string;
@@ -87,7 +97,11 @@ export function UserCard({
           opened something about a person and is not told which person. The trigger's own label does
           not carry over; the content needs its own. Raised by an independent review. */}
       <PopoverContent align="start" aria-label={label} className="w-64 p-3">
-        <UserProfile userId={userId} fallbackName={fallbackName} />
+        <UserProfile
+          userId={userId}
+          {...(fallbackName === undefined ? {} : { fallbackName })}
+          {...(sessionId === undefined ? {} : { sessionId })}
+        />
       </PopoverContent>
     </Popover>
   );

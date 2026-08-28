@@ -655,6 +655,23 @@ type PresenceViewer struct {
 	// self-declared one (3a). A pointer because the schema's third state -- absent -- means a
 	// legacy local viewer, and a daemon still sends those.
 	Verified *bool `json:"verified,omitempty"`
+	// Avatar names which profile picture this person has; absent for somebody with none, and absent
+	// on every viewer a daemon declared. A pointer for the same reason `Verified` is one: the
+	// schema's absence is meaningful, and `omitempty` on a plain string would make "" and "unset"
+	// the same wire value -- which happens to be right here, but only by accident.
+	Avatar *string `json:"avatar,omitempty"`
+}
+
+// optionalAvatar turns a possibly-empty version token into the pointer the wire uses.
+//
+// "" and absent mean the same thing to a client -- render their initials -- so this exists to keep
+// the *encoding* honest: a roster carrying `"avatar": ""` would satisfy no reader and would fail the
+// schema's `z.string().min(1)`.
+func optionalAvatar(version string) *string {
+	if version == "" {
+		return nil
+	}
+	return &version
 }
 
 // decodeViewers reads `z.array(PresenceViewer)`.

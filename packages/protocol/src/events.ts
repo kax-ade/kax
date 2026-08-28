@@ -377,6 +377,27 @@ export type SessionLifecycleMsg = z.infer<typeof SessionLifecycle>;
 export const Viewer = z.object({
   userId: UserId,
   name: DisplayName,
+  /**
+   * An opaque token naming *which* profile picture this person currently has, or absent for
+   * somebody who has not set one (render their initials instead).
+   *
+   * **A version, not the image.** A presence roster is broadcast per session on every join, leave
+   * and role change, so carrying the bytes here would put tens of kilobytes on a frame whose job is
+   * to say who is watching. The token is what a client appends to `GET /users/{id}/avatar`, which
+   * makes the response immutably cacheable: the URL changes exactly when the picture does, so a
+   * reader fetches each person's face once however many rosters mention them.
+   *
+   * Only a relay can mint one - a daemon-local viewer has no account to hold a picture - so this is
+   * absent on every locally-declared viewer by construction. See `Avatar.tsx` for the fallback.
+   *
+   * **The roster is the only carrier, so a change is not live.** The picture is uploaded to
+   * `cadre-api` (which owns `public."User"`), and that binary holds no client socket, so there is no
+   * event announcing the new token; a watcher sees it on the next roster, which presence rebuilds on
+   * any join, leave or role change. The uploader's own client updates itself without waiting. A
+   * push would mean either publishing onto the relay's Redis bus - optional, so it cannot be the
+   * only path - or moving an identity-table write onto the relay, which §10.1 reserves.
+   */
+  avatar: z.string().min(1).optional(),
 });
 export type Viewer = z.infer<typeof Viewer>;
 

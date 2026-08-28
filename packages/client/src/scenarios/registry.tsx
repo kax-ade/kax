@@ -51,6 +51,7 @@ import { AccountSettings, type AccountSettingsProps } from "../components/settin
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
+import { PresenceAvatars } from "../components/PresenceAvatars.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
 import type { DraftChat } from "../store/drafts.js";
 import {
@@ -2127,6 +2128,14 @@ function workbenchScenario(
      * refuse to overflow on its own -- see the note on `ChatList`'s section.
      */
     longChatTitle?: boolean;
+    /**
+     * Put other people in the primary session, so the header's faces have somebody to draw.
+     *
+     * Opt-in for the same reason `dirtyFiles` is: every existing workbench screenshot is of a solo
+     * session, and `PresenceAvatars` self-hides at zero viewers, so turning this on everywhere would
+     * redraw a dozen unrelated shots to prove one thing.
+     */
+    presence?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2148,6 +2157,13 @@ function workbenchScenario(
     { active: true },
   );
   seedTranscript(store, "session-editor", transcriptSample());
+  if (options.presence) {
+    seedPresence(store, "session-editor", [
+      { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
+      { userId: "user-bea", name: "Bea", role: "collaborator", verified: true },
+      { userId: "user-cal", name: "Cal", role: "observer", verified: true },
+    ]);
+  }
   if (options.secondSession) {
     seedSession(
       store,
@@ -4203,6 +4219,47 @@ function unreadableArchiveScenario(mode: "light" | "dark"): ReactElement {
   // and the advice for that status, and the view now shows it rather than the word "unknown".
   const refusing: typeof fetch = async () => jsonResponse({ error: "not a participant in this session" }, 403);
   return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={refusing} />);
+}
+
+/**
+ * A relay that answers `GET /users/{id}/avatar` with a picture drawn on the spot.
+ *
+ * Drawn rather than checked in as a fixture PNG for two reasons: a base64 blob in this file is a
+ * blob nobody can review, and a *rectangular* source is the only thing that can show whether the
+ * circle crops or squashes - `object-cover` is the whole of that claim and a square fixture would
+ * pass either way. The gradient runs corner to corner and the disc sits off-centre, so a wrong crop
+ * is visible rather than merely different.
+ */
+function drawnFaceFetch(): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const who = decodeURIComponent(url.split("/users/")[1]?.split("/")[0] ?? "");
+    return new Response(await drawFace(who), { status: 200, headers: { "content-type": "image/png" } });
+  }) as unknown as typeof fetch;
+}
+
+/** 160x96 on purpose: wider than tall, so the circle has something to crop. */
+async function drawFace(seed: string): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 96;
+  const ctx = canvas.getContext("2d");
+  if (ctx === null) return new Blob([], { type: "image/png" });
+  // Any spread will do here - this is a fixture, not the identity hash - but it must be a function
+  // of the id so a person keeps one face across the scenarios they appear in.
+  const hue = Array.from(seed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 360, 7);
+  const gradient = ctx.createLinearGradient(0, 0, 160, 96);
+  gradient.addColorStop(0, `hsl(${hue} 70% 55%)`);
+  gradient.addColorStop(1, `hsl(${(hue + 60) % 360} 70% 30%)`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 160, 96);
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.beginPath();
+  ctx.arc(96, 40, 22, 0, Math.PI * 2);
+  ctx.fill();
+  return await new Promise<Blob>((resolve) => {
+    canvas.toBlob((blob) => resolve(blob ?? new Blob([], { type: "image/png" })), "image/png");
+  });
 }
 
 /**
@@ -6528,9 +6585,10 @@ export const SCENARIOS: Scenario[] = [
       // A real keypair, because the row is only rotatable when the held secret derives the account's
       // public key -- a placeholder would render the key-mismatch row instead.
       const accountKey = generateSigningKeyPair();
+      const signedIn: JoinedServer = { ...RELAY_USER, usk: accountKey.secretKey };
       store.setState({
         servers: [
-          { ...RELAY_USER, usk: accountKey.secretKey },
+          signedIn,
           {
             ...RELAY_USER,
             serverId: "http://staging.relay.test#gui-scenario",
@@ -6545,13 +6603,30 @@ export const SCENARIOS: Scenario[] = [
           },
         ],
       });
+      // Only the first membership is signed in here, which is what puts both halves of the picture
+      // control in one shot: a row that can change its face, and two that say why they cannot.
+      store.getState().ensureContextForServer(signedIn);
+      store.getState().patchContext(signedIn.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const faces = drawnFaceFetch();
+      const withPicture: typeof fetch = async (input, init) => (
+        String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+          .startsWith(signedIn.relayUrl)
+          ? await faces(input, init)
+          : new Response("", { status: 404 })
+      );
       // Provisioned everywhere but the third host, so all three rows appear at once.
       const statusImpl: AccountSettingsProps["statusImpl"] = async (relayUrl) => ({
         provisioned: !relayUrl.includes("fresh"),
         recoveryPublicKey: relayUrl.includes("fresh") ? null : accountKey.publicKey,
         devicesMissingWrap: [],
       });
-      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+      return renderComponent(
+        store,
+        controller,
+        <AccountSettings statusImpl={statusImpl} fetchImpl={withPicture} />,
+      );
     },
   },
   {
@@ -7427,6 +7502,46 @@ export const SCENARIOS: Scenario[] = [
         new Date(Date.now() + 9.5 * 60_000).toISOString(),
       );
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "presence-avatars",
+    title: "Presence avatars",
+    description:
+      "The faces as the buddy title strip gets them: pictures where people have one, an initial "
+      + "where they do not, and the count past three - on a 40px row, which is the height that "
+      + "decides whether this fits.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      // A relay context with a bearer, because that is what the picture path actually needs: without
+      // both, `useAvatarUrl` short-circuits and every one of these would be an initial - which is
+      // the exact blind spot this scenario exists to cover.
+      activateServer(store);
+      store.getState().patchContext(RELAY_USER.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const sessionId = "session-faces";
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true, avatar: "v1" },
+        { userId: "user-bea", name: "Bea", role: "collaborator", verified: true, avatar: "v1" },
+        // No token, on purpose: the two treatments have to be legible side by side, and a page where
+        // everybody has a picture proves nothing about the fallback that most rosters are made of.
+        { userId: "user-cal", name: "Cal", role: "observer", verified: true },
+        { userId: "user-dee", name: "Dee", role: "collaborator", verified: true, avatar: "v1" },
+      ]);
+      return renderComponent(
+        store,
+        controller,
+        // The 40px strip `SessionModeBadge` warns about, reproduced rather than described: in buddy
+        // mode `titleBarSlot` portals the header into the editor group's action row, and anything
+        // that overflows this height is clipped there rather than pushing it taller.
+        <div className="flex h-10 w-[420px] items-center gap-2 border-b border-border bg-card px-3">
+          <span className="truncate text-xs text-muted-foreground">session-faces</span>
+          <span className="ml-auto">
+            <PresenceAvatars sessionId={sessionId} fetchImpl={drawnFaceFetch()} />
+          </span>
+        </div>,
+      );
     },
   },
   {
@@ -8396,6 +8511,25 @@ export const SCENARIOS: Scenario[] = [
       + "not a second tab - the left group holds exactly one editor.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", openFile: true, secondSession: true });
+    },
+  },
+  {
+    id: "buddy-presence",
+    title: "Buddy - who else is in this session",
+    description:
+      "The faces where the point of the change is: buddy mode portals the session header into the "
+      + "editor group's own action row, so the roster lands immediately left of that group's Split "
+      + "Editor and overflow buttons rather than costing a row of the chat pane.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        // No second session on purpose: with one, the left group settles on *that* one and the
+        // faces are seeded on a session nothing is showing. The point here is the header row, not
+        // the tab arithmetic `buddy-split` already photographs.
+        presence: true,
+      });
     },
   },
   {

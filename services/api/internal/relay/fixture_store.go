@@ -195,6 +195,18 @@ func (s *FixtureStore) FindUserDisplayName(_ context.Context, userID string) (st
 	return "", fmt.Errorf("%w: user %q", ErrNotFound, userID)
 }
 
+// FindUserIdentity answers from the document. The fixture has no avatar column, so everybody in it
+// renders as their initials -- which is the state the conformance oracle should describe, because a
+// fixture that invented picture tokens would be asserting bytes no `GET /users/{id}/avatar` could
+// serve.
+func (s *FixtureStore) FindUserIdentity(ctx context.Context, userID string) (UserIdentity, error) {
+	name, err := s.FindUserDisplayName(ctx, userID)
+	if err != nil {
+		return UserIdentity{}, err
+	}
+	return UserIdentity{DisplayName: name}, nil
+}
+
 func (s *FixtureStore) ListWorkspacesForUser(_ context.Context, userID string) ([]string, error) {
 	ids := []string{}
 	for _, member := range s.fixture.WorkspaceMembers {

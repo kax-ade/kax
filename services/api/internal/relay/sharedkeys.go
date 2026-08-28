@@ -16,6 +16,7 @@ import (
 //	machine:<machineId>     <node>                      ""            (this node holds an uplink)
 //	online:<userId>         <node>                      ""            (this node holds a socket)
 //	session:<sessionId>     <node><sep>r<sep><userId>   display name  (a relay-verified viewer)
+//	session:<sessionId>     <node><sep>a<sep><userId>   avatar token  (that viewer's picture, if any)
 //	session:<sessionId>     <node><sep>l                JSON viewers  (that node's daemon snapshot)
 //
 // The prefix (DefaultKeyPrefix) is applied by RedisCluster and is not repeated here, so a test can
@@ -46,6 +47,18 @@ func relayViewerField(nodeID, userID string) string {
 	return nodeID + fieldSeparator + "r" + fieldSeparator + userID
 }
 
+// relayViewerAvatarField is the field a node holds for one viewer's profile-picture token.
+//
+// A second field beside the name rather than a richer value on the name's own field, because the
+// hash is shared with every node in the cluster and a rolling deploy runs two versions of this file
+// at once. An older node skips a kind it does not recognise (see relayViewerMember), where a name
+// field that had quietly become JSON would be rendered *as* somebody's display name.
+//
+// Written only for a viewer who has a picture, so the common row still costs one field.
+func relayViewerAvatarField(nodeID, userID string) string {
+	return nodeID + fieldSeparator + "a" + fieldSeparator + userID
+}
+
 // localViewerField is the field a node holds for the daemon-local snapshot it received.
 //
 // One per node, because the snapshot is whole-list: `uplink.presence` replaces what that daemon
@@ -62,6 +75,18 @@ func localViewerField(nodeID string) string { return nodeID + fieldSeparator + "
 func relayViewerMember(member string) (string, bool) {
 	kind, userID, ok := strings.Cut(member, fieldSeparator)
 	if !ok || kind != "r" || userID == "" {
+		return "", false
+	}
+	return userID, true
+}
+
+// relayViewerAvatarMember reports the user id an avatar field names.
+//
+// Same shape and same refusal as relayViewerMember, one letter apart; kept as its own function
+// rather than a kind parameter so each caller reads as the thing it is looking for.
+func relayViewerAvatarMember(member string) (string, bool) {
+	kind, userID, ok := strings.Cut(member, fieldSeparator)
+	if !ok || kind != "a" || userID == "" {
 		return "", false
 	}
 	return userID, true
@@ -87,12 +112,20 @@ func isLocalViewerMember(member string) bool { return member == "l" }
 // on every event.
 func mergeSharedViewers(fields []SharedField) []PresenceViewer {
 	relay := make(map[string]string, len(fields))
+	avatars := make(map[string]string, len(fields))
 	var snapshots [][]PresenceViewer
 	for _, field := range fields {
 		if userID, ok := relayViewerMember(field.Member); ok {
 			// Last name wins for a user held by two nodes. They are the same person and the name
 			// comes from the same row; there is nothing to reconcile.
 			relay[userID] = field.Value
+			continue
+		}
+		if userID, ok := relayViewerAvatarMember(field.Member); ok {
+			// Collected independently of whether a name field for the same user has been seen yet:
+			// the fields arrive in the hash's order, not in pairs, and an avatar read before its
+			// name would otherwise be dropped.
+			avatars[userID] = field.Value
 			continue
 		}
 		if !isLocalViewerMember(field.Member) {
@@ -109,7 +142,12 @@ func mergeSharedViewers(fields []SharedField) []PresenceViewer {
 
 	viewers := make([]PresenceViewer, 0, len(relay))
 	for userID, name := range relay {
-		viewers = append(viewers, PresenceViewer{UserID: userID, Name: name, Verified: pointer(true)})
+		// Keyed off the name map, so an avatar field left behind by a viewer whose name field has
+		// already been deleted cannot resurrect them as a nameless row.
+		viewers = append(viewers, PresenceViewer{
+			UserID: userID, Name: name, Verified: pointer(true),
+			Avatar: optionalAvatar(avatars[userID]),
+		})
 	}
 	seen := make(map[string]struct{}, len(relay))
 	for _, snapshot := range snapshots {

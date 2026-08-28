@@ -3,6 +3,7 @@ import { Monitor, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
+import { initials } from "../lib/initials.js";
 import { useT } from "../i18n/index.js";
 import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayContext } from "../store/context.js";
 import { ServerMenu } from "./ServerMenu.js";
@@ -214,10 +215,4 @@ function RailButton({
       </button>
     </div>
   );
-}
-
-function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  const letters = words.slice(0, 2).map((word) => word[0]).join("");
-  return (letters || name.slice(0, 2)).toUpperCase();
 }

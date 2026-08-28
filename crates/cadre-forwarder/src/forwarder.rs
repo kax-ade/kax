@@ -2269,12 +2269,24 @@ impl RelayForwarder {
                 // claims someone else's userId here is answered as itself.
                 self.inner.identities.lock().expect("identities mutex poisoned").insert(
                     sender.to_owned(),
-                    Viewer { name: hello.name.clone(), user_id: sender.to_owned() },
+                    Viewer {
+                        name: hello.name.clone(),
+                        user_id: sender.to_owned(),
+                        // The hello carries no picture and could not be trusted with one: the
+                        // avatar is a relay-minted token, and the relay stamps it onto the viewer
+                        // rows it merges in itself (`AddRelayViewer`). Locally we only know the
+                        // name the caller declared.
+                        avatar: None,
+                    },
                 );
             }
             None => {
                 *self.inner.legacy_identity.lock().expect("identity mutex poisoned") =
-                    Some(Viewer { name: hello.name.clone(), user_id: hello.user_id.clone() });
+                    Some(Viewer {
+                        name: hello.name.clone(),
+                        user_id: hello.user_id.clone(),
+                        avatar: None,
+                    });
             }
         }
     }
@@ -2345,6 +2357,7 @@ impl RelayForwarder {
                         .unwrap_or_else(|| Viewer {
                             name: sender.to_owned(),
                             user_id: sender.to_owned(),
+                            avatar: None,
                         }),
                 ),
             ),

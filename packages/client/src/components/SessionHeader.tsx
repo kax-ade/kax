@@ -6,6 +6,7 @@ import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
+import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 
 /**
@@ -248,6 +249,15 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           </button>
         </span>
       )}
+      {/*
+        Who else is here, **last** and therefore rightmost.
+
+        Which is the whole point of the placement: in buddy mode `titleBarSlot` portals this row into
+        the editor group's `.tabs-and-actions-container`, so the last child of the header lands
+        immediately left of that group's own Split Editor and overflow actions. It self-hides at zero
+        viewers, so there is nothing to guard here -- a solo session gets no gap.
+      */}
+      <PresenceAvatars sessionId={session.sessionId} />
     </div>
   );
 }

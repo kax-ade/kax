@@ -4243,6 +4243,9 @@
         "name": {
           "$ref": "#/$defs/DisplayName"
         },
+        "avatar": {
+          "$ref": "#/$defs/Shared_avatar"
+        },
         "role": {
           "$ref": "#/$defs/Role"
         },
@@ -6492,6 +6495,10 @@
         "observer"
       ]
     },
+    "Shared_avatar": {
+      "type": "string",
+      "minLength": 1
+    },
     "Shared_boxed": {
       "type": "string",
       "minLength": 1
@@ -7717,6 +7724,9 @@
         },
         "name": {
           "$ref": "#/$defs/DisplayName"
+        },
+        "avatar": {
+          "$ref": "#/$defs/Shared_avatar"
         }
       },
       "required": [

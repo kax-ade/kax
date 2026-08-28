@@ -3789,6 +3789,8 @@ impl Presence {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PresenceViewer {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub avatar: Option<SharedAvatar>,
     pub name: DisplayName,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub role: Option<Role>,
@@ -5767,6 +5769,9 @@ pub enum ShareRole {
     Observer,
 }
 
+/// `#/$defs/Shared_avatar`
+pub type SharedAvatar = String;
+
 /// `#/$defs/Shared_boxed`
 pub type SharedBoxed = String;
 
@@ -7059,6 +7064,8 @@ pub struct VendorUnavailable {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Viewer {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub avatar: Option<SharedAvatar>,
     pub name: DisplayName,
     #[serde(rename = "userId")]
     pub user_id: UserId,

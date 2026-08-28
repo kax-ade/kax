@@ -1071,6 +1071,12 @@ impl State {
                 name: conn.identity.name.clone(),
                 role: Some(self.effective_role(session_id, &conn.identity.user_id)),
                 verified: None,
+                // Always `None` here, and not for want of plumbing: these are the *daemon-local*
+                // viewers, who are identified by whatever they declared on connect and have no
+                // relay account for a picture to hang off. Only the relay can stamp an avatar, and
+                // it does so on the rows it adds itself (`AddRelayViewer`). A local viewer renders
+                // as their initials, which is the same fallback a relay user without a picture gets.
+                avatar: None,
             });
         }
         Presence { r#type: Presence::TYPE.to_string(), session_id: session_id.to_string(), viewers }
@@ -1989,10 +1995,10 @@ pub(crate) fn identity_of(ctx: &ReplyContext, asserted_user_id: Option<&str>) ->
         return identity.clone();
     }
     if let Some(user_id) = asserted_user_id.filter(|id| !id.is_empty()) {
-        return Viewer { user_id: user_id.to_string(), name: user_id.to_string() };
+        return Viewer { user_id: user_id.to_string(), name: user_id.to_string(), avatar: None };
     }
     let short: String = ctx.connection_id.chars().take(8).collect();
-    Viewer { user_id: format!("anon-{short}"), name: "anonymous".to_string() }
+    Viewer { user_id: format!("anon-{short}"), name: "anonymous".to_string(), avatar: None }
 }
 
 /// The summary of a conversation **discovery** found rather than CADRE started.

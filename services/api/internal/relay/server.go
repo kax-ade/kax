@@ -543,6 +543,17 @@ type connState struct {
 
 type userState struct {
 	displayName string
+	// avatarVersion names which profile picture this person has, or "" for none. Read once at
+	// attach and not refreshed: a change is uploaded to `cadre-api`, which holds no socket here, so
+	// there is nothing to refresh *from*. See `Viewer.avatar` in the protocol.
+	//
+	// **What that costs, stated exactly, because the obvious guess is wrong.** A later roster does
+	// not help: PresenceTracker keeps the token it was handed at the join, so every rebuild reprints
+	// this same snapshot. The only thing that refreshes it is *the uploader* reconnecting -- their
+	// own client already renders the new picture, and everyone else keeps drawing the old one until
+	// then. Closing that window needs a push (a `registry.user.avatar` broadcast) rather than a
+	// fresher read here, which is why this field is a snapshot and says so.
+	avatarVersion string
 	// joined is sessionId -> the machine that session runs on, for every session this connection
 	// holds. The machine id is remembered rather than re-read at teardown because the session row
 	// may already be gone by then -- a machine that removed a session and disconnected leaves a
@@ -595,8 +606,14 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 			s.hub.join(conn, room)
 		}
 		state := &userState{displayName: userID, joined: map[string]string{}}
-		if name, err := s.store.FindUserDisplayName(ctx, userID); err == nil && name != "" {
-			state.displayName = name
+		// One read for both fields; see FindUserIdentity for why this is not two. The fallback is
+		// unchanged and still cannot refuse: a failure leaves the user id as the display name and
+		// no picture, which is a roster entry that renders rather than a connect that fails.
+		if identity, err := s.store.FindUserIdentity(ctx, userID); err == nil {
+			if identity.DisplayName != "" {
+				state.displayName = identity.DisplayName
+			}
+			state.avatarVersion = identity.AvatarVersion
 		}
 		var arrival func()
 		s.announce(userID, func() {
@@ -919,7 +936,13 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 	// TypeScript relay ghosted the viewer forever when this guard was missing.
 	if _, already := state.joined[request.SessionID]; !already {
 		state.joined[request.SessionID] = machine.ID
-		s.presence.AddRelayViewer(request.SessionID, PresenceViewer{UserID: userID, Name: state.displayName})
+		s.presence.AddRelayViewer(request.SessionID, PresenceViewer{
+			UserID: userID, Name: state.displayName,
+			// Only the relay stamps this. A daemon's own viewers are self-declared and have no
+			// account to hang a picture off, so `avatar` is absent on every row a daemon sends and
+			// present on every row added here for somebody who has set one.
+			Avatar: optionalAvatar(state.avatarVersion),
+		})
 	}
 	// Emitted either way: a retried join still wants to be told who is watching.
 	s.emitPresence(request.SessionID, machine.ID)

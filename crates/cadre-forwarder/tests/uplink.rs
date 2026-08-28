@@ -289,6 +289,7 @@ async fn relay_merged_presence_is_not_uplinked_again() {
         session_id: "s-1".to_owned(),
         r#type: Presence::TYPE.to_owned(),
         viewers: vec![PresenceViewer {
+            avatar: None,
             name: "Local".to_owned(),
             role: None,
             user_id: "gui-1".to_owned(),
@@ -306,6 +307,7 @@ async fn relay_merged_presence_is_not_uplinked_again() {
         session_id: "s-1".to_owned(),
         r#type: Presence::TYPE.to_owned(),
         viewers: vec![PresenceViewer {
+            avatar: None,
             name: "Remote".to_owned(),
             role: None,
             user_id: "u-1".to_owned(),

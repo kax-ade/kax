@@ -291,6 +291,7 @@ type brokenStore struct{}
 func (brokenStore) FindMachine(context.Context, string) (Machine, error) {
 	return Machine{}, errors.New("postgres is unreachable")
 }
+
 // Both mention reads fail like every other read on this double: the point of `brokenStore` is that
 // nothing on the Store lattice answers, so a seam that quietly degraded to "no mentions" would hide
 // exactly the outage this double exists to simulate.
@@ -323,6 +324,9 @@ func (brokenStore) FindProjectWorkspace(context.Context, string) (string, error)
 }
 func (brokenStore) FindUserDisplayName(context.Context, string) (string, error) {
 	return "", errors.New("postgres is unreachable")
+}
+func (brokenStore) FindUserIdentity(context.Context, string) (UserIdentity, error) {
+	return UserIdentity{}, errors.New("postgres is unreachable")
 }
 func (brokenStore) ListWorkspacesForUser(context.Context, string) ([]string, error) {
 	return nil, errors.New("postgres is unreachable")

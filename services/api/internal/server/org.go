@@ -223,6 +223,10 @@ func registerOrg(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("GET /projects/{id}", handlers.getProject)
 	guarded("GET /projects/{id}/members", handlers.listProjectMembers)
 	guarded("GET /users", handlers.listUsers)
+	// One person's profile picture, by id. Here rather than beside the `/auth/avatar` writes because
+	// this is the only read path with the reader pool on it; the writes need the writer generation.
+	// See avatar.go for the caching contract and for who may read whose face.
+	guarded("GET /users/{userId}/avatar", handlers.serveAvatar)
 
 	registerOrgWrites(mux, routes)
 }

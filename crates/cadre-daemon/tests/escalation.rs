@@ -23,7 +23,11 @@ use common::{quiet_ctx, spawn_command, Sink};
 use serde_json::json;
 
 fn approver() -> Viewer {
-    Viewer { user_id: "humanlayer:alice@co".to_string(), name: "Alice (Slack)".to_string() }
+    Viewer {
+        user_id: "humanlayer:alice@co".to_string(),
+        name: "Alice (Slack)".to_string(),
+        avatar: None,
+    }
 }
 
 struct Fixture {
