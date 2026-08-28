@@ -23,13 +23,20 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
-import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
+import { FileText, Image as ImageIcon, Paperclip, SendHorizontal, X } from "lucide-react";
 import type { SessionEventMsg, Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
 import { cn } from "../../lib/utils.js";
-import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import {
+  COMPOSER_CARD,
+  COMPOSER_FIELD,
+  COMPOSER_ICON_BUTTON,
+  COMPOSER_SEND,
+  COMPOSER_TOOLBAR,
+} from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { ASSISTANT_PART_COMPONENTS, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
 import { ViewerProvider } from "./viewer.js";
@@ -1341,12 +1348,15 @@ export function TranscriptComposer({
   readOnly?: boolean;
   reason?: string;
   /**
-   * Controls that belong to the composer but not to the message - the model picker.
+   * Controls that belong to the composer but not to the message - the model picker and its 1M switch.
    *
    * A slot rather than the control itself, because this component is also the archive reader's
    * composer and `ReadOnlyTranscript`'s: it has no controller, no session summary and no machine
-   * roster behind it, so anything reading those has to be built by a caller that does. The row is
-   * rendered only when a caller fills it, so every existing mount is unchanged.
+   * roster behind it, so anything reading those has to be built by a caller that does. Left empty, the
+   * toolbar row is Send alone - the row itself is not conditional any more, because Send lives in it.
+   *
+   * Whatever goes here must be pill-shaped chrome rather than a form control, or it will not belong to
+   * the row: `COMPOSER_PILL` in `composer-chrome.ts` is the shape, and both existing fillings use it.
    */
   footer?: ReactNode;
   /**
@@ -1400,16 +1410,34 @@ export function TranscriptComposer({
   return (
     <ComposerPrimitive.Root data-cadre-composer-root className="relative p-2">
       {overlay}
+      {/*
+        The dropzone *is* the card. Making the bordered block and the drop target one element is what
+        lets the drag ring land on the thing a file is actually being dropped onto; while they were
+        separate the ring was drawn around a transparent wrapper with no visible edge of its own.
+      */}
       <ComposerPrimitive.AttachmentDropzone
         disabled={!attachable}
-        // The ring is drawn *outside* the box so it cannot reflow the composer when it appears -
-        // a field that shifts under a file the user is still holding is a field they miss.
-        className="rounded-md outline-none ring-offset-2 ring-offset-transparent data-[dragging=true]:ring-2 data-[dragging=true]:ring-primary"
+        className={cn(
+          COMPOSER_CARD,
+          // Drag-over keeps the accent that focus gave up: this one is not a cursor position, it is
+          // "let go and this card takes the file", and it lasts only as long as the pointer is held
+          // there. It is drawn *inset* for the reason focus is drawn on the border - a ring offset
+          // outwards is a second rounded rectangle with a wider corner radius than the card, so it
+          // does not follow the shape it is marking. Inset also means it cannot reflow the composer
+          // when it appears, and a field that shifts under a file the user is still holding is a
+          // field they miss.
+          "data-[dragging=true]:ring-2 data-[dragging=true]:ring-inset data-[dragging=true]:ring-primary",
+        )}
       >
-        <div className="flex flex-wrap gap-1 pb-1.5 empty:hidden">
+        {/*
+          Chips above the field and inside the card, which is where the new-chat card puts them:
+          attaching to a chat that exists and to one that does not is the same act from where the
+          reader is sitting, so it looks the same in both places.
+        */}
+        <div className="flex flex-wrap gap-1 px-3 pt-2 empty:hidden">
           <ComposerPrimitive.Attachments>
             {({ attachment }) => (
-              <AttachmentPrimitive.Root className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-1 pl-2 pr-1 text-xs">
+              <AttachmentPrimitive.Root className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs">
                 {attachment.type === "image" ? (
                   <ImageIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                 ) : (
@@ -1433,27 +1461,37 @@ export function TranscriptComposer({
             )}
           </ComposerPrimitive.Attachments>
         </div>
-        <div className="flex items-end gap-2">
-          <ComposerPrimitive.Input
-            rows={1}
-            aria-label={tr("session.transcript.messageAria")}
-            {...(describedBy !== "" ? { "aria-describedby": describedBy } : {})}
-            placeholder={tr("session.transcript.placeholder")}
-            submitMode="enter"
-            // The paste handler is the library's own and does not consult `thread.isDisabled`. A
-            // disabled `<textarea>` fires no paste in a browser, so this changes nothing there; it
-            // is the gate in jsdom, where events reach disabled elements, and the honest statement
-            // of the rule either way.
-            addAttachmentOnPaste={attachable}
-            {...{ [COMPOSER_FOCUS_ATTR]: "" }}
-            className={cn(
-              // `bg-accent`, not `bg-background`: the composer is a field, and `ui/input.tsx` explains
-              // why only the translucent token works for one - the pane behind this is `--card` in the
-              // buddy layout and `--background` in the workbench one.
-              "h-control min-w-0 flex-1 resize-none rounded-md bg-accent px-3 py-1.5 text-sm disabled:opacity-50",
-              FOCUS_RING_ALWAYS,
-            )}
-          />
+        <ComposerPrimitive.Input
+          /*
+            `minRows`/`maxRows` rather than `rows` plus a height class, because this is
+            `react-textarea-autosize`: it writes the height inline on every measure, so anything the
+            two of those say is overwritten on first paint. Two rows at rest give the card something
+            to be; twelve is where a long paste stops growing and starts scrolling, which keeps the
+            transcript above it readable.
+          */
+          minRows={2}
+          maxRows={12}
+          aria-label={tr("session.transcript.messageAria")}
+          {...(describedBy !== "" ? { "aria-describedby": describedBy } : {})}
+          placeholder={tr("session.transcript.placeholder")}
+          submitMode="enter"
+          // The paste handler is the library's own and does not consult `thread.isDisabled`. A
+          // disabled `<textarea>` fires no paste in a browser, so this changes nothing there; it
+          // is the gate in jsdom, where events reach disabled elements, and the honest statement
+          // of the rule either way.
+          addAttachmentOnPaste={attachable}
+          {...{ [COMPOSER_FOCUS_ATTR]: "" }}
+          className={COMPOSER_FIELD}
+        />
+        {/*
+          One toolbar row, inside the card, under the field: the paperclip, then whatever the caller
+          put in `footer` (the model picker and its 1M switch), then Send at the far end.
+
+          **Under the field rather than beside it**, which is not only aesthetics: a control beside a
+          textarea that grows is a control that moves while somebody is typing into it. Keeping the
+          two composers' rows in the same place is the other half - the muscle memory transfers.
+        */}
+        <div className={COMPOSER_TOOLBAR}>
           {/* Hidden rather than disabled when no adapter is configured: a permanently dead
               paperclip on the archive reader would advertise a feature that pane does not have,
               and the library's own hook would leave it enabled - it reports disabled only for
@@ -1462,31 +1500,28 @@ export function TranscriptComposer({
             <ComposerPrimitive.AddAttachment
               disabled={!attachable}
               aria-label={tr("session.transcript.attachAria")}
-              className={cn(
-                "h-control shrink-0 rounded-md bg-accent px-2.5 text-muted-foreground hover:text-foreground disabled:opacity-50",
-                FOCUS_RING,
-              )}
+              className={COMPOSER_ICON_BUTTON}
             >
-              <Paperclip className="size-4" aria-hidden />
+              <Paperclip className="h-3.5 w-3.5" aria-hidden />
             </ComposerPrimitive.AddAttachment>
           ) : null}
-          <ComposerPrimitive.Send
-            aria-label={tr("session.transcript.sendAria")}
-            className={cn(
-              "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] disabled:opacity-50",
-              FOCUS_RING,
-            )}
-          >
-            {tr("session.transcript.send")}
+          {footer}
+          {/*
+            Send is pushed to the far end by a spacer rather than by `justify-between`, because this
+            row wraps: `justify-between` would spread a wrapped line's own controls across the whole
+            width instead of keeping them packed to the left.
+          */}
+          <span className="flex-1" />
+          <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
+            {/*
+              An icon, not the word. The new-chat card has always sent with this glyph in this
+              position, and a rectangular `Send` here was the last thing making the two composers read
+              as different screens. The button keeps its accessible name from `aria-label`, so nothing
+              that finds it by name - the a11y suite included - has anything to re-learn.
+            */}
+            <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
           </ComposerPrimitive.Send>
         </div>
-        {/*
-          Under the field, not above it, and for the reason `DraftControls` gives for the same row on
-          the new-chat card: a control beside a textarea that grows is a row that reflows while
-          somebody is typing into it. Keeping the two composers' footers in the same place is the
-          other half - the muscle memory transfers.
-        */}
-        {footer === undefined ? null : <div className="flex items-center gap-1 pt-1">{footer}</div>}
       </ComposerPrimitive.AttachmentDropzone>
       {problem !== undefined ? (
         <p id={problemId} role="alert" className="px-1 pt-1 text-xs text-destructive">

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { Cpu } from "lucide-react";
 import { vendorCanSetModel } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
-import { cn } from "../../lib/utils.js";
+import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { LongContextToggle } from "../LongContextToggle.js";
@@ -244,15 +244,11 @@ export function ComposerModelPicker({
           aria-label={t("session.transcript.modelAria")}
           {...(why === undefined ? {} : { title: why })}
           {...(why === undefined ? {} : { "aria-describedby": whyId })}
-          className={cn(
-            // Chrome under a text field, not a form control: no border and no fill until it is
-            // hovered or open. Same treatment as the new-chat card's footer row, so the two
-            // composers read as the same place with the same controls.
-            "h-7 w-auto max-w-[14rem] gap-1 rounded-full border-transparent bg-transparent px-2.5 text-xs shadow-none",
-            "hover:bg-accent data-[state=open]:bg-accent",
-          )}
+          // The shared pill, so this trigger and the new-chat card's four cannot drift: they used to
+          // be the same declaration written out twice, each commented as having to match the other.
+          className={COMPOSER_PILL}
         >
-          <Cpu className="mr-1 h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+          <Cpu className={COMPOSER_PILL_ICON} aria-hidden />
           {/* A custom id is whatever the user typed into machine settings, so the pill's `max-w`
               needs something to do when the name is longer than it. */}
           <span className="truncate">
