@@ -68,6 +68,7 @@ function noopController(): Controller {
     renameWorkspace: vi.fn(async () => {}),
     createWorkspaceInvite: vi.fn(async () => ({ code: "", workspaceId: "", role: "member" as const, expiresAt: "" })),
     listWorkspaceMembers: vi.fn(async () => []),
+    ensureDirectory: vi.fn(async () => {}),
     addWorkspaceMember: vi.fn(async () => {}),
     setWorkspaceMemberRole: vi.fn(async () => {}),
     removeWorkspaceMember: vi.fn(async () => {}),
