@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
@@ -28,4 +29,173 @@ test("a windowed archive renders its tail, its seam, and the step above it", asy
   await expect.poll(async () => (await viewport.innerText()).length).toBeGreaterThan(before);
   await expect(page.getByText("And the chat row's title cell has no", { exact: false }).first()).toBeVisible();
   await expect(seam).toContainText("Earlier history is above this line");
+});
+
+/**
+ * **A window step landing under a reader who is standing in their scrollback, after the content
+ * reflowed while the step was in flight.**
+ *
+ * `ArchivedSessionView` captures its scroll anchor *before* the `await` that fetches the page, and
+ * used to consume it on the first `viewport.scrollHeight !== saved.scrollHeight`. A height is not an
+ * identity: anything that reflows the content in the round trip that follows - a webfont settling is
+ * the one that happens in the wild - satisfies that test, spends the anchor on the reflow, and leaves
+ * the real prepend to land uncompensated. The reader is then pushed down by the whole page they
+ * scrolled up to read. The signal is now the first mounted message's id
+ * (`data-transcript-head`), which a reflow cannot forge. Same class as #498, one layer up.
+ *
+ * **Three preconditions, all asserted rather than assumed, because each one silently makes the case
+ * vacuous:**
+ *
+ * 1. *The pane really scrolls.* `renderComponent`'s block-box host leaves this transcript's scroll box
+ *    exactly as tall as its content - `archive-windowed` measures `scrollHeight === clientHeight ===
+ *    170` - and in that pane there is no scroll offset to lose and no restore to get wrong. The
+ *    scenario uses the flex-column host for this reason; the assertion below is what will notice if
+ *    that regresses.
+ * 2. *The reader sits between the two lookaheads.* `Transcript.tsx`'s own scroll listener captures an
+ *    identical anchor of its own within `WINDOW_LOOKAHEAD_PX` (600) of the top, and that one is
+ *    already keyed on the head id - so anywhere above 600px the transcript covers this defect for us
+ *    and the case would pass against the bug. `SEAM_LOOKAHEAD_PX` (900) is where *this* view starts
+ *    fetching, and the band between them is the only place the behaviour is this file's to test.
+ * 3. *The step is genuinely held when the reflow is injected.* An in-memory fetch settles in a
+ *    microtask, so without the gate there is nowhere to stand between the anchor and the answer.
+ *
+ * The reflow is a stylesheet in `<head>` rather than a real font, for the reason
+ * `transcript-follows-reflow.spec.ts` gives at more length: racing a font load is the coin toss that
+ * made the original defect read as flake. It is applied to **one** box and adds a bounded amount of
+ * height, which is what lets the tolerance below be much smaller than the prepend it has to
+ * distinguish itself from.
+ *
+ * **And the real font has to be out of the way before any of that starts**, which was not obvious
+ * until it was measured. On a cold browser `Hanken Grotesk` was still settling when the step landed,
+ * and it takes every assistant bubble in this fixture from 244px to 266px - one wrapped line each,
+ * 364px across the transcript, arriving in the same frame as the prepend. That is the *product's*
+ * residual (the anchor remembers the height it was captured at; see the restore effect in
+ * `ArchivedSessionView`) and it is real, but it is not what this case is about, and a case that
+ * sometimes measured it would be the flake the injected stylesheet exists to avoid. So `fonts.ready`
+ * is awaited first, and the exact size of the injected reflow is asserted below - a font landing
+ * anywhere in between fails *that* line, by name, instead of the arithmetic at the end.
+ */
+const REFLOW_PX = 16;
+
+/** A rule outside the viewport's subtree: no DOM mutates, and the scroll box keeps its own height. */
+const LATE_REFLOW = `[data-transcript-viewport] > *:last-child { padding-bottom: ${REFLOW_PX}px !important; }`;
+
+/** `Transcript.tsx`'s `WINDOW_LOOKAHEAD_PX` and `ArchivedSessionView`'s `SEAM_LOOKAHEAD_PX`. */
+const WINDOW_LOOKAHEAD_PX = 600;
+const SEAM_LOOKAHEAD_PX = 900;
+/** Strictly between them - see precondition 2. */
+const READER_AT = 750;
+/** `AT_BOTTOM_PX`: nearer the end than this and assistant-ui re-pins, whatever this file does. */
+const AT_BOTTOM_PX = 32;
+
+/**
+ * Text carried only by the record immediately above the first window, so its arrival dates the
+ * prepend and nothing else. At least one chunk is added per step whatever the byte budget says
+ * (`archive-reader.ts`), so this one is in the step under test by construction rather than by
+ * arithmetic over the fixture's record sizes.
+ */
+const FROM_THE_STEP = "Answering 31.";
+
+async function frame(page: Page): Promise<void> {
+  await page.evaluate(
+    () => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); }),
+  );
+}
+
+test("a window step keeps the reader's place even when the content reflowed while it was in flight", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await gotoScenario(page, "archive-windowed-scrollback");
+
+  const viewport = page.locator("[data-transcript-viewport]");
+  await expect(viewport).toBeVisible();
+  const metrics = async () => viewport.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+
+  // Before anything is measured: the transcript's own webfont must have stopped changing the layout,
+  // or the case races it instead of the stylesheet it injects on purpose. See the header.
+  await page.evaluate(async () => { await document.fonts.ready; });
+  await frame(page);
+
+  /*
+    Precondition 1, and precondition 2's headroom in the same measurement. Past `SEAM_LOOKAHEAD_PX`
+    rather than merely past `READER_AT`, so the reader's initial position - the end of the transcript -
+    is itself outside the fetching band and no step is asked for before the gate is closed.
+  */
+  await expect
+    .poll(async () => { const at = await metrics(); return at.scrollHeight - at.clientHeight; })
+    .toBeGreaterThan(SEAM_LOOKAHEAD_PX + AT_BOTTOM_PX);
+
+  await page.evaluate(() => window.__cadreArchiveGate!.hold());
+  /*
+    Nothing held yet, so the one held below is provably the step and not a straggler from the initial
+    read. Without this baseline `pending >= 1` would also be satisfied by a first-window chunk that
+    had not landed, and the case would go on to measure a load rather than a prepend. (The absence of
+    `FROM_THE_STEP` before the release says the same thing from the other end; this says it about the
+    request rather than about the text, which is where the ambiguity actually is.)
+  */
+  expect(await page.evaluate(() => window.__cadreArchiveGate!.pending)).toBe(0);
+
+  // Standing in the band asks for the step, because the scroll *is* the request. Retried: the reader
+  // starts at the end, and a `scroll` is dispatched once per frame with wherever the box ended up.
+  await expect(async () => {
+    await viewport.evaluate((el, top) => { el.scrollTop = top; }, READER_AT);
+    await frame(page);
+    expect(await page.evaluate(() => window.__cadreArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
+  }).toPass({ timeout: 5_000 });
+
+  // Precondition 2, stated in numbers, and precondition 3, asserted with the step still unanswered.
+  const parked = await metrics();
+  expect(parked.scrollTop).toBeGreaterThan(WINDOW_LOOKAHEAD_PX);
+  expect(parked.scrollTop).toBeLessThanOrEqual(SEAM_LOOKAHEAD_PX);
+  expect(parked.scrollHeight - parked.scrollTop - parked.clientHeight).toBeGreaterThan(AT_BOTTOM_PX);
+  await expect(page.getByText(FROM_THE_STEP, { exact: false })).toHaveCount(0);
+
+  /*
+    The reflow, mid-step. Asserted to have actually taken effect - a rule that matched nothing would
+    leave this case green for the reason the defect does not apply, which is the one way it must not
+    be allowed to pass. The scroll box keeps its own height throughout: it is a `flex-1` child of a
+    pane with a fixed height, which is the shape that hides this growth from every observer watching
+    the viewport element.
+  */
+  await page.addStyleTag({ content: LATE_REFLOW });
+  await expect.poll(async () => (await metrics()).scrollHeight).toBeGreaterThan(parked.scrollHeight);
+  const reflowed = await metrics();
+  // Exactly the height that was injected and nothing else - which is also the guard against the real
+  // font settling in here after all, since that arrives 22px per bubble rather than 16px once.
+  expect(reflowed.scrollHeight - parked.scrollHeight).toBe(REFLOW_PX);
+  expect(reflowed.clientHeight).toBe(parked.clientHeight);
+
+  expect(await page.evaluate(() => window.__cadreArchiveGate!.release())).toBeGreaterThanOrEqual(1);
+  await expect(page.getByText(FROM_THE_STEP, { exact: false }).first()).toBeAttached();
+
+  /*
+    Polled, because the restore lands a commit after the state update: the runtime republishes its
+    window from a passive effect, so the frame the prepended text mounts in is not necessarily the
+    frame the offset has been restored in.
+  */
+  await expect(async () => {
+    const after = await metrics();
+    const prepended = after.scrollHeight - reflowed.scrollHeight;
+
+    // The step really did add a page, so the assertion below is about compensation rather than about
+    // a step that quietly added nothing - and it is far larger than the tolerance it is measured to.
+    expect(prepended).toBeGreaterThan(400);
+
+    /*
+      **The reader moved down by exactly what was inserted above them, and by nothing else.**
+
+      Against the defect this is off by `prepended` - the whole page, hundreds of pixels - because
+      the anchor was spent on the reflow at the commit the window state changed, one commit before
+      the messages mounted, and nothing was left to compensate the insertion.
+
+      The tolerance is `REFLOW_PX` plus sub-pixel slack, and it is a residual rather than noise: the
+      anchor still remembers the `scrollHeight` it was captured at, so a reflow *during* the round
+      trip is added to the correction. That is bounded by the reflow where the defect was bounded by
+      the page, and `ArchivedSessionView`'s restore effect records it.
+    */
+    expect(Math.abs(after.scrollTop - (reflowed.scrollTop + prepended))).toBeLessThanOrEqual(REFLOW_PX + 4);
+  }).toPass();
 });
