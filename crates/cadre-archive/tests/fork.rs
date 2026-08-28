@@ -555,3 +555,121 @@ async fn refuses_a_fork_with_no_cwd_or_a_vendor_mismatch() {
 fn _coerces(transport: Arc<MapTransport>) -> Arc<dyn HttpTransport> {
     transport
 }
+
+// ── Chunk fetches overlap ─────────────────────────────────────────────────────────────────────
+
+/// A transport that holds each request open long enough for the others to arrive, and records how
+/// many were ever in flight at once.
+///
+/// The peak is what the test asserts on rather than elapsed time: a wall-clock assertion on a
+/// loaded machine is the flake this repo has been bitten by before, whereas "were two requests ever
+/// open together" is a fact about the code under test and nothing else.
+struct ConcurrencyProbe {
+    bodies: std::collections::HashMap<String, Vec<u8>>,
+    /// Each URL's position in archive order, which sets how long its request is held open.
+    order: std::collections::HashMap<String, usize>,
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+impl ConcurrencyProbe {
+    fn new(
+        bodies: std::collections::HashMap<String, Vec<u8>>,
+        order: std::collections::HashMap<String, usize>,
+    ) -> Self {
+        Self {
+            bodies,
+            order,
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn peak(&self) -> usize {
+        self.peak.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for ConcurrencyProbe {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+        self.peak.fetch_max(now, SeqCst);
+        // **Deliberately fastest-last.** A uniform delay is not enough: under `start_paused` every
+        // sleep of the same length resolves in one go and in poll order, so the results come back
+        // sorted whether the reader preserved the order or not — measured, by mutating `buffered`
+        // to `buffer_unordered` and watching this test still pass. Draining the *last* chunk first
+        // makes completion order the reverse of archive order, so only a reader that re-imposes the
+        // order survives.
+        let position = self.order.get(&request.url).copied().unwrap_or(0);
+        let millis = 10 * u64::try_from(self.order.len() - position).unwrap_or(1);
+        tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+        self.in_flight.fetch_sub(1, SeqCst);
+        Ok(HttpResponse {
+            status: 200,
+            body: self.bodies.get(&request.url).cloned().unwrap_or_default(),
+        })
+    }
+}
+
+/// **new.** The chunk fetches overlap, and the transcript still concatenates in archive order.
+///
+/// Both halves matter and they pull against each other: `buffer_unordered` would pass the first
+/// assertion and fail the second, and the sequential loop this replaced would pass the second and
+/// fail the first.
+#[tokio::test(start_paused = true)]
+async fn chunk_fetches_overlap_and_still_concatenate_in_order() {
+    let machine = generate_signing_key_pair();
+    let sender = generate_signing_key_pair();
+    let session_key = generate_symmetric_key();
+    let wrap = box_seal(
+        &session_key,
+        &convert_public_key(&machine.public_key).unwrap(),
+        &convert_secret_key(&sender.secret_key).unwrap(),
+    )
+    .unwrap();
+
+    // Six chunks, so the count sits above 1 and below `CHUNK_CONCURRENCY` — the peak is then the
+    // chunk count itself, and the assertion does not encode the limit's current value.
+    const CHUNKS: usize = 6;
+    let mut bodies = std::collections::HashMap::new();
+    let mut order = std::collections::HashMap::new();
+    let mut entries = Vec::new();
+    let mut expected = String::new();
+    for index in 0..CHUNKS {
+        let line = format!("{{\"n\":{index}}}\n");
+        expected.push_str(&line);
+        let sealed = secretbox_seal(&b64_encode(line.as_bytes()), &session_key).unwrap();
+        let url = format!("https://archive.test/c{index}");
+        bodies.insert(url.clone(), b64_decode(&sealed.ciphertext).unwrap());
+        order.insert(url.clone(), index);
+        entries.push(chunk(index as f64, 0.0, sealed.nonce, line.len() as f64, &url));
+    }
+    // Reversed, so passing the order assertion cannot be an accident of the input order.
+    entries.reverse();
+
+    let transport = ConcurrencyProbe::new(bodies, order);
+    let bytes = download_and_decrypt(
+        &contents(
+            entries,
+            vec![grant(wrap.ciphertext, wrap.nonce, sender.public_key, 0.0)],
+            0.0,
+        ),
+        &machine.secret_key,
+        &transport,
+    )
+    .await
+    .expect("decrypt");
+
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        expected,
+        "chunks must concatenate in archive order however they were fetched"
+    );
+    assert_eq!(
+        transport.peak(),
+        CHUNKS,
+        "every chunk fetch should have been in flight at once; a sequential reader peaks at 1"
+    );
+}

@@ -358,6 +358,14 @@ describe("controller pty activity", () => {
         status: "running", startedAt: "t", lastSeq: 0, state: "alive" as const, mode: "sdk",
       },
     });
+    /*
+      The store write for an uncorrelated `session.lifecycle` is deferred to a microtask, so this
+      awaits one. Not a weakening of the assertion: nothing in the app observes the store between a
+      socket frame and the microtask that follows it — React renders strictly later — so the
+      deferral is invisible to everything except a test that reads `getState()` on the same tick.
+      This one did, which is what caught the change.
+    */
+    await Promise.resolve();
 
     expect(store.getState().ptyIdle.has("s-1")).toBe(false);
     expect(store.getState().ptySize.has("s-1")).toBe(false);

@@ -35,6 +35,7 @@ use cadre_crypto::{
 use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveUnwrapMaterial, ArchiveVendorSchema, SessionForkEvent,
 };
+use futures::stream::{self, StreamExt};
 
 use crate::archiver::ContentsQuery;
 use crate::error::{ArchiveError, Result};
@@ -73,7 +74,73 @@ pub struct ForkDeps {
     pub codex_paths: CodexPathOptions,
 }
 
+/// One chunk's fetch, resolved down to owned values.
+///
+/// Owned rather than borrowed for a lifetime reason: a closure handed a tuple of references must
+/// implement `FnOnce` for *any* pair of lifetimes to be usable inside a stream combinator, and a
+/// closure cannot infer that. `rustc` reports the failure as "implementation of `FnOnce` is not
+/// general enough" — and reports it at the *caller* in `cadre-daemon`, while this crate still
+/// compiles alone, which is why the three `String`s below are worth more than they cost. They are
+/// three short clones against one network round trip.
+struct PlannedChunk {
+    key_id: i64,
+    index: i64,
+    url: String,
+    nonce: String,
+    session_key: String,
+}
+
+/// Fetch one chunk and open it, yielding the plaintext delta.
+async fn fetch_chunk(transport: &dyn HttpTransport, planned: PlannedChunk) -> Result<Vec<u8>> {
+    let PlannedChunk {
+        key_id,
+        index,
+        url,
+        nonce,
+        session_key,
+    } = planned;
+    let response = transport
+        .send(HttpRequest {
+            method: "GET",
+            url,
+            headers: Vec::new(),
+            body: None,
+        })
+        .await?;
+    if !response.ok() {
+        return Err(ArchiveError::message(format!(
+            "chunk {key_id}:{index} returned {}",
+            response.status
+        )));
+    }
+    // The plaintext inside the box is the base64 *text* of the delta — see
+    // `SessionArchiver::flush_inner`. Two decodes, therefore, not one.
+    let plaintext_b64 = secretbox_open(
+        &Sealed {
+            nonce,
+            ciphertext: b64_encode(&response.body),
+        },
+        &session_key,
+    )
+    .ok_or_else(|| ArchiveError::message(format!("chunk {key_id}:{index} decryption failed")))?;
+    // `?` rather than returning the `Result` whole: `b64_decode` fails with a `CryptoError` and
+    // this function's error type is the crate's, so the conversion the sequential loop got from
+    // its own `?` has to happen here too.
+    Ok(b64_decode(&plaintext_b64)?)
+}
+
+/// How many chunk downloads are in flight at once.
+///
+/// The work here is one presigned `GET` per chunk, so the cost is round-trip latency rather than
+/// anything this process computes — the shape that concurrency actually helps, and the one place in
+/// the restore path where it does. Eight because a restore should saturate a link without behaving
+/// like a load test against object storage; the decrypt that follows each fetch is microseconds of
+/// secretbox and does not want its own pool.
+const CHUNK_CONCURRENCY: usize = 8;
+
 /// Download every chunk and reassemble the transcript.
+///
+/// Chunks are fetched concurrently and concatenated in archive order — see [`CHUNK_CONCURRENCY`].
 ///
 /// # Errors
 /// If there is no grant unwrap, the machine key is unusable, a grant or chunk fails to open, or
@@ -125,7 +192,17 @@ pub async fn download_and_decrypt(
             .then_with(|| key_of(a.index).cmp(&key_of(b.index)))
     });
 
-    let mut out = Vec::new();
+    // Every chunk's key is resolved **before** any network I/O, and that changes which error a
+    // doomed archive reports.
+    //
+    // The sequential loop resolved each key immediately before fetching that chunk, so a chunk 0
+    // whose object returns 500 reported `chunk 0:0 returned 500` even when chunk 1 had no grant at
+    // all. Planning first reports the missing grant instead, and sends no requests. Both are fatal
+    // and neither restores anything, so this is a choice rather than a regression — and it is the
+    // better of the two: a missing grant is a structural fact about the archive that no retry can
+    // change, whereas which of N concurrent fetches fails first is not reproducible. Raised by an
+    // independent review, which was right that the precedence moved.
+    let mut planned = Vec::with_capacity(sorted.len());
     for chunk in sorted {
         let key_id = key_of(chunk.key_id);
         let index = key_of(chunk.index);
@@ -134,33 +211,27 @@ pub async fn download_and_decrypt(
                 "chunk {key_id}:{index} has no grant unwrap"
             )));
         };
-        let response = transport
-            .send(HttpRequest {
-                method: "GET",
-                url: chunk.get_url.clone(),
-                headers: Vec::new(),
-                body: None,
-            })
-            .await?;
-        if !response.ok() {
-            return Err(ArchiveError::message(format!(
-                "chunk {key_id}:{index} returned {}",
-                response.status
-            )));
-        }
-        // The plaintext inside the box is the base64 *text* of the delta — see
-        // `SessionArchiver::flush_inner`. Two decodes, therefore, not one.
-        let plaintext_b64 = secretbox_open(
-            &Sealed {
-                nonce: chunk.nonce.clone(),
-                ciphertext: b64_encode(&response.body),
-            },
-            session_key,
-        )
-        .ok_or_else(|| {
-            ArchiveError::message(format!("chunk {key_id}:{index} decryption failed"))
-        })?;
-        out.extend_from_slice(&b64_decode(&plaintext_b64)?);
+        planned.push(PlannedChunk {
+            key_id,
+            index,
+            url: chunk.get_url.clone(),
+            nonce: chunk.nonce.clone(),
+            session_key: session_key.clone(),
+        });
+    }
+
+    let mut parts = stream::iter(planned)
+        .map(|planned| fetch_chunk(transport, planned))
+        .buffered(CHUNK_CONCURRENCY);
+
+    let mut out = Vec::new();
+    // `buffered`, not `buffer_unordered`: the chunks were sorted into archive order above and the
+    // concatenation below *is* the transcript, so results must arrive in that order. The requests
+    // still overlap — only the yielding is ordered — and awaiting them here rather than collecting
+    // first keeps the early exit: the first failure in archive order returns, exactly as the
+    // sequential loop did, and the in-flight remainder is dropped rather than awaited.
+    while let Some(part) = parts.next().await {
+        out.extend_from_slice(&part?);
     }
     Ok(out)
 }

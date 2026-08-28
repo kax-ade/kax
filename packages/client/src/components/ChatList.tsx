@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Archive, ArchiveRestore, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
@@ -625,7 +625,22 @@ function SessionRowMenu({
   );
 }
 
-function SessionRow({
+/**
+ * One conversation.
+ *
+ * **`memo`ised, and the reason is measured.** Titles arrive behind the roster, one
+ * `session.lifecycle` per conversation, and each one replaces a single entry in a map the store
+ * clones wholesale — so without this every title landing re-rendered *every* row. At 287
+ * conversations that was 19.0s of storm against 2.4s to paint the list once
+ * (`e2e/chat-list-roster-size.spec.ts`). Shallow comparison is enough because every prop is either a
+ * primitive or an identity the store preserves for a session that did not change: `session` is the
+ * summary object itself, and `title`/`when` are strings.
+ *
+ * The prop that can quietly break this is `onOpenSession`. It is a `useCallback` at the one
+ * production call site (`workbench/views.tsx`); an inline arrow there would fail every row's compare
+ * and switch the memo off without any test noticing.
+ */
+const SessionRow = memo(function SessionRow({
   session,
   title,
   when,
@@ -838,4 +853,4 @@ function SessionRow({
       <SessionRowMenu session={session} title={title} onRename={() => setDraft(session.name)} />
     </li>
   );
-}
+});

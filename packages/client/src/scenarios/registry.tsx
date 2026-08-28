@@ -4602,6 +4602,127 @@ function slug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "workspace";
 }
 
+// ── Roster-size measurement ───────────────────────────────────────────────────────────────────
+//
+// Two scenarios that exist to be *timed* rather than looked at, because "the list takes ten
+// seconds" has two candidate causes and they need different fixes: the cost of painting N rows
+// once, and the cost of N updates each repainting the list. Separating them is the whole point.
+//
+// Not a substitute for the e2e spec that reads the numbers — `chat-list-roster-size.spec.ts` — but
+// the fixture it drives.
+
+/**
+ * How many conversations the bulk scenarios seed — `?roster=287` to ask for a real one.
+ *
+ * Small by default because `screenshots.spec.ts` walks **every** scenario id, and a fixture that
+ * drives 287 macrotasks would add ~16 s to that run and be photographed mid-storm. The measurement
+ * spec passes the real size explicitly; the default exists so the scenario is still a picture of a
+ * long list without being a benchmark nobody asked to run.
+ */
+function bulkRosterSize(): number {
+  const asked = Number(new URLSearchParams(window.location.search).get("roster"));
+  return Number.isFinite(asked) && asked > 0 ? Math.min(asked, 5000) : 24;
+}
+
+/**
+ * How many title frames the storm delivers per macrotask — `?burst=8`.
+ *
+ * One by default: that is the shape the controller's microtask buffer cannot help with, so it is the
+ * honest pessimistic baseline. A larger burst models a socket read that carried several frames.
+ */
+function burstSize(): number {
+  const asked = Number(new URLSearchParams(window.location.search).get("burst"));
+  return Number.isFinite(asked) && asked > 0 ? Math.min(asked, 512) : 1;
+}
+
+/**
+ * `count` conversations on one machine, distinct enough that nothing can collapse them.
+ *
+ * `lastActivityAt` descends so the list's sort has real work to do and the order is deterministic;
+ * a constant would let a comparator that never fires look fast.
+ */
+function bulkRoster(count: number): SessionSummary[] {
+  return Array.from({ length: count }, (_, index) => claudeSession(
+    `session-bulk-${index}`,
+    "C:/work/cadre",
+    {
+      machineId: MACHINES[0].machineId,
+      name: `Conversation ${index}`,
+      modifiedAt: minutesAgo(index + 1),
+    },
+  ));
+}
+
+/** Records the time from module evaluation to the first paint after mount, on `window`. */
+function PaintClock({ label }: { label: string }): null {
+  useEffect(() => {
+    // Two frames: the first fires before the browser has painted the commit that mounted us, the
+    // second after. Reporting on the first would time React's commit and call it a render.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        (window as unknown as Record<string, number>)[`__cadre${label[0].toUpperCase()}${label.slice(1)}`]
+          = performance.now();
+      });
+    });
+  }, [label]);
+  return null;
+}
+
+/**
+ * Applies one `session.lifecycle` per conversation, **each in its own macrotask**.
+ *
+ * The macrotask is not incidental and the measurement is worthless without it. Every one of these
+ * really arrives as a separate WebSocket frame, so each gets its own React render pass; a
+ * synchronous loop would be collapsed into one by React 18's automatic batching and would report
+ * that the storm is free, which is precisely the wrong answer.
+ */
+function TitleStorm({ store, count, burst }: { store: StoreApi<SessionState>; count: number; burst: number }): null {
+  useEffect(() => {
+    let cancelled = false;
+    const started = performance.now();
+    const step = (index: number): void => {
+      if (cancelled) return;
+      if (index >= count) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            (window as unknown as Record<string, number>).__cadreStormMs
+              = performance.now() - started;
+            (window as unknown as Record<string, boolean>).__cadreStormDone = true;
+          });
+        });
+        return;
+      }
+      /*
+        `burst` frames per macrotask, because that is the variable the controller's coalescing is
+        sensitive to and one-per-task is only the pessimistic end of it. A socket read carrying
+        several frames dispatches them in one turn, where a microtask buffer collapses them into a
+        single publish; a frame arriving alone cannot be collapsed with anything. Measuring only
+        `burst=1` would report the coalescing as worthless, and only a large burst would report it as
+        a cure.
+      */
+      for (let offset = 0; offset < burst && index + offset < count; offset += 1) {
+        const at = index + offset;
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: `session-bulk-${at}`,
+          change: "created",
+          summary: claudeSession(`session-bulk-${at}`, "C:/work/cadre", {
+            machineId: MACHINES[0].machineId,
+            // A *changed* title, so nothing can be skipped as a no-op — the storm being measured is
+            // the one that carries new information.
+            name: `Derived title for conversation ${at}`,
+            modifiedAt: minutesAgo(at + 1),
+          }),
+        });
+      }
+      setTimeout(() => step(index + burst), 0);
+    };
+    setTimeout(() => step(0), 0);
+    return () => { cancelled = true; };
+  }, [store, count, burst]);
+  return null;
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "unknown-states",
@@ -9198,6 +9319,49 @@ export const SCENARIOS: Scenario[] = [
         { sticky: true, offerReload: true, retry: () => {} },
       );
       return element;
+    },
+  },
+  {
+    id: "chats-bulk-roster",
+    title: "Chats - a roster the size of a real machine",
+    description:
+      "Every conversation on a machine with a long history, seeded before the list mounts. This is "
+      + "the one-render cost of the list: no titles arriving, no updates, just N rows painted once.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const size = bulkRosterSize();
+      for (const summary of bulkRoster(size)) seedSession(store, summary);
+      return renderComponent(
+        store,
+        controller,
+        <>
+          <PaintClock label="bulkMs" />
+          <ChatList onOpenSession={() => undefined} />
+        </>,
+      );
+    },
+  },
+  {
+    id: "chats-bulk-roster-title-storm",
+    title: "Chats - titles landing one message at a time",
+    description:
+      "The same roster, then one `session.lifecycle` per conversation carrying its derived title - "
+      + "which is how they really arrive, behind the roster and one wire frame each. Reports the "
+      + "total in `window.__cadreStormMs`.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const size = bulkRosterSize();
+      for (const summary of bulkRoster(size)) seedSession(store, summary);
+      return renderComponent(
+        store,
+        controller,
+        <>
+          <TitleStorm store={store} count={size} burst={burstSize()} />
+          <ChatList onOpenSession={() => undefined} />
+        </>,
+      );
     },
   },
 ];

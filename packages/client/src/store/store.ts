@@ -1404,6 +1404,42 @@ function epoch(iso: string | undefined): number {
  * Returns the ids to delete rather than deleting through the draft, so a roster refresh that
  * retracts nothing does not touch - and therefore does not copy and republish - the map.
  */
+/**
+ * Whether two summaries say the same thing, for the purpose of skipping a publish.
+ *
+ * A field-wise comparison rather than `JSON.stringify`, because key order is not guaranteed to be
+ * stable across two objects that came off different code paths — one built by the daemon's
+ * serialiser, one already in the map — and a stringify that disagreed on order would report every
+ * summary as changed and quietly disable the early-out it exists to enable.
+ *
+ * Deliberately conservative: an unknown key added to `SessionSummary` later makes this return
+ * `false` and publish, which is the old behaviour. The failure mode is a wasted render, never a
+ * stale row.
+ */
+function sameSummary(held: SessionSummary | undefined, incoming: SessionSummary): boolean {
+  if (held === undefined) return false;
+  if (held === incoming) return true;
+  const keys = new Set([...Object.keys(held), ...Object.keys(incoming)]);
+  for (const key of keys) {
+    /*
+      Presence before value, so `{}` and `{ mode: undefined }` are *not* equal.
+
+      By value alone they are, and calling them equal would keep the held object and with it the old
+      *shape* — visible to `Object.keys`, `"mode" in summary`, and anything that spreads a summary.
+      No frame off the wire can carry an explicit `undefined` (JSON has no such value), so this is
+      unreachable from the socket today; it is reachable from a test or a future in-process producer,
+      and it is one comparison. (Raised by an independent review.)
+    */
+    if (Object.hasOwn(held, key) !== Object.hasOwn(incoming, key)) return false;
+    const a = (held as unknown as Record<string, unknown>)[key];
+    const b = (incoming as unknown as Record<string, unknown>)[key];
+    // Every field of a `SessionSummary` is a primitive or absent, so `!==` is the whole comparison.
+    // A nested object would compare by identity and land on `false`, i.e. publish — see above.
+    if (a !== b) return false;
+  }
+  return true;
+}
+
 function retractable(
   context: RelayContext | undefined,
   incoming: readonly SessionSummary[],
@@ -2440,6 +2476,20 @@ export function createSessionStore(options: {
           const target = contextId ?? get().active.contextId;
           const retract = retractable(get().contexts.get(target), [event.summary]);
           get().patchContext(target, (ctx) => {
+            /*
+              Nothing to do when the summary is the one already held and there is nothing to retract.
+
+              Unlike `history` this case always published, and a publish is not cheap at roster size:
+              it clones the whole `sessions` map and invalidates every `useShallow` selector over it,
+              which rebuilds the chat list. The protocol *invites* redundant frames -- `events.ts`
+              says a client "must treat a `session.lifecycle` that changes nothing but this as a real
+              update rather than a duplicate" -- and a re-list on reconnect re-sends the roster
+              wholesale, so the duplicates are ordinary rather than exceptional. Comparing is O(fields)
+              against an O(sessions) clone.
+            */
+            if (retract.length === 0 && sameSummary(ctx.sessions.get(event.sessionId), event.summary)) {
+              return UNCHANGED;
+            }
             ctx.sessions.set(event.sessionId, event.summary);
             for (const sessionId of retract) ctx.liveEventAt.delete(sessionId);
           });
