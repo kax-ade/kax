@@ -44,17 +44,6 @@ const NO_EVENTS: SessionEventMsg[] = [];
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
- * The share roles as a reader sees them. Keys rather than words for the usual reason - a table of
- * text at module scope resolves once, at import - and indexed by the wire enum, which never moves:
- * the `<option value>` and the `grantRole` argument stay `owner`/`collaborator`/`observer`.
- */
-const ROLE_KEYS = {
-  owner: "session.sessionPanel.roleOwner",
-  collaborator: "session.sessionPanel.roleCollaborator",
-  observer: "session.sessionPanel.roleObserver",
-} as const satisfies Record<"owner" | "collaborator" | "observer", MessageKey>;
-
-/**
  * Why the composer will not take input, in the order the reasons override each other.
  *
  * **This used to read `status`, and that was the defect.** `status` is the liveness of a *binding*
@@ -427,7 +416,6 @@ export function SessionPanel({
   // id - which is what `client.hello` announces there, and what a shared session stamps a turn
   // with. It collapses to the local id whenever there is no server.
   const userId = useSessionState(selectViewerUserId);
-  const myUserId = userId;
   /**
    * Whose the *unattributed* turns are.
    *
@@ -455,9 +443,10 @@ export function SessionPanel({
     session.tracked !== true &&
     localMachineId !== undefined &&
     session.machineId.toLowerCase() === localMachineId.toLowerCase();
-  const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
-  const amOwner = myRole === "owner";
-  const isObserver = myRole === "observer";
+  // Still read after the `Viewing:` strip went to the header: this is *my* role, and it decides
+  // what this pane will let me do rather than what it prints about anybody else.
+  const isObserver =
+    (viewers.find((v) => v.userId === userId)?.role ?? "collaborator") === "observer";
   /**
    * Whether to offer the stop at all — the same three refusals `ops.rs::interrupt` makes, asked
    * before the command is sent rather than after. An observer is read-only, an occupied session
@@ -1199,62 +1188,11 @@ export function SessionPanel({
         </p>
       ) : null}
       {/*
-        `role="status"`: who else is in the session changes without the reader doing anything, and a
-        silent change is how you come to be typing in front of an audience you were never told about.
-        Polite, so it never interrupts.
+        The `Viewing:` strip that used to be here is gone: the faces moved onto the session
+        header (`PresenceAvatars`, mounted by `SessionHeader`) and the per-person role control
+        moved into the card behind each of them. Its `role="status"` announcement duty went with
+        the avatars rather than being dropped -- see `PresenceAvatars` for that argument.
       */}
-      {viewers.length > 0 ? (
-        <div
-          role="status"
-          aria-label={t("session.sessionPanel.viewersAria")}
-          className="flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
-        >
-          <span>{t("session.sessionPanel.viewersLabel")}</span>
-          {viewers.map((v) => {
-            const role = v.role ?? "collaborator";
-            return (
-              <span key={v.userId} className="inline-flex items-center gap-1">
-                <span
-                  title={t("session.sessionPanel.viewerTitle", { name: v.name, role: t(ROLE_KEYS[role]) })}
-                  className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium text-foreground"
-                >
-                  {v.name.slice(0, 2).toUpperCase()}
-                </span>
-                {/*
-                  The icons' names are their own keys, separate from the `<select>` options below
-                  even though English spells both "owner". One names a glyph and the other is a
-                  choice in a control; a translator may well want different registers, and the tests
-                  select on them independently.
-                */}
-                {role === "owner" ? <Crown className="h-3 w-3" aria-label={t("session.sessionPanel.ownerIconAria")} /> : role === "observer" ? <Eye className="h-3 w-3" aria-label={t("session.sessionPanel.observerIconAria")} /> : null}
-                {v.verified === true ? (
-                  <span aria-label={t("session.sessionPanel.verifiedAria")} title={t("session.sessionPanel.verifiedTitle")} className="text-[10px] text-ok">
-                    {"\u2713"}
-                  </span>
-                ) : null}
-                {amOwner && v.userId !== myUserId ? (
-                  <select
-                    aria-label={t("session.sessionPanel.roleSelectAria", { name: v.name })}
-                    // A field, so it fills the way `ui/input.tsx` does. `bg-background` would be the
-                    // pane's own colour in the workbench layout and the control would lose its shape
-                    // there while keeping it in buddy; the translucent accent works on both.
-                    className="rounded bg-accent px-1 text-[10px]"
-                    value={role}
-                    onChange={(e) =>
-                      controller.grantRole(sessionId, v.userId, e.target.value as "owner" | "collaborator" | "observer")
-                    }
-                  >
-                    {/* The `value` is the wire enum and never moves; only the label is translated. */}
-                    <option value="owner">{t("session.sessionPanel.roleOwner")}</option>
-                    <option value="collaborator">{t("session.sessionPanel.roleCollaborator")}</option>
-                    <option value="observer">{t("session.sessionPanel.roleObserver")}</option>
-                  </select>
-                ) : null}
-              </span>
-            );
-          })}
-        </div>
-      ) : null}
       {/*
         The turn lock decides whether typing will do anything at all, and it is taken and released by
         *other people*. A change here that is not announced leaves a reader composing into a session

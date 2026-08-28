@@ -170,6 +170,9 @@ pub fn ctx(connection_id: &str, user: Option<(&str, &str)>, sink: &Sink) -> Repl
         identity: user.map(|(user_id, name)| Viewer {
             user_id: user_id.to_string(),
             name: name.to_string(),
+            // Daemon-local viewers have no relay account to hold a picture, which is the same thing
+            // `state.rs` says when it builds a real one.
+            avatar: None,
         }),
         binding_id: None,
         reply: Arc::new(move |event| sink.push(event)),

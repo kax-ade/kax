@@ -346,7 +346,14 @@ fn daemon_context(
     let for_reply = Arc::clone(ctx);
     cadre_daemon::ReplyContext {
         connection_id: ctx.connection_id().to_string(),
-        identity: ctx.identity().map(|id| Viewer { user_id: id.user_id, name: id.name }),
+        identity: ctx.identity().map(|id| Viewer {
+            user_id: id.user_id,
+            name: id.name,
+            // `CallerIdentity` is what the connection *claimed*; an avatar is a relay-minted
+            // token, so there is nothing here to carry and nothing that could be trusted if
+            // there were. Relay viewers get theirs stamped on the relay's own roster rows.
+            avatar: None,
+        }),
         binding_id: default_binding.get(),
         reply: Arc::new(move |event: DaemonEvent| for_reply.reply(&event)),
     }

@@ -473,6 +473,7 @@ mod tests {
             identity: Some(cadre_protocol::generated::Viewer {
                 user_id: "u-1".to_string(),
                 name: "Alice".to_string(),
+                avatar: None,
             }),
             binding_id: None,
             reply: Arc::new(|_event| {}),

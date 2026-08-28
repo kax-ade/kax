@@ -189,6 +189,32 @@ func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) 
 	return displayName, nil
 }
 
+// FindUserIdentity reads the name and the avatar token a presence roster renders together.
+//
+// Read-only on `public."User"`, like FindUserDisplayName above and for the same reason: §10.1 hands
+// this service the right to read that table and gives its *writes* to `cadre-api`, which is where
+// `PUT /auth/avatar` lives. So the avatar version arrives here as a column somebody else set.
+//
+// A missing `avatarVersion` is `""` rather than an error -- most people have no picture, and the
+// roster renders their initials. `sql.NullString` rather than scanning into a string, because the
+// column is nullable and a driver handed a NULL for a `*string` target is an error, not an empty
+// value.
+func (s *PostgresStore) FindUserIdentity(ctx context.Context, userID string) (UserIdentity, error) {
+	var displayName string
+	var avatarVersion sql.NullString
+	err := s.reader.queryRow(ctx,
+		`SELECT "displayName", "avatarVersion" FROM public."User" WHERE "id" = $1`,
+		userID,
+	).Scan(&displayName, &avatarVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserIdentity{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)
+	}
+	if err != nil {
+		return UserIdentity{}, fmt.Errorf("relay: reading the identity of user %q: %w", userID, err)
+	}
+	return UserIdentity{DisplayName: displayName, AvatarVersion: avatarVersion.String}, nil
+}
+
 // directoryUserColumns joins a user to **every** live device they hold, oldest first.
 //
 // It was `ORDER BY "createdAt" ASC LIMIT 1` -- `toUser`'s Prisma `include` (`store-prisma.ts:739`),

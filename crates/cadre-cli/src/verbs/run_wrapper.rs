@@ -1390,6 +1390,7 @@ mod tests {
                 holder: holder.map(|(user_id, name)| Viewer {
                     name: name.to_string(),
                     user_id: user_id.to_string(),
+                    avatar: None,
                 }),
                 session_id: "s-1".to_string(),
                 taken_from: None,

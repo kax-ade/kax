@@ -534,6 +534,70 @@ describe("SessionHeader", () => {
     });
   });
 
+  /*
+    Who else is watching, and *where* on the row it sits.
+
+    Position is the assertion rather than mere presence, because the placement is the feature. In
+    buddy mode `titleBarSlot` portals this header into the editor group's `.tabs-and-actions-container`,
+    so the last child of the header is what lands immediately left of that group's Split Editor and
+    overflow actions - which is the spot the request named. A version of this that appended the faces
+    anywhere else would still render them and would still be wrong.
+  */
+  it("puts the viewers' faces last on the row, so they land beside the group's actions", () => {
+    const store = createSessionStore();
+    seedGit(store);
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [
+        { userId: "u-1", name: "Alice", role: "owner" },
+        { userId: "u-2", name: "Bob", role: "collaborator" },
+      ],
+    });
+    const session: SessionSummary = {
+      sessionId: "s-1",
+      machineId: "local",
+      vendor: "claude",
+      cwd: "/wt/feat-x",
+      name: "feat/x",
+      status: "running",
+      startedAt: "2026-06-09T10:00:00Z",
+      lastSeq: 0,
+      state: "alive" as const,
+      projectId: "p-1",
+      worktreeId: "w-x",
+    };
+    const { container } = render(
+      <AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} /></AppProvider>,
+    );
+
+    const faces = screen.getByRole("status", { name: "viewers" });
+    expect(faces.textContent).toContain("Viewing: Alice, Bob");
+    expect(container.firstElementChild?.lastElementChild).toBe(faces);
+  });
+
+  /* A solo session gets no gap: the component self-hides, so the header needs no guard of its own. */
+  it("shows nothing where the faces go when nobody else is watching", () => {
+    const store = createSessionStore();
+    seedGit(store);
+    const session: SessionSummary = {
+      sessionId: "s-1",
+      machineId: "local",
+      vendor: "claude",
+      cwd: "/wt/feat-x",
+      name: "feat/x",
+      status: "running",
+      startedAt: "2026-06-09T10:00:00Z",
+      lastSeq: 0,
+      state: "alive" as const,
+      projectId: "p-1",
+      worktreeId: "w-x",
+    };
+    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={session} /></AppProvider>);
+
+    expect(screen.queryByRole("status", { name: "viewers" })).toBeNull();
+  });
+
   it("renders only the session name when there is no project (plain folder session)", () => {
     const session: SessionSummary = {
       sessionId: "s-4",

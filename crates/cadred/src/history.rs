@@ -547,6 +547,7 @@ mod tests {
                     identity: Some(cadre_protocol::generated::Viewer {
                         name: user_id.to_owned(),
                         user_id: user_id.to_owned(),
+                        avatar: None,
                     }),
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
                 },

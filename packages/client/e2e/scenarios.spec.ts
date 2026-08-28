@@ -668,14 +668,25 @@ test("the switcher moves between two identities on the same server", async ({ pa
 
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await gotoScenario(page, "multi-human-presence");
-  await expect(page.getByText("Viewing:")).toBeVisible();
-  await expect(page.getByLabel("role for Bea")).toBeVisible();
+
+  // The roster is faces on the header now, so what is asserted here is the *sentence* behind them:
+  // the strip that used to print these names was `role="status"` and that duty moved with them, so
+  // a change that drew the circles and dropped the announcement would otherwise pass.
+  await expect(page.getByRole("status", { name: "viewers" }))
+    .toContainText("Viewing: Scenario User, Bea, Cal");
+
   await expect(page.getByText(/Bea holds the keyboard/)).toBeVisible();
   // A countdown, not a wall-clock time: the scenario seeds the lease 9.5 minutes out, and the
   // indicator's own arithmetic is what turns that into "10m left". The value this replaced was
   // `HH:MM` in **UTC**, so every reader outside UTC was shown a lease hours from where it really was.
   await expect(page.getByLabel("turn lease")).toHaveText(/10m left/);
-  await expect(page.getByLabel("verified").first()).toBeVisible();
+
+  // The role control and the verified fact are one click deeper than they used to be - that is the
+  // trade the header row bought - so this walks the path a person walks rather than asserting they
+  // are gone. The reader is the session owner, so Bea's role is a control and not a sentence.
+  await page.getByRole("button", { name: "about Bea" }).click();
+  await expect(page.getByLabel("role for Bea")).toBeVisible();
+  await expect(page.getByText("relay-verified")).toBeVisible();
 });
 
 /**

@@ -77,6 +77,18 @@ func (f *flakySharedHash) holds(key, field string) bool {
 	return ok
 }
 
+// held reports the value of one field, and whether it is there at all.
+//
+// holds answers the existence question, which is all a repair test needs. A field whose *value* is
+// refreshed by later writes -- the avatar token -- needs the value too: "the field exists" passes
+// against a stale token, which is precisely the bug the avatar tests are guarding.
+func (f *flakySharedHash) held(key, field string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	value, ok := f.fields[key][field]
+	return value, ok
+}
+
 // cutField splits a field the way RedisCluster.Apply does, so the fake and the real one hand the
 // tracker the same shape.
 func cutField(field string) (node, member string, ok bool) {

@@ -1231,11 +1231,15 @@ func TestAPeerThatStopsReadingDoesNotStallTheSender(t *testing.T) {
 // flake needed a 200 ms injected sleep to reproduce, and why the delivery case alone must not be
 // described as proof of the ordering.
 
-// gatedDisplayName is a Store that blocks inside FindUserDisplayName until the test releases it.
+// gatedDisplayName is a Store that blocks inside FindUserIdentity until the test releases it.
 //
 // That read is Server.attach's, and it is the only store read on the attach path for a user
 // principal -- so blocking it holds attach open at a point that is *inside* the admission and says
 // nothing about the handshake's own reads. `entered` reports arrival, `release` lets it finish.
+//
+// It gated `FindUserDisplayName` until the avatar token joined the roster and the two reads became
+// one; the name is kept because what the test asserts did not change, only which method carries the
+// attach read.
 type gatedDisplayName struct {
 	Store
 	entered chan string
@@ -1263,7 +1267,7 @@ func (g *gatedDisplayName) releaseOnce() {
 	}
 }
 
-func (g *gatedDisplayName) FindUserDisplayName(ctx context.Context, userID string) (string, error) {
+func (g *gatedDisplayName) FindUserIdentity(ctx context.Context, userID string) (UserIdentity, error) {
 	select {
 	case g.entered <- userID:
 	default:
@@ -1271,9 +1275,9 @@ func (g *gatedDisplayName) FindUserDisplayName(ctx context.Context, userID strin
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return UserIdentity{}, ctx.Err()
 	}
-	return g.Store.FindUserDisplayName(ctx, userID)
+	return g.Store.FindUserIdentity(ctx, userID)
 }
 
 // A frame targeted at a user who has just read `ready` is delivered -- the coverage #220 replaced

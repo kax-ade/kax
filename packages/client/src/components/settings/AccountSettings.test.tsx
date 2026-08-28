@@ -34,12 +34,41 @@ function server(over: Partial<JoinedServer> = {}): JoinedServer {
 function renderSection(servers: JoinedServer[], injected: AccountSettingsProps = {}) {
   const store = createSessionStore();
   store.setState({ servers });
-  render(
+  return render(
     <AppProvider value={{ store, controller: noop() }}>
       <AccountSettings {...injected} />
     </AppProvider>,
   );
 }
+
+/**
+ * The same section, but with the membership actually signed in on this device.
+ *
+ * The avatar routes are Bearer-authenticated and the bearer lives on the *membership's own* context,
+ * not on the active one - this list is every server joined, including ones this client is not
+ * connected to. So a row is only a control once its context carries a token, which is the state this
+ * builds and `renderSection` deliberately does not.
+ */
+function renderSignedIn(joined: JoinedServer, injected: AccountSettingsProps = {}) {
+  const store = createSessionStore();
+  store.getState().addServer(joined);
+  store.getState().ensureContextForServer(joined);
+  store.getState().patchContext(joined.serverId, (ctx) => {
+    if (ctx.identity) ctx.identity.accessToken = "tok";
+  });
+  return render(
+    <AppProvider value={{ store, controller: noop() }}>
+      <AccountSettings {...injected} />
+    </AppProvider>,
+  );
+}
+
+/*
+  jsdom has neither half of the object-URL API, and both are on the path a picture takes here: the
+  read ends in `createObjectURL` and replacing one ends in `revokeObjectURL`.
+*/
+URL.createObjectURL ??= () => "blob:stub";
+URL.revokeObjectURL ??= () => {};
 
 /** The status probe, injected: see `Injected` in the component for why not via `fetchImpl`. */
 /*
@@ -197,5 +226,137 @@ describe("AccountSettings", () => {
     expect(filename).toBe("cadre-recovery-code-relay.test-2026-08-19.txt");
     // Exact, not /saved/: that also matches the "I saved it" button and would pass without a status.
     expect(await screen.findByText("saved")).toBeDefined();
+  });
+});
+
+
+/*
+  The profile picture, which shares this section because it is the other thing that is true of an
+  account rather than of a session.
+
+  These own the wiring rather than the image maths: that the bytes leaving are the *resized* ones,
+  that a row with no token offers nothing, and that a failed write says so instead of silently
+  leaving the old face up. `avatar-image.ts` owns whether the resize itself is right, and it cannot
+  run here at all - jsdom has no `OffscreenCanvas`, which is exactly why the resize is injected.
+*/
+describe("the profile picture", () => {
+  /** A relay that answers every avatar request with "no picture", so a row settles on the initial. */
+  function noPicture() {
+    return vi.fn(async () => new Response("", { status: 404 }));
+  }
+
+  it("uploads what the resize produced, not the file the user picked", async () => {
+    const resized = new Blob(["small"], { type: "image/png" });
+    const toAvatarPngImpl = vi.fn(async () => resized);
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      init?.method === "PUT"
+        ? new Response(JSON.stringify({ version: "v2" }), { status: 200 })
+        : new Response("", { status: 404 }));
+
+    renderSignedIn(server(), {
+      statusImpl: statusImpl(true),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      toAvatarPngImpl,
+    });
+
+    const picker = screen.getByLabelText("Profile picture for tester") as HTMLInputElement;
+    const chosen = new File(["a-very-large-photo"], "me.jpg", { type: "image/jpeg" });
+    fireEvent.change(picker, { target: { files: [chosen] } });
+
+    await waitFor(() => expect(toAvatarPngImpl).toHaveBeenCalledWith(chosen));
+    const put = fetchImpl.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PUT");
+    expect(put).toBeDefined();
+    expect((put![1] as RequestInit).body).toBe(resized);
+  });
+
+  it("says what went wrong rather than leaving a silent failure", async () => {
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      init?.method === "PUT"
+        ? new Response("that is not an image", { status: 415 })
+        : new Response("", { status: 404 }));
+
+    renderSignedIn(server(), {
+      statusImpl: statusImpl(true),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      toAvatarPngImpl: async (b) => b,
+    });
+
+    fireEvent.change(screen.getByLabelText("Profile picture for tester"), {
+      target: { files: [new File(["x"], "x.png", { type: "image/png" })] },
+    });
+
+    expect(await screen.findByText(/that is not an image/)).toBeDefined();
+  });
+
+  /*
+    A membership this device has never signed in on has no bearer, so there is no request it could
+    make. It says so instead of offering a button whose only outcome is a 401.
+  */
+  it("offers nothing on a membership with no token here", async () => {
+    renderSection([server()], { statusImpl: statusImpl(true), fetchImpl: noPicture() as unknown as typeof fetch });
+
+    expect(await screen.findByText("Sign in on this server to set a picture.")).toBeDefined();
+    expect((screen.getByRole("button", { name: "Upload a picture" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  /*
+    Replacing the picture revokes the URL the row was showing, and unmounting revokes the last one.
+
+    This row is the one place a `blob:` URL has no other owner. `fetchCurrentAvatarUrl` is uncached
+    by design -- it must never hand back a picture the user has just replaced -- so every read mints
+    a fresh URL and nothing but this component holds it. Before the fix, opening settings and
+    pressing Replace three times left four decoded images alive for the life of the tab, and closing
+    the dialog leaked the last one; jsdom does not complain, and neither does a browser, which is
+    exactly why it needs a test rather than a look.
+  */
+  it("revokes the picture it was showing, on replace and on unmount", async () => {
+    let minted = 0;
+    const created = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:${++minted}`);
+    const revoked: string[] = [];
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url: string) => void revoked.push(url));
+    // Every read answers with bytes, so each one mints a URL this row then owns.
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      init?.method === "PUT"
+        ? new Response(JSON.stringify({ version: "v2" }), { status: 200 })
+        : new Response(new Blob(["png"]), { status: 200 }));
+
+    const view = renderSignedIn(server(), {
+      statusImpl: statusImpl(true),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      toAvatarPngImpl: async (b) => b,
+    });
+
+    const first = await screen.findByRole("presentation", { hidden: true });
+    expect(first.getAttribute("src")).toBe("blob:1");
+
+    fireEvent.change(screen.getByLabelText("Profile picture for tester"), {
+      target: { files: [new File(["x"], "x.png", { type: "image/png" })] },
+    });
+
+    // The re-read after the write mints a second URL, and the first is let go rather than leaked.
+    await waitFor(() => {
+      expect((screen.getByRole("presentation", { hidden: true })).getAttribute("src")).not.toBe("blob:1");
+    });
+    expect(revoked).toContain("blob:1");
+
+    // Closing the dialog is an unmount, and the URL still on screen is the row's to release.
+    const showing = (screen.getByRole("presentation", { hidden: true })).getAttribute("src")!;
+    view.unmount();
+    expect(revoked).toContain(showing);
+    // No URL minted here goes unreleased, which is the property rather than any one revoke above.
+    expect(new Set(revoked).size).toBe(created.mock.results.length);
+    created.mockRestore();
+    revoke.mockRestore();
+  });
+
+  /** No picture yet means no Remove: there is nothing to take away, and the row says "Upload". */
+  it("hides Remove until there is a picture", async () => {
+    renderSignedIn(server(), {
+      statusImpl: statusImpl(true),
+      fetchImpl: noPicture() as unknown as typeof fetch,
+    });
+
+    expect(await screen.findByRole("button", { name: "Upload a picture" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   });
 });

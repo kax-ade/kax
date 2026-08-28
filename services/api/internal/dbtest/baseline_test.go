@@ -118,6 +118,14 @@ var columnsAddedAfterBaseline = map[string]string{
 	// composite foreign key below makes the pair itself what Postgres checks.
 	"ProjectCheckout.workspaceId": "migration 00008; the workspace this checkout's project is in, " +
 		"so the uniqueness of a folder can be scoped to one workspace",
+	// Migration 00010, all three. A profile picture: the bytes, the `Content-Type` to serve them
+	// under, and the content-addressed version token that rides on every `PresenceViewer` and makes
+	// `GET /users/{id}/avatar` immutably cacheable. Nullable together -- see the migration's
+	// all-or-none constraint below -- so every pre-existing row reads as "no picture" without a
+	// backfill.
+	"User.avatarData":    "migration 00010; the profile picture bytes",
+	"User.avatarMime":    "migration 00010; the Content-Type the picture is served under",
+	"User.avatarVersion": "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -130,6 +138,12 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// this cannot refuse a row any caller can construct -- it exists so the column cannot rot.
 	"ProjectCheckout.ProjectCheckout_projectId_workspaceId_fkey": "migration 00008; makes the " +
 		"denormalised workspaceId unable to disagree with its project",
+	// Migration 00010, both. Neither can refuse a row any writer here constructs: the route sets
+	// the avatar trio together or clears it together, and it caps the body at the same 256 KiB the
+	// size check names. They exist so the columns cannot rot -- a half-set avatar is a picture no
+	// client can fetch, and an uncapped `bytea` is a 1 GB row waiting for a RAW file.
+	"User.User_avatar_all_or_none": "migration 00010; the avatar trio is set together or not at all",
+	"User.User_avatarData_size":    "migration 00010; caps a picture at the 256 KiB the route accepts",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration

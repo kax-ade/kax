@@ -1,12 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { signingKeyMatchesPublicKey } from "@cadre/crypto";
 import { useSessionState } from "../../react/context.js";
 import { getRecoveryStatus } from "../../relay/recovery.js";
+import { deleteAvatar, fetchCurrentAvatarUrl, forgetAvatars, putAvatar } from "../../relay/avatar.js";
+import { toAvatarPng } from "../../lib/avatar-image.js";
 import type { JoinedServer } from "../../store/context.js";
+import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
 
 /**
- * Recovery, per joined server.
+ * Your account on each server you have joined: the picture people see you as, and recovery.
  *
  * # Why this section exists rather than an item in the server menu
  *
@@ -52,6 +55,13 @@ export type AccountSettingsProps = Pick<
   "fetchImpl" | "rotateImpl" | "saveImpl" | "now"
 > & {
   statusImpl?: typeof getRecoveryStatus;
+  /**
+   * The resize, injected for the same reason the recovery probe is: jsdom has neither
+   * `createImageBitmap` nor `OffscreenCanvas`, so the real one is a no-op under test and a case
+   * about *what gets uploaded* could not tell a working resize from a skipped one. `avatar-image.ts`
+   * owns whether the resize is correct; this seam owns whether its output is what leaves.
+   */
+  toAvatarPngImpl?: typeof toAvatarPng;
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
@@ -68,13 +78,13 @@ export function AccountSettings(injected: AccountSettingsProps = {}) {
   return (
     <div className="flex flex-col gap-4 text-sm">
       {servers.map((server) => (
-        <ServerRecoveryRow key={server.serverId} server={server} injected={injected} />
+        <ServerRow key={server.serverId} server={server} injected={injected} />
       ))}
     </div>
   );
 }
 
-function ServerRecoveryRow({ server, injected }: { server: JoinedServer; injected: AccountSettingsProps }) {
+function ServerRow({ server, injected }: { server: JoinedServer; injected: AccountSettingsProps }) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
   const { fetchImpl, statusImpl = getRecoveryStatus } = injected;
@@ -114,10 +124,11 @@ function ServerRecoveryRow({ server, injected }: { server: JoinedServer; injecte
 
   return (
     <div className="grid gap-2 border-b border-border pb-4 last:border-b-0 last:pb-0">
-      <div>
+      <div className="min-w-0">
         <div className="font-medium">{hostLabel(server.relayUrl)}</div>
         <div className="text-xs text-muted-foreground">as {server.displayName}</div>
       </div>
+      <AvatarControl server={server} injected={injected} />
       <RowBody state={state} server={server} injected={injected} />
     </div>
   );
@@ -174,6 +185,151 @@ function RowBody({ state, server, injected }: { state: RowState; server: JoinedS
         </div>
       );
   }
+}
+
+/**
+ * This membership's profile picture, with the two buttons that change it.
+ *
+ * # Why the token is read per row and not from the active context
+ *
+ * `Avatar` elsewhere reads the *active* server, because everywhere else it is drawn is a roster of
+ * the session you are looking at. This list is every membership, including ones on relays this
+ * client is not currently connected to, so the bearer has to come from that membership\'s own
+ * context. A row with no token is a membership that has never signed in on this device; it shows
+ * the initial and offers nothing, which is honest - there is no request it could make.
+ */
+function AvatarControl({ server, injected }: { server: JoinedServer; injected: AccountSettingsProps }) {
+  const token = useSessionState((s) => s.contexts.get(server.serverId)?.identity?.accessToken);
+  const { fetchImpl, toAvatarPngImpl = toAvatarPng } = injected;
+  const [url, setUrl] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const picker = useRef<HTMLInputElement>(null);
+
+  /*
+    Every URL this row has ever shown, so each one is revoked exactly once.
+
+    `fetchCurrentAvatarUrl` is uncached by design, so each read mints a *new* `blob:` URL and this is
+    the only thing that owns it - unlike the roster path, where the module cache does the owning.
+    Without this, opening settings and pressing Replace three times left four decoded images alive
+    for the life of the tab, and closing the dialog leaked the last one. A ref rather than state
+    because it is bookkeeping: revoking must not schedule a render, and the cleanup below runs after
+    the last one.
+  */
+  const owned = useRef<string[]>([]);
+  useEffect(() => () => {
+    for (const held of owned.current) URL.revokeObjectURL(held);
+    owned.current = [];
+  }, []);
+
+  /** Adopt a freshly minted URL, dropping whatever this row was showing before it. */
+  const adopt = useCallback((next: string | undefined) => {
+    for (const held of owned.current) URL.revokeObjectURL(held);
+    owned.current = next === undefined ? [] : [next];
+    setUrl(next);
+  }, []);
+
+  useEffect(() => {
+    if (token === undefined) {
+      adopt(undefined);
+      return undefined;
+    }
+    let cancelled = false;
+    void fetchCurrentAvatarUrl(server.relayUrl, token, server.userId, fetchImpl).then((next) => {
+      // A cancelled read still minted a URL, and nothing else will ever hold it - so it is revoked
+      // here rather than dropped. This is the case a bare `if (!cancelled)` guard leaks.
+      if (cancelled) {
+        if (next !== undefined) URL.revokeObjectURL(next);
+        return;
+      }
+      adopt(next);
+    });
+    return () => { cancelled = true; };
+  }, [server.relayUrl, server.userId, token, fetchImpl, adopt]);
+
+  // Both buttons do the same three things around a different call, so the write is one function:
+  // clear the last error, run it, and re-read what the server now holds. Re-reading rather than
+  // trusting the returned version is what keeps the preview honest about a write that half-applied.
+  async function run(write: (bearer: string) => Promise<void>): Promise<void> {
+    if (token === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await write(token);
+      // Every cached version of *this* person is now wrong, on this relay. Dropped before the
+      // re-read so the roster picks the new picture up too, rather than serving the old bytes from
+      // a key nothing has invalidated.
+      forgetAvatars(server.relayUrl, server.userId);
+      adopt(await fetchCurrentAvatarUrl(server.relayUrl, token, server.userId, fetchImpl));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <Avatar
+        userId={server.userId}
+        name={server.displayName}
+        size={40}
+        letters={2}
+        {...(url === undefined ? {} : { imageUrl: url })}
+      />
+      <div className="grid gap-1">
+        <div className="flex items-center gap-2">
+          <input
+            ref={picker}
+            type="file"
+            className="sr-only"
+            // The declared list is a hint to the file dialog, not a check: the server sniffs the
+            // leading bytes, and `toAvatarPng` re-encodes anything the browser can decode. Both of
+            // those outrank an extension.
+            accept="image/png,image/jpeg,image/webp"
+            aria-label={`Profile picture for ${server.displayName}`}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              // Reset first, so choosing the *same* file again after a failure still fires a change
+              // event - the input compares values, and a re-pick of an identical path is silent.
+              e.target.value = "";
+              if (file === undefined) return;
+              void run(async (bearer) => {
+                await putAvatar(server.relayUrl, bearer, await toAvatarPngImpl(file), fetchImpl);
+              });
+            }}
+          />
+          <button
+            type="button"
+            disabled={token === undefined || busy}
+            className="rounded border border-border px-2 py-0.5 text-xs disabled:opacity-50"
+            onClick={() => picker.current?.click()}
+          >
+            {url === undefined ? "Upload a picture" : "Replace"}
+          </button>
+          {url === undefined ? null : (
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              onClick={() => void run((bearer) => deleteAvatar(server.relayUrl, bearer, fetchImpl))}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+        {error === undefined ? (
+          <p className="text-xs text-muted-foreground">
+            {token === undefined
+              ? "Sign in on this server to set a picture."
+              : "Shown to everyone who shares a session with you."}
+          </p>
+        ) : (
+          <p className="text-xs text-destructive">{error}</p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Host and port, since two memberships can differ only by port in dev. */
