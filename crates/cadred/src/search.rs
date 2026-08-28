@@ -461,7 +461,7 @@ impl SearchService {
           whole reason `search_transcripts_from` takes a seed at all. Reaching the cap is still a
           truncation and still says so.
         */
-        let ring_cap = query.limit().saturating_sub(1).max(1);
+        let ring_cap = ring_seed_cap(query.limit());
 
         let mut out = SearchOutcome::default();
         let mut scanned: HashSet<String> = HashSet::new();
@@ -503,6 +503,17 @@ impl SearchService {
         out.scanned_sessions = i64::try_from(scanned.len()).unwrap_or(i64::MAX);
         out
     }
+}
+
+/// How many ring hits may be seeded into a page of `limit` — see `ring_hits` for the arithmetic.
+///
+/// A named function rather than an expression inside the loop so the rule can be *tested*. The
+/// property it maintains — a hit the cursor consumed is never dropped by the ranking — is invisible
+/// at any single call site and is exactly the kind of invariant that gets tuned away by someone who
+/// reads `limit - 1` as an off-by-one.
+#[must_use]
+fn ring_seed_cap(limit: usize) -> usize {
+    limit.saturating_sub(1).max(1)
 }
 
 /// A transcript's mtime in epoch ms, or `0` when the filesystem will not say.
@@ -1142,6 +1153,26 @@ mod tests {
                 },
             )
             .await;
+    }
+
+    /// The seed cap leaves room for at least one file hit — the #461 invariant, as arithmetic.
+    ///
+    /// `search_transcripts_from` stops a target's scan once `hits.len() >= limit` and then ranks and
+    /// cuts to `limit`. With a seed of `S`, the scan pushes `limit - S` hits and `finish` truncates
+    /// nothing **iff** `S <= limit - 1`. At `S >= limit` — which `limit * 8` made the normal case —
+    /// the first file hit is consumed by the cursor and may then be ranked off the page, where no
+    /// later request can reach it.
+    #[test]
+    fn the_ring_seed_always_leaves_room_for_a_file_hit() {
+        for limit in 2..=cadre_adapter::search::SEARCH_LIMIT_MAX {
+            let cap = ring_seed_cap(limit);
+            assert!(cap < limit, "a seed of {cap} fills a page of {limit} and can cost a file hit");
+            assert!(cap >= 1, "a cap of zero would make a live message unfindable");
+        }
+        // The residual case, recorded rather than hidden: a one-wide page cannot both rank the ring
+        // against the files and promise not to drop one of them.
+        assert_eq!(ring_seed_cap(1), 1);
+        assert_eq!(ring_seed_cap(0), 1, "and a zero limit cannot underflow");
     }
 
     /// A service with an empty mirror index: whatever it finds came from a ring.
