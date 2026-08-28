@@ -16,21 +16,32 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
+/**
+ * Any computed colour, as three 0-255 channels.
+ *
+ * `color-mix()` computes to `color(srgb r g b)` with **0-1** channels in Chromium and to `rgb()`
+ * with 0-255 elsewhere, so the two need telling apart before they can be subtracted. This applies to
+ * the fill as well as the edge: reading one normalised and the other not made every comparison below
+ * meaningless the moment a palette token stopped being a plain hex, which `theme/schema.ts` permits
+ * and `tailwind.config.js` was written for.
+ */
+function channels(raw: string): [number, number, number] {
+  const n = raw.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
+  const scale = raw.startsWith("color(") ? 255 : 1;
+  return [(n[0] ?? 0) * scale, (n[1] ?? 0) * scale, (n[2] ?? 0) * scale];
+}
+
 /** The card's own edge colour, as three 0-255 channels. */
 async function edge(card: Locator): Promise<[number, number, number]> {
-  const raw = await card.evaluate((el) => getComputedStyle(el).borderTopColor);
-  const nums = raw.match(/[\d.]+/g)?.map(Number) ?? [];
-  // `color-mix()` computes to `color(srgb r g b)` with 0-1 channels in Chromium, to `rgb()` elsewhere.
-  return raw.startsWith("color(")
-    ? [nums[0] * 255, nums[1] * 255, nums[2] * 255]
-    : [nums[0], nums[1], nums[2]];
+  return channels(await card.evaluate((el) => getComputedStyle(el).borderTopColor));
 }
 
 /** How far the edge stands off the card behind it - the thing "fainter" and "firmer" actually mean. */
 async function standoff(card: Locator): Promise<number> {
   const [er, eg, eb] = await edge(card);
-  const fill = await card.evaluate((el) => getComputedStyle(el).backgroundColor);
-  const [fr, fg, fb] = fill.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
+  const [fr, fg, fb] = channels(
+    await card.evaluate((el) => getComputedStyle(el).backgroundColor),
+  );
   return Math.abs(er - fr) + Math.abs(eg - fg) + Math.abs(eb - fb);
 }
 
@@ -106,4 +117,47 @@ test("the card draws the measured ring, so the edge is not the only indicator", 
   const { style, width } = await outlineOf();
   expect(style).not.toBe("none");
   expect(width).not.toBe("0px");
+});
+
+/*
+ * Send is the last stop inside the card, and this is the only thing asserting it.
+ *
+ * #491 moved Send from second (field -> paperclip -> Send, with the model pill on a separate strip
+ * outside the card) to last (field -> paperclip -> model -> Send). That is the right order for the
+ * new shape -- the toolbar reads left-to-right as "what this message is", then "send it" -- but it
+ * is a keyboard-order change on the most-used control in the app and nothing in the suite noticed.
+ *
+ * Asserted structurally rather than as a list of labels: the model footer's contents differ between
+ * the two composers and across providers, so naming them would make this fail on unrelated changes.
+ * What must hold is that Send is last and the paperclip is first.
+ */
+test("Send is the final stop in the card's tab order", async ({ page }) => {
+  await gotoScenario(page, "session-transcript");
+  const card = page.locator(".cadre-composer-card").first();
+  await expect(card).toBeVisible();
+
+  /*
+   * With a message in the field, because Send is `disabled` while the composer is empty and a
+   * disabled button is not a tab stop at all. Measuring the empty card would "pass" a state in
+   * which Send is absent from the order entirely, which is the opposite of what this pins.
+   */
+  const field = page.getByPlaceholder(/Type a message/);
+  await field.fill("a message, so Send is a stop");
+  await expect(card.locator("button[aria-label='Send message']")).toBeEnabled();
+
+  const order = await card.evaluate((el) =>
+    [
+      ...el.querySelectorAll<HTMLElement>(
+        'textarea, button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ]
+      // Radix renders offscreen helper nodes inside a trigger; only visible controls are stops.
+      .filter((n) => n.offsetParent !== null || n.tagName === "TEXTAREA")
+      .map((n) => n.getAttribute("aria-label") ?? n.tagName.toLowerCase()),
+  );
+
+  expect(order.length).toBeGreaterThanOrEqual(3);
+  expect(order[0]).toBe("Message");
+  expect(order[1]).toBe("Attach a file");
+  expect(order.at(-1)).toBe("Send message");
 });
