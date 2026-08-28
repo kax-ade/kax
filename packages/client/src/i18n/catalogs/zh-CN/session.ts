@@ -116,7 +116,6 @@ export const session = {
     sessionNameAria: "会话名称",
     openSessionAria: "打开会话 {{title}}，{{status}}，活动于 {{when}}",
     openDoneSessionAria: "打开已完成的会话 {{title}}，{{status}}，活动于 {{when}}",
-    statusTitle: "{{status}} 会话",
     mentionBadgeTitle_one: "{{count}} 条未回复的提及",
     mentionBadgeTitle_other: "{{count}} 条未回复的提及",
     openSessionMentionsAria_one:

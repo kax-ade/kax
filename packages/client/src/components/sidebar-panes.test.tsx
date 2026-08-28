@@ -360,10 +360,11 @@ describe("chat list rows", () => {
   // title; the machine heading above the row already says which vendor it runs, and a second line
   // halved how many chats the sidebar shows.
   //
-  // The dot **leads** rather than trails. Liveness is what somebody scans a conversation list for,
-  // so it sits at the reader's entry point in a fixed column, and the timestamp - the one cell whose
-  // width changes with its content - is the row's right edge.
-  it("puts the status dot, title and time on one line in that order, with no badge or icon", () => {
+  // And **nothing leads the title**: the status dot is gone too (design 2026-08-28). It painted a
+  // colour on every row to restate what the row's own accessible name says in words, so a list of
+  // twenty live conversations was twenty green dots saying "these exist". The status is still in
+  // that name, which is the assertion at the end of this case.
+  it("puts the title and time on one line, with no dot, badge or icon", () => {
     vi.useFakeTimers();
     try {
       // Two minutes after the seed, derived rather than written out - see the note on `RECENT`.
@@ -379,9 +380,9 @@ describe("chat list rows", () => {
       const cells = [...row.children].map(
         (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
       );
-      expect(cells).toEqual(["running session", "Fix the transport race", "2m ago"]);
-      // Both facts the dot and the timestamp carry are also in the row's own accessible name, which
-      // an `aria-label` on the button would otherwise have hidden.
+      expect(cells).toEqual(["Fix the transport race", "2m ago"]);
+      // Two cells, and the status is not one of them -- it is in the row's own accessible name,
+      // which is what keeps deleting the dot from deleting the fact.
       expect(row.getAttribute("aria-label")).toBe("open session Fix the transport race, running, active 2m ago");
     } finally {
       vi.useRealTimers();
@@ -400,12 +401,13 @@ describe("chat list rows", () => {
   /**
    * The Done styling (design §3.3): gray and struck through, and **only the title**.
    *
-   * The dot and the timestamp are asserted to be untouched because that is the design's own line: a
-   * session that ended in error is still an error after somebody files it, and its age is still its
-   * age. The accessible name is asserted because strikethrough is a visual cue and nothing else -
-   * without a word in the label, a screen reader could not tell this row from a live one.
+   * The timestamp is asserted to be untouched because that is the design's own line: a filed
+   * session's age is still its age, so striking the row rather than the name would overwrite a fact
+   * to restate one. (The dot this case also used to hold is gone from the row entirely.) The
+   * accessible name is asserted because strikethrough is a visual cue and nothing else - without a
+   * word in the label, a screen reader could not tell this row from a live one.
    */
-  it("renders a done session's title struck through, leaving the dot and the time alone", () => {
+  it("renders a done session's title struck through, leaving the time alone", () => {
     const store = createSessionStore();
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
@@ -424,13 +426,13 @@ describe("chat list rows", () => {
     const title = within(filed).getByText("Bump the bundle budget");
     expect(title.className).toContain("line-through");
     expect(title.className).toContain("text-muted-foreground");
-    // The status dot keeps the colour its own status earns it, not a muted one.
-    expect(within(filed).getByTitle("error session").className).toContain("bg-destructive");
-    // And the age is not struck through either. Asserted rather than implied: "only the title" is a
-    // claim about the other two cells, so a test that reads one of them proves half of it. Taken
-    // positionally, as the row-shape test above does - dot, title, time - with the text checked so a
+    // The status is still stated, in the row's own name rather than in a colour.
+    expect(filed.getAttribute("aria-label")).toContain("error");
+    // And the age is not struck through. Asserted rather than implied: "only the title" is a claim
+    // about the other cell, so a test that reads only the title proves half of it. Taken
+    // positionally, as the row-shape test above does - title, time - with the text checked so a
     // reordering cannot make this assert about the wrong cell.
-    const when = [...filed.children][2]!;
+    const when = [...filed.children][1]!;
     expect(when.textContent).toBe("11m ago");
     expect(when.className).not.toContain("line-through");
 
@@ -530,20 +532,32 @@ describe("chat list rows", () => {
   });
 
   /**
-   * The editor keeps the row's shape - dot still there, input where the title was - rather than
-   * replacing the `<li>` with a bare full-width field. The list not twitching mid-edit is the point,
-   * and "the row you clicked is the row you are editing" is the reason.
+   * The editor keeps the row's shape - the input sits where the title was, in the same indent -
+   * rather than replacing the `<li>` with a bare full-width field. The list not twitching mid-edit is
+   * the point, and "the row you clicked is the row you are editing" is the reason.
+   *
+   * The dot the editor used to preserve is gone from both, so what is asserted instead is the
+   * indent: the input starts where the title did, which is the whole of "same shape" now. Read off
+   * the resting row rather than written down as `pl-5`, so that changing one side's indent and not
+   * the other fails here -- a literal would happily agree with itself while the two drifted apart.
+   * The class is the claim because jsdom has no layout: `scenarios.spec.ts` measures the pixels.
    */
-  it("edits the name in place, keeping the row's status dot", async () => {
+  it("edits the name in place, keeping the row's shape", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
+    const resting = screen.getByLabelText(/^open session Fix the transport race/);
+    const indent = [...resting.classList].filter((name) => name.startsWith("pl-"));
+    expect(indent).toHaveLength(1);
+
     await user.dblClick(screen.getByText("Fix the transport race"));
     const editing = screen.getByLabelText("session name").parentElement!;
-    expect(within(editing).getByTitle("running session")).toBeDefined();
+    expect(within(editing).queryByTitle(/session$/)).toBeNull();
     expect(within(editing).queryByLabelText("claude session")).toBeNull();
+    // Same left indent as the row it replaced, which is what stops the name moving as the edit opens.
+    expect([...editing.classList].filter((name) => name.startsWith("pl-"))).toEqual(indent);
   });
 
   /**

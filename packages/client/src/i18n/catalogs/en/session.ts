@@ -258,7 +258,6 @@ export const session = {
      * sentence is the language's business.
      */
     openDoneSessionAria: "open done session {{title}}, {{status}}, active {{when}}",
-    statusTitle: "{{status}} session",
     /**
      * The @-mention badge, and the sentence a screen reader hears instead of it.
      *

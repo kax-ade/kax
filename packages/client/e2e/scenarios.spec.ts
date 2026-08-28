@@ -102,31 +102,30 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
 
-  // One line, in order: status dot, title, time - and no badge and no vendor icon. The dot leads the
-  // row now, so liveness sits at the reader's entry point in a fixed column rather than trailing a
-  // timestamp whose width moves; the vendor badge is gone entirely, because the machine heading
-  // above the row already says which vendor its sessions run.
+  // One line, in order: title, time - and no badge, no vendor icon and no status dot. The dot led
+  // the row until it was deleted (design 2026-08-28): it painted a colour on every row to restate
+  // what the row's own name says in words, so a busy machine was a column of identical green. The
+  // vendor badge went earlier and for the same kind of reason - the machine heading above the row
+  // already says which vendor its sessions run.
   const first = rows.first();
-  await expect(first.locator("> *")).toHaveCount(3);
+  await expect(first.locator("> *")).toHaveCount(2);
   const box = await first.boundingBox();
   expect(box!.height).toBeLessThan(36);
-  const dot = first.locator("> *").nth(0);
-  const dotBox = (await dot.boundingBox())!;
-  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
-  expect(dotBox.x).toBeLessThan(timeBox.x);
-  // The dot leads the *title* too, which is the claim worth pinning: "first child" alone would still
-  // hold if the row's flow direction were reversed under it.
-  const titleBox = (await first.locator("> *").nth(1).boundingBox())!;
-  expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(titleBox.x);
-  // The dot is decorative now, with the status stated in words in the row's own accessible name:
-  // an `aria-label` on the button **replaces** its children, so labelling the dot did not expose it.
-  await expect(dot).toHaveAttribute("title", "running session");
+  const titleBox = (await first.locator("> *").nth(0).boundingBox())!;
+  const timeBox = (await first.locator("> *").nth(1).boundingBox())!;
+  expect(titleBox.x).toBeLessThan(timeBox.x);
+  // The status survives the dot's deletion, in the row's accessible name. An `aria-label` on the
+  // button **replaces** its children, so this is the only place a screen reader can find it.
   await expect(first).toHaveAttribute("aria-label", /running/);
   await expect(chats.getByLabel("read-only")).toHaveCount(0);
+  // And the title still sits in the indent the dot used to occupy, flush under the machine heading
+  // that owns these rows, rather than sliding left into the heading's own dot column.
+  const heading = chats.getByText("Studio Workstation");
+  expect(Math.abs(titleBox.x - (await heading.boundingBox())!.x)).toBeLessThanOrEqual(1);
 
-  // Neither the dot nor the time is pushed out of the row: a `dot.x < time.x` check alone passes
-  // just as happily when both have overflowed off the end of a narrow sidebar.
-  expect(dotBox.x).toBeGreaterThanOrEqual(box!.x);
+  // Neither cell is pushed out of the row: a `title.x < time.x` check alone passes just as happily
+  // when both have overflowed off the end of a narrow sidebar.
+  expect(titleBox.x).toBeGreaterThanOrEqual(box!.x);
   expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(box!.x + box!.width);
   expect(timeBox.y).toBeGreaterThanOrEqual(box!.y);
   expect(timeBox.y + timeBox.height).toBeLessThanOrEqual(box!.y + box!.height);

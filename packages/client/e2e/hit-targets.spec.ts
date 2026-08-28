@@ -231,8 +231,8 @@ test("the row's action menu is a 24px target and stays in its corner", async ({ 
    * The row's own button is `w-full` and its `pr-7` is *padding*, so that gutter is part of its hit
    * area too - the trigger merely sits on top of it. Growing the trigger therefore converts a strip
    * of "open" into "more actions", and the assertion that matters is that the strip stays inside the
-   * gutter: the status dot, the title and the timestamp must all still open the session. Sampled at
-   * the row's midpoint and one pixel left of where the trigger's target begins.
+   * gutter: the title and the timestamp must both still open the session. Sampled at the row's
+   * midpoint and one pixel left of where the trigger's target begins.
    */
   const open = row.locator("button[aria-label^='open session']");
   for (const point of [

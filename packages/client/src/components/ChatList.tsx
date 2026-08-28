@@ -19,12 +19,6 @@ import { useMachineSessionView } from "./useMachineSessionView.js";
 import type { HostGroup } from "./session-list.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 
-const STATUS: Record<string, string> = {
-  running: "bg-ok",
-  ended: "bg-muted-foreground",
-  error: "bg-destructive",
-};
-
 /**
  * How often the rows re-date themselves. Half a minute, so "just now" is never more than ~30s stale
  * at the one boundary a person is watching; every coarser boundary (m -> h -> d) is far enough away
@@ -402,31 +396,6 @@ function DraftRow({
 }
 
 /**
- * The status dot, and it leads the row rather than trailing it.
- *
- * It used to sit at the far right, after the timestamp, where it was the last thing a left-to-right
- * reader reached and the first thing a narrowing sidebar squeezed. Liveness is what somebody scans a
- * conversation list *for* - "which of these is still going" - so it belongs at the eye's entry
- * point, ahead of the name, in one straight column the reader can run down.
- * Every other cell on the row is elastic or right-aligned; this one is a fixed 6px at a fixed
- * offset, which is what makes a column out of it.
- *
- * Still decorative, and for the unchanged reason: the row's own `aria-label` states the status in
- * words, so announcing it again would be the same fact twice. Colour alone is fine for a *duplicate*
- * cue.
- */
-function StatusDot({ status }: { status: string }) {
-  const t = useT();
-  return (
-    <span
-      aria-hidden
-      title={t("session.chatList.statusTitle", { status })}
-      className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[status] ?? "bg-muted-foreground")}
-    />
-  );
-}
-
-/**
  * One item of {@link SessionRowMenu}, which may be dead - and if it is, says why *reachably*.
  *
  * **`aria-disabled`, not Radix's `disabled`**, which is the same choice `SessionHeader` makes for
@@ -684,8 +653,7 @@ function SessionRow({
   if (draft !== undefined) {
     return (
       <li className={shell}>
-        <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2">
-          <StatusDot status={session.status} />
+        <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-5 pr-2">
           <input
             autoFocus
             aria-label={t("session.chatList.sessionNameAria")}
@@ -730,22 +698,27 @@ function SessionRow({
           : session.done === true
             ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
             : t("session.chatList.openSessionAria", { title, status: session.status, when })}
-        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
+        /*
+          `pl-5` rather than `pl-2`: the padding is what the status dot used to occupy, so the titles
+          stay in the column they have always been in -- flush under the machine name above them,
+          which is the indent that says these rows belong to that heading.
+        */
+        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-5 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
-        <StatusDot status={session.status} />
         {/* The only elastic cell on the row: everything on either side of it is `shrink-0`, so a
             long title is truncated rather than pushing the time off the end of a narrow sidebar.
 
-            **No vendor mark leads it**, only the dot. Sessions are grouped under the machine that
-            runs them and a machine is one vendor's, so a badge on the row restated its own heading -
-            the same glyph on every row of the group, carrying nothing that told one row from the
-            next. The vendor is still on the session's own header, read once rather than N times.
+            **Nothing leads the title.** There was a status dot here, and before that a vendor mark;
+            both are gone (design 2026-08-28). The vendor said the same thing on every row of a group
+            whose heading already named it, and the dot was a colour restating what the row's own
+            accessible name says in words -- twenty rows of green telling the reader that twenty
+            conversations exist, which they can see. Liveness is on the session's own header, where
+            it is read once by whoever opened it.
 
-            **Only the title is dimmed and struck through.** The status dot and the timestamp keep
-            their own colours deliberately (design §3.3): a session that ended in error is still an
-            error after somebody files it, and its age is still its age. Striking the whole row would
-            overwrite two facts to restate one.
+            **Only the title is dimmed and struck through.** The timestamp keeps its own colour
+            deliberately (design §3.3): a filed session's age is still its age, and striking the
+            whole row would overwrite that to restate one fact.
 
             **Double-click renames**, which is the gesture a name in any file tree already answers to
             and the reason the menu is not the only way in. `select-none` because the alternative to
