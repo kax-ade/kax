@@ -153,6 +153,25 @@ impl MirrorIndex {
 /// It holds no machine id: the reply echoes `cmd.machine_id`, exactly as the `fs.*` replies do. That
 /// is what lets one instance serve every relay binding, so `binding_host` needs no per-binding
 /// construction and the local socket answers from the same object.
+///
+/// # The echo, and where it is arguably wrong
+///
+/// Two different fields carry a machine id and only one of them is obviously an echo:
+///
+/// - **`SessionSearchResult.machine_id`** is envelope, alongside `request_id`. Echoing the request is
+///   what correlation *means*, and it is right.
+/// - **`SessionSearchHit.machineId`** is data. A client uses it to decide which machine to attach to
+///   or open a session on, so it should be self-describing — and it is currently whatever the caller
+///   put in the command. A caller that sends a stale or wrong id gets hits labelled with it and then
+///   routes to a machine that does not hold them.
+///
+/// Left as the echo here, deliberately, and this is why rather than an oversight: **there is no
+/// authoritative id at this layer to use instead.** `cadre_daemon::Deps` has none, `SessionManager`
+/// exposes none, and the daemon's own answer (`daemon.rs`'s `stamped_machine_id`) is
+/// `bindings.first()` — a *choice* among per-binding ids that may differ, made for `daemon.info`.
+/// Picking one of several here would be inventing an identity, not reading one. `history.rs` and
+/// `host.rs` echo for the same reason, so a fix belongs at all three at once, together with a
+/// decision about what a multi-binding daemon's own id *is*. Tracked in #517.
 pub struct SearchService {
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
@@ -291,7 +310,28 @@ impl SearchService {
                 path: tracked.path,
                 session_id: tracked.session_id,
                 session_name: entry.map(|e| e.name.clone()),
-                vendor: entry.map_or(tracked.vendor, |e| e.vendor),
+                /*
+                  **The owning root wins over the roster, which is the reverse of what this was.**
+
+                  `target.vendor` is not a label on the reply — it *selects the normalizer*
+                  (`search_transcripts`' match on `target.vendor` picks
+                  `normalize_claude_transcript_record` or `normalize_codex_rollout`), so getting it
+                  wrong does not mislabel a hit, it hands a Codex rollout to the Claude reader and
+                  every line fails to normalize. The result is a session that is searched, counted in
+                  `scannedSessions`, charged to `scannedBytes`, and returns nothing — a silently empty
+                  search over a file full of matches.
+
+                  `TrackedTranscript::vendor` comes "from the disjoint source root that owns the path"
+                  (its own doc), which is the only one of the two that answers the question being
+                  asked: what format is the file on disk. The roster's `vendor` is what the *session*
+                  was registered as, and the two can disagree — a take-over, a re-registration, or a
+                  transcript the vendor moved. Preferring the roster meant preferring the field that
+                  cannot know.
+
+                  The other target path below is unaffected: it asked `locate` for a specific vendor's
+                  root, so there the two agree by construction.
+                */
+                vendor: tracked.vendor,
             });
         }
 
@@ -365,9 +405,20 @@ impl SearchService {
     /// machine whose live sessions have no transcript on disk at all — a vendor that has not
     /// flushed yet — where the cost is every ring's buffered events matched under the lock. Rings
     /// are capped (`SESSION_RING_CAPACITY` events each) and the hit count is capped again below, so
-    /// the bound is a few thousand cheap substring tests rather than anything unbounded; splitting
-    /// it into a copy-then-match pass would trade that for cloning every buffered event, which is
-    /// the more expensive half of the work.
+    /// the bound is a few thousand cheap substring tests rather than anything unbounded.
+    ///
+    /// **What splitting it into a copy-then-match pass would and would not save.** This comment used
+    /// to say such a split would "trade that for cloning every buffered event" — which was wrong, and
+    /// wrong in the flattering direction: the loop below already does
+    /// `event.event.data.clone()` for **every event it reaches**, matched or not, because
+    /// `NormalizedEvent::new` takes the payload by value. The cloning is paid either way. What a copy
+    /// pass would actually save is only the *lock hold*. Nor would it cost a second clone of the
+    /// payload — the copy taken under the lock can be **moved** into `NormalizedEvent::new`
+    /// afterwards, since that takes it by value — so the real cost is the intermediate `Vec` and its
+    /// allocation, which is smaller again. That is a much narrower trade than the original comment
+    /// claimed, and it is recorded as it is rather than dressed up: the lock is held because the walk
+    /// is short and bounded, and the honest reason to revisit it would be contention someone measured.
+    /// (Both corrections raised by independent review passes.)
     fn ring_hits(
         &self,
         cmd: &SessionSearchCmd,
@@ -381,11 +432,39 @@ impl SearchService {
         let by_id: HashMap<&str, &SearchRosterEntry> =
             roster.iter().map(|entry| (entry.session_id.as_str(), entry)).collect();
 
-        // Room to rank with, not the whole page: the seed is ranked against the file hits and cut
-        // to `limit` afterwards, so a handful of pages' worth is enough to make the ordering
-        // meaningful, and the cap stops a machine with many unflushed sessions from building a
-        // multi-megabyte seed the reply would throw away. Reaching it is a truncation and says so.
-        let ring_cap = query.limit().saturating_mul(8);
+        /*
+          **`limit - 1`, not `limit * 8`** — and the old factor did not merely waste memory, it made
+          file hits *unreachable*.
+
+          The arithmetic. The seed is handed to `search_transcripts_from`, which stops a target's scan
+          the moment `out.hits.len() >= limit` and then ranks and cuts to `limit` in `finish`. Write
+          the seed size `S`:
+
+          - `S >= limit` — the file scan's **first** push already overshoots, so it stops there, the
+            cursor advances *past* that hit, and `finish` sorts `S + 1` hits down to `limit`. If the
+            file hit is the one dropped, it has been consumed by the cursor and omitted from the page:
+            no later request can reach it. `truncated` is set, so it is not silent — but "we could not
+            show you everything" is a poor substitute for a result that no longer exists anywhere.
+          - `S <= limit - 1` — the scan pushes exactly `limit - S` hits and stops at the limit, so
+            `finish` sees exactly `limit` and truncates **nothing**. Every consumed hit is on the page.
+
+          So the cap is `limit - 1`: the largest seed for which the overshoot is unreachable. With
+          `limit * 8` the first case was the normal one, and it is reachable whenever several live
+          sessions have no locatable transcript — a just-spawned session, or any Gemini session, both
+          of which land in the ring pass by construction.
+
+          `max(1)` because a cap of zero would make a live message unfindable altogether, which is the
+          worse failure: the rings exist precisely for the session whose file the vendor has not
+          written yet. That leaves one residual case, `limit == 1`, where `S` and `limit` are both 1
+          and the overshoot is arithmetically unavoidable — a single-result page cannot both rank the
+          ring against the files and guarantee not to drop one of them. Named rather than papered over;
+          paging a one-wide page is degenerate anyway.
+
+          The seed is still ranked against the file hits rather than appended after them, which is the
+          whole reason `search_transcripts_from` takes a seed at all. Reaching the cap is still a
+          truncation and still says so.
+        */
+        let ring_cap = ring_seed_cap(query.limit());
 
         let mut out = SearchOutcome::default();
         let mut scanned: HashSet<String> = HashSet::new();
@@ -427,6 +506,17 @@ impl SearchService {
         out.scanned_sessions = i64::try_from(scanned.len()).unwrap_or(i64::MAX);
         out
     }
+}
+
+/// How many ring hits may be seeded into a page of `limit` — see `ring_hits` for the arithmetic.
+///
+/// A named function rather than an expression inside the loop so the rule can be *tested*. The
+/// property it maintains — a hit the cursor consumed is never dropped by the ranking — is invisible
+/// at any single call site and is exactly the kind of invariant that gets tuned away by someone who
+/// reads `limit - 1` as an off-by-one.
+#[must_use]
+fn ring_seed_cap(limit: usize) -> usize {
+    limit.saturating_sub(1).max(1)
 }
 
 /// A transcript's mtime in epoch ms, or `0` when the filesystem will not say.
@@ -1066,6 +1156,26 @@ mod tests {
                 },
             )
             .await;
+    }
+
+    /// The seed cap leaves room for at least one file hit — the #461 invariant, as arithmetic.
+    ///
+    /// `search_transcripts_from` stops a target's scan once `hits.len() >= limit` and then ranks and
+    /// cuts to `limit`. With a seed of `S`, the scan pushes `limit - S` hits and `finish` truncates
+    /// nothing **iff** `S <= limit - 1`. At `S >= limit` — which `limit * 8` made the normal case —
+    /// the first file hit is consumed by the cursor and may then be ranked off the page, where no
+    /// later request can reach it.
+    #[test]
+    fn the_ring_seed_always_leaves_room_for_a_file_hit() {
+        for limit in 2..=cadre_adapter::search::SEARCH_LIMIT_MAX {
+            let cap = ring_seed_cap(limit);
+            assert!(cap < limit, "a seed of {cap} fills a page of {limit} and can cost a file hit");
+            assert!(cap >= 1, "a cap of zero would make a live message unfindable");
+        }
+        // The residual case, recorded rather than hidden: a one-wide page cannot both rank the ring
+        // against the files and promise not to drop one of them.
+        assert_eq!(ring_seed_cap(1), 1);
+        assert_eq!(ring_seed_cap(0), 1, "and a zero limit cannot underflow");
     }
 
     /// A service with an empty mirror index: whatever it finds came from a ring.
