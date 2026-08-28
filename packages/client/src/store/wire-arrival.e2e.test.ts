@@ -43,6 +43,9 @@ import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 
 let daemon: RunningDaemon | undefined;
+let second: RunningDaemon | undefined;
+/** A state directory that outlives a daemon's own root, so a second boot can inherit it. */
+let kept: string | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
 /** The home this test made, so it is removed rather than left as 120 files per run. */
 let home: string | undefined;
@@ -52,8 +55,12 @@ afterEach(async () => {
   engine = undefined;
   await daemon?.stop();
   daemon = undefined;
+  await second?.stop();
+  second = undefined;
   if (home !== undefined) rmSync(home, { recursive: true, force: true });
   home = undefined;
+  if (kept !== undefined) rmSync(kept, { recursive: true, force: true });
+  kept = undefined;
 });
 
 /**
@@ -153,4 +160,123 @@ describe("how title frames arrive off a real wire", () => {
     // machine.
     expect(titled.size).toBeGreaterThanOrEqual(SAMPLE);
   }, DAEMON_TEST_TIMEOUT_MS);
+});
+
+/**
+ * Whether the title storm is a cost per **boot** or a cost per **corpus**.
+ *
+ * It decides whether batching these frames at the daemon is worth a protocol change. The client can
+ * only make each frame cheap — ~6.9ms, so ~2s for 287 — and the wire measurement above shows they
+ * arrive one at a time, so there is nothing left to coalesce. Emitting *fewer* is the only lever
+ * left, and how much it is worth depends entirely on how often the storm happens.
+ *
+ * `crates/cadre-daemon-support/src/mirror_title.rs` persists each derived title beside the size it
+ * was derived at, and `derive_titles` re-derives only what has **grown**. If that works, a second
+ * daemon over the same state directory should emit almost nothing, and the storm is a one-off per
+ * corpus rather than something a user meets every launch.
+ */
+describe("whether a second boot pays for titles again", () => {
+  it("re-derives almost nothing when the titles are already remembered", async () => {
+    const COUNT = 60;
+    home = homeWithTranscripts(COUNT);
+
+    /*
+      The daemon's own account of its titling pass, not the client's.
+
+      Counting frames that *carry* a title cannot answer this: on a second boot the memo is applied
+      at registration, so the adoption frames carry titles too and the count is identical for two
+      completely different reasons. (It measured 57 and 57, which is what exposed the mistake — the
+      same wave-confusion an earlier version of the test above had.) `CADRE_TIMING` makes the daemon
+      report how many entries the titling pass actually took, which is the quantity in question.
+    */
+    const passes = (which: RunningDaemon): number[] =>
+      [...which.output().matchAll(/mirror\.derive_titles [\d.]+ms n=(\d+)/g)]
+        .map((match) => Number(match[1]));
+    const derived = (which: RunningDaemon): number =>
+      passes(which).reduce((sum, n) => sum + n, 0);
+
+    /**
+     * Connect a client, wait for `until`, and disconnect — even if the wait throws.
+     *
+     * Discovery only titles what it has adopted, and it adopts because a client is attached, so the
+     * connection is part of the measurement rather than incidental. `try/finally` because a wait
+     * that times out otherwise leaves a live socket for `afterEach` to know nothing about.
+     */
+    const withClient = async (
+      which: RunningDaemon,
+      until: () => Promise<void>,
+    ): Promise<void> => {
+      const store = createSessionStore();
+      store.getState().setDaemonUrl(which.url);
+      store.getState().setUserId("u-wire");
+      const own = createEngine();
+      createController(store, own);
+      try {
+        await own.connect(which.url);
+        await until();
+      } finally {
+        own.disconnect();
+      }
+    };
+
+    /*
+      A state directory of **our** own, outside the daemon's root.
+
+      `stop()` removes that root wholesale, so the first daemon's own `stateDir` — which lives inside
+      it — is gone by the time a second boot could reuse it. Handing it back produced two cold boots
+      and a confident "the memo does not work", when a daemon driven by hand over a persistent
+      directory derives 30 on the first boot and 0 on the second.
+    */
+    kept = mkdtempSync(join(tmpdir(), "cadre-wire-state-"));
+    daemon = await startDaemon({ mirror: true, home, stateDir: kept, env: { CADRE_TIMING: "1" } });
+    const cold = daemon;
+    await withClient(cold, async () => {
+      // The **whole corpus**, not merely a pass with something in it. `> 0` would be satisfied by a
+      // single-transcript pass, and `first` would then be 1 — against which a second-boot zero
+      // proves nothing at all. (Raised by an independent review.)
+      await cold.waitFor(
+        () => derived(cold) >= COUNT,
+        `the cold boot titled fewer than ${COUNT} transcripts`,
+        40_000,
+      );
+      // Then a window for a further pass that was going to happen anyway, so `first` is the total
+      // rather than the first instalment of it.
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+    });
+    const first = derived(daemon);
+    await daemon.stop();
+    daemon = undefined;
+
+    // Same corpus, same state directory: everything the first boot derived is on disk.
+    second = await startDaemon({ mirror: true, home, stateDir: kept, env: { CADRE_TIMING: "1" } });
+    const warm = second;
+    await withClient(warm, async () => {
+      /*
+        Wait for the titling pass to have **run**, not for a count to appear.
+
+        This is the difference between a measurement and a tautology. The answer expected here is
+        zero, and `derived()` is also zero when the daemon never got that far, when `CADRE_TIMING`
+        did not take, and when the regex stopped matching — so asserting on the count alone would
+        pass for three reasons that have nothing to do with the memo. A *pass line* is the evidence
+        that the pass happened; its `n` is then worth reading. (Raised by an independent review.)
+      */
+      await warm.waitFor(
+        () => passes(warm).length > 0,
+        "the second boot never ran a titling pass, so its zero would mean nothing",
+        40_000,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 8_000));
+    });
+    const again = derived(warm);
+    expect(
+      passes(warm).length,
+      "the second boot must be observed running titling passes for its count to mean anything",
+    ).toBeGreaterThan(0);
+
+    // eslint-disable-next-line no-console -- the measurement is the output of this test
+    console.log(`[wire] titles derived: ${first} on a cold boot, ${again} on a second over the same state`);
+    expect(first).toBeGreaterThan(0);
+    // The claim `mirror_title.rs` makes: a restart inherits the memo instead of rebuilding it.
+    expect(again).toBeLessThan(first / 2);
+  }, DAEMON_TEST_TIMEOUT_MS * 3);
 });
