@@ -617,10 +617,17 @@ export interface AuditPalette {
  *   `ui/switch.tsx` paints the *unchecked track* `bg-input`, and a switch whose off state is the
  *   same value as the surface behind it has no off state.
  *
- *   `border` used to be here as the edge of a text field - the composer was `border border-border
- *   bg-background`. Nothing draws that edge any more: fields are filled (`bg-accent` in
- *   `ui/input.tsx`), and the whole app separates by fill rather than by rules. The floor stays
- *   because the token still reaches the screen as a *shape*, not because a border does.
+ *   `border` is also the edge of a text field again, and the floor is load-bearing for two readers
+ *   rather than one. `ui/input.tsx` is still filled (`bg-accent`) and separates by fill - but
+ *   `composer-chrome.ts` draws the composer card's edge from this token and *fades* it, 45% towards
+ *   `--card` at rest, and that faded edge is the affordance telling the reader where the field is.
+ *
+ *   **What this audit does and does not buy that card.** It measures the whole token against its
+ *   surface; a `color-mix` of it has no floor here or anywhere else. The card learned that the hard
+ *   way: its edge was briefly the *only* focus indicator, which put a mix in a position the audit
+ *   had never underwritten, and on a palette whose `border` sits near `surface` the state change
+ *   fell to 1.47:1. The composer now indicates focus with `--ring` for that reason. So: keep this
+ *   floor for the resting edge and the switch track, and do not read it as cover for a mix.
  *
  * ## What this list assumes, and where it stops
  *
