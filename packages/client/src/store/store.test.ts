@@ -1893,10 +1893,17 @@ describe("redundant roster frames", () => {
   const lifecycle = (s: SessionSummary): DaemonEventMsg => ({
     type: "session.lifecycle", sessionId: s.sessionId, change: "created", summary: s,
   });
+  /** The summary the roster is actually holding for `s-1`. */
+  const heldIn = (store: ReturnType<typeof createSessionStore>): SessionSummary | undefined =>
+    store.getState().contexts.get(store.getState().active.contextId)?.sessions.get("s-1");
 
   it("publishes nothing for a summary identical to the one already held", () => {
     const store = createSessionStore();
     store.getState().applyEvent(lifecycle(summary));
+    // The seed has to have landed, or this case would also pass with `session.lifecycle` handling
+    // removed altogether — a publish count of zero over an empty roster proves nothing.
+    // (Raised by an independent review.)
+    expect(heldIn(store)).toEqual(summary);
 
     let publishes = 0;
     const stop = store.subscribe(() => { publishes += 1; });
@@ -1924,8 +1931,7 @@ describe("redundant roster frames", () => {
 
       expect(publishes, `a changed summary must publish: ${JSON.stringify(changed)}`).toBe(1);
       // And the roster must actually hold the new value, not merely have published.
-      expect(store.getState().contexts.get(store.getState().active.contextId)?.sessions.get("s-1"))
-        .toEqual(changed);
+      expect(heldIn(store)).toEqual(changed);
       // Restore, so each case starts from the same held summary.
       store.getState().applyEvent(lifecycle(summary));
     }
@@ -1957,5 +1963,8 @@ describe("redundant roster frames", () => {
     stop();
 
     expect(publishes).toBe(1);
+    // And the *shape* is now the incoming one. Asserting only the publish would leave the point of
+    // the presence check — which object shape the roster ends up holding — unstated.
+    expect(Object.hasOwn(heldIn(store) ?? {}, "modifiedAt")).toBe(true);
   });
 });

@@ -26,27 +26,33 @@ const SMALL_ROSTER = 12;
  *    subscriptions, and nothing is virtualised or `memo`ised — so the one-render cost could simply
  *    be large. The fix would be windowing and a lazier row.
  * 2. **N updates each repainting the list.** Titles arrive *behind* the roster, one
- *    `session.lifecycle` per conversation (`events.ts:255-258` says so), and that message type is
- *    excluded from the microtask coalescing that `session.event` gets — so the list may be
- *    rebuilt once per conversation. The fix would be to coalesce, and windowing would barely help.
+ *    `session.lifecycle` per conversation (`events.ts:255-258` says so), so the list is rebuilt once
+ *    per conversation. This is the one that cost the ten seconds, and the fix was **not** coalescing
+ *    the frames — `src/store/wire-arrival.e2e.test.ts` shows a real daemon delivers them one per
+ *    microtask checkpoint, leaving nothing to coalesce with. It was making one frame cheap, by
+ *    `memo`ising the row.
  *
  * These two are indistinguishable from a stopwatch on the whole app, which is why they are measured
  * apart here.
  *
  * # What is asserted, and what a green run therefore means
  *
- * **A ratio, never a wall-clock budget.** A millisecond threshold tuned on one machine is a flake
- * generator on CI hardware, but the ratio between the storm and the paint of the same roster is a
- * property of the code: both move together when the machine is slow.
+ * One guard: [`MS_PER_FRAME_CEILING`] — what one frame costs when it arrives alone. It guards the row
+ * `memo`, which measurement showed is what actually absorbs the storm.
+ * There is deliberately no second guard for the controller's microtask buffer, because there is no
+ * longer a buffer for `session.lifecycle` to guard: a burst-collapse assertion was written, failed to
+ * fail when the buffer was deleted, and the mechanism was reverted instead. See `controller.ts`.
  *
- * The first version of this file asserted only that the numbers were **above zero**, while this
- * comment already claimed it asserted the ratio. It did not, and the gap was measured rather than
- * noticed: deleting the `memo` from `SessionRow` still passed the assertions and failed only by
- * Playwright's 30s timeout, three storms in. So a 8x regression was caught by accident and read as a
- * flaky timeout, and a 2-3x regression passed silently — which is the worst state for a performance
- * harness, because it looks like a guard.
+ * It is a **wall-clock budget**, which an earlier version of this comment swore the file would never
+ * contain. It contains one because two ratio-shaped guards were tried first and both failed a
+ * mutation test — the histories are on the constant itself, and they are the argument for the budget
+ * rather than an apology for it.
  *
- * [`STORM_TO_PAINT_CEILING`] is the guard. It is deliberately loose: see its own note.
+ * The version before that asserted only that the numbers were **above zero**, while this comment
+ * already claimed it asserted a ratio. It did not, and the gap was found by measurement rather than
+ * by reading: deleting the `memo` still passed every assertion and failed only on Playwright's 30s
+ * timeout, three storms in. So an 8x regression read as flaky infrastructure and a 2-3x one passed in
+ * silence — the worst state available to a performance harness, because it looks like a guard.
  */
 
 /**
@@ -105,10 +111,14 @@ async function readNumber(page: import("@playwright/test").Page, key: string): P
 
 test.describe("chat list at roster size", () => {
   /*
-    One test, not two, because the guard is a *ratio* and needs both numbers from the same run on the
-    same machine. And a long explicit timeout, because the failure this exists to catch makes the
-    storm slower: on the default 30s a reverted `memo` aborted three storms in and reported a
-    timeout, which reads as infrastructure rather than as the regression it was.
+    One test, not two, because the paint and the storm are compared and reported together and a
+    ratio-shaped guard needed both from the same machine. That guard did not survive (see
+    `MS_PER_FRAME_CEILING`), but keeping the numbers side by side is still what makes the printout
+    readable — and it is what showed that painting the rows was never the problem.
+
+    A long explicit timeout, because the failure this exists to catch makes the storm *slower*: on
+    the default 30s a reverted `memo` aborted three storms in and reported a timeout, which reads as
+    infrastructure rather than as the regression it was.
   */
   test.setTimeout(300_000);
 
@@ -207,7 +217,7 @@ test.describe("chat list at roster size", () => {
       `Each of ${ROSTER} title frames cost ${perFrame.toFixed(1)}ms, over the `
       + `${MS_PER_FRAME_CEILING}ms ceiling. A frame that lands in single-digit milliseconds `
       + "re-renders one row; one that costs tens re-renders the whole list. Check that SessionRow is "
-      + "still memo()'d and that session.lifecycle is still deferred in controller.ts.",
+      + "still memo()'d.",
     ).toBeLessThan(MS_PER_FRAME_CEILING);
   });
 });

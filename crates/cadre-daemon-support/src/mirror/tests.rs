@@ -1889,28 +1889,40 @@ async fn a_panicking_stat_shard_loses_its_own_slice_and_no_other() {
         .map(|index| dir.write(format!("k-{index}.jsonl"), "x"))
         .collect();
 
-    let good = {
-        let kept = kept.clone();
+    let later: Vec<PathBuf> = (0..2)
+        .map(|index| dir.write(format!("z-{index}.jsonl"), "y"))
+        .collect();
+
+    /// One shard's worth of work, and a delay so the *second* surviving shard finishes first.
+    fn shard(paths: Vec<PathBuf>, delay_ms: u64) -> tokio::task::JoinHandle<Vec<(PathBuf, StatInfo)>> {
         tokio::task::spawn_blocking(move || {
-            kept.into_iter()
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            paths
+                .into_iter()
                 .filter_map(|path| {
                     let info = std::fs::metadata(&path).ok().as_ref().and_then(stat_info)?;
                     Some((path, info))
                 })
                 .collect::<Vec<_>>()
         })
-    };
+    }
+
     let doomed = tokio::task::spawn_blocking(|| -> Vec<(PathBuf, StatInfo)> {
         panic!("a shard died");
     });
+    // The slow one is handed over *first*, so completion order is the reverse of handle order and the
+    // assertion below is about the join order rather than about which thread happened to win.
+    let slow = shard(kept.clone(), 60);
+    let quick = shard(later.clone(), 0);
 
-    // Doomed first, so a naive implementation that stopped at the first error would drop the good
-    // shard behind it and this would catch that rather than the panic alone.
-    let got = collect_shards(vec![doomed, good], 3).await;
+    // Doomed first, so an implementation that stopped at the first error would drop both surviving
+    // shards behind it — this catches that as well as the panic itself.
+    let got = collect_shards(vec![doomed, slow, quick], 3).await;
 
+    let want: Vec<PathBuf> = kept.iter().chain(later.iter()).cloned().collect();
     assert_eq!(
         got.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(),
-        kept,
-        "the surviving shard's paths must arrive, in order"
+        want,
+        "surviving shards must arrive in handle order, whichever finished first"
     );
 }
