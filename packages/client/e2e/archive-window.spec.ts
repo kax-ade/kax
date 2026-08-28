@@ -129,6 +129,14 @@ test("a window step keeps the reader's place even when the content reflowed whil
     .toBeGreaterThan(SEAM_LOOKAHEAD_PX + AT_BOTTOM_PX);
 
   await page.evaluate(() => window.__cadreArchiveGate!.hold());
+  /*
+    Nothing held yet, so the one held below is provably the step and not a straggler from the initial
+    read. Without this baseline `pending >= 1` would also be satisfied by a first-window chunk that
+    had not landed, and the case would go on to measure a load rather than a prepend. (The absence of
+    `FROM_THE_STEP` before the release says the same thing from the other end; this says it about the
+    request rather than about the text, which is where the ambiguity actually is.)
+  */
+  expect(await page.evaluate(() => window.__cadreArchiveGate!.pending)).toBe(0);
 
   // Standing in the band asks for the step, because the scroll *is* the request. Retried: the reader
   // starts at the end, and a `scroll` is dispatched once per frame with wherever the box ended up.

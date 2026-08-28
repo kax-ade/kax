@@ -592,13 +592,19 @@ const VIEWPORT_ATTR = "data-transcript-viewport";
 /**
  * The id of the **first mounted message**, published on the window marker for readers outside.
  *
- * This is {@link WindowedMessages}'s own arrival signal - `ids[0]` changes when, and only when,
- * transcript has been prepended - written where a component that cannot reach the runtime can read
- * it. `ArchivedSessionView` is that component: it prepends a page of archive from *outside* the
- * transcript, has to re-anchor the reader when it lands, and had nothing to key on but the scroll
- * box getting taller. A height is forgeable - a webfont settling changes it and mutates nothing -
- * so the anchor was spent on the reflow and the real prepend landed uncompensated (the same class
- * of defect as #498). An id is not forgeable by a reflow.
+ * This is {@link WindowedMessages}'s own arrival signal, written where a component that cannot reach
+ * the runtime can read it. `ArchivedSessionView` is that component: it prepends a page of archive
+ * from *outside* the transcript, has to re-anchor the reader when it lands, and had nothing to key
+ * on but the scroll box getting taller. A height is forgeable - a webfont settling changes it and
+ * mutates nothing - so the anchor was spent on the reflow and the real prepend landed uncompensated
+ * (the same class of defect as #498). An id is not forgeable by a reflow.
+ *
+ * **The head of what is mounted, which is a prepend *or* a window slide.** Growth below never moves
+ * it, and neither does anything about layout; what does, besides a prepend, is {@link
+ * liveWindowStart} dropping messages off the top once the conversation outgrows {@link WINDOW_STEP}
+ * with the reader at the bottom. That is the residual the effect in {@link WindowedMessages} answers
+ * with `start > saved.atStart`, and the one `ArchivedSessionView` answers with `data-holding-back`.
+ * A reader of this attribute needs one of those; the id alone does not distinguish the two.
  *
  * Published from the marker's own render rather than from an effect, so the attribute and the
  * message nodes it describes land in the same commit; a reader watching for the attribute therefore

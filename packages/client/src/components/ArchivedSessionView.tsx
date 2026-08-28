@@ -308,9 +308,21 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    * one moment at which a height difference is guaranteed to be a lie.
    *
    * `data-transcript-head` is the transcript's own signal, published on the window marker for
-   * exactly this reader (see `HEAD_ATTR` in `Transcript.tsx`). It changes when, and only when,
-   * messages are prepended: a reflow cannot move it, and a step that decodes to no new events
-   * correctly fails to fire rather than restoring against a growth that was somebody else's.
+   * exactly this reader (see `HEAD_ATTR` in `Transcript.tsx`). A reflow cannot move it, and a step
+   * that decodes to no new events correctly fails to fire rather than restoring against a growth
+   * that was somebody else's.
+   *
+   * **It is the head of what is *mounted*, though, and that is one invariant short of "a prepend
+   * happened" - hence the `data-holding-back` check beside it.** The transcript windows its own
+   * messages, and `liveWindowStart` slides that window down to the tail once the conversation passes
+   * `WINDOW_STEP` **while the reader is at the bottom**. A reader who asked for a step and then
+   * scrolled back down to the end can therefore have the head move because messages were dropped off
+   * the *top*, which is the one non-prepend way this id changes; restoring against it would be
+   * arithmetic over a window that shrank. `data-holding-back` is present exactly when the transcript
+   * is holding messages back, and it is absent at capture by construction - the scroll handler above
+   * refuses to fetch while it is there - so its presence at restore time says the window slid, and
+   * the anchor is dropped rather than spent. Nothing is lost by dropping it: that reader is at the
+   * end, where assistant-ui re-pins on the same mutation anyway.
    *
    * The arithmetic preserves distance from the *bottom*, which is what makes a late restore
    * harmless: applied to a viewport whose height has not changed it restores the offset to itself.
@@ -350,6 +362,10 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     const restore = (): boolean => {
       if (transcriptHead(pane.current) === saved.head) return false;
       anchor.current = undefined;
+      // The head moved because the transcript's own window slid down, not because history arrived.
+      // Dropped, not applied - see the docblock.
+      const marker = pane.current?.querySelector(`[${WINDOW_MARKER_ATTR}]`);
+      if (marker?.hasAttribute(HOLDING_BACK_ATTR) === true) return true;
       viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
       return true;
     };
