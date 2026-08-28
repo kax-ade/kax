@@ -27,8 +27,9 @@ const createDefaultSink: TerminalSinkFactory = async (host, options) => {
 /**
  * Watch **both** boxes the geometry below is computed from, because they are not the same box.
  *
- * Every measurement in this file pairs `frame.clientWidth/Height` - the pane, `frame`'s own border
- * box - with `sink.naturalSize()`, which is the *renderer's* box: xterm reports `term.element`'s
+ * Every measurement in this file pairs `frame.clientWidth/Height` - the pane's own padding box, less
+ * any scrollbar - with `sink.naturalSize()`, which is the *renderer's* box: xterm reports
+ * `term.element`'s
  * `offsetWidth/offsetHeight`, and `term.element` is a descendant of `host`, which is a descendant of
  * `frame`. A `ResizeObserver` on `frame` alone therefore hears about one of the two, and the other
  * can move underneath it with nothing firing - a box does not resize because something inside it
@@ -45,14 +46,46 @@ const createDefaultSink: TerminalSinkFactory = async (host, options) => {
  * lot - a terminal's DOM is one node per row - because a box deeper in still grows the child it sits
  * under.
  *
- * **No feedback loop.** The fitting caller's response to a change is `sink.resize(cols, rows)`,
- * which re-renders the terminal at a *proportionally* different pixel box: the cell it derives on
- * the next pass is the same cell, so the second pass computes the same grid and returns without
- * resizing. The letterboxing caller's response is a CSS `transform`, which changes no layout box at
- * all and so is not reported by a `ResizeObserver` in the first place.
+ * **No feedback loop, and this is the part worth checking rather than asserting** - the fitting
+ * caller *resizes the very box it now observes*, so the second pass has to be shown to stop.
+ *
+ * Write the renderer's pixel width as `G * c + P`: `G` cells of the true cell width `c`, plus
+ * whatever fixed padding and border the element carries. The next grid is then
+ * `f(G) = floor(W * G / (G * c + P))` for a pane of width `W`. Two facts finish it:
+ *
+ * - With `P = 0` - which is what xterm actually renders, measured: 177 columns at 1274px is exactly
+ *   7.1977px each - `f` is the constant `floor(W / c)`, so the second pass computes the grid it just
+ *   set, hits the `next === grid` guard and sends nothing.
+ * - With `P > 0` (a stylesheet with padding on it, which is how the regression test poses this) `f`
+ *   is **monotone non-decreasing** in `G`, because `d/dG` of `W * G / (G * c + P)` is
+ *   `W * P / (G * c + P)^2 >= 0` and flooring preserves order. An iterated monotone map cannot
+ *   oscillate: if the first pass shrinks the grid then every later pass shrinks it or leaves it, so
+ *   the sequence is monotone, bounded by `fitToBox`'s own 1 and `MAX_TERMINAL_*` clamps, and
+ *   terminates. Measured at six padding magnitudes from 1px to 97px, it terminates in at most three
+ *   further resizes and every sequence is strictly monotone: 177x42 -> 154x33 -> 151x31 -> 150x30 at
+ *   the worst of them, then silence.
+ *
+ * **What that proof does not cover, said out loud: `W` is only fixed while no scrollbar appears.**
+ * `frame` is `overflow-auto`, and a scrollbar taking 15px off `clientWidth` between one pass and the
+ * next replaces `f` with a different function, which is where a two-cycle could hide. Two things
+ * keep that out of scope rather than solved here: the flooring means a fitted grid does not overflow
+ * its pane, so the scrollbar the cycle needs is not reached from a settled state (measured: at every
+ * padding above, `clientWidth === offsetWidth === scrollWidth === 1280` throughout); and the cycle
+ * is reachable from an observer on `frame` alone, since a scrollbar changes `frame`'s own box - so
+ * it predates this change rather than arriving with it. `e2e/terminal-follows-reflow.spec.ts` fences
+ * the settling by asserting that the `pty.resize` traffic stops.
+ *
+ * The letterboxing caller needs none of that: its response is a CSS `transform`, which changes no
+ * layout box at all and so is not reported by a `ResizeObserver` in the first place.
  */
 function observePaneAndRenderer(frame: HTMLElement, host: HTMLElement | null, onResize: () => void): () => void {
   const sizes = new ResizeObserver(onResize);
+  // `frame` keeps the **default** content-box observation while the children below take the border
+  // box, and the asymmetry is the two different numbers being read rather than an oversight:
+  // `clientWidth` is the padding box less the scrollbar, which for a `frame` carrying neither
+  // padding nor border is its content box exactly, while `offsetWidth` is the border box. Observing
+  // `frame` on the border box instead would report a change for a border this element does not have
+  // and, worse, treat a scrollbar's arrival as no change at all.
   sizes.observe(frame);
   const watched = new Set<Element>();
   const retarget = (): void => {

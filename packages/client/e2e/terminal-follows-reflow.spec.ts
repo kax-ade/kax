@@ -54,6 +54,36 @@ test.describe("a terminal whose renderer reflows", () => {
     });
   }
 
+  /** Every `pty.resize` this view has put on the wire, which is the only place the traffic is visible. */
+  async function resizes(page: Page): Promise<{ cols?: number; rows?: number }[]> {
+    return await page.evaluate(() =>
+      (window.__cadreScenario?.sent ?? [])
+        .filter((command) => (command as { type?: string }).type === "pty.resize")
+        .map((command) => ({
+          cols: (command as { cols?: number }).cols,
+          rows: (command as { rows?: number }).rows,
+        })));
+  }
+
+  /**
+   * Wait until the grid has stopped moving, and prove it stopped rather than assuming it.
+   *
+   * The fitting effect now observes the element its own `sink.resize` re-renders, so a pass can wake
+   * the next one - and it converges rather than oscillating only because `naturalSize / grid` is
+   * monotone in the grid (the argument is in `TerminalView.tsx`; measured, the worst case is three
+   * further resizes). A single poll on "the grid moved" would sample a run that was still in flight,
+   * and would say nothing at all about a run that never stops. This is the fence for both: the last
+   * `pty.resize` names the grid on screen, and no further one arrives.
+   */
+  async function settled(page: Page): Promise<{ cols?: number; rows?: number }[]> {
+    await expect(async () => {
+      const before = await resizes(page);
+      await page.waitForTimeout(400);
+      expect(await resizes(page)).toEqual(before);
+    }).toPass();
+    return await resizes(page);
+  }
+
   /**
    * Grow the renderer's own box and nothing else.
    *
@@ -73,6 +103,7 @@ test.describe("a terminal whose renderer reflows", () => {
     await expect
       .poll(async () => Number(await frame.getAttribute("data-terminal-cols")), { timeout: 10_000 })
       .toBeGreaterThan(80);
+    await settled(page);
     const before = await geometry(page);
     expect(before.scale).toBe(1);
 
@@ -86,8 +117,10 @@ test.describe("a terminal whose renderer reflows", () => {
     expect({ w: grown.frameW, h: grown.frameH }).toEqual({ w: before.frameW, h: before.frameH });
 
     // A wider cell holds fewer columns in the same pane, and a taller one fewer rows. The grid
-    // shrinks; against the unfixed view it does not move at all.
+    // shrinks; against the unfixed view it does not move at all. Read after the traffic has stopped,
+    // so every number below describes one settled state rather than three passes of a run in flight.
     await expect.poll(async () => (await geometry(page)).cols).toBeLessThan(before.cols);
+    const sent = await settled(page);
     const after = await geometry(page);
     expect(after.rows).toBeLessThan(before.rows);
 
@@ -100,14 +133,7 @@ test.describe("a terminal whose renderer reflows", () => {
     // xterm really re-gridded, rather than the attribute alone moving.
     await expect(page.locator(".xterm-rows > div")).toHaveCount(after.rows);
     // And the daemon was told, which is what makes the child redraw at the width it is shown at.
-    const resizes = await page.evaluate(() =>
-      (window.__cadreScenario?.sent ?? [])
-        .filter((command) => (command as { type?: string }).type === "pty.resize")
-        .map((command) => ({
-          cols: (command as { cols?: number }).cols,
-          rows: (command as { rows?: number }).rows,
-        })));
-    expect(resizes.at(-1)).toEqual({ cols: after.cols, rows: after.rows });
+    expect(sent.at(-1)).toEqual({ cols: after.cols, rows: after.rows });
   });
 
   test("re-letterboxes a screen it may not resize, rather than letting it spill out of the pane", async ({ page }) => {
@@ -116,6 +142,11 @@ test.describe("a terminal whose renderer reflows", () => {
     await expect
       .poll(async () => Number(await frame.getAttribute("data-terminal-cols")), { timeout: 10_000 })
       .toBeGreaterThan(80);
+    await settled(page);
+    // The driving pane's pin, asserted *before* the lease moves: without it the "no longer 1" below
+    // could be satisfied by a scale that was never 1, and by a missing attribute reading as 0.
+    const driving = await geometry(page);
+    expect(driving.scale).toBe(1);
 
     /*
       Hand the keyboard to somebody else, which is what puts this pane on the letterbox path:
@@ -133,9 +164,12 @@ test.describe("a terminal whose renderer reflows", () => {
       });
     });
     // The pin to 1 is the driver's; a viewer measures, so a scale that is no longer exactly 1 is how
-    // this pane says it has taken the other path.
+    // this pane says it has taken the other path. Bounded on both sides, because `Number(null)` is 0
+    // and an attribute that vanished would otherwise read as a successful switch.
     await expect.poll(async () => (await geometry(page)).scale).not.toBe(1);
+    const sentWhileDriving = await resizes(page);
     const before = await geometry(page);
+    expect(before.scale).toBeGreaterThan(0);
 
     await growTheRenderer(page);
 
@@ -143,8 +177,10 @@ test.describe("a terminal whose renderer reflows", () => {
     const grown = await geometry(page);
     expect({ w: grown.frameW, h: grown.frameH }).toEqual({ w: before.frameW, h: before.frameH });
     // The grid is untouched: a viewer does not resize, so this really is the letterbox and not the
-    // fit having quietly cleaned up after it.
+    // fit having quietly cleaned up after it. Said twice - the grid on screen, and the wire, because
+    // a `pty.resize` from a viewer is the thing the daemon would refuse.
     expect({ cols: grown.cols, rows: grown.rows }).toEqual({ cols: before.cols, rows: before.rows });
+    expect(await settled(page)).toEqual(sentWhileDriving);
 
     // Scaled down to fit, where the unfixed view keeps the scale it computed for the smaller box and
     // paints a terminal wider than the pane - and a clipped terminal hides the line the agent is
