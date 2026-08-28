@@ -436,7 +436,7 @@ describe("ProjectSwitcher add project", () => {
     });
     mount(store, { ...stubController(), renameOrgProject } as unknown as Controller);
 
-    // The project is the subtitle under the workspace name; this is what a reader sees first.
+    // The project *is* the trigger's line now, so a rename is visible without opening anything.
     expect(screen.getByLabelText("active workspace").textContent).toContain("cadre");
 
     await user.click(screen.getByLabelText("active workspace"));
