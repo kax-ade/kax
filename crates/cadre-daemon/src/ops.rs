@@ -1846,7 +1846,41 @@ impl SessionManager {
     /// destroy a local convenience to no end.
     pub async fn purge_unpublishable_mirror_titles(&self, scope: Option<&dyn Fn(&str) -> bool>) {
         let Some(publishable) = scope else { return };
-        let stale = self.inner.with_state(|state| state.mirror_titles.out_of_scope(publishable));
+        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
+        /*
+          Decided from the **table**, not from the hydrated set, and re-read rather than borrowed from
+          `hydrate_mirror_titles`.
+
+          `MirrorTitleSet::from_records` trims to the process's cap, so any row past it is not in the
+          set at all — and a table can hold more than this build's cap, which is the case
+          `MirrorTitleSet::from_records`' own doc and `hydration_trims_a_table_bigger_than_the_cap`
+          exist for: `put` prunes to whatever cap *it* was handed, so a database written by a build
+          with a larger cap, or by an embedder with its own, comes back longer. Deciding from the set
+          would leave exactly those rows undeletable for ever, since nothing else revisits them.
+          (Raised by an independent review.)
+
+          The cost is one extra `SELECT` at boot over a table bounded by the cap. Worth it: "delete the
+          rows already written" has to mean the rows, and a purge that silently covers a prefix of them
+          is the kind of almost-working cleanup that reads as done.
+        */
+        let records = match store.load().await {
+            Ok(records) => records,
+            Err(err) => {
+                eprintln!(
+                    "[cadre] the remembered conversation titles could not be re-read to check their \
+                     folders ({err}) -- nothing was deleted, and the next start will try again"
+                );
+                return;
+            }
+        };
+        // The rule itself lives on the record, shared with `MirrorTitleSet::out_of_scope`, so the two
+        // collections cannot be judged by two different tests.
+        let mut stale: Vec<String> = records
+            .into_iter()
+            .filter(|record| record.out_of_scope(publishable))
+            .map(|record| record.session_id)
+            .collect();
+        stale.sort_unstable();
         if stale.is_empty() {
             return;
         }
@@ -1854,9 +1888,9 @@ impl SessionManager {
         // `State::apply_session_meta` reads while a summary is built, so dropping it here stops the
         // title reaching a roster even if the delete below fails — and a failed delete leaves the rows
         // for the next boot to retry. The reverse order would leave a window where the table is clean
-        // and the set still names the conversation.
+        // and the set still names the conversation. `forget` ignores an id the set never held, which is
+        // the ordinary case for a row the cap kept out of it.
         self.inner.with_state(|state| state.mirror_titles.forget(&stale));
-        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
         if let Err(err) = store.delete(&stale).await {
             eprintln!(
                 "[cadre] {} remembered title(s) for conversations outside every registered folder \

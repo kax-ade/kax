@@ -1027,7 +1027,16 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
                 let _ = db.execute_batch("ROLLBACK");
                 return outcome;
             }
-            db.execute_batch("COMMIT")?;
+            // **A failed `COMMIT` is rolled back too**, which the two older transactions in this file
+            // do not do. SQLite leaves the transaction *active* when `COMMIT` returns `SQLITE_BUSY`,
+            // and this connection is shared and long-lived — so without this the next writer on it
+            // fails with "cannot start a transaction within a transaction" and the daemon's store is
+            // wedged until restart, reported as an error nowhere near the cause. Tracked for the
+            // neighbours in #515; fixed here rather than propagated. (Raised by an independent review.)
+            if let Err(err) = db.execute_batch("COMMIT") {
+                let _ = db.execute_batch("ROLLBACK");
+                return Err(err.into());
+            }
             Ok(())
         })
         .await

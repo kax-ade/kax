@@ -458,3 +458,60 @@ async fn purges_nothing_when_there_is_no_registry_to_ask() {
     assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 1);
     assert_eq!(h.manager.mirror_title_size("s-anywhere"), Some(1));
 }
+
+/// **A row the in-memory cap kept out of the set is still deleted.**
+///
+/// The purge used to decide from `state.mirror_titles`, and `MirrorTitleSet::from_records` trims to
+/// the process's cap — so on a table longer than the cap the overflow rows were invisible to it and
+/// would have survived every boot for ever, since nothing else ever revisits them. The purge now
+/// re-reads the table instead. (Raised by an independent review.)
+///
+/// Driven with `mirror_title_cap: Some(1)` so the arithmetic is small and exact: two rows on disk, one
+/// slot in the set, and the row that must go is the one the set could not hold.
+#[tokio::test]
+async fn purges_an_out_of_scope_row_the_cap_evicted_from_the_set() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    use cadre_daemon_support::mirror_title::{MirrorTitleRecord, MirrorTitleStore};
+
+    let dir = std::env::temp_dir().join(format!("cadre-title-overflow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    // Written with a generous cap so both rows land on disk, oldest first.
+    for (id, cwd, at) in [
+        ("s-out", "D:/games/mod", "2026-08-27T00:00:00.000Z"),
+        ("s-in", CWD, "2026-08-27T00:00:09.000Z"),
+    ] {
+        MirrorTitleStore::put(
+            &*store,
+            &MirrorTitleRecord {
+                session_id: id.into(),
+                title: format!("title for {id}"),
+                size: 10,
+                updated_at: at.into(),
+                cwd: Some(cwd.into()),
+            },
+            8192,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(MirrorTitleStore::load(&*store).await.unwrap().len(), 2);
+
+    // A daemon whose cap is 1: hydration keeps the newest row only, so `s-out` is not in the set.
+    let h = Harness::build(HarnessOptions {
+        mirror_title_store: Some(Arc::clone(&store) as Arc<dyn MirrorTitleStore>),
+        mirror_title_cap: Some(1),
+        ..HarnessOptions::default()
+    });
+    h.manager.hydrate_mirror_titles().await;
+    assert_eq!(h.manager.mirror_title_size("s-out"), None, "the cap kept it out of the set");
+
+    h.manager.purge_unpublishable_mirror_titles(Some(&|cwd: &str| cwd == CWD)).await;
+
+    let rows = MirrorTitleStore::load(&*store).await.unwrap();
+    assert_eq!(rows.len(), 1, "the row the set never held was still deleted from the table");
+    assert_eq!(rows[0].session_id, "s-in");
+}

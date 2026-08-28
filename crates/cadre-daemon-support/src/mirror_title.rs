@@ -87,18 +87,43 @@ pub struct MirrorTitleRecord {
     pub cwd: Option<String>,
 }
 
+impl MirrorTitleRecord {
+    /// Whether this row should no longer be kept — **the one statement of the #485 rule**.
+    ///
+    /// Out of scope when `publishable` rejects the directory it records, or when it records none; see
+    /// [`Self::cwd`] for why an unanswerable row counts as a rejected one.
+    ///
+    /// A method on the record rather than a loop body, because two callers apply it to two different
+    /// collections and must not drift: `SessionManager::purge_unpublishable_mirror_titles` runs it
+    /// over the rows it re-reads from the table, and [`MirrorTitleSet::out_of_scope`] runs it over the
+    /// hydrated set. Those lists are deliberately not the same — the set is capped and the table is
+    /// not — so the *rule* is the thing that has to be shared, and duplicating it is how one of them
+    /// ends up keeping a row the other deleted.
+    #[must_use]
+    pub fn out_of_scope(&self, publishable: &dyn Fn(&str) -> bool) -> bool {
+        !self.cwd.as_deref().is_some_and(publishable)
+    }
+}
+
 /// How many transcripts' titles are remembered.
 ///
 /// A cap is not optional here, for [`crate::session_meta::DEFAULT_SESSION_META_CAP`]'s reason and
-/// more acutely: a row is written for *every transcript discovery ever adopts*, with no gesture from
-/// anybody, and nothing removes the row of a transcript that has been deleted. Unbounded it is a
-/// durable leak that grows on its own.
+/// more acutely: a row is written with no gesture from anybody, and nothing removes the row of a
+/// transcript that has been deleted. Unbounded it is a durable leak that grows on its own.
 ///
 /// Larger than the session-meta cap because the populations differ. That one holds rows a person
-/// created by hand; this one holds a row per conversation on the machine, and the corpus measured
-/// while writing this was 481 live sessions against 2,389 transcript files. A cap under the corpus
-/// would evict rows the next sweep immediately re-derives, which is the cost this module exists to
-/// avoid, so the number is set well above it.
+/// created by hand; this one holds a row per **publishable** conversation on the machine, and the
+/// corpus measured while writing this was 481 live sessions against 2,389 transcript files. A cap
+/// under the corpus would evict rows the next sweep immediately re-derives, which is the cost this
+/// module exists to avoid, so the number is set well above it.
+///
+/// "Publishable" narrowed this population and the cap was deliberately **not** lowered to match.
+/// Before #485 a row was written for every transcript discovery ever adopted; now it is only those
+/// inside a registered folder, which on the reported machine was 286 of 483 rather than all of them.
+/// The headroom is the point — the number has to hold for somebody who registers everything — and a
+/// cap tuned to one machine's ratio of shared to unshared folders would be a worse constant than a
+/// generous one. (Raised by an independent review, which noticed this comment still claimed "every
+/// transcript".)
 pub const DEFAULT_MIRROR_TITLE_CAP: usize = 8192;
 
 /// Read and write derived titles.
@@ -246,25 +271,23 @@ impl MirrorTitleSet {
         self.evict_to_cap();
     }
 
-    /// The sessions whose stored title this daemon should no longer be keeping — issue #485.
+    /// The sessions **in this set** whose stored title should no longer be kept — issue #485, by
+    /// [`MirrorTitleRecord::out_of_scope`]'s rule.
     ///
-    /// A row is out of scope when `publishable` rejects the directory it records, **or** when it
-    /// records no directory at all; see [`MirrorTitleRecord::cwd`] for why an unanswerable row is
-    /// treated as a rejected one rather than kept.
+    /// Note what this is *not* enough for on its own: the set is capped and the table is not, so a row
+    /// past the cap is absent here and would go undeleted for ever if the purge decided from this.
+    /// `SessionManager::purge_unpublishable_mirror_titles` therefore re-reads the table and applies
+    /// the rule to that; this exists for callers holding only the set, and for the unit tests of the
+    /// rule below.
     ///
-    /// Returned as a list for the caller to act on rather than applied here, because the two halves
-    /// of the action live in different places and must not diverge: the rows come out of the table
-    /// (async, fallible) and out of this set (synchronous, under the state lock). Deciding once and
-    /// handing the answer to both is what keeps them agreeing.
-    ///
-    /// Sorted, so a caller that logs the count or a test that asserts the set gets a stable order out
+    /// Sorted, so a caller that logs the count or a test that asserts the list gets a stable order out
     /// of a `HashMap` iteration that has none.
     #[must_use]
     pub fn out_of_scope(&self, publishable: &dyn Fn(&str) -> bool) -> Vec<String> {
         let mut ids: Vec<String> = self
             .titles
             .values()
-            .filter(|record| !record.cwd.as_deref().is_some_and(publishable))
+            .filter(|record| record.out_of_scope(publishable))
             .map(|record| record.session_id.clone())
             .collect();
         ids.sort_unstable();

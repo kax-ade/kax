@@ -741,11 +741,24 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // for 481 of them, measured, off the boot path — which is exactly what the local
                 // experience was before this table existed.
                 //
-                // Asked here rather than at adoption because the answer moves: register the folder and
-                // the very next pass persists the title, with no restart. That is also why the skip
-                // must not touch `titled_size`, which is set above unconditionally — the memo is about
-                // whether the *file has changed*, and confusing it with "may this be stored" would
-                // re-read every out-of-scope transcript on every 15-second sweep forever.
+                // Asked here rather than cached at adoption, because the answer moves — but be exact
+                // about *when* a newly registered folder starts being remembered, because it is not
+                // the very next pass. `titled_size` is set above unconditionally, so a transcript
+                // whose title was read and skipped is not revisited until it **grows** or until the
+                // next boot re-derives it (the memo is seeded from the store, which has no row for
+                // it, so it comes back as `None`).
+                //
+                // That is the right moment rather than a missed one, because it is exactly when the
+                // conversation starts publishing. `binding_id` is decided once, in `list`, and
+                // `relist` only fires for an entry `make_room` had un-listed — so registering a
+                // folder mid-run does not attach a binding to the conversations already adopted from
+                // it either. They begin publishing at the next start, which is the same start that
+                // stores their titles. A title persisted earlier would sit in the table waiting for a
+                // published roster that does not exist yet.
+                //
+                // It is also why the skip must not touch `titled_size`: that memo answers "has the
+                // file changed", and conflating it with "may this be stored" would re-read every
+                // out-of-scope transcript on the machine every 15 seconds, for ever.
                 if self.publishable(&cwd) {
                     // `size` is the one read *before* the file was opened, so a transcript appended to
                     // during the read is re-derived next sweep rather than remembered at a length it
