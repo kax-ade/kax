@@ -390,12 +390,37 @@ export function InlineMentionMenu({
     Split in two so arrowing through the list rewrites only `aria-activedescendant`, rather than
     tearing down and reinstating the controls relation on every keystroke.
 
+    # What is measured, and what the status region is insurance against
+
+    The Chromium result above is a measurement; the rest of the matrix is not. WebKit is the case
+    that cannot be checked from here, and the desktop app meets it on macOS. But the arrangement is
+    **not-worse than the role it replaces even there**, because the geometry is identical: a
+    `<textarea>` can have no element children at all, so the referenced option is remote under
+    `combobox` exactly as it is under `textbox`. Any assistive technology that follows only
+    *descendant* `aria-activedescendant` was equally silent before this change — and now at least
+    hears the status region, which the old code did not have. That is the reason the region carries
+    a count rather than nothing: it is the one announcement that depends on no relation at all.
+
+    It deliberately does **not** carry the highlighted name. Where the remote reference does work —
+    Chromium with NVDA or JAWS, the common case — a region that echoed the highlight would speak
+    every name twice, once from the focus event and once from the live region. Silence in a rare
+    configuration is a smaller harm than double-speech in the usual one.
+
+    # Layout effects, not passive ones
+
+    React commits the list's insertion and removal in the mutation phase, and a passive effect runs
+    *after* the browser may have painted. On close that left `aria-controls` and
+    `aria-activedescendant` pointing at a `<ul>` that was already gone, for a frame. A layout effect
+    runs inside the same commit, so the accessibility tree never observes the half-written state —
+    the same reasoning as the mirrors above, and the reason those are layout effects too. Raised by
+    an independent review.
+
     [ARIA in HTML]: https://www.w3.org/TR/html-aria/#el-textarea
   */
   const open = matches.length > 0;
   const activeId = open ? matches[selected]?.userId : undefined;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = composer();
     if (node === null || !open) return;
     node.setAttribute("aria-autocomplete", "list");
@@ -405,6 +430,10 @@ export function InlineMentionMenu({
       All of it comes off again when the menu closes — including on unmount, so a torn-down panel
       leaves no `aria-controls` pointing at an element that is gone. A closed composer is a plain
       multiline textbox with nothing of this component's on it at all.
+
+      Removed outright rather than restored to a remembered value: assistant-ui sets none of these
+      on the composer, which the e2e asserts of the real field in its closed state. If it ever
+      starts to, that assertion fails rather than this silently eating somebody else's attribute.
     */
     return () => {
       node.removeAttribute("aria-autocomplete");
@@ -413,7 +442,7 @@ export function InlineMentionMenu({
     };
   }, [composer, open, listId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = composer();
     if (node === null || activeId === undefined) return;
     node.setAttribute("aria-activedescendant", `${listId}-${activeId}`);

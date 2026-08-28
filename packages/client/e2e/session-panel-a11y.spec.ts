@@ -324,6 +324,17 @@ test.describe("the composer's role", () => {
     expect(await borrowed(page)).toEqual([]);
 
     /*
+      The status region is already mounted and empty, which is the half of it that is easy to lose.
+      A live region created at the same moment as its first content is routinely missed - assistive
+      technology has to have been watching the node already - so "it appears when the menu opens"
+      would be a regression that every other assertion here still passes. Scoped to the composer's
+      own subtree, because the presence strip and the turn-lock notice are `role="status"` as well.
+    */
+    const announced = page.locator("[data-cadre-composer-root] [role=status]");
+    await expect(announced).toHaveCount(1);
+    await expect(announced).toHaveText("");
+
+    /*
       Open the menu. Everything it needs is legal on a `textbox`: `aria-activedescendant`,
       `aria-autocomplete` and `aria-haspopup` are in that role's supported properties and
       `aria-controls` is inherited. The latter two are load-bearing rather than decorative -
@@ -343,12 +354,10 @@ test.describe("the composer's role", () => {
 
     /*
       What `aria-expanded` used to say, said the way a `textbox` is allowed to say it: that property
-      is in neither the role's supported nor its inherited list in WAI-ARIA 1.2 or 1.3, so a polite
-      status region carries the announcement instead - with the count `aria-expanded` never could.
-      Scoped to the composer's own subtree, because the presence strip and the turn-lock notice are
-      `role="status"` as well.
+      is in neither the role's supported nor its inherited list in WAI-ARIA 1.2 or 1.3, so the
+      region mounted above carries the announcement instead - with the count `aria-expanded` never
+      could.
     */
-    const announced = page.locator("[data-cadre-composer-root] [role=status]");
     await expect(announced).toHaveText("2 names available");
 
     // Still a textbox with the menu **open** - the role never appears, not even for that window.

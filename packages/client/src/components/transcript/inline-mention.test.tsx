@@ -436,9 +436,21 @@ describe("inline @-menu", () => {
       carries the count as well.
     */
     const { box } = mount();
+
+    /*
+      **The region exists, empty, before there is anything to say** -- and the assertions below hold
+      on to *that* node. A live region created at the same moment as its first content is routinely
+      missed, because assistive technology has to have been watching it already; capturing the
+      element up front is what stops a later `{open && <div role="status">...}` refactor from
+      reintroducing that bug with the suite still green. Raised by an independent review.
+    */
+    const said = screen.getByRole("status");
+    expect(said.textContent).toBe("");
+
     await userEvent.click(box);
     await userEvent.type(box, "@");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("2 names available"));
+    await waitFor(() => expect(said.textContent).toBe("2 names available"));
+    expect(screen.getByRole("status")).toBe(said);
 
     const options = screen.getAllByRole("option");
     expect(box.getAttribute("aria-activedescendant")).toBe(options[0]?.id);
@@ -448,16 +460,18 @@ describe("inline @-menu", () => {
 
     // The region must *not* follow the highlight, or every name is spoken twice -- once by the live
     // region and once by the activedescendant focus event.
-    expect(screen.getByRole("status").textContent).toBe("2 names available");
+    expect(said.textContent).toBe("2 names available");
 
     // ...but it must follow the filter, which is the count changing under the reader.
     await userEvent.type(box, "ca");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("1 name available"));
+    await waitFor(() => expect(said.textContent).toBe("1 name available"));
 
+    // Emptied rather than unmounted, for the same reason it was mounted early.
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     expect(box.getAttribute("aria-activedescendant")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("");
+    expect(said.textContent).toBe("");
+    expect(screen.getByRole("status")).toBe(said);
   });
 
   it("leaves the composer a plain multiline textbox, and only borrows it while open", async () => {
