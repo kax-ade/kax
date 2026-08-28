@@ -138,6 +138,47 @@
 }
 
 /* ---------------------------------------------------------------------------
+   VS Code's keyboard-focus outline, un-applied inside the composer.
+
+   `vs/workbench/browser/media/style.css` ships, verbatim:
+
+       .monaco-workbench-part textarea:focus,
+       .monaco-workbench-part button:focus,
+       .monaco-workbench-part input[type="text"]:focus, ... {
+         outline-width: 1px; outline-style: solid; outline-offset: -1px;
+         outline-color: var(--vscode-focusBorder);
+       }
+
+   Three facts make that our problem rather than the library's. `monaco-workbench-part`
+   is added to every Part (`part.classList.add("part", "monaco-workbench-part", ...)`),
+   so it is an ancestor of every React pane we render into the editor part.
+   `--vscode-focusBorder` is mapped from `--primary` in `workbench/theme.ts`, i.e. the
+   palette accent, i.e. blue. And at (0,2,1) it outranks both Tailwind's `.outline-none`
+   (0,1,0) and our own `FOCUS_RING` (0,2,0) - so in the desktop shell it, not
+   `composer-chrome.ts`, decided what the composer did on focus.
+
+   What that painted: a 1px blue rectangle on the *textarea's* own box, which carries no
+   radius (the card holds the `rounded-xl`), inset 1px. Square corners inside a rounded
+   card, in the accent colour, on every click into the field - and unreachable from any
+   class on the card, which is why three passes over the composer's styles did not shift
+   it.
+
+   It is also invisible to the test suites: scenarios mount components with no workbench
+   part above them, so nothing here reproduces in Playwright or vitest. Treat a screenshot
+   from the running app as the only evidence about this rule.
+
+   `:focus:not(:focus-visible)` on the second rule keeps the mouse quiet without taking
+   the indicator off a keyboard user: clicking the paperclip or Send draws nothing,
+   tabbing to it still rings.
+   --------------------------------------------------------------------------- */
+.monaco-workbench-part .cadre-composer-card textarea:focus {
+  outline: none;
+}
+.monaco-workbench-part .cadre-composer-card :focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* ---------------------------------------------------------------------------
    Restyle: rounded chrome (buddy-mode spec §3).
 
    Corners only. **Tab height is not here on purpose** - it is a JavaScript
