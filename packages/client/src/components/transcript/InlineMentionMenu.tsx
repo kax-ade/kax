@@ -125,8 +125,26 @@ export function InlineMentionMenu({
       const found = findMentionQuery(node.value, caret);
       if (found === undefined) return;
       const next = replaceMentionQuery(node.value, found, caret, person.name);
-      dismissed.current = undefined;
       writeComposer(node, next.text, next.caret);
+      /*
+        **Latch the run we just completed, or it reopens the menu on itself.**
+
+        `@Cara ` is still a well-formed query -- an `@` after whitespace, with `Cara ` between it and
+        the caret -- so every later `sync` parses it, matches Cara again, and puts the menu back. The
+        `input` this write dispatches is the first such sync; the `keyup` of the very Enter that
+        chose is the second, and that one lands *after* `setQuery(undefined)` below, so closing here
+        is not enough on its own. Shipped as a bug for exactly that reason.
+
+        Computed from the text after the write rather than from the name, because whether a trailing
+        space was added depends on what followed the caret (`NO_SPACE_BEFORE`), and a key that
+        guessed wrong would latch nothing.
+
+        Typing on clears it -- `dismissed` is compared against the *current* query, so backspacing to
+        `@Car` or adding a letter reopens the menu, which is what those edits should do.
+      */
+      const completed = findMentionQuery(next.text, next.caret);
+      dismissed.current =
+        completed === undefined ? undefined : `${completed.start}:${completed.query}`;
       onPick({ userId: person.userId, name: person.name });
       setQuery(undefined);
       setActive(0);

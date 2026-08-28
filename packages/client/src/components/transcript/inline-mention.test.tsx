@@ -131,6 +131,68 @@ describe("inline @-menu", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(onPick).toHaveBeenCalledWith({ userId: "u-cara", name: "Cara" });
     expect(box.value).toBe("@Cara ");
+    /*
+      **And the menu is shut.** The suite asserted the text and the pick but never this, which is
+      how a real bug shipped: the completed run `@Cara ` still parses as a query, and the `keyup`
+      that follows the very Enter that chose reopened the menu on it.
+    */
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  it("Tab chooses and closes it too", async () => {
+    // Same completed-run hazard as Enter, by the same route.
+    const { box, onPick } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@ca");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+
+    await userEvent.keyboard("{Tab}");
+    expect(onPick).toHaveBeenCalledWith({ userId: "u-cara", name: "Cara" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  it("clicking a name chooses and closes it too", async () => {
+    const { box, onPick } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@ca");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+
+    await userEvent.click(screen.getByRole("option"));
+    expect(onPick).toHaveBeenCalledWith({ userId: "u-cara", name: "Cara" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(box.value).toBe("@Cara ");
+  });
+
+  it("stays shut when the name lands against punctuation, where no space is added", async () => {
+    // The other shape of a completed run: `@Cara` with the caret before a comma and no trailing
+    // space. The latch is computed from the text after the write precisely so both shapes are
+    // covered by one rule.
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "hey , look");
+    // Caret back to just after "hey ", then type the mention so a comma follows it.
+    box.setSelectionRange(4, 4);
+    await userEvent.type(box, "@ca", { initialSelectionStart: 4, initialSelectionEnd: 4 });
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+
+    await userEvent.keyboard("{Enter}");
+    expect(box.value).toBe("hey @Cara, look");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  });
+
+  it("reopens once the completed run is edited again", async () => {
+    // The latch is held against the *current* query, not for ever: backspacing into the name is a
+    // reader changing their mind, and the menu has to come back for that.
+    const { box } = mount();
+    await userEvent.click(box);
+    await userEvent.type(box, "@ca");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    // `@Cara ` -> `@Cara` -> `@Car`: a different query, so the latch lets go.
+    await userEvent.keyboard("{Backspace}{Backspace}");
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeDefined());
   });
 
   it("Enter sends normally once the menu is shut", async () => {
