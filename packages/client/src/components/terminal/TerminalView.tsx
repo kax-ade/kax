@@ -25,6 +25,71 @@ const createDefaultSink: TerminalSinkFactory = async (host, options) => {
 };
 
 /**
+ * Watch **both** boxes the geometry below is computed from, because they are not the same box.
+ *
+ * Every measurement in this file pairs `frame.clientWidth/Height` - the pane, `frame`'s own border
+ * box - with `sink.naturalSize()`, which is the *renderer's* box: xterm reports `term.element`'s
+ * `offsetWidth/offsetHeight`, and `term.element` is a descendant of `host`, which is a descendant of
+ * `frame`. A `ResizeObserver` on `frame` alone therefore hears about one of the two, and the other
+ * can move underneath it with nothing firing - a box does not resize because something inside it
+ * did, and a re-measured cell mutates no DOM. That is #498's shape exactly (see
+ * `Transcript.tsx`'s size observer and `e2e/transcript-follows-reflow.spec.ts`), and it bites here
+ * as a grid that no longer matches the screen: `cellSizeOf` keeps dividing by a stale pixel box, so
+ * the fit stops fitting and the letterbox stops letterboxing.
+ *
+ * **`host`'s direct children, not `host` and not the subtree.** The read is `term.element`'s box,
+ * and `term.element` is what `term.open(host)` appends - so one observation lands on precisely the
+ * element that is measured. `host` itself is auto-sized and would usually track it, but only
+ * "usually": a renderer that positioned its root absolutely would leave `host` still and the
+ * measurement moving. Going the other way and observing the subtree would buy nothing and cost a
+ * lot - a terminal's DOM is one node per row - because a box deeper in still grows the child it sits
+ * under.
+ *
+ * **No feedback loop.** The fitting caller's response to a change is `sink.resize(cols, rows)`,
+ * which re-renders the terminal at a *proportionally* different pixel box: the cell it derives on
+ * the next pass is the same cell, so the second pass computes the same grid and returns without
+ * resizing. The letterboxing caller's response is a CSS `transform`, which changes no layout box at
+ * all and so is not reported by a `ResizeObserver` in the first place.
+ */
+function observePaneAndRenderer(frame: HTMLElement, host: HTMLElement | null, onResize: () => void): () => void {
+  const sizes = new ResizeObserver(onResize);
+  sizes.observe(frame);
+  const watched = new Set<Element>();
+  const retarget = (): void => {
+    if (!host) return;
+    for (const child of Array.from(host.children)) {
+      if (watched.has(child)) continue;
+      watched.add(child);
+      // **`border-box`, because `offsetWidth` is the border box** and a `ResizeObserver` defaults to
+      // the *content* box. The two differ by whatever padding and border the element carries, so an
+      // observation left on the default is deaf to exactly the changes that move the number this is
+      // watching on behalf of - measured: a padding change grows `offsetWidth` by 34px and delivers
+      // no content-box entry at all.
+      sizes.observe(child, { box: "border-box" });
+    }
+    // Pruned by **parentage**, not by `isConnected`: a node moved elsewhere in the document is still
+    // connected, and one of those left observed would go on driving this pane's geometry from
+    // outside it. The same correction Codex made to #498, and the cheaper test of the two anyway.
+    for (const child of Array.from(watched)) {
+      if (child.parentNode === host) continue;
+      sizes.unobserve(child);
+      watched.delete(child);
+    }
+  };
+  retarget();
+  // `childList` only, and not `subtree`: this exists to keep the observation set in step with the
+  // children, which is the one thing a `ResizeObserver` cannot notice for itself. A renderer that
+  // rebuilds its root - or one that has not appended it yet on the tick this subscribes - is the
+  // case it covers.
+  const children = host && typeof MutationObserver !== "undefined" ? new MutationObserver(retarget) : undefined;
+  if (host) children?.observe(host, { childList: true });
+  return () => {
+    children?.disconnect();
+    sizes.disconnect();
+  };
+}
+
+/**
  * One session's terminal: the PTY byte stream, rendered (design §7.2, §7.3, §7.4).
  *
  * Three properties of this view are the design, not implementation detail:
@@ -411,26 +476,11 @@ export function TerminalView({
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
-    /*
-      **Watches `frame`, reads `sink.naturalSize()` — a box inside it.** That pairing is the #498
-      shape: a descendant that changes size without changing its ancestor's border box is invisible
-      to an observer on the ancestor, so `cell` can go stale under a `frame` that never resizes and
-      the grid stops matching the screen. Same for the letterbox observer below.
-
-      It is unreachable today, and this note is here so that whoever makes it reachable finds the
-      warning rather than the bug. Two things hold it shut, and *either* one being undone opens it:
-
-        - `AVAILABLE_FONTS.mono` (`src/theme/fonts.ts`) has exactly one entry, so no setting can
-          change the terminal's cell metrics;
-        - `applyTheme` above is keyed on `[ready, themeId, themeMode]`, not on the font selection, so
-          even a second mono family would not reach xterm from here.
-
-      Add a mono font, or wire `applyTheme` to the font selection, and the fix is to observe what is
-      actually measured - the renderer's own element - rather than only its container.
-    */
-    const observer = new ResizeObserver(fit);
-    observer.observe(frame);
-    return () => observer.disconnect();
+    // The pane *and* the renderer, because `fit` reads both - see {@link observePaneAndRenderer}. A
+    // cell is `naturalSize() / grid`, so a renderer that re-measures itself under a pane that never
+    // moved leaves this dividing by a stale pixel box, and the grid it computes stops fitting the
+    // screen it is computed for.
+    return observePaneAndRenderer(frame, hostRef.current, fit);
   }, [ready, canDriveSize, controller, sessionId]);
 
   /**
@@ -470,11 +520,11 @@ export function TerminalView({
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    // The same descendant-vs-container blind spot as the fitting observer above: `natural` comes
-    // from the renderer, this watches `frame`. See the note there for what makes it reachable.
-    const observer = new ResizeObserver(measure);
-    observer.observe(frame);
-    return () => observer.disconnect();
+    // Both boxes again, and for this caller the renderer's is the *whole* numerator: a letterbox is
+    // `pane / natural`, so a screen that grew under a pane that did not is exactly the case where
+    // the scale has to change and nothing on `frame` fires. Left unwatched, the picture spills out
+    // of the pane and the line the agent is asking its question on is the one that is clipped.
+    return observePaneAndRenderer(frame, hostRef.current, measure);
   }, [ready, size, canDriveSize]);
 
   /**
