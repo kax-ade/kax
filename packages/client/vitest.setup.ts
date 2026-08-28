@@ -57,6 +57,34 @@ if (typeof Element !== "undefined") {
  * "arrayBuffer is not a function" in jsdom and nowhere else. `FileReader` is implemented, so the
  * shim is the standard method expressed in terms of the older one.
  */
+/**
+ * `Blob.stream`, the other half of the same jsdom gap.
+ *
+ * jsdom implements neither `arrayBuffer` nor `stream`; the shim below covers the first because the
+ * composer reads a pasted screenshot with it. `stream` went unnoticed for longer because nothing
+ * *we* write calls it -- **undici does**. `new Response(blob)` and `res.blob()` take the body by
+ * calling `.stream()` on it, so the moment a test builds a `Response` around a jsdom Blob, undici
+ * throws `object.stream is not a function` from inside the constructor.
+ *
+ * That surfaced as four avatar tests failing on CI and passing locally, on the same commit: the
+ * error is swallowed by `fetchAvatarBlobUrl`'s `catch`, so it presents as "no picture was drawn"
+ * rather than as a missing method, and whether jsdom's Blob or Node's wins the global differs by
+ * Node version. Diagnosed by running the suite in `node:22` and printing the caught error.
+ *
+ * Expressed in terms of `arrayBuffer` above it, so there is one place that knows how to read a Blob.
+ */
+if (typeof Blob !== "undefined" && !Blob.prototype.stream) {
+  Blob.prototype.stream = function stream(this: Blob): ReadableStream<Uint8Array> {
+    const blob = this;
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(new Uint8Array(await blob.arrayBuffer()));
+        controller.close();
+      },
+    });
+  };
+}
+
 if (typeof Blob !== "undefined" && !Blob.prototype.arrayBuffer) {
   Blob.prototype.arrayBuffer = function arrayBuffer(this: Blob): Promise<ArrayBuffer> {
     return new Promise((resolve, reject) => {
