@@ -188,7 +188,20 @@ test.describe("primary button contrast", () => {
   test("the label stays above the body-text floor while the button is hovered", async ({ page }) => {
     await gotoScenario(page, "session-transcript");
     const send = page.getByRole("button", { name: "Send message" });
-    await page.getByRole("textbox", { name: "Message" }).fill("a message, so Send is enabled");
+    /*
+      The composer by its own attribute, not by role.
+
+      `getByRole("textbox", { name: "Message" })` stopped matching: `InlineMentionMenu` puts
+      `role="combobox"` on the session composer for the `@`-menu's `aria-activedescendant` wiring
+      (#472), and ARIA's `combobox` is not a `textbox`. The role is therefore a live product
+      decision that this case has no opinion about - it is measuring the *Send button's* contrast,
+      and only needs something in the field so the button is enabled - and `data-cadre-composer` is
+      what every other part of the app already uses to mean "the composer", from the workbench's
+      tab-focus handler to the mention menu itself (`transcript/Transcript.tsx`). It is also the
+      same element in a draft pane, where the composer is still a plain textbox, and it does not go
+      through a translated label.
+    */
+    await page.locator("textarea[data-cadre-composer]").fill("a message, so Send is enabled");
     await send.hover();
 
     const ratio = await send.evaluate((el) => {

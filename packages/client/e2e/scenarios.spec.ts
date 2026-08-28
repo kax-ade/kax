@@ -799,7 +799,33 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // Bounded, though - measured rather than asserted from the class name, because a clamp that a
   // stylesheet change stopped applying keeps the class and stops clipping. `scrollHeight` past
   // `clientHeight` is the direct statement that content is being withheld.
-  const thinkingBody = viewport.locator("[aria-expanded] + div");
+  /*
+    Reached through the header's own `aria-controls`, not through `[aria-expanded] + div`.
+
+    That sibling selector used to be unambiguous and is not any more: `SpeakerName` wraps a
+    *visible* speaker heading in a `UserCard`, whose Radix `PopoverTrigger` carries `aria-expanded`
+    and is immediately followed by that person's bubble (#472). So in a two-human transcript the
+    selector resolved to two elements - the other human's bubble and this body - and Playwright's
+    strict mode refused, correctly. The second element is intended: the heading opens a profile
+    card, which is the feature.
+
+    `aria-controls` is the relation `ThinkingPart` itself declares between the button and the block
+    it clamps (`transcript/parts.tsx`), so this asks for exactly the element the product says the
+    header governs rather than for whatever happens to sit next to it. `thinkingHeader` is already
+    pinned to one match above, and `useId()` produces ids containing `:`, hence the attribute
+    selector rather than `#id`.
+  */
+  const thinkingBodyId = await thinkingHeader.getAttribute("aria-controls");
+  /*
+    A thrown guard rather than `expect(...).toBeTruthy()`, because that does not narrow `string |
+    null` - so a missing attribute would build `[id="null"]` and go looking for whatever happens to
+    carry that id. Raised by an independent review.
+  */
+  if (thinkingBodyId === null || thinkingBodyId === "") {
+    throw new Error("the Thinking header should name the block it clamps through aria-controls");
+  }
+  const thinkingBody = viewport.locator(`[id="${thinkingBodyId}"]`);
+  await expect(thinkingBody).toHaveCount(1);
   const clamped = (await thinkingBody.boundingBox())!;
   const withheld = await thinkingBody.evaluate((el) => el.scrollHeight - el.clientHeight);
   expect(withheld).toBeGreaterThan(0);
