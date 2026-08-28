@@ -415,9 +415,36 @@ pub struct MirrorDiscoveryOptions<Tail> {
     pub machine_id: String,
     /// Binding that owns discovered conversations. `None` keeps them local-only.
     pub binding_id: Option<String>,
+    /// Whether a conversation running in this directory may be **published** over the binding.
+    ///
+    /// Discovery scans the whole vendor root by design (DESIGN §11): that is what lets somebody find
+    /// and adopt their own conversations without registering anything first, and it is right for the
+    /// list on the machine itself. It was never a decision about what leaves the machine — but it
+    /// became one when 3R added machine sharing, because every mirror was stamped with the one
+    /// binding and [`SessionManager::list_session_summaries_for`] filters by binding and not by
+    /// project. So a sharee saw every conversation on the box, including folders nobody had shared.
+    /// Measured on the machine this was reported from: 197 of 483 published sessions were outside
+    /// every registered folder, across 57 directories.
+    ///
+    /// `None` means every directory is publishable, which is the previous behaviour and what an
+    /// embedder with no project registry should get — a local-only daemon has no binding to publish
+    /// over anyway, so the permissive default cannot widen anything on its own.
+    ///
+    /// Consulted per conversation, at registration. It decides only whether the *binding* is
+    /// attached: an out-of-scope conversation is still discovered, still tailed, still listed on the
+    /// local socket. Nothing about it is hidden from the person at the keyboard.
+    pub publish_scope: Option<PublishScope>,
     pub tuning: MirrorTuning,
     pub now_ms: Option<Clock>,
 }
+
+/// Answers "may a conversation in this directory be published?" — see
+/// [`MirrorDiscoveryOptions::publish_scope`].
+///
+/// A callback rather than a list of paths because the answer changes while the daemon runs: a folder
+/// registered after boot has to start publishing its conversations without a restart, and a folder
+/// removed has to stop.
+pub type PublishScope = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// One tracked transcript, as a reader outside this module sees it.
 ///
@@ -890,6 +917,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
     }
 
+    /// Whether a conversation in `cwd` may be published. See
+    /// [`MirrorDiscoveryOptions::publish_scope`].
+    ///
+    /// Permissive when no scope was supplied, which is the previous behaviour and the right default
+    /// for an embedder with no project registry to ask.
+    fn publishable(&self, cwd: &str) -> bool {
+        self.opts.publish_scope.as_ref().is_none_or(|scope| scope(cwd))
+    }
+
     fn source_for(&self, path: &Path) -> Option<&MirrorSource<Tail>> {
         // Source roots are disjoint (see `MirrorSource`), so the first match owns it.
         //
@@ -1127,7 +1163,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             cwd: loc.cwd.clone(),
             factory,
             resume_id: Some(loc.resume_id.clone()),
-            binding_id: self.opts.binding_id.clone(),
+            // **The publishing decision, and the only place it is made.** A directory outside every
+            // registered folder gets no binding, so `list_session_summaries_for` never returns it and
+            // nothing about it crosses the relay. Local listing is unaffected — see
+            // [`MirrorDiscoveryOptions::publish_scope`] for why that asymmetry is the whole point.
+            binding_id: self.publishable(&loc.cwd).then(|| self.opts.binding_id.clone()).flatten(),
             modified_at: iso_8601(modified_ms),
             // Clamped to the mtime, because a creation time can legitimately be *later*: copying
             // or restoring a transcript stamps the new file with today's birth time while

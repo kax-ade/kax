@@ -157,6 +157,8 @@ async fn main() {
         ],
         machine_id: "measure".into(),
         binding_id: None,
+        // Nothing is published from a measurement run; see `MirrorDiscoveryOptions::publish_scope`.
+        publish_scope: None,
         tuning: MirrorTuning::default(),
         now_ms: None,
     }));

@@ -278,6 +278,17 @@ fn build(
     tuning: MirrorTuning,
     now_ms: Option<Clock>,
 ) -> Fixture {
+    build_scoped(sources, binding_id, tuning, now_ms, None)
+}
+
+/// [`build`], plus the publishing boundary. See `MirrorDiscoveryOptions::publish_scope`.
+fn build_scoped(
+    sources: impl FnOnce(Arc<CountingAdapter>) -> Vec<MirrorSource<TestTail>>,
+    binding_id: Option<&str>,
+    tuning: MirrorTuning,
+    now_ms: Option<Clock>,
+    publish_scope: Option<super::PublishScope>,
+) -> Fixture {
     let manager = Arc::new(RecordingManager::default());
     let adapter = Arc::new(CountingAdapter::default());
     let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
@@ -285,6 +296,7 @@ fn build(
         sources: sources(Arc::clone(&adapter)),
         machine_id: "local".into(),
         binding_id: binding_id.map(str::to_string),
+        publish_scope,
         tuning,
         now_ms,
     }));
@@ -1722,5 +1734,81 @@ async fn the_tracked_index_reports_each_transcripts_own_vendor_and_the_un_listed
     assert!(
         tracked.iter().all(|t| t.modified_ms > 0),
         "the mtime orders and date-filters the scan, so it must be real: {tracked:?}"
+    );
+}
+
+// ── the publishing boundary ───────────────────────────────────────────────────────────────────
+
+/// **A conversation outside every registered folder is not published.** The reported defect.
+///
+/// Discovery scans the whole vendor root by design, and every mirror used to be stamped with the
+/// machine's one binding — so `list_session_summaries_for` handed a sharee every conversation on the
+/// box, including folders nobody had shared. Measured where this was reported: 197 of 483 published
+/// sessions sat outside every registered folder, across 57 directories.
+///
+/// `binding_id: None` is the assertion, because that is exactly what keeps a mirror off the relay
+/// (`MirrorDiscoveryOptions::binding_id`: "None keeps them local-only").
+#[tokio::test]
+async fn does_not_bind_a_conversation_outside_every_registered_folder() {
+    let root = TempDir::new("cadre-scope-out");
+    write_transcript(&root, "blender-1", "/home/me/blender");
+    let f = build_scoped(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+    );
+    f.discovery.scan_once().await;
+
+    let registered = f.manager.registered.lock().unwrap();
+    assert_eq!(registered.len(), 1, "still discovered, and still tailed");
+    assert_eq!(
+        registered[0].binding_id, None,
+        "an unregistered folder's conversation carries no binding, so it never crosses the relay"
+    );
+}
+
+/// And the other half: a registered folder's conversation **is** published, so the boundary is a
+/// filter rather than an off switch. Without this the test above passes against a build that simply
+/// stopped binding anything.
+#[tokio::test]
+async fn still_binds_a_conversation_inside_a_registered_folder() {
+    let root = TempDir::new("cadre-scope-in");
+    write_transcript(&root, "cadre-1", "/home/me/cadre");
+    let f = build_scoped(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+    );
+    f.discovery.scan_once().await;
+
+    assert_eq!(
+        f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
+        Some("b1")
+    );
+}
+
+/// No scope supplied means every directory publishes — the previous behaviour, kept for an embedder
+/// with no project registry to ask. Asserted so the permissive default is a decision on the record
+/// rather than something a later reader has to infer from an `is_none_or`.
+#[tokio::test]
+async fn publishes_everything_when_no_scope_is_supplied() {
+    let root = TempDir::new("cadre-scope-none");
+    write_transcript(&root, "anywhere-1", "/home/me/somewhere-else");
+    let f = build_scoped(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    assert_eq!(
+        f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
+        Some("b1")
     );
 }
