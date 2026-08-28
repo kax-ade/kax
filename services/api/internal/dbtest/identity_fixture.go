@@ -26,6 +26,19 @@ func CreateIdentityTables(t *testing.T, dsn string) {
 	migrateToHead(t, dsn)
 }
 
+// SeedUserAvatar sets the three avatar columns on a user that already exists.
+//
+// Separate from SeedUser rather than three more parameters on it, because every existing caller
+// wants a user without a picture and the trio is all-or-none: a helper that took empty strings
+// would be one typo away from writing a row the User_avatar_all_or_none check refuses.
+func SeedUserAvatar(t *testing.T, dsn, userID string, data []byte, mime, version string) {
+	t.Helper()
+	execFixture(t, dsn,
+		`UPDATE public."User" SET "avatarData" = $2, "avatarMime" = $3, "avatarVersion" = $4
+		   WHERE "id" = $1`,
+		"set a user avatar", userID, data, mime, version)
+}
+
 // SeedUser inserts one user and returns its id. Enough for the read tests; anything richer
 // belongs in the test that needs it.
 func SeedUser(t *testing.T, dsn, id, displayName, email string) string {

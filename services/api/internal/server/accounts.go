@@ -153,6 +153,10 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))
 
 	registerAccountWrites(mux, routes)
+	// The two profile-picture writes. Their own file, and their own registration, because their
+	// refusal set is different -- 413 for an oversized image is not something the seven account
+	// writes can produce. See avatar.go.
+	registerAvatarRoutes(mux, routes)
 }
 
 type accountHandlers struct {

@@ -182,6 +182,11 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"FindWorkspaceMember": true,
 		"FindProjectMember":   true,
 		"ListUsersVisibleTo":  true,
+		// One person's profile picture, by id (avatar.go). A read, and a deliberately unscoped one:
+		// the doc comment there argues why an id the caller already holds is not a disclosure the
+		// tenancy boundary was protecting, which is the opposite call from `ListUsers` above and is
+		// made for a different reason -- this cannot enumerate.
+		"UserAvatar": true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",

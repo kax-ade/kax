@@ -217,6 +217,15 @@ type Store interface {
 	MentionsForMachine(ctx context.Context, machineID string) (map[string]map[string]int, error)
 	// FindUserDisplayName reads the name a presence list shows for a user.
 	FindUserDisplayName(ctx context.Context, userID string) (string, error)
+	// FindUserIdentity reads everything a presence roster renders a person with: their display
+	// name and the token naming their profile picture.
+	//
+	// One statement rather than FindUserDisplayName plus a second read, because the caller is
+	// Server.attach and attach is on the near side of `ready` (issue #216) -- a second round trip
+	// there delays every client's connect by a database read. The two methods coexist rather than
+	// one replacing the other: `/machines/{id}/permissions` wants the name alone and has no use
+	// for an avatar, and widening its read would put picture metadata on a route about roles.
+	FindUserIdentity(ctx context.Context, userID string) (UserIdentity, error)
 	// FindUser reads the directory row a derived share carries: display name and the first live
 	// device's public key. ErrNotFound for a user id nothing matches.
 	FindUser(ctx context.Context, userID string) (User, error)
@@ -316,6 +325,17 @@ type MentionRow struct {
 	// From is who last mentioned this user here, or "" when the row predates the field or the
 	// daemon did not say.
 	From string `json:"from,omitempty"`
+}
+
+// UserIdentity is what a presence roster needs about one person.
+//
+// AvatarVersion is `""` for somebody who has not set a picture, which is the common case and not an
+// error -- the client renders their initials. It is the hex SHA-256 of the stored bytes, minted by
+// `PUT /auth/avatar` on `cadre-api`; this service only ever reads it, like every other column of
+// `public."User"`.
+type UserIdentity struct {
+	DisplayName   string
+	AvatarVersion string
 }
 
 type RegistryStore interface {

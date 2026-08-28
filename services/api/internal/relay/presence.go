@@ -56,8 +56,13 @@ import (
 // A count rather than a flag, because one person opening two tabs is the ordinary case and a
 // per-socket departure must not retire a viewer another socket still holds.
 type presenceViewerCount struct {
-	name  string
-	count int
+	name string
+	// avatar is the version token naming this person's profile picture, "" for somebody with none.
+	// Held beside the name because it comes from the same row and the same read (FindUserIdentity)
+	// and is refreshed the same way -- a person who uploads a picture is stamped with it at their
+	// next attach, not pushed one mid-session.
+	avatar string
+	count  int
 }
 
 // PresenceTracker is the merge authority: in-process on its own, cluster-wide when a Cluster with
@@ -107,7 +112,10 @@ func (p *PresenceTracker) merged(sessionID string) []PresenceViewer {
 	relay := p.relayViewers[sessionID]
 	viewers := make([]PresenceViewer, 0, len(relay)+len(p.localViewers[sessionID]))
 	for userID, entry := range relay {
-		viewers = append(viewers, PresenceViewer{UserID: userID, Name: entry.name, Verified: pointer(true)})
+		viewers = append(viewers, PresenceViewer{
+			UserID: userID, Name: entry.name, Verified: pointer(true),
+			Avatar: optionalAvatar(entry.avatar),
+		})
 	}
 	for _, local := range p.localViewers[sessionID] {
 		if _, shadowed := relay[local.UserID]; shadowed {
@@ -141,6 +149,13 @@ func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer
 	}
 	entry.count++
 	entry.name = viewer.Name
+	// Overwritten on every join rather than only on the first, for the same reason the name is: a
+	// second tab opened after an upload carries the newer token, and the fresher read is the one
+	// worth keeping.
+	entry.avatar = ""
+	if viewer.Avatar != nil {
+		entry.avatar = *viewer.Avatar
+	}
 	first := entry.count == 1
 	local := p.merged(sessionID)
 	p.mu.Unlock()
@@ -149,10 +164,34 @@ func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer
 		return local
 	}
 	var sets map[string]string
+	var deletes []string
 	if first {
 		sets = map[string]string{relayViewerField(p.node(), viewer.UserID): viewer.Name}
 	}
-	fields, ok := p.cluster.apply(sessionKey(sessionID), sets, nil)
+	// The avatar field is written on **every** join, not only the first, and that asymmetry with the
+	// name is deliberate. `entry.avatar` above is refreshed by each join, so writing the shared field
+	// only on the first would leave the cluster's copy fixed at whatever the *earliest* live socket
+	// carried: a second tab opened after an upload would show the new picture to everyone on this
+	// node and the old one to everyone on every other node, for as long as the first tab stayed
+	// open. The name has the same shape and does not get the same treatment because a rename is
+	// pushed by `registry.user.online` rather than inferred from a join.
+	//
+	// Deleted rather than skipped when there is no token, so a *removed* picture propagates too --
+	// the field is what another node reads, and leaving it behind would resurrect the old face.
+	if entry.avatar != "" {
+		if sets == nil {
+			sets = make(map[string]string, 1)
+		}
+		// A field of its own rather than a richer value on the name's field. The hash is shared
+		// with every node in the cluster, including ones still running the previous build during a
+		// rolling deploy, and relayViewerMember refuses a member whose kind it does not know -- so
+		// an old node ignores this entirely, where a name field that had turned into JSON would be
+		// rendered *as* somebody's display name.
+		sets[relayViewerAvatarField(p.node(), viewer.UserID)] = entry.avatar
+	} else {
+		deletes = []string{relayViewerAvatarField(p.node(), viewer.UserID)}
+	}
+	fields, ok := p.cluster.apply(sessionKey(sessionID), sets, deletes)
 	if !ok {
 		return local
 	}
@@ -194,7 +233,13 @@ func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers [
 	}
 	var deletes []string
 	if !heldHere {
-		deletes = []string{relayViewerField(p.node(), userID)}
+		// Both fields, always. The avatar field may not exist -- most people have no picture -- and
+		// deleting an absent field is a no-op, which is cheaper than remembering per user whether
+		// one was written and is one fewer thing to get wrong on the path that retires a viewer.
+		deletes = []string{
+			relayViewerField(p.node(), userID),
+			relayViewerAvatarField(p.node(), userID),
+		}
 	}
 	fields, ok := p.cluster.apply(sessionKey(sessionID), nil, deletes)
 	if !ok {
@@ -366,6 +411,15 @@ func (p *PresenceTracker) sharedState() map[string]map[string]string {
 		fields := make(map[string]string, len(viewers))
 		for userID, entry := range viewers {
 			fields[relayViewerField(node, userID)] = entry.name
+			// The avatar field belongs in "the full truth" as much as the name does, and leaving it
+			// out was not merely incomplete -- the fields carry their own deadlines and this pass is
+			// what renews them, so a token written once by AddRelayViewer would expire on the first
+			// beat after it and every other node would silently fall back to that person's initials
+			// while they were still watching. Omitted only for somebody with no picture, which is
+			// the absence the reader is meant to see.
+			if entry.avatar != "" {
+				fields[relayViewerAvatarField(node, userID)] = entry.avatar
+			}
 		}
 		state[sessionKey(sessionID)] = fields
 	}

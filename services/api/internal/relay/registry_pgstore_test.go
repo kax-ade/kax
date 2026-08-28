@@ -405,6 +405,29 @@ func TestTheStoreReadsAUsersVisibility(t *testing.T) {
 	if _, err := store.FindUserDisplayName(ctx, "u-nobody"); err == nil {
 		t.Errorf("a user that does not exist has a display name")
 	}
+
+	// FindUserIdentity is the same read plus the avatar token, combined into one statement because
+	// Server.attach runs it on the near side of `ready` (issue #216) and a second round trip there
+	// is a second delay on every client's connect.
+	identity, err := store.FindUserIdentity(ctx, "u-owner")
+	if err != nil {
+		t.Fatalf("FindUserIdentity: %v", err)
+	}
+	if identity.DisplayName != "Owner" {
+		t.Errorf("FindUserIdentity display name = %q, want Owner", identity.DisplayName)
+	}
+	// A user with no picture reads as an empty token rather than an error: having no avatar is
+	// the state most accounts are in, and attach must not treat it as a failed read.
+	if identity.AvatarVersion != "" {
+		t.Errorf("a user with no avatar has version %q, want empty", identity.AvatarVersion)
+	}
+	dbtest.SeedUserAvatar(t, dsn, "u-owner", []byte("not really a png"), "image/png", "v-owner")
+	if identity, err := store.FindUserIdentity(ctx, "u-owner"); err != nil || identity.AvatarVersion != "v-owner" {
+		t.Errorf("FindUserIdentity after an upload = %+v, %v", identity, err)
+	}
+	if _, err := store.FindUserIdentity(ctx, "u-nobody"); err == nil {
+		t.Errorf("a user that does not exist has an identity")
+	}
 }
 
 // `MachineInfo` needs the machine's name and last-seen stamp, so the lattice read carries them.
