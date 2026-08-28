@@ -210,9 +210,23 @@ Ordering rule: the held queue drains in `seq` order, and a flush is atomic with 
 
 ## 8. Client changes (`packages/client`)
 
-- **Composer** — `@` opens a picker over viewers ∪ share members (D2), showing online/offline.
-  Choosing inserts the literal `@Name` into the text and records a `MentionRef` with its char span.
-  Editing the text re-computes spans; a mention whose span is broken by editing is dropped.
+- **Composer** — typing `@` opens an inline menu over viewers ∪ share members (D2), showing
+  online/offline and narrowing as more is typed. Enter or Tab takes the highlighted one, Escape
+  dismisses it, arrows move.
+
+  **A button came first and was wrong.** The reasoning was that assistant-ui owns the composer's
+  value, so there was nothing to hook — but it conflated two things: spans must not be *recorded* at
+  pick time (an edit invalidates them, which is why `resolveDraftMentions` still re-derives them from
+  the finished text at send), while `selectionStart` is the DOM's and always readable. Reading the
+  caret to find the run being typed was available all along.
+
+  Three properties the implementation turns on, each with a test that fails without it:
+  **Enter must not send** — the composer is `submitMode="enter"`, so the keydown listener is
+  capture-phase and `stopPropagation`s; `preventDefault` alone still sends. **The menu drives its own
+  composer** — scoped through `[data-cadre-composer-root]`, because buddy mode mounts two panels and
+  a document-wide lookup had the right-hand chat rewriting the left-hand draft. **An IME keeps its
+  keys** — while composing CJK the IME uses the arrows and Enter itself, so `isComposing` is checked
+  before anything is intercepted.
 - **Composer notice** — when a draft contains a mention, the send button says it will not go to the
   agent. The feature is useless if it is a surprise.
 - **Transcript** — mentions render per §5's three states. Held messages are visually distinguished
