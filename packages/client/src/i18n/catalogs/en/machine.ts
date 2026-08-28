@@ -156,6 +156,8 @@ export const machine = {
     // suggestions, they are places work is already happening.
     discoveredLead: "Sessions are running in these folders and nothing has claimed them.",
     discoveredEmpty: "Every folder with a session in it is already registered.",
+    discoveredShowAll: "Show all {{count}}",
+    discoveredShowFewer: "Show fewer",
     add: "Add",
     addAria: "register {{path}}",
     sessionCount_one: "{{count}} session",

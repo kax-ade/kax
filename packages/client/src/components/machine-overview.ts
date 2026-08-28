@@ -55,6 +55,25 @@ export function normalizePath(path: string): string {
 }
 
 /**
+ * Could this path be a folder somebody *works in*, as opposed to wherever a shell happened to be?
+ *
+ * Asked of a **discovered** path only, and structural rather than a taste judgement: a filesystem
+ * root -- `D:\`, `C:\`, `/` -- has no last segment for {@link folderName} to show, so the row it
+ * produces is a blank name over a bare drive letter, and registering a whole volume as a project is
+ * never the thing anybody meant. One `claude` run from a drive root is enough to put it in the
+ * discovered list forever, and on a working machine that is exactly how it gets there.
+ *
+ * Nothing beyond roots is filtered, deliberately. A temp directory, a game folder, a home
+ * directory: those are all folders work genuinely happened in, and the honest answer to a long list
+ * of them is to order it and let the reader reach the rest, not to guess which of somebody else's
+ * directories are the serious ones.
+ */
+export function registrableFolder(path: string): boolean {
+  const normalized = normalizePath(path);
+  return normalized.length > 0 && normalized.includes("/");
+}
+
+/**
  * Which project a session sits in, when it does not say.
  *
  * Mirrored sessions — the ones picked up from a human's own `claude` or `codex` run — carry no

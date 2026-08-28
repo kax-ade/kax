@@ -7,7 +7,7 @@ import {
   LOCAL_MACHINE, ORG_TREE_UNAVAILABLE,
   createController, keyAccessHandlers,
 } from "./controller.js";
-import { selectActiveServer } from "./context.js";
+import { selectActiveServer, selectLocalMachineId } from "./context.js";
 import type { Engine } from "../engine/engine.js";
 
 function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandMsg[]; connectWithCalls: SessionTransport[]; directDials: string[]; fire: (e: DaemonEventMsg) => void } {
@@ -1028,6 +1028,111 @@ describe("connectLocal + the synthesized local machine", () => {
     engine.fire(daemonInfo({ capabilities: ["claude"] }));
 
     expect("pathStyle" in store.getState().machines.get("local")!).toBe(false);
+  });
+
+  /**
+   * The bug this whole seam exists to close.
+   *
+   * `LOCAL_MACHINE` says `"local"`, which is cadred's id only until it is bound to a relay. From the
+   * first binding on the daemon renames itself after that binding and stamps every session and every
+   * project with the cuid - so a client that keeps saying `"local"` holds a roster of one machine
+   * while every session names a different one. `groupSessionsByMachine` then synthesizes an
+   * off-roster group titled by the raw cuid, holding *all* the daemon's sessions, and marks it
+   * `known: false`, which renders as "CADRE does not know what you may do on this machine, so its
+   * settings are read-only" about the box the user is sitting at, over a loopback socket.
+   */
+  it("adopts the machine id the daemon's binding names, so the roster and the sessions agree", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({
+      capabilities: ["claude"],
+      bindings: [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "cmt9n1b3b0009a1ao" }],
+    }));
+
+    // One row, under the id the daemon actually stamps - not two, and not the seed.
+    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["cmt9n1b3b0009a1ao"]);
+    const machine = store.getState().machines.get("cmt9n1b3b0009a1ao")!;
+    expect(machine.name).toBe(LOCAL_MACHINE.name);
+    expect(machine.capabilities).toEqual(["claude"]);
+    // The derivation `selectLocalMachineId` promises, now that it has something true to derive from.
+    expect(selectLocalMachineId(store.getState())).toBe("cmt9n1b3b0009a1ao");
+  });
+
+  /**
+   * The guard has to admit the adopted id as well as the seed. A reconnect re-sends `daemon.info` and
+   * the row is already renamed by then, so a guard that only knew `"local"` would drop the second
+   * answer on the floor - taking the capabilities, the models and the path style with it, on exactly
+   * the connection most likely to have changed them.
+   */
+  it("keeps filing advertisements on the row after it has been renamed", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const bindings = [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "m-cuid" }];
+
+    await controller.connect();
+    engine.fire(daemonInfo({ capabilities: ["claude"], bindings }));
+    engine.fire(daemonInfo({
+      capabilities: ["claude", "codex"],
+      bindings,
+      models: [{ vendor: "claude", id: "opus", label: "Opus", source: "vendor" }],
+    }));
+
+    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["m-cuid"]);
+    expect(store.getState().machines.get("m-cuid")!.capabilities).toEqual(["claude", "codex"]);
+    expect(store.getState().machines.get("m-cuid")!.models).toHaveLength(1);
+  });
+
+  /**
+   * The one direction the id must not travel.
+   *
+   * `cadred` fixes the id it stamps sessions with once, at startup, and does not restamp what it has
+   * already reported - so a binding removed while the daemon runs leaves every existing session
+   * naming the cuid. A later `daemon.info.result` with an empty `bindings` would then put the roster
+   * back on `"local"`, out of step with them again, and with no binding left to recover the right
+   * answer from.
+   */
+  it("does not fall back to the seed id once a binding has named a real one", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({
+      capabilities: ["claude"],
+      bindings: [{ bindingId: "b-1", relayUrl: "https://relay.example", machineId: "m-cuid" }],
+    }));
+    engine.fire(daemonInfo({ capabilities: ["claude", "codex"], bindings: [] }));
+
+    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["m-cuid"]);
+    // Still applied, rather than the whole result being dropped to protect the id.
+    expect(store.getState().machines.get("m-cuid")!.capabilities).toEqual(["claude", "codex"]);
+  });
+
+  /**
+   * `bindings.first()`, the same rule `crates/cadred/src/daemon.rs` stamps mirrors with. Copied
+   * rather than improved on: a project is filed by `(machineId, path)`, so a second binding that
+   * moved the id would drop every folder registered under the first one off this machine's settings
+   * page.
+   */
+  it("takes the first binding when the daemon has several, as the daemon itself does", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({
+      capabilities: [],
+      bindings: [
+        { bindingId: "b-1", relayUrl: "https://one.example", machineId: "m-first" },
+        { bindingId: "b-2", relayUrl: "https://two.example", machineId: "m-second" },
+      ],
+    }));
+
+    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["m-first"]);
   });
 
   /**

@@ -14,6 +14,22 @@ import { Button } from "../ui/button.js";
 import { useChatListModel } from "../use-chat-list.js";
 
 /**
+ * How much of the discovered list this section shows before asking.
+ *
+ * The list is every unclaimed folder any mirrored session ever ran in, which on a machine somebody
+ * has actually used is not a handful: seventeen, on the machine that prompted this, including a
+ * drive root and a temp directory. Rendered whole it buried Browse below a wall of folders the
+ * reader had one `claude` run in eighteen months ago, and made the two or three that matter
+ * indistinguishable from them.
+ *
+ * A cap rather than a filter, because {@link registrableFolder} is right that we cannot tell which
+ * of somebody's directories are the serious ones. `buildChatListModel` orders the list busiest
+ * first, so the cap keeps the ones with the strongest claim and the toggle keeps the rest one click
+ * away -- nothing is hidden, only folded.
+ */
+const DISCOVERED_CAP = 6;
+
+/**
  * "These are the folders I work in on this machine" -- the answer design 2026-08-21 §3.4 gives to a
  * question that previously had no place to be asked.
  *
@@ -83,6 +99,16 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
     () => discovered.filter((folder) => folder.machineId === machineId),
     [discovered, machineId],
   );
+  const [showAllDiscovered, setShowAllDiscovered] = useState(false);
+  /*
+    Folded again when the page changes machine. Both callers mount this modal conditionally, so it is
+    usually remounted and the state resets on its own -- but `ProjectSwitcher` renders it off a
+    `permissionsMachine` state variable, which can be *reassigned* rather than cleared, and a
+    section left expanded for a machine with a long history would then greet the next machine with
+    somebody else's disclosure already open. Raised by an independent review.
+  */
+  useEffect(() => setShowAllDiscovered(false), [machineId]);
+  const discoveredShown = showAllDiscovered ? discoveredHere : discoveredHere.slice(0, DISCOVERED_CAP);
 
   const [browseOpen, setBrowseOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
@@ -262,7 +288,7 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
           <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredEmpty")}</p>
         ) : (
           <ul className="flex flex-col gap-1">
-            {discoveredHere.map((folder) => (
+            {discoveredShown.map((folder) => (
               <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{folderName(folder.path)}</span>
@@ -284,6 +310,18 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
             ))}
           </ul>
         )}
+        {discoveredHere.length > DISCOVERED_CAP ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => setShowAllDiscovered((shown) => !shown)}
+          >
+            {showAllDiscovered
+              ? t("machine.folders.discoveredShowFewer")
+              : t("machine.folders.discoveredShowAll", { count: discoveredHere.length })}
+          </Button>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-1">

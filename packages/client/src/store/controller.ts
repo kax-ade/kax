@@ -615,10 +615,14 @@ export interface ControllerOptions {
 }
 
 /**
- * The one machine a local context has (§4.2.1). `machineId: "local"` is the daemon's own
- * default, so projects and sessions already carry it and no migration is needed. Written only
- * while the single direct connection is live, so `online` is always true; "the daemon is down"
- * is a connection state, rendered by `DaemonUnavailable`, not an offline machine row.
+ * The one machine a local context has (§4.2.1) - the **seed** for it, not the last word on its
+ * identity. `machineId: "local"` is only cadred's id while it is bound to no relay; from the first
+ * binding on it renames itself after that binding and stamps every session and project with the
+ * cuid, so `daemon.info.result` replaces this id with the one the daemon actually uses. See the
+ * handler for what went wrong while this constant was believed.
+ *
+ * Written only while the single direct connection is live, so `online` is always true; "the daemon
+ * is down" is a connection state, rendered by `DaemonUnavailable`, not an offline machine row.
  * `lastSeenAt: ""` keeps scenarios and screenshots deterministic.
  */
 export const LOCAL_MACHINE: MachineInfo = {
@@ -2461,14 +2465,53 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * whose actual problem is a CLI they never installed. Spread like `adapters`, so absent stays
      * absent rather than becoming an assertion that nothing is missing.
      *
-     * Guarded on the local roster still being populated, so a result that lands after a deliberate
-     * disconnect or a context switch does not resurrect a machine row for a connection that is gone.
+     * **And it is where the row learns its own id**, which turned out to matter more than any of the
+     * capability fields; see `machineId` below.
      */
     if (event.type === "daemon.info.result") {
       const local = store.getState().contexts.get("local");
-      if (local?.machines.has(LOCAL_MACHINE.machineId)) {
+      /**
+       * The id the daemon stamps its own work with, **adopted rather than assumed**.
+       *
+       * {@link LOCAL_MACHINE} can only claim `"local"`, which is cadred's own id right up to the
+       * moment it is bound to a relay. From the first binding on, the daemon renames itself after
+       * that binding - `bindings.first().machine_id`, `crates/cadred/src/daemon.rs` - and stamps
+       * every `SessionSummary` and every registered project with the cuid.
+       *
+       * The client went on saying `"local"`, so the roster held one machine and every session named
+       * another. `groupSessionsByMachine` did the only thing it could with that: synthesize an
+       * off-roster group, titled by the raw cuid, holding *all* of the daemon's sessions, with
+       * `known: false` on it - which surfaces as "CADRE does not know what you may do on this
+       * machine, so its settings are read-only until it does", said about the box the user is
+       * sitting at, over a loopback socket. The real machine row sat beside it holding nothing.
+       *
+       * The daemon's `first()` rule is copied deliberately rather than improved on. A second
+       * binding must not move the id: every project registered under the first one is filed by
+       * `(machineId, path)` and would drop off this machine's settings page the moment it did.
+       */
+      const advertised = event.bindings[0]?.machineId;
+      /*
+        An id already adopted outranks the seed when *this* result carries no binding.
+
+        `cadred` fixes the id it stamps sessions with once, at startup, and does not restamp what it
+        has already reported - so a binding removed while the daemon is running leaves every existing
+        session naming the cuid. Falling back to `"local"` on the next `daemon.info.result` would put
+        the roster back out of step with them and re-open the split described above, this time with
+        no binding left to recover the right answer from. Raised by an independent review.
+      */
+      const adopted = [...(local?.machines.keys() ?? [])].find((id) => id !== LOCAL_MACHINE.machineId);
+      const machineId = advertised ?? adopted ?? LOCAL_MACHINE.machineId;
+      /*
+        Either spelling counts as "the local roster is still populated" - the seed before the first
+        result lands, the adopted id on every result after it. Guarded at all so that a result
+        arriving after a deliberate disconnect or a context switch does not resurrect a machine row
+        for a connection that is gone; guarded on *both* so that a reconnect's re-advertisement is
+        not dropped on the floor, taking the capabilities, models and path style with it.
+      */
+      if (local?.machines.has(LOCAL_MACHINE.machineId) === true || local?.machines.has(machineId) === true) {
         store.getState().setMachines([{
           ...LOCAL_MACHINE,
+          machineId,
           capabilities: event.capabilities,
           ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
           ...(event.unavailable === undefined ? {} : { unavailable: event.unavailable }),

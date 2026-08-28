@@ -6951,6 +6951,44 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-folders-many",
+    title: "Machine Settings — a machine with a real history",
+    description:
+      "Nine unclaimed folders instead of one, including a drive root, which is what a machine somebody "
+      + "has actually used hands this section: busiest first, capped at six, the rest one click away.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      /*
+        The shape a mirror history really has, which no hand-built fixture of two tidy folders can
+        stand in for: a couple of folders with real work in them, a long tail of one-offs, and a
+        `claude` run from `D:\` that the list used to offer to register as a project.
+      */
+      const history: [string, number][] = [
+        ["D:/scratch/api", 9],
+        ["C:/Users/admin", 6],
+        ["D:/games/daodun-godot", 4],
+        ["D:/stitch/develop/MyProject", 3],
+        ["C:/XboxGames/Minecraft Launcher", 2],
+        ["C:/Users/admin/Documents/Unreal Projects/wardrobeTest", 2],
+        ["D:/blender/hunchao_build", 1],
+        ["C:/Users/admin/AppData/Local/Temp", 1],
+        ["D:\\", 1],
+      ];
+      let n = 0;
+      for (const [cwd, count] of history) {
+        for (let i = 0; i < count; i += 1) {
+          n += 1;
+          seedSession(store, claudeSession(`mirror-${n}`, cwd, {
+            machineId: "machine-studio", name: "", tracked: false, startedAt: minutesAgo(n * 7), lastSeq: 1,
+          }));
+        }
+      }
+      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+    },
+  },
+  {
     id: "machine-settings-providers",
     title: "Machine Settings — providers",
     description:

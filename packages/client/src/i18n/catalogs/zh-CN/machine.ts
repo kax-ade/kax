@@ -68,6 +68,8 @@ export const machine: Catalog["machine"] = {
     discoveredHeading: "已发现",
     discoveredLead: "这些文件夹里有正在运行的会话，但还没有任何项目声明它们。",
     discoveredEmpty: "所有有会话在跑的文件夹都已登记。",
+    discoveredShowAll: "全部显示（{{count}}）",
+    discoveredShowFewer: "收起",
     add: "添加",
     addAria: "登记 {{path}}",
     // `_one` 在 zh-CN 永远不会被选中，但目录形状是逐键匹配的，所以两种形式都要在。
