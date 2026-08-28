@@ -890,15 +890,15 @@ describe("chat list horizon", () => {
   }
 
   /*
-    Two clicks rather than one, because the horizon moved into the machine's `...` when the header
-    became one line (design 2026-08-28): open the menu, pick the option. `menuitemradio` rather than
-    `option` for the same reason -- it is a menu now, not a `Select`. The options are drawn flat in
-    the menu rather than behind a submenu, so there is no third click and no hover.
+    A right-click rather than a click, because the horizon lives in the machine's menu and that menu
+    is the row's **context menu** (design 2026-08-28): the `...` that used to open it gave its slot
+    back to the `+`. `menuitemradio` rather than `option` for the related reason -- it is a menu now,
+    not a `Select` -- and the options are drawn flat in it, so there is no third click and no hover.
 
     Then Escape, and it is not optional. Radix marks the rest of the document `aria-hidden` while a
     menu is open, so without this every `getByLabelText` below looks into a hidden subtree and fails
-    for a reason that has nothing to do with the horizon. The wait is on the trigger reporting itself
-    closed rather than on a timer.
+    for a reason that has nothing to do with the horizon. The wait is on the menu being gone rather
+    than on a timer -- there is no trigger left to ask.
   */
   async function chooseHorizon(
     store: ReturnType<typeof createSessionStore>,
@@ -906,15 +906,15 @@ describe("chat list horizon", () => {
     option: string,
     expected: string,
   ): Promise<void> {
-    await user.click(screen.getByLabelText("more actions for Studio"));
+    const header = screen.getByLabelText("new chat on Studio").closest("h3");
+    if (header === null) throw new Error("the `+` is not on a header row");
+    fireEvent.contextMenu(header, { clientX: 40, clientY: 60 });
     await user.click(await screen.findByRole("menuitemradio", { name: option }));
     // Guard: the pick landed. Without it a menu that swallowed the click would leave the cases below
     // asserting the default horizon and calling it a pass.
     expect(store.getState().machineSessionViews["m-1"]?.window).toBe(expected);
     await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.getByLabelText("more actions for Studio").getAttribute("data-state")).not.toBe("open"),
-    );
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   }
 
   it("hides a session older than the default week, and shows it again at all time", async () => {

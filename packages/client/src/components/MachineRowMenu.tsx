@@ -1,8 +1,7 @@
-import { useId, useState } from "react";
-import { ArrowDownWideNarrow, CalendarRange, MoreHorizontal, Plus, Settings } from "lucide-react";
+import { useState } from "react";
+import { ArrowDownWideNarrow, CalendarRange, Settings } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
-import { useOpenNewChat } from "./newChat.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import {
   DropdownMenu,
@@ -14,61 +13,88 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
-import { FOCUS_RING } from "./ui/focus.js";
-import { HIT_TARGET_24 } from "./ui/hit-target.js";
-import { cn } from "../lib/utils.js";
 import type { MachineSessionSort, MachineSessionWindow } from "../store/machineSessionView.js";
 
+/** Where the reader right-clicked, in viewport coordinates. The menu opens there. */
+export interface MenuAnchor {
+  x: number;
+  y: number;
+}
+
 /**
- * Everything a machine row can do, behind the same `...` its chats have.
+ * Everything a machine can do that its row does not already show, on **right-click**.
  *
- * # Why one menu instead of four controls
+ * # Why a context menu and not a `...`
  *
- * The row carried a gear and a `+`, and hung a second line under itself for the permission glyph and
- * two `Select`s. That second line existed because the first ran out of width -- and it made the
- * sidebar's vertical rhythm depend on facts nobody was reading, since a machine with no sessions and
- * no permission answer drew one line and a machine with either drew two. Folding the controls in
- * here is what lets the header be one line in every state (design 2026-08-28); the glyphs that
- * remain on the row are *statements*, not controls, so they cost no width worth arguing about.
+ * These items were a gear and two `Select`s on a second line, then a `...` on the row itself. The
+ * `...` bought the one-line row, and it cost the row's last trailing slot -- which is the slot the
+ * `+` needs, because a chat can only start on a machine and the row is the only surface that names
+ * one (design 2026-08-28). So the four things a reader *reads* stay on the row (dot, name, count,
+ * permission), the one thing they *do* often is the `+`, and the rest moves to where every desktop
+ * reader already looks for the rest: right-click.
  *
- * The shape is `SessionRowMenu`'s, deliberately, down to the wording of the trigger's labels: these
- * are the same affordance one level apart, and a reader who has learned the chat row's `...` should
- * not have to learn a second grammar for the machine's.
+ * Keyboard readers are not left out. The menu opens from the `contextmenu` event, which browsers
+ * also fire for the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd> -- and because {@link MachineSection}
+ * listens on the whole header row, the event bubbles there from whichever control inside it has
+ * focus. There is no `...` to tab to, and there is no state reachable only by mouse.
  *
- * # Three groups, so later items have somewhere to go
+ * # Anchored at the cursor, via a zero-size trigger
  *
- * Act on this machine, change what I see of it, configure it. The instruction was that this menu
- * absorb "anything else we add later", and a flat list would make every addition a fresh argument
- * about ordering.
+ * Radix ships a `ContextMenu` primitive and this repo does not depend on it; adding one for a single
+ * row is a dependency for a positioning trick. `DropdownMenu` positions against its trigger, so the
+ * trigger is a 0x0 fixed-position button placed where the click landed. It is `aria-hidden` and
+ * `tabIndex={-1}`: nothing can reach it, it exists only to be measured. The alternative -- anchoring
+ * to the row -- would open the menu in the same place wherever you clicked, which reads as a
+ * dropdown that has lost its button.
+ *
+ * Because that trigger is unreachable, closing has to be told where focus goes: Radix would hand it
+ * back to the anchor, which is `aria-hidden` and `pointer-events-none`, so a reader who pressed
+ * Escape would be standing somewhere nothing on screen marks and Tab would resume from there. See
+ * `onCloseAutoFocus` below and `returnFocus`.
+ *
+ * # Two groups, so later items have somewhere to go
+ *
+ * Change what I see of this machine, then configure it. `New chat here` has left: the `+` one glyph
+ * away does it, and two controls with the same accessible name on the same row is a thing to
+ * disambiguate rather than a thing to offer twice.
  */
 export function MachineRowMenu({
   machineId,
   name,
-  known,
   sessionCount,
+  at,
+  onClose,
+  returnFocus,
 }: {
   machineId: string;
   name: string;
   /**
-   * Whether the roster actually names this machine.
-   *
-   * `false` for a synthetic group invented because a session named a machine the roster does not
-   * have. Such a machine advertises no capabilities and has no owner to ask, so a draft aimed there
-   * would have nothing to offer -- the same gate the `+` carried, with the same sentence.
-   */
-  known: boolean;
-  /**
    * How many sessions this machine has **before** its own horizon filters them.
    *
    * Only used to decide whether ordering and horizon are worth offering: on a machine with no
-   * sessions at all they are two submenus over an empty list. A machine whose horizon is currently
-   * hiding everything still has a non-zero count, which is the case that most needs them.
+   * sessions they are two groups of radio items over an empty list. A machine whose horizon is
+   * currently hiding everything still has a non-zero count, which is the case that most needs them.
    */
   sessionCount: number;
+  /**
+   * Where to open, or `null` for closed.
+   *
+   * The position is the caller's because the caller owns the event -- and it is one piece of state
+   * rather than two (`open` plus `at`) so the two cannot disagree about whether the menu is up.
+   */
+  at: MenuAnchor | null;
+  /** The menu closed itself: Escape, a click outside, or an item selected. */
+  onClose: () => void;
+  /**
+   * Put focus back where the menu took it from. Called after the anchor has been blurred.
+   *
+   * The caller owns this for the same reason it owns {@link MenuAnchor}: it owns the event, so it is
+   * the only side that knows which of its controls had focus when the right-click arrived. A no-op
+   * here is a legitimate answer -- see the focus note on this component.
+   */
+  returnFocus?: () => void;
 }) {
   const t = useT();
-  const openNewChat = useOpenNewChat();
-  const { sort, window, setSort, setWindow } = useMachineSessionView(machineId);
   /*
     The modal's open state lives here rather than on the item that opens it.
 
@@ -81,67 +107,62 @@ export function MachineRowMenu({
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu
+        open={at !== null}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+      >
         <DropdownMenuTrigger
-          aria-label={t("session.chatList.machineMenuAria", { machine: name })}
-          title={t("session.chatList.machineMenuTitle")}
+          aria-hidden
+          tabIndex={-1}
           /*
-            Always visible, unlike the chat row's `opacity-0 group-hover:opacity-100`.
-
-            A chat row's menu hides because the row's own text is the thing being scanned and the
-            menu is a rarely-wanted extra. This one is the only route to the sort and the horizon --
-            controls that were on screen at all times until now -- and the gear it replaced never
-            hid either. Hiding it would be a discoverability regression dressed as consistency.
+            Zero-size and unclickable: this is an anchor, not a control. `fixed` because the
+            coordinates are the event's `clientX/Y`, which are viewport-relative -- offsetting them
+            by the scroll position of whatever the sidebar is inside would be one more thing to get
+            wrong on every scroll.
           */
-          className={`shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
+          className="pointer-events-none fixed h-0 w-0 p-0 opacity-0"
+          style={{ left: at?.x ?? 0, top: at?.y ?? 0 }}
+        />
+        {/* The machine's name is on the menu itself. It is the only thing here that says *which*
+            machine these answers are about: the two groups name it, but `Machine settings` cannot
+            without repeating it in the one item where it reads worst.
+
+            `aria-labelledby={undefined}` because Radix points the content at its trigger by default,
+            and `aria-labelledby` beats `aria-label`. That default is right for an ordinary dropdown,
+            where the button you pressed names the menu -- and exactly wrong here, where the trigger
+            is a 0x0 `aria-hidden` anchor with no text in it, so the menu would compute an *empty*
+            name and the label below would never be read. */}
+        <DropdownMenuContent
+          align="start"
+          className="w-52"
+          aria-label={t("session.chatList.machineMenuAria", { machine: name })}
+          aria-labelledby={undefined}
+          /*
+            Radix returns focus to the trigger when a menu closes, and this trigger is the 0x0
+            `aria-hidden` anchor above -- so the default parks the caret on an element screen readers
+            are told to ignore, `pointer-events-none` keeps a mouse off, and a subsequent Tab
+            continues from a point nothing on screen marks. Prevented, then handed back to the
+            control the reader opened the menu from.
+          */
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            returnFocus?.();
+          }}
         >
-          <MoreHorizontal className="h-3 w-3" aria-hidden />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-52">
-          <MachineMenuItem
-            label={t("project.projectActions.newChatAria", { machine: name })}
-            reason={known ? undefined : t("project.projectActions.newChatUnknown", { machine: name })}
-            title={t("project.projectActions.newChatTitle", { machine: name })}
-            onSelect={() => openNewChat(machineId)}
-          >
-            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            <span className="text-sm">{t("project.projectActions.newChatHere")}</span>
-          </MachineMenuItem>
           {/* Nothing to order and no horizon worth naming on a machine with no sessions: the two
-              submenus would be menus over an empty list. This is the gate the second line carried,
-              kept rather than dropped because a menu of dead controls is worse than a short one. */}
-          {sessionCount > 0 ? (
-            <>
-              <DropdownMenuSeparator />
-              <MachineViewGroup
-                icon={<ArrowDownWideNarrow className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />}
-                label={t("session.chatList.sortByLabel")}
-                aria={t("session.chatList.sortByAria", { machine: name })}
-                value={sort}
-                options={SORT_LABELS}
-                onChange={(next) => setSort(next as MachineSessionSort)}
-              />
-              <DropdownMenuSeparator />
-              <MachineViewGroup
-                icon={<CalendarRange className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />}
-                label={t("session.chatList.showLabel")}
-                aria={t("session.chatList.displayAria", { machine: name })}
-                value={window}
-                options={WINDOW_LABELS}
-                onChange={(next) => setWindow(next as MachineSessionWindow)}
-              />
-            </>
-          ) : null}
-          <DropdownMenuSeparator />
-          <MachineMenuItem
-            label={t("session.chatList.machineSettingsAria", { machine: name })}
-            reason={undefined}
+              groups would act on an empty list. This is the gate the second line carried, kept
+              rather than dropped because a menu of dead controls is worse than a short one. */}
+          {sessionCount > 0 ? <MachineViewControls machineId={machineId} name={name} /> : null}
+          <DropdownMenuItem
+            aria-label={t("session.chatList.machineSettingsAria", { machine: name })}
             title={t("session.chatList.machineSettingsTitle")}
             onSelect={() => setSettingsOpen(true)}
           >
             <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="text-sm">{t("session.chatList.machineSettingsTitle")}</span>
-          </MachineMenuItem>
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {/* Mounted only while open, and outside the menu for the reason above. `MachineSettingsModal`
@@ -165,6 +186,43 @@ const WINDOW_LABELS: Record<MachineSessionWindow, MessageKey> = {
   "1m": "session.chatList.window1m",
   all: "session.chatList.windowAll",
 };
+
+/**
+ * The sort and horizon groups, and **the only thing that reads this machine's view state**.
+ *
+ * A component rather than two calls in the menu's body, so that `useMachineSessionView` runs where
+ * it is used: inside the content, which Radix mounts when the menu opens and unmounts when it
+ * closes. Its owner is rendered on every non-pending row in the sidebar -- it has to be, since it
+ * holds the open state and the settings modal -- so a hook up there would be one store subscription
+ * per machine, permanently, for a value only a menu that is open can show. Twenty machines, twenty
+ * subscribers re-checking a slice nothing is drawing.
+ */
+function MachineViewControls({ machineId, name }: { machineId: string; name: string }) {
+  const t = useT();
+  const { sort, window, setSort, setWindow } = useMachineSessionView(machineId);
+  return (
+    <>
+      <MachineViewGroup
+        icon={<ArrowDownWideNarrow className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />}
+        label={t("session.chatList.sortByLabel")}
+        aria={t("session.chatList.sortByAria", { machine: name })}
+        value={sort}
+        options={SORT_LABELS}
+        onChange={(next) => setSort(next as MachineSessionSort)}
+      />
+      <DropdownMenuSeparator />
+      <MachineViewGroup
+        icon={<CalendarRange className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />}
+        label={t("session.chatList.showLabel")}
+        aria={t("session.chatList.displayAria", { machine: name })}
+        value={window}
+        options={WINDOW_LABELS}
+        onChange={(next) => setWindow(next as MachineSessionWindow)}
+      />
+      <DropdownMenuSeparator />
+    </>
+  );
+}
 
 /**
  * One of the two view controls: a heading, then its answers as radio items **in the menu itself**.
@@ -221,56 +279,5 @@ function MachineViewGroup({
         </DropdownMenuRadioItem>
       ))}
     </DropdownMenuRadioGroup>
-  );
-}
-
-/**
- * A menu item that may be refused, with the refusal reachable.
- *
- * `ChatList`'s `RowMenuItem` in all but name, and the rule it exists for is worth restating: a
- * blocked item uses `aria-disabled` plus a described-by sentence and swallows its own `onSelect`,
- * **never** Radix's `disabled`. `disabled` removes the item from roving focus and kills its pointer
- * events, so the reason it is disabled becomes the one thing on screen nobody can reach.
- *
- * Not shared with `ChatList`'s copy because the two differ in what they take -- this one carries a
- * `title` for the hover case, since a machine's refusal names the machine and the visible label
- * deliberately does not.
- */
-function MachineMenuItem({
-  label,
-  title,
-  reason,
-  onSelect,
-  children,
-}: {
-  label: string;
-  title: string;
-  reason: string | undefined;
-  onSelect: () => void;
-  children: React.ReactNode;
-}) {
-  const reasonId = useId();
-  const blocked = reason !== undefined;
-  return (
-    <DropdownMenuItem
-      aria-label={label}
-      title={reason ?? title}
-      {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
-      className={cn(blocked && "cursor-default opacity-40")}
-      onSelect={(event) => {
-        if (blocked) {
-          event.preventDefault();
-          return;
-        }
-        onSelect();
-      }}
-    >
-      {children}
-      {blocked ? (
-        <span id={reasonId} className="sr-only">
-          {reason}
-        </span>
-      ) : null}
-    </DropdownMenuItem>
   );
 }

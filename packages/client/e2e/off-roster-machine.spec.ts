@@ -1,6 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
-import { openMachineMenu } from "./_newChat.js";
+import { machineNewChat } from "./_newChat.js";
 
 /**
  * **A machine only a session names is still a machine you can name.**
@@ -29,17 +29,23 @@ test.describe("a machine only a session names", () => {
     // And the session is under it, which is why the synthetic row exists at all.
     await expect(chats.getByRole("button", { name: /^open session Rebuild the ingest index/ })).toBeVisible();
     /*
-      Still not an offer: nothing can confirm the machine, so the menu's `New chat here` refuses and
-      says which box. `aria-disabled` rather than `disabled` now that it is a menu item -- Radix's
-      `disabled` would take the item out of roving focus and kill its pointer events, leaving the
-      sentence below unreachable by the readers most likely to need it.
+      Still not an offer: nothing can confirm the machine, so the row's `+` refuses and says which
+      box. `aria-disabled` rather than the native `disabled` -- a disabled button leaves the focus
+      order, leaving the sentence below unreachable by the readers most likely to need it, so the
+      button stays enabled as the platform sees it and guards its own click.
     */
-    await openMachineMenu(page, "DESKTOP-2ULEA0L");
-    const spawn = page.getByRole("menuitem", { name: "new chat on DESKTOP-2ULEA0L" });
+    const spawn = machineNewChat(page, "DESKTOP-2ULEA0L");
+    /*
+      Reachable, stated the way only a browser can: the native `disabled` attribute is absent, so the
+      button is still in the focus order and the sentence explaining the refusal can actually be
+      read. `toBeEnabled` is no use here -- it asks the accessibility tree, where `aria-disabled` is
+      exactly what we *want* to be true.
+    */
+    expect(await spawn.evaluate((el: HTMLButtonElement) => el.disabled)).toBe(false);
+    await spawn.focus();
+    await expect(spawn).toBeFocused();
     await expect(spawn).toHaveAttribute("aria-disabled", "true");
     await expect(spawn).toHaveAttribute("title", "DESKTOP-2ULEA0L is not in this workspace's machine list");
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
   test("reports its liveness as unknown rather than painting it offline", async ({ page }) => {

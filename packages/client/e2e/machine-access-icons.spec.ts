@@ -1,6 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
-import { openMachineMenu } from "./_newChat.js";
+import { machineNewChat } from "./_newChat.js";
 
 /**
  * **What you may do on each machine, said on its name's own row.**
@@ -135,15 +135,22 @@ test.describe("machines you cannot use", () => {
     await gotoScenario(page, "machine-no-access");
     const chats = page.getByLabel("chats", { exact: true });
     await expect(chats.getByRole("heading", { name: /machine-elsewhere/i })).toBeVisible();
-    // No offer to spawn there: nothing can confirm the machine, which is what `known: false` means.
     /*
-      Refused, and refused *reachably*. It is a menu item now rather than a `+`, so the mark is
-      `aria-disabled` and not `disabled`: Radix's `disabled` would drop the item from roving focus and
-      kill its pointer events, which would make the sentence explaining the refusal the one thing on
-      screen nobody could get to.
+      No offer to spawn there: nothing can confirm the machine, which is what `known: false` means.
+      Refused, and refused *reachably* -- `aria-disabled` rather than the native `disabled` the `+`
+      once used, because a disabled button leaves the focus order, which would make the sentence
+      explaining the refusal the one thing on screen nobody could get to.
     */
-    await openMachineMenu(page, "machine-elsewhere");
-    const refused = page.getByRole("menuitem", { name: "new chat on machine-elsewhere" });
+    const refused = machineNewChat(page, "machine-elsewhere");
+    /*
+      Reachable, stated the way only a browser can: the native `disabled` attribute is absent, so the
+      button is still in the focus order and the sentence explaining the refusal can actually be
+      read. `toBeEnabled` is no use here -- it asks the accessibility tree, where `aria-disabled` is
+      exactly what we *want* to be true.
+    */
+    expect(await refused.evaluate((el: HTMLButtonElement) => el.disabled)).toBe(false);
+    await refused.focus();
+    await expect(refused).toBeFocused();
     await expect(refused).toHaveAttribute("aria-disabled", "true");
     await expect(refused).toHaveAttribute(
       "title",
