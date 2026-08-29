@@ -427,6 +427,21 @@ export interface SessionState {
    * this store has no business overriding it.
    */
   longContext: boolean;
+  /**
+   * Whether a staged app update installs itself during startup, without asking.
+   *
+   * **Why launch and not quit.** The obvious design is to apply an update as the app closes, and it
+   * cannot work here: Tauri's updater passes `/R` to the NSIS installer in both `passive` and
+   * `quiet` modes, and the template's `.onInstSuccess` relaunches the app when it sees that flag.
+   * Installing on quit would therefore reopen the window the user had just closed. At launch the
+   * same relaunch is exactly right - it leaves them running the new version, which is what they
+   * asked for.
+   *
+   * `false` out of the box, and the banner offers to set it: nothing surprising happens on a
+   * machine whose owner has never opted in. Sessions are unaffected either way - the daemon is
+   * detached and survives the app being replaced.
+   */
+  autoInstallUpdates: boolean;
   /** Persisted like the theme, and read by `AppShell` to decide whether to enforce buddy mode. */
   layoutMode: LayoutMode;
   /**
@@ -569,6 +584,8 @@ export interface SessionState {
   setLocale(locale: LocaleSetting): void;
   /** See {@link SessionState.longContext}. Persisted like the theme and the locale. */
   setLongContext(on: boolean): void;
+  /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
+  setAutoInstallUpdates(on: boolean): void;
   setLayoutMode(mode: LayoutMode): void;
   /** Record one session's right group. See {@link SessionState.buddyReferences}. */
   rememberBuddyReferences(sessionId: string, memory: BuddyReferenceMemory): void;
@@ -685,6 +702,7 @@ interface PersistedSettings {
   themeMode: ThemeMode;
   locale: LocaleSetting;
   longContext: boolean;
+  autoInstallUpdates: boolean;
   layoutMode: LayoutMode;
   fonts: FontSelection;
   dockLayout?: unknown;
@@ -759,6 +777,9 @@ function defaultSettings(): PersistedSettings {
     locale: "system",
     // On out of the box. See {@link SessionState.longContext}.
     longContext: true,
+    // Off out of the box, unlike `longContext`: this one installs software without being asked, so
+    // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
+    autoInstallUpdates: false,
     layoutMode: DEFAULT_LAYOUT_MODE,
     fonts: DEFAULT_FONTS,
     servers: [],
@@ -1079,6 +1100,9 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       longContext: typeof persistedFields.longContext === "boolean"
         ? persistedFields.longContext
         : fallback.longContext,
+      // Same strictness, and it matters more here: anything that is not literally `true` must read
+      // as *off*, because the failure direction is installing software nobody agreed to.
+      autoInstallUpdates: persistedFields.autoInstallUpdates === true,
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
@@ -1449,6 +1473,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     themeMode: s.themeMode,
     locale: s.locale,
     longContext: s.longContext,
+    autoInstallUpdates: s.autoInstallUpdates,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -1746,6 +1771,7 @@ export function createSessionStore(options: {
     themeMode: initial.themeMode,
     locale: initial.locale,
     longContext: initial.longContext,
+    autoInstallUpdates: initial.autoInstallUpdates,
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -2273,6 +2299,7 @@ export function createSessionStore(options: {
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setLocale: (locale) => { set({ locale }); saveSettings(currentSettings(get)); },
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
+    setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);

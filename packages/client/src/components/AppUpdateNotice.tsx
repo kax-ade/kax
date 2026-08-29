@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import {
   APP_UPDATE_CHECK_INTERVAL_MS,
@@ -18,12 +19,21 @@ import {
  * offered freely, while the half that would kill sessions lives in `DaemonUpdateNotice` behind a
  * confirmation. See `docs/superpowers/specs/2026-08-29-client-auto-update-design.md` §2.
  *
- * # Why it is a banner and not an auto-restart
+ * # Why a launch-time install rather than the on-quit one the design first asked for
  *
- * Nothing here restarts the app on its own. The window may be in front of someone mid-sentence, and
- * an editor that vanished to install itself would be a worse citizen than one that waits. The design
- * calls for applying the update on quit as well, which belongs on the app's exit path rather than in
- * a React component; this is the affordance for the user who would rather have it now.
+ * On-quit is impossible with this plugin, and it took reading the bundled NSIS template to find out.
+ * `WindowsUpdateInstallMode::nsis_args` passes `/R` in **both** `passive` and `quiet` modes, and the
+ * template's `.onInstSuccess` responds to that flag with
+ * `nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe"` — it relaunches the app.
+ * `installerArgs` only appends, so the flag cannot be removed. Installing as the app closed would
+ * therefore reopen the window the user had just shut.
+ *
+ * At launch the very same relaunch is correct: it leaves them running the new version, which is the
+ * point. So the constraint picks the design rather than fighting it.
+ *
+ * Opt-in, once. The first update offers "Always install at launch" beside "Install and restart";
+ * until someone takes it, nothing installs unprompted. `autoInstallUpdates` records the answer in
+ * `~/.cadre/gui` through the settings document, not in `localStorage`.
  *
  * # Silence
  *
@@ -40,6 +50,8 @@ export function AppUpdateNotice({
   install?: () => Promise<void>;
 } = {}): ReactElement | null {
   const t = useT();
+  const auto = useSessionState((s) => s.autoInstallUpdates);
+  const setAuto = useSessionState((s) => s.setAutoInstallUpdates);
   const [status, setStatus] = useState<AppUpdateStatus>({ state: "disabled" });
   const [installing, setInstalling] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -59,6 +71,29 @@ export function AppUpdateNotice({
       clearInterval(timer);
     };
   }, [check]);
+
+  /*
+    The opted-in path: install as soon as a check finds something, which on the first check of a
+    session is launch time.
+
+    `firstStatus` rather than `status`, so this fires once per app run and not again six hours later
+    while the user is mid-sentence — the whole argument for launch-time is that it is the moment an
+    interruption costs nothing, and a timer tick is not that moment. A later check still surfaces the
+    banner, and the install then happens at the next launch.
+  */
+  const armed = auto && status.state === "available" && !installing && !failed;
+  const firstStatus = useRef(true);
+  useEffect(() => {
+    if (status.state !== "available") return;
+    if (!firstStatus.current) return;
+    firstStatus.current = false;
+    if (!armed) return;
+    setInstalling(true);
+    void install().catch(() => {
+      setInstalling(false);
+      setFailed(true);
+    });
+  }, [status, armed, install]);
 
   if (status.state !== "available" || dismissed === status.version) return null;
 
@@ -98,6 +133,21 @@ export function AppUpdateNotice({
         >
           {installing ? t("connection.appUpdate.installing") : t("connection.appUpdate.install")}
         </button>
+        {/* Offered only while the answer is still "ask". Once someone has opted in this branch is
+            unreachable anyway, because the effect above installs before the banner renders. */}
+        {auto ? null : (
+          <button
+            type="button"
+            className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"
+            disabled={installing}
+            onClick={() => {
+              setAuto(true);
+              onInstall();
+            }}
+          >
+            {t("connection.appUpdate.always")}
+          </button>
+        )}
         <button
           type="button"
           className="rounded px-2 py-0.5 text-[11px] hover:bg-accent"

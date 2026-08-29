@@ -157,13 +157,21 @@ would be wildly misleading (`crates/cadre-cli/src/format.rs:200`).
 ## 6. Update flow end to end
 
 1. Check on launch, then every 6 hours. Download silently to disk — always safe, disturbs nothing.
-2. Offer "Install and restart". Sessions are untouched, so this needs no confirmation.
+2. Offer "Install and restart". Sessions are untouched, so this needs no confirmation. Beside it,
+   once, offer **"Always install at launch"** — taken, it installs now and every future update
+   during startup, with no further prompting.
 
-   > **Not built in this cut: applying the update automatically on quit.** The design called for it
-   > and the implementation does not have it — there is no exit hook and no pending-update state, so
-   > an update is applied only when the user clicks. Recorded here rather than left implied, because
-   > a spec that describes behaviour the code does not have is worse than one that admits the gap.
-   > It belongs on the app's exit path, not in a React component. Caught in review.
+   > **This was "apply on quit" until the NSIS template was read, and on quit is impossible.**
+   > `WindowsUpdateInstallMode::nsis_args` passes `/R` in **both** `passive` and `quiet` modes, and
+   > the template's `.onInstSuccess` answers that flag with
+   > `nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe"` — it relaunches the app.
+   > `installerArgs` only appends, so the flag cannot be removed. An update applied as the app closed
+   > would reopen the window the user had just shut.
+   >
+   > At launch the identical relaunch is *correct*: it leaves them running the new version, which is
+   > the whole objective. So the constraint chose the design rather than blocking it. Opt-in and
+   > remembered in the settings document (`autoInstallUpdates`), default off, so nothing installs
+   > unprompted on a machine whose owner never agreed.
 3. The installer runs. Tauri exits the app itself before the install step; the `on_before_exit` hook
    is where any app-side cleanup goes. **The daemon is deliberately left running.**
 4. The app relaunches on the new version, sees skew, and shows the §4 banner.

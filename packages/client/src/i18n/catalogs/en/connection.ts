@@ -143,6 +143,13 @@ export const connection = {
     title: "CADRE {{version}} is ready to install",
     body: "Your running sessions are not affected — the engine keeps running while the app restarts.",
     install: "Install and restart",
+    /**
+     * The opt-in, offered beside the one-off install rather than in Settings, because this is the
+     * moment the reader is thinking about updates and the only moment they reliably see one.
+     * "at launch" and not "automatically": an install that happens while you are working would be
+     * a different and much worse promise, and is not what this does.
+     */
+    always: "Always install at launch",
     installing: "Installing...",
     failed: "That update could not be installed. It will be offered again next time the app starts.",
     dismiss: "Later",

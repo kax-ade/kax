@@ -37,6 +37,10 @@ Three limits worth knowing before you go looking for it:
   - **Updating the app never touches your running sessions.** `cadred` is spawned
     detached, so it survives the app being replaced. The installer stages a new
     `cadre.exe` and leaves the old daemon running.
+  - **You can opt into hands-off updates.** The first update offers "Always install at
+    launch" — after that, updates apply during startup with no prompt. Not on quit: Tauri's
+    installer relaunches the app after any update-driven install, so applying one as you
+    quit would reopen the window you just closed. At launch that relaunch is what you want.
   - **So the app then asks you to restart the daemon, and that half is destructive.**
     Restarting it stops every running agent session, and they cannot be resumed where
     they left off — the transcripts are kept, but a resumed conversation is a fresh

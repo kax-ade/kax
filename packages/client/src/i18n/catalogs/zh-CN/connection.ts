@@ -85,6 +85,7 @@ export const connection = {
     title: "CADRE {{version}} 已可安装",
     body: "不会影响正在运行的会话——应用重启期间引擎会继续运行。",
     install: "安装并重启",
+    always: "以后启动时自动安装",
     installing: "正在安装...",
     failed: "该更新未能安装。下次启动应用时会再次提示。",
     dismiss: "稍后",
