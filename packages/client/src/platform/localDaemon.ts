@@ -104,6 +104,16 @@ export interface DaemonStatus {
      * of process and answers regardless of which context the window is in.
      */
     bindings?: DaemonBinding[];
+    /**
+     * How many sessions this daemon is running right now — what restarting it would destroy.
+     *
+     * Optional because a daemon predating the field omits it, and the distinction is load-bearing
+     * rather than cosmetic: `undefined` means *unknown* and keeps the restart confirmation, where
+     * `0` skips it. An older daemon is exactly the one the update prompt appears for, so reading
+     * absence as zero would make the first update the one that silently kills live work. See
+     * `daemonVersionSkew` and the protocol field's own note in `packages/protocol/src/events.ts`.
+     */
+    activeSessions?: number;
   };
   error?: {
     kind: string;

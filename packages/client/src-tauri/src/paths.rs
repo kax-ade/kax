@@ -647,6 +647,82 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------------------- the updater's packaging
+
+    /// The NSIS hook that moves a running `cadre.exe` aside must be *named by the config* and must
+    /// *exist on disk*.
+    ///
+    /// This is the same class of drift `bundle.externalBin` has a guard for, and it fails the same
+    /// silent way: a hook the config has stopped naming is not an error, it is simply never run, and
+    /// the consequence — an installer that dies with "Access is denied" partway through replacing
+    /// `cadre.exe` — only appears on a machine that has a daemon running, which no CI job does. The
+    /// installer workflow is Windows-only and manual-dispatch, so nothing else in the tree would
+    /// notice for a release or two.
+    #[test]
+    fn the_installer_hook_is_named_by_the_config_and_exists() {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let hook = conf["bundle"]["windows"]["nsis"]["installerHooks"].as_str().unwrap_or_else(|| {
+            panic!(
+                "tauri.conf.json no longer sets `bundle.windows.nsis.installerHooks`, so nothing \
+                 moves a running `{NATIVE_CLI_STEM}.exe` out of the way and a Windows update will \
+                 fail to replace it while a daemon is running"
+            )
+        });
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(hook);
+        assert!(path.is_file(), "`installerHooks` names {hook}, which does not exist at {path:?}");
+
+        // Naming a file that exists is not enough: an empty one would satisfy that and do nothing.
+        // The rename is the entire purpose, so assert the hook still performs one.
+        let source = fs::read_to_string(&path).expect("the installer hook is readable");
+        assert!(
+            source.contains("NSIS_HOOK_PREINSTALL"),
+            "{hook} defines no pre-install hook, so nothing runs before files are written",
+        );
+        assert!(
+            source.contains("Rename") && source.contains(&format!("{NATIVE_CLI_STEM}.exe")),
+            "{hook} no longer renames `{NATIVE_CLI_STEM}.exe`, which is the one thing it exists to \
+             do — Windows cannot overwrite a running executable",
+        );
+    }
+
+    /// Without `createUpdaterArtifacts` the bundler emits no `.sig`, so the release workflow has
+    /// nothing to put in the manifest and every client rejects the update as unsigned. The failure
+    /// surfaces at release time rather than build time, which is the worst moment to find it.
+    #[test]
+    fn the_bundler_is_told_to_produce_updater_artifacts() {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        assert_eq!(
+            conf["bundle"]["createUpdaterArtifacts"].as_bool(),
+            Some(true),
+            "`bundle.createUpdaterArtifacts` is not true, so no signed update artifact is produced",
+        );
+    }
+
+    /// **The committed config must carry no feed and no key.**
+    ///
+    /// Both arrive from the release workflow's environment (`update.rs`), and this file is what a
+    /// fork builds from. A URL or key landing here by a well-meaning edit would point every fork's
+    /// users at our update server — the boundary `CADRE_OFFICIAL_RELAY_URL` draws for sign-in, which
+    /// is deliberately drawn in the workflow rather than in a committed file.
+    #[test]
+    fn the_committed_config_ships_no_update_feed() {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let updater = &conf["plugins"]["updater"];
+        assert_eq!(
+            updater["pubkey"].as_str(),
+            Some(""),
+            "a signing key is committed in tauri.conf.json; it belongs in the release workflow",
+        );
+        assert_eq!(
+            updater["endpoints"].as_array().map(Vec::len),
+            Some(0),
+            "an update endpoint is committed in tauri.conf.json; it belongs in the release workflow",
+        );
+    }
+
     /// The dev branch against this checkout's real filesystem rather than a stand-in `exists`.
     ///
     /// The walk it performs is arithmetic over the *repository's* layout — up from

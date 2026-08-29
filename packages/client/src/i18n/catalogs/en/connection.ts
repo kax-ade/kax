@@ -90,6 +90,51 @@ export const connection = {
     settingsNote: "This engine was built from {{engineCommit}} ({{engineDate}}); this app from {{appCommit}}. Restart it to load the build this app ships.",
   },
 
+  /**
+   * The daemon half of an app update (2026-08-29 design §4).
+   *
+   * The copy's job is to make the cost legible *before* the destructive click, which is why the
+   * count lives on the confirmation step rather than in the opening sentence: a number in prose is
+   * read past, a number on the button you are about to press is not.
+   */
+  daemonUpdate: {
+    ariaLabel: "daemon older than this app",
+    title: "A newer engine is installed and waiting",
+    body: "This app now ships cadre {{expected}}, but the engine running on this machine is {{actual}}. Restarting the engine loads the new one.",
+    restart: "Restart engine",
+    /**
+     * `_one` / `_other` are i18next's plural suffixes, selected by the `count` we pass. Both spell
+     * the number out rather than saying "sessions will be stopped", because the whole point of the
+     * second step is that the reader sees the size of what they are about to lose.
+     */
+    confirmSessions_one: "1 running session will be stopped and cannot be resumed where it left off. Its transcript is kept.",
+    confirmSessions_other: "{{count}} running sessions will be stopped and cannot be resumed where they left off. Their transcripts are kept.",
+    /**
+     * Not "0 sessions". An engine old enough to need this update may predate the field that reports
+     * the count, so absence is genuinely unknown — and the honest sentence is the one that says so
+     * rather than one that guesses in the direction that loses work.
+     */
+    confirmUnknown: "This engine is too old to say how many sessions it is running. Any that are will be stopped and cannot be resumed where they left off.",
+    confirmRestart: "Stop them and restart",
+    cancel: "Cancel",
+    restarting: "Restarting...",
+    dismiss: "Not now",
+  },
+
+  /**
+   * The app half, which costs nothing: the daemon is detached and survives the app being replaced,
+   * so no session is at risk and no confirmation is warranted.
+   */
+  appUpdate: {
+    ariaLabel: "app update ready",
+    title: "CADRE {{version}} is ready to install",
+    body: "Your running sessions are not affected — the engine keeps running while the app restarts.",
+    install: "Install and restart",
+    installing: "Installing...",
+    failed: "That update could not be installed. It will be offered again next time the app starts.",
+    dismiss: "Later",
+  },
+
   daemonUnavailable: {
     sectionAria: "daemon unavailable",
     titleNoDaemon: "No daemon reachable",

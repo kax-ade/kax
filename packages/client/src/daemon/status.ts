@@ -8,7 +8,7 @@
  */
 
 import { PROTOCOL_VERSION } from "@cadre/protocol";
-import { APP_BUILD, type BuildStamp } from "../platform/buildVersion.js";
+import { APP_BUILD, BUILD_VERSION, type BuildStamp } from "../platform/buildVersion.js";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 
 /** 7.2: the app re-probes on this cadence while it is open. One number, used by one poller. */
@@ -138,6 +138,83 @@ export function protocolSkew(status: DaemonStatus | null): { expected: string; a
   const actual = status.info?.protocolVersion;
   if (actual === undefined || actual === PROTOCOL_VERSION) return undefined;
   return { expected: PROTOCOL_VERSION, actual };
+}
+
+/** What {@link daemonVersionSkew} reports, and everything the prompt's copy needs. */
+export interface DaemonVersionSkew {
+  /** The `cadre` version **this app ships**, i.e. the one now sitting on disk. */
+  expected: string;
+  /** The version of the daemon actually running. */
+  actual: string;
+  /**
+   * How many sessions restarting it would kill, or `undefined` when the daemon does not say.
+   *
+   * `undefined` is not zero and must never be rendered as one: a daemon old enough to predate the
+   * field is exactly the daemon this prompt appears for, so the unknown case is the *common* case
+   * on the first update, not an edge. See the protocol field's own note.
+   */
+  activeSessions: number | undefined;
+}
+
+/**
+ * The daemon on this machine is **older than the `cadre` binary this app just installed**.
+ *
+ * This is the state an app update deliberately leaves behind. The installer replaces `cadre.exe` on
+ * disk and never restarts the daemon, because stopping it kills every running agent session and
+ * nothing adopts them back — so the app lands in skew on purpose and asks the user to clear it when
+ * it suits them. See `docs/superpowers/specs/2026-08-29-client-auto-update-design.md` §4.
+ *
+ * # Why this is a third skew function and not a tweak to the other two
+ *
+ * The three answer different questions and fire at different times.
+ *
+ * - {@link protocolSkew} compares `protocolVersion`: *can these two talk at all*. A 4426 refusal.
+ * - {@link engineBuildSkew} compares git commits: *is the engine missing code the app has*. It is
+ *   the development-time signal, and it exists precisely because neither version string moves.
+ * - This compares `cadreVersion`: *is there a released version the user should be running*.
+ *
+ * That last one detects nothing today, and saying so is the honest description: `cadreVersion` has
+ * been a static `0.1.0` in every build ever made. It becomes meaningful the moment releases start
+ * bumping it, which is what the updater this was written for does — the app updates to 0.2.0,
+ * carries a 0.2.0 `cadre.exe` to disk, and the 0.1.0 daemon still running is what this reports.
+ * Until then it is correctly silent, and `engineBuildSkew` remains the signal that fires in a
+ * checkout.
+ *
+ * # When it stays silent
+ *
+ * - **Not running.** Nothing to be out of date.
+ * - **The app has no real version** (`"dev"`, from a bundle built outside Vite). Comparing a
+ *   sentinel against a semver would fire on every dev build forever.
+ * - **The daemon does not say**, which no daemon in this codebase does, but absence has meant "did
+ *   not answer" everywhere else here and reading it as "old" would be a new and worse convention.
+ * - **They match**, the ordinary case.
+ *
+ * A daemon *newer* than the app deliberately still reports. That is not the update case — it is a
+ * CLI updated on its own, or a developer's build — but the two halves disagreeing is the fact worth
+ * surfacing either way, and the remedy offered (restart onto the binary this app ships) is correct
+ * in both directions. Guessing which direction the user meant would be the error.
+ */
+export function daemonVersionSkew(
+  status: DaemonStatus | null,
+  appVersion: string = BUILD_VERSION,
+): DaemonVersionSkew | undefined {
+  if (status?.state !== "running") return undefined;
+  if (appVersion === "" || appVersion === "dev") return undefined;
+  const actual = status.info?.cadreVersion;
+  if (actual === undefined || actual === appVersion) return undefined;
+  return { expected: appVersion, actual, activeSessions: status.info?.activeSessions };
+}
+
+/**
+ * Whether restarting needs the user to confirm first.
+ *
+ * True for "sessions are running" **and for "we do not know"**, which is the whole point: the app
+ * may only skip the confirmation when it has positive evidence that nothing will be destroyed.
+ * Defaulting an unknown to "no confirmation needed" would silently kill live work on exactly the
+ * daemons too old to report — and today that is every daemon.
+ */
+export function restartNeedsConfirmation(skew: DaemonVersionSkew): boolean {
+  return skew.activeSessions === undefined || skew.activeSessions > 0;
 }
 
 /** What {@link engineBuildSkew} reports, and everything the copy needs. */

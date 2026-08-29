@@ -8,8 +8,10 @@ import {
   daemonOriginNote,
   daemonPortFromUrl,
   daemonStatusFromError,
+  daemonVersionSkew,
   engineBuildSkew,
   protocolSkew,
+  restartNeedsConfirmation,
 } from "./status.js";
 
 const URL = "ws://127.0.0.1:7878";
@@ -266,6 +268,90 @@ describe("daemon status helpers", () => {
     it("is absent for every non-running state", () => {
       expect(protocolSkew({ state: "stopped", url: URL, canStart: true })).toBeUndefined();
       expect(protocolSkew(null)).toBeUndefined();
+    });
+  });
+
+  /**
+   * The state an app update deliberately leaves behind: a new `cadre` on disk, the old one still
+   * running. See the 2026-08-29 auto-update design §4.
+   */
+  describe("daemon version skew", () => {
+    it("is absent when the running daemon is the version this app ships", () => {
+      expect(daemonVersionSkew(running(), "0.1.0")).toBeUndefined();
+    });
+
+    it("reports both versions and the session count when they differ", () => {
+      expect(daemonVersionSkew(running({ activeSessions: 2 }), "0.2.0")).toEqual({
+        expected: "0.2.0",
+        actual: "0.1.0",
+        activeSessions: 2,
+      });
+    });
+
+    /**
+     * A daemon that predates the field must produce `undefined`, **not** `0`. It is the difference
+     * between "nothing will be lost" and "we cannot tell", and the confirmation below hangs on it.
+     */
+    it("leaves the session count undefined when the daemon does not report one", () => {
+      expect(daemonVersionSkew(running(), "0.2.0")?.activeSessions).toBeUndefined();
+    });
+
+    /**
+     * A bundle built outside Vite reports `"dev"`, which is not a version. Comparing it would fire
+     * on every development build forever, which is how a warning becomes furniture.
+     */
+    it("stays silent for a bundle with no real version", () => {
+      expect(daemonVersionSkew(running(), "dev")).toBeUndefined();
+      expect(daemonVersionSkew(running(), "")).toBeUndefined();
+    });
+
+    /**
+     * A daemon *newer* than the app still reports. It is not the update case — it is a separately
+     * updated CLI — but the disagreement is the fact worth surfacing, and the remedy offered
+     * (restart onto what this app ships) is right in both directions.
+     */
+    it("reports a daemon newer than the app too", () => {
+      expect(daemonVersionSkew(running({ cadreVersion: "0.3.0" }), "0.2.0")).toEqual({
+        expected: "0.2.0",
+        actual: "0.3.0",
+        activeSessions: undefined,
+      });
+    });
+
+    it("is absent for every non-running state", () => {
+      expect(daemonVersionSkew({ state: "stopped", url: URL, canStart: true }, "0.2.0")).toBeUndefined();
+      expect(daemonVersionSkew(null, "0.2.0")).toBeUndefined();
+    });
+  });
+
+  /**
+   * The gate in front of a destructive action. The app may skip it **only** on positive evidence
+   * that nothing will be destroyed; every other answer, including no answer, confirms.
+   */
+  describe("restart confirmation", () => {
+    const skew = (activeSessions: number | undefined) => ({
+      expected: "0.2.0",
+      actual: "0.1.0",
+      activeSessions,
+    });
+
+    it("is required when sessions are running", () => {
+      expect(restartNeedsConfirmation(skew(1))).toBe(true);
+      expect(restartNeedsConfirmation(skew(7))).toBe(true);
+    });
+
+    /** The one case that may skip it, and it needs the daemon to have actually said so. */
+    it("is not required when the daemon reports no running sessions", () => {
+      expect(restartNeedsConfirmation(skew(0))).toBe(false);
+    });
+
+    /**
+     * The case that matters most. An unknown count comes from a daemon too old to report one —
+     * which is precisely the daemon this prompt exists for — so defaulting it to "no confirmation"
+     * would make the very first update the one that kills live work without asking.
+     */
+    it("is required when the count is unknown", () => {
+      expect(restartNeedsConfirmation(skew(undefined))).toBe(true);
     });
   });
 

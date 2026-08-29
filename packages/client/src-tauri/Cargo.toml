@@ -25,6 +25,12 @@ tauri-plugin-opener = "2"
 # — but `capabilities/default.json` grants no `dialog:` permission, so the webview cannot call the
 # plugin's own commands and the app keeps exactly one file-saving verb. See `recovery.rs`.
 tauri-plugin-dialog = "2"
+# Auto-update (2026-08-29 design). Registered as a plugin, like the dialog above and unlike the
+# opener, because `UpdaterExt::updater_builder()` reads the plugin's managed state — but
+# `capabilities/default.json` grants no `updater:` permission, so the webview cannot call
+# `plugin:updater|check` or `|download_and_install` itself. The page gets two app commands
+# (`cadre_update_check`, `cadre_update_install`) and nothing else. See `update.rs`.
+tauri-plugin-updater = "2"
 
 [dev-dependencies]
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine
