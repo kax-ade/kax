@@ -209,8 +209,19 @@ Only list platforms actually built. Tauri validates every entry in `platforms` b
 `version`, so a placeholder macOS entry would break Windows updates.
 
 New `.github/workflows/release.yml` on `v*` tags: build the matrix, sign with
-`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, emit `latest.json`, publish to
-the public releases-only repository.
+`TAURI_SIGNING_PRIVATE_KEY`, emit `latest.json`, publish to
+[`AlayaCapybara/gear-cadre-releases`](https://github.com/AlayaCapybara/gear-cadre-releases) — public,
+so the updater can fetch without credentials while this repository stays private.
+
+**One rolling `latest` tag, replaced on every release**, rather than a tag per version. The feed URL
+is compiled into clients that have already shipped, so it has to stay constant while versions move;
+a per-version tag would not. The version therefore comes from `tauri.conf.json` — the value the
+artifacts actually carry — and never from the ref, which also deletes the class of bug where a
+dispatch from a branch wrote a branch name into the manifest.
+
+The cost is real and worth stating: **no download history and nothing to roll back to.** Replacing a
+release removes the previous installers. Acceptable while the updater only moves forward; revisit
+alongside rollback (§2's staging directory).
 
 > **The minisign private key is unrecoverable.** Lose it and every existing install is permanently
 > orphaned — no future update can ever be verified. Back it up outside CI before the first release.

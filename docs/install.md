@@ -25,10 +25,11 @@ Three limits worth knowing before you go looking for it:
   (`bundle.targets: "all"`) and have never been built or verified by anyone here.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
-- **Auto-update is built but not yet switched on.** `release.yml` produces signed
-  installers and the `latest.json` feed the app polls, and the app has the UI for both
-  halves — but no release has been cut, and the workflow needs a minisign keypair that
-  does not exist yet. A build made without `CADRE_UPDATE_FEED_URL` and
+- **Auto-update is built; no release has been cut yet.** `release.yml` produces signed
+  installers and the `latest.json` feed the app polls, publishing both to
+  [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) under a
+  rolling `latest` tag. The signing key exists and its secrets are set; what is missing
+  is a first run. A build made without `CADRE_UPDATE_FEED_URL` and
   `CADRE_UPDATE_PUBKEY` — which is every build outside that workflow, including yours —
   has its updater switched off entirely and contacts nothing.
 
