@@ -33,10 +33,30 @@ name: Release
 # at our feed. `paths.rs` has a test asserting the committed config stays empty.
 
 on:
+  # A `v*` tag is a real release: it publishes `tauri.conf.json`'s exact version.
   push:
     tags: ['v*']
-  # No `version` input: the version is read from `tauri.conf.json`, which is what the artifacts
-  # actually carry. An input would only be a second place for it to disagree from.
+
+  # Nightly, from whatever is on `main`, publishing to the same `latest` tag - so an install picks
+  # up yesterday's merges without anyone cutting a release.
+  #
+  # **A schedule, not `push: branches: [main]`, and that is a cost decision rather than a
+  # preference.** One run is ~19 min of Windows plus two macOS legs; macOS bills at 10x against
+  # included minutes, so a run costs ~440 quota-minutes. `main` takes ~19 commits a day
+  # (measured over the last 7 days), which per-commit would be ~250,000 quota-minutes a month -
+  # roughly 84x a Team plan's allowance. Nightly is ~13,000.
+  #
+  # Per-commit becomes affordable the moment self-hosted **Windows and macOS** runners exist; the
+  # org's fleet is Linux-only today (`fuji-runner-01..03`). When they exist, change the two
+  # `runner:` values in the matrix and swap this block for `push: branches: [main]`.
+  #
+  # 03:17 rather than 03:00: every scheduled workflow on GitHub fires on the hour, and the queue at
+  # 00 is long enough to delay a run by many minutes.
+  schedule:
+    - cron: '17 3 * * *'
+
+  # No `version` input: the version is derived below from what is actually built, so an input would
+  # only be a second place for it to disagree from.
   workflow_dispatch:
 
 concurrency:
@@ -57,7 +77,78 @@ env:
   RELEASE_TAG: latest
 
 jobs:
+  # Decided once, used by all three build legs and by the manifest. Three legs each deriving it
+  # would be three chances to disagree, and a manifest whose version differs from the installers it
+  # names is one every client rejects.
+  version:
+    name: decide the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: pick
+        shell: bash
+        run: |
+          set -euo pipefail
+          conf=$(node -p "require('./packages/client/src-tauri/tauri.conf.json').version")
+          case "$conf" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::tauri.conf.json version '$conf' is not MAJOR.MINOR.PATCH" >&2; exit 1 ;;
+          esac
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            # A real release publishes exactly what the repository says it is.
+            version="$conf"
+            if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} disagrees with tauri.conf.json ($version). Bump it (and the two files paths.rs pins to it) before tagging." >&2
+              exit 1
+            fi
+          else
+            # A nightly. **The patch number has to move or the whole thing is inert**: the updater
+            # only offers a strictly greater semver, so a nightly stamped with the same `0.1.0` as
+            # the last one is invisible to every client already on it. `run_number` is monotonic
+            # per workflow and bare-integer, which matters because the Windows MSI bundler rejects
+            # a pre-release suffix - `0.1.0-nightly.7` cannot be built at all (see paths.rs).
+            version="${conf%.*}.${GITHUB_RUN_NUMBER}"
+          fi
+
+          # Nightlies and tagged releases share one channel (`latest`), so they share one number
+          # line - and nightlies climb it. After 42 nightlies the feed advertises 0.1.42, and a
+          # release tagged v0.1.0 would publish something *older* than what clients already have:
+          # the updater only moves forward, so every install would silently ignore it and the
+          # release would look published and reach nobody.
+          #
+          # Checked against the live manifest rather than assumed, and only for tags - a nightly is
+          # monotonic by construction. The feed is public, so this needs no credentials; a fetch
+          # that fails (no release yet, or GitHub down) must not block the first release, so the
+          # check is skipped rather than failed when the manifest cannot be read.
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            feed="https://github.com/${RELEASES_REPO}/releases/download/${RELEASE_TAG}/latest.json"
+            live=$(curl -fsSL --max-time 30 "$feed" 2>/dev/null | node -e "
+              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+                try { process.stdout.write(String(JSON.parse(s).version || '')); } catch { process.stdout.write(''); }
+              });" || true)
+            if [ -n "$live" ]; then
+              greater=$(node -e "
+                const [a,b]=process.argv.slice(1).map(v=>v.split('.').map(Number));
+                for (let i=0;i<3;i++) { if (a[i]!==b[i]) { console.log(a[i]>b[i]?'yes':'no'); process.exit(0); } }
+                console.log('no');" "$version" "$live")
+              if [ "$greater" != "yes" ]; then
+                echo "::error::this tag publishes $version but the feed already advertises $live, which is newer or equal. Every client would ignore the release. Bump tauri.conf.json past $live - nightlies share this channel and have moved it on." >&2
+                exit 1
+              fi
+            else
+              echo "no readable manifest at $feed yet; skipping the ordering check" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publishing as $version" >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: version
     name: ${{ matrix.leg }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -76,8 +167,13 @@ jobs:
           - leg: darwin-aarch64
             runner: macos-14
             rust-target: aarch64-apple-darwin
+          # `macos-15-intel`, not `macos-13`: the macOS 13 image was retired in December 2025 and a
+          # job naming it is never scheduled - the first release run sat unassigned for 84 minutes
+          # with no runner and no error, which is what that failure looks like. `macos-15-intel` is
+          # the last x86_64 macOS image and is itself scheduled for retirement in Fall 2027, after
+          # which this leg has to go or move to arm-only.
           - leg: darwin-x86_64
-            runner: macos-13
+            runner: macos-15-intel
             rust-target: x86_64-apple-darwin
     env:
       CARGO_INCREMENTAL: '0'
@@ -106,10 +202,20 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # The workspace first: `beforeBuildCommand` rebuilds the client bundle, which cannot resolve
-      # `@cadre/protocol` and friends until their `dist` exists.
-      - name: Build workspace
-        run: pnpm build
+      # The client's **dependencies**, not the whole workspace. `beforeBuildCommand` rebuilds the
+      # client bundle itself, and it cannot resolve `@cadre/protocol` and friends until their `dist`
+      # exists - but nothing here needs `@cadre/api`, which is Go.
+      #
+      # `pnpm build` was what this ran, and it failed the first release outright: the recursive build
+      # reaches `services/api`, whose build script is `go build ./...`, and the macOS images have no
+      # `go` on PATH (`sh: go: command not found`). Adding `setup-go` would have fixed the symptom by
+      # installing a toolchain to build two server binaries a desktop installer does not contain.
+      #
+      # `@cadre/client...` is the package **and its dependencies** - adapter, crypto, protocol,
+      # transport. The other direction, `...@cadre/client`, selects dependents and resolves to the
+      # client alone, which would build nothing it needs.
+      - name: Build the client's dependencies
+        run: pnpm --filter "@cadre/client..." build
 
       # The binary the app actually drives, bundled as a sidecar. Built here rather than left to
       # `beforeBuildCommand` so a compile error in the CLI reads as one, and so the release link of
@@ -124,11 +230,17 @@ jobs:
       # a key being present. Rather than depend on whether an empty `pubkey` counts as present, the
       # flag only exists in the one build that has a key to sign with. Same boundary as the feed URL
       # and the pubkey: the committed config describes the app, this workflow describes our release.
+      #
+      # `shell: bash` is load-bearing on Windows. The default there is PowerShell, which strips the
+      # double quotes out of the `--config` argument: the first release run died with
+      # `invalid value '{bundle:{createUpdaterArtifacts:true}}' ... key must be a string`. bash is
+      # present on all three images, so one shell keeps the three legs honest.
       - name: Build and sign
-        run: >
-          pnpm --filter @cadre/client tauri build
-          --config '{"bundle":{"createUpdaterArtifacts":true}}'
+        shell: bash
+        run: |
+          pnpm --filter @cadre/client tauri build --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":true}}"
         env:
+          VERSION: ${{ needs.version.outputs.version }}
           # Signs the update artifact. Without these the bundler emits no `.sig` and
           # `update-manifest.mjs` fails rather than publishing an entry every client would reject.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -161,7 +273,7 @@ jobs:
 
   publish:
     name: publish the feed
-    needs: build
+    needs: [version, build]
     # Not `success()`: a release with one platform missing is better than no release, and the
     # manifest script prints which legs it left out rather than hiding the gap.
     if: ${{ !cancelled() }}
@@ -179,33 +291,13 @@ jobs:
           path: artifacts
 
       - name: Compose latest.json
-        id: manifest
         shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-
-          # The version is read from **what was built**, never from the ref. That removes a class of
-          # failure an independent review found in the earlier tag-derived version: a
-          # `workflow_dispatch` from a branch produced a branch name, and even a correct tag could
-          # disagree with the version inside the installers. `tauri.conf.json` is the one value the
-          # artifacts actually carry, and `paths.rs` already pins the other two files to it.
-          version=$(node -p "require('./packages/client/src-tauri/tauri.conf.json').version")
-          case "$version" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tauri.conf.json version '$version' is not MAJOR.MINOR.PATCH" >&2; exit 1 ;;
-          esac
-
-          # When a `v*` tag triggered this, it must agree with the built version. The manifest would
-          # be correct either way, but a tag naming something the artifacts do not is how a release
-          # becomes uncitable later.
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} disagrees with the built version ${version}. Bump tauri.conf.json (and the two files paths.rs pins to it) before tagging." >&2
-            exit 1
-          fi
-
-          echo "version=$version" >> "$GITHUB_OUTPUT"
           base="https://github.com/${RELEASES_REPO}/releases/download/${RELEASE_TAG}"
-          node packages/client/scripts/update-manifest.mjs --version "$version" --base-url "$base" --dir artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+          node packages/client/scripts/update-manifest.mjs --version "$VERSION" --base-url "$base" --dir artifacts | tee -a "$GITHUB_STEP_SUMMARY"
 
       # One rolling release under the `latest` tag, replaced each time, rather than a tag per
       # version. Every published URL is then constant - the feed shipped clients poll is
@@ -221,7 +313,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          version="${{ steps.manifest.outputs.version }}"
+          version="${{ needs.version.outputs.version }}"
           notes="CADRE ${version}. Unsigned by Apple/Microsoft; see the source repository's docs/install.md."
 
           if gh release view "$RELEASE_TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
