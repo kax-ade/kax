@@ -1263,6 +1263,8 @@ impl DaemonInfoCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DaemonInfoResult {
+    #[serde(rename = "activeSessions", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub active_sessions: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapters: Option<MachineCapabilitiesField>,
     pub bindings: Vec<DaemonBindingInfo>,

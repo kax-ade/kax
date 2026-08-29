@@ -881,6 +881,20 @@ impl SessionManager {
         self.inner.with_state(|state| state.sessions.keys())
     }
 
+    /// How many sessions are running **right now** — `daemon.info`'s `activeSessions`, and through
+    /// it the number an update prompt states before it offers to stop this daemon.
+    ///
+    /// Filtered to [`SessionStatus::Running`] rather than reported as a roster size, because a
+    /// roster is mostly `ended` — 26 of 28 on the author's machine. Telling a user that restarting
+    /// will destroy twenty-six conversations when it will destroy two is not a conservative error:
+    /// it teaches them the warning is noise, and the next one they ignore is the true one.
+    #[must_use]
+    pub fn active_session_count(&self) -> usize {
+        self.inner.with_state(|state| {
+            state.summaries.values().filter(|s| s.status == SessionStatus::Running).count()
+        })
+    }
+
     /// The transcript size a remembered title was derived at, for seeding discovery's own memo.
     ///
     /// The *size*, not the title: discovery already gets the title through `apply_session_meta` at

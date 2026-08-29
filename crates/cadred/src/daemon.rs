@@ -490,6 +490,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         let nonce = nonce.clone();
         let started_at = started_at.clone();
         let info_machine_id = stamped_machine_id.clone();
+        // Cheap to clone; every clone names the same daemon. Held here so `activeSessions` is
+        // answered from the same manager the sessions actually live in.
+        let manager_for_info = manager.clone();
         Arc::new(move || {
             // One probe pass for all three fields: `capabilities`, `adapters` and `unavailable` are
             // one statement about this machine, and asking three times would walk `PATH` three
@@ -554,6 +557,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // see `stamped_machine_id`. `Some` always: this daemon does know its own answer,
                 // and the field is optional only so that an *older* daemon's omission still parses.
                 machine_id: Some(info_machine_id.clone()),
+                // What stopping this daemon would destroy. Read live on every call for the same
+                // reason `bindings` is: it is the number a client puts in front of a user before a
+                // destructive confirmation, and a value captured at boot would say `0` forever.
+                //
+                // `Some` always, and never saturating: `i64::try_from` cannot fail for a count this
+                // machine is physically holding open, and a `usize` that did not fit would be a
+                // corrupt state rather than a large one. Falling back to `None` there would report
+                // "this daemon does not say" — which a reader renders as *unknown* and treats as
+                // permission to keep going — so the failure would read as the absence of a problem.
+                active_sessions: Some(i64::try_from(manager_for_info.active_session_count()).unwrap_or(i64::MAX)),
             }
         })
     };
