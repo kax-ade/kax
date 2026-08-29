@@ -9,13 +9,14 @@ mod exec;
 mod paths;
 mod recovery;
 mod reveal;
+mod update;
 
 use std::env;
 use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-// The whole boundary between the webview and the host is these thirteen commands. Deliberately
+// The whole boundary between the webview and the host is these fifteen commands. Deliberately
 // small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 //
 // The four `cadre_config_*` commands are the GUI's config store, added when settings, scope
@@ -33,6 +34,15 @@ use tauri::Manager;
 // `cadre_machine_add` is the thirteenth, and the same shape: it enrols this machine on a relay by
 // minting a workspace auth key and redeeming it inside one `cadre` process, so the key never
 // reaches a command line the rest of the machine can read. See `enroll.rs`.
+//
+// `cadre_update_check` and `cadre_update_install` are the fourteenth and fifteenth, and they follow
+// `save_recovery_kit`'s pattern rather than `tauri-plugin-updater`'s: the plugin is registered
+// (its managed state is what `updater_builder()` reads) but the capability grants no `updater:`
+// permission, so the page cannot call `plugin:updater|install` on an endpoint of its own choosing.
+// It can ask "is there an update" and "install the one the compiled-in feed offers", and the feed
+// URL and signing key are compile-time constants it cannot influence. Neither command touches the
+// daemon: stopping that would kill live agent sessions, which is a decision the user makes at the
+// skew banner with a session count in front of them. See `update.rs`.
 //
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
@@ -264,6 +274,13 @@ fn main() {
         // grants no `dialog:` permission, so the plugin's own `save`/`open`/`message` commands stay
         // unreachable from the webview and `save_recovery_kit` remains the one file-saving verb.
         .plugin(tauri_plugin_dialog::init())
+        // Registered for the same reason the dialog above is — `UpdaterExt::updater_builder()` reads
+        // the plugin's managed state, so it cannot be a bare library call the way the opener is — and
+        // with the same restraint: `capabilities/default.json` grants no `updater:` permission, so
+        // the plugin's own `check` / `download` / `install` / `download_and_install` commands are
+        // unreachable from the page. What the webview gained is two app commands that decide *for
+        // themselves* whether this build has an update feed at all. See `update.rs`.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
         // free function from here, so the webview gains one narrow verb instead of the plugin's
         // `open_url` / `open_path` / `reveal_item_in_dir` command surface. `browser.rs` explains.
@@ -281,7 +298,9 @@ fn main() {
             cadre_machine_add,
             reveal_path,
             open_external_url,
-            save_recovery_kit
+            save_recovery_kit,
+            update::cadre_update_check,
+            update::cadre_update_install
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");

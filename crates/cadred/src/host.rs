@@ -741,6 +741,9 @@ mod tests {
             adapters: None,
             models: None,
             bindings: Vec::new(),
+            // Absent for the same reason `machine_id` is below: the stub stands for a daemon that
+            // does not state this, which is what every daemon older than the field is.
+            active_sessions: None,
             // Absent, standing for a daemon too old to state its own id -- the case the client's
             // fallback exists for. A daemon that does state it is covered in `daemon.rs`.
             machine_id: None,

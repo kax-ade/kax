@@ -8,6 +8,8 @@ import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
+import { AppUpdateNotice } from "./AppUpdateNotice.js";
+import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
@@ -442,6 +444,12 @@ export function AppShell() {
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}
           <StaleEngineNotice />
+          {/* The two halves of an update, in the order they occur: the app half is offered first
+              and costs nothing, and clearing it is what produces the daemon half. Both sit here
+              rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them
+              is not the reader who opens Settings. */}
+          <AppUpdateNotice />
+          <DaemonUpdateNotice />
           <SpawnFailureNotice />
           {/* One view, permanently visible (`workbench/views.tsx`), so there is no
               hidden-section state left for this column to explain. */}

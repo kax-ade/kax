@@ -1433,6 +1433,10 @@
         },
         "machineId": {
           "type": "string"
+        },
+        "activeSessions": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
