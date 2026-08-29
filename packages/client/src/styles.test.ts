@@ -341,3 +341,62 @@ describe("palette alpha modifiers compile to real declarations", () => {
     }
   });
 });
+
+/**
+ * Which `@media` queries a class is compiled inside, if any.
+ *
+ * `compileUtilities` above indexes declarations by class and throws the at-rule context away, which
+ * is the whole of the claim for a variant: `any-pointer-coarse:opacity-100` and `opacity-100` emit the
+ * *identical* declaration, and the only thing that distinguishes them is the query wrapped around it.
+ */
+async function mediaQueriesFor(config: Record<string, unknown>, className: string): Promise<string[]> {
+  const postcss = require("postcss") as (plugins: Plugin[]) => {
+    process: (css: string, options: { from: undefined }) => Promise<{ root: Root }>;
+  };
+  const tailwind = require("tailwindcss") as (cfg: unknown) => Plugin;
+  const cfg = { ...config, content: [{ raw: className, extension: "html" }] };
+  const result = await postcss([tailwind(cfg)]).process("@tailwind utilities;", { from: undefined });
+  const queries: string[] = [];
+  result.root.walkAtRules("media", (at) => {
+    let carriesIt = false;
+    at.walkRules((rule: Rule) => {
+      if (rule.selectors.some((selector) => classesOf(selector).includes(className))) carriesIt = true;
+    });
+    if (carriesIt) queries.push(at.params);
+  });
+  return queries;
+}
+
+/**
+ * The `any-pointer-coarse:` variant, asserted here for exactly the reason the rest of this file exists.
+ *
+ * It is a **custom variant** (Tailwind 4 ships one, Tailwind 3 does not), registered by a plugin in
+ * `tailwind.config.js`. An unregistered variant is not an error: Tailwind treats
+ * `any-pointer-coarse:opacity-100` as a class it does not recognise and emits **no rule at all** -- the
+ * same silent no-op that hid the alpha-modifier defect above for the life of the project, and it
+ * would land in the same place, a `className` string that looks right in every unit test and every
+ * screenshot taken on a mouse.
+ *
+ * What it guards is the touch half of the machine row's `⋯` (`MachineRowMenuButton`): that button is
+ * `opacity-0` and revealed by `group-hover`, which never fires on a touch device, so this media
+ * query is the only thing standing between "revealed on hover" and "permanently invisible and
+ * permanently tappable". Nothing a component test or a desktop screenshot can see.
+ */
+describe("the any-pointer-coarse variant compiles to a real media query", () => {
+  it("wraps its utility in (any-pointer: coarse)", async () => {
+    const queries = await mediaQueriesFor(config, "any-pointer-coarse:opacity-100");
+    expect(queries, "any-pointer-coarse:opacity-100 compiled to no media query at all").not.toEqual([]);
+    expect(queries.some((query) => /\(\s*any-pointer\s*:\s*coarse\s*\)/.test(query)), queries.join("; ")).toBe(true);
+  });
+
+  it("still emits the declaration the variant is modifying", async () => {
+    const compiledProbe = await compileUtilities(config, ["any-pointer-coarse:opacity-100"]);
+    expect(compiledProbe.get("any-pointer-coarse:opacity-100")).toContain("opacity: 1");
+  });
+
+  /* The control: the same utility unprefixed must *not* be behind a query, or the assertion above
+     would pass on a build where everything had been wrapped. */
+  it("leaves the unprefixed utility unconditional", async () => {
+    expect(await mediaQueriesFor(config, "opacity-100")).toEqual([]);
+  });
+});

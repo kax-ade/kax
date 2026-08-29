@@ -5,7 +5,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
-import { MachineRowMenu, type MenuAnchor } from "./MachineRowMenu.js";
+import { MachineRowMenu, MachineRowMenuButton, type MenuAnchor } from "./MachineRowMenu.js";
 import { MachineStatusDot } from "./MachineRowMarks.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
@@ -37,9 +37,11 @@ import type { HostGroup } from "./session-list.js";
  * them -- the reader's eye had to skip a column to reach the names it came for.
  *
  * The right end is the machine's **state and its one action**, in that order: how many chats the
- * fold is hiding, what you may do here, and the `+` that starts one. The action is outermost, where
- * the pointer already is when it comes in from the edge, and because a glyph moving under the cursor
- * as the row's state changes is worse than a count that does.
+ * fold is hiding, what you may do here, the `⋯` that is invisible until wanted, and the `+` that
+ * starts a chat. The action is outermost, where the pointer already is when it comes in from the
+ * edge, and because a glyph moving under the cursor as the row's state changes is worse than a
+ * count that does -- which is also why the `⋯` reserves its slot at `opacity-0` rather than being
+ * conditionally rendered. Nothing on the row moves when it fades in.
  *
  * Everything at both ends is `shrink-0`, so the name is still the only thing that gives way. The
  * spacer between them is what holds the two apart -- the name grows into it, so it collapses first.
@@ -113,8 +115,27 @@ export function MachineSection({
     const live = recorded !== null && recorded.isConnected && rowRef.current?.contains(recorded) === true;
     (live ? recorded : foldRef.current)?.focus();
   };
-  /** No menu on the pending row, and therefore no right-click on it either. */
+  /** No menu on the pending row, and therefore no right-click and no `⋯` on it either. */
   const menu = addSlot === undefined;
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  /**
+   * Open the menu at the `⋯`, rather than wherever the pointer last was.
+   *
+   * The anchor is a point either way -- see {@link MenuAnchor} -- so this hands it the button's own
+   * bottom-left corner and the menu drops from the control that opened it, which is what a reader
+   * expects of a button and what a right-click deliberately does *not* do.
+   *
+   * Focus is recorded explicitly instead of read off `document.activeElement`, because a click may
+   * not have moved it here at all: some browsers do not focus a button on mousedown, so the
+   * right-click path's "whatever is focused" rule would send Escape somewhere else entirely.
+   */
+  const openMenuAtButton = () => {
+    const button = menuButtonRef.current;
+    if (button === null) return;
+    const box = button.getBoundingClientRect();
+    returnFocusTo.current = button;
+    setMenuAt({ x: box.left, y: box.bottom });
+  };
 
   return (
     <div className="mb-1">
@@ -126,7 +147,7 @@ export function MachineSection({
           which at 12px only made them look washed out. */}
       <h3
         ref={rowRef}
-        className="flex items-center gap-1.5 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground"
+        className="group flex items-center gap-1.5 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground"
         onContextMenu={
           menu
             ? (event) => {
@@ -205,6 +226,19 @@ export function MachineSection({
             own note on why "not asked yet" must not be painted as a refusal. On the row rather than
             under it now, so the answer landing no longer changes the header's height. */}
         <MachinePermissionIcon machineId={host.machineId} />
+        {/* Inside the `+`, not outside it: the `+` stays the outermost thing on the row, because it
+            is the action a reader comes to this row to take and the edge is where the pointer
+            arrives. This one is the escape hatch, so it sits between the glyphs it belongs with and
+            the action it does not. It is `opacity-0` at rest, so the slot it reserves is the only
+            width it ever spends -- nothing on the row moves when it appears. */}
+        {menu ? (
+          <MachineRowMenuButton
+            ref={menuButtonRef}
+            name={host.name}
+            open={menuAt !== null}
+            onOpen={openMenuAtButton}
+          />
+        ) : null}
         {addSlot ?? <MachineNewChatButton machineId={host.machineId} name={host.name} known={host.known} />}
         {menu ? (
           <MachineRowMenu
