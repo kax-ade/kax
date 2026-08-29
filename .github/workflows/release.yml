@@ -158,23 +158,47 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Self-hosted (`yihao-win-01`), so a release costs nothing. It is a developer workstation
+          # with ~44 GB free on C:, so the runner's `.env` pins CARGO_HOME, RUSTUP_HOME, the tool
+          # cache, the pnpm store and %TEMP% onto D: - left at their defaults every one of them
+          # lands under %USERPROFILE% and a release build would fill the system drive.
+          #
+          # Safe **because this repository is private**. A self-hosted runner on a public repository
+          # executes whatever a fork's pull request puts in a workflow; that is why the public
+          # `gear-cadre-releases` repository has no runner and is only ever written to by `gh` from
+          # the hosted publish job.
           - leg: windows-x86_64
-            runner: windows-latest
+            runner: [self-hosted, Windows, X64, build]
             rust-target: x86_64-pc-windows-msvc
-          # macOS is built once per architecture rather than as one universal bundle. A universal
-          # `.app` would also need a universal `cadre` sidecar, which Tauri does not build for you,
-          # and that is separate work from shipping an updater.
-          - leg: darwin-aarch64
-            runner: macos-14
-            rust-target: aarch64-apple-darwin
-          # `macos-15-intel`, not `macos-13`: the macOS 13 image was retired in December 2025 and a
-          # job naming it is never scheduled - the first release run sat unassigned for 84 minutes
-          # with no runner and no error, which is what that failure looks like. `macos-15-intel` is
-          # the last x86_64 macOS image and is itself scheduled for retirement in Fall 2027, after
-          # which this leg has to go or move to arm-only.
-          - leg: darwin-x86_64
-            runner: macos-15-intel
-            rust-target: x86_64-apple-darwin
+          # ---------------------------------------------------------------- macOS: off until it is free
+          #
+          # **Disabled deliberately, and not because it does not work.** Hosted macOS is the entire
+          # cost of a release - $0.062/min against $0.010 for Windows, and 10x rather than 2x against
+          # included minutes - so leaving these on would spend real money on every nightly. They come
+          # back the day a self-hosted Mac exists, by uncommenting them and setting `runner:` to its
+          # labels the way the Windows leg above does.
+          #
+          # Nothing else has to change to re-enable them. `update-manifest.mjs` builds the manifest
+          # from whichever legs produced artifacts and prints the ones it left out, so a
+          # Windows-only feed is a supported state rather than a broken one - macOS clients are
+          # simply offered no update until there is a macOS build to offer.
+          #
+          # Two things to carry over when they return, both already established and both easy to
+          # rediscover the hard way:
+          #
+          #   * `macos-13` is **retired** (December 2025). A job naming it is never scheduled - it
+          #     sat 84 minutes with no runner and no error in the first release run. The x86_64
+          #     replacement is `macos-15-intel`, itself retiring in Fall 2027.
+          #   * macOS is built once per architecture rather than as one universal bundle, because a
+          #     universal `.app` also needs a universal `cadre` sidecar and Tauri does not build
+          #     that for you.
+          #
+          # - leg: darwin-aarch64
+          #   runner: [self-hosted, macOS, ARM64, build]
+          #   rust-target: aarch64-apple-darwin
+          # - leg: darwin-x86_64
+          #   runner: [self-hosted, macOS, X64, build]
+          #   rust-target: x86_64-apple-darwin
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
