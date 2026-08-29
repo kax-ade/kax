@@ -432,21 +432,15 @@ impl SqliteConversationStore {
         let key = key.to_string();
         let at = at.to_string();
         self.with_db(move |db| {
-            db.execute_batch("BEGIN IMMEDIATE")?;
-            let outcome = replace_session_meta(db, &records).and_then(|()| {
+            in_transaction(db, |db| {
+                replace_session_meta(db, &records)?;
                 db.execute(
                     "INSERT INTO daemon_meta (key, value) VALUES (?, ?) \
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     params![key, at],
                 )?;
                 Ok(())
-            });
-            if outcome.is_err() {
-                let _ = db.execute_batch("ROLLBACK");
-                return outcome;
-            }
-            db.execute_batch("COMMIT")?;
-            Ok(())
+            })
         })
         .await
     }
@@ -464,6 +458,106 @@ impl SqliteConversationStore {
         .await
         .expect("sqlite task")
     }
+}
+
+/// Rolls the transaction back unless it is disarmed — the cleanup half of [`in_transaction`].
+///
+/// A `Drop` guard rather than two `if` arms, so an **unwind** through the body is cleaned up too.
+/// (Raised by an independent review.) Be clear about what that is worth here: a panic inside `work`
+/// happens while `with_db` holds the connection `Mutex`, which poisons it, and every later
+/// `db.lock().expect("sqlite connection")` then panics as well. So on today's code a panicking body
+/// is already fatal to the store in a louder way than an open transaction would be, and this guard is
+/// defence in depth rather than the fix for an observable bug. It earns its place by making the
+/// helper correct on its own terms instead of correct-because-of-something-two-functions-away.
+struct RollbackOnDrop<'a>(Option<&'a Connection>);
+
+impl RollbackOnDrop<'_> {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RollbackOnDrop<'_> {
+    fn drop(&mut self) {
+        let Some(db) = self.0 else { return };
+        if db.execute_batch("ROLLBACK").is_ok() {
+            return;
+        }
+        /*
+          **A rollback that fails is only worth reporting when it left us latched**, and those are two
+          different situations behind one `Err`.
+
+          SQLite auto-rolls-back some failures itself, and `ROLLBACK` then returns "cannot rollback -
+          no transaction is active" — a complaint about work already done, and noise. What matters is
+          the other case: still inside a transaction, on a connection every store trait shares, which
+          is the wedge this whole helper exists to prevent arriving by a second route. Swallowing both
+          hid it behind whatever error sent us here. (Raised by an independent review.)
+        */
+        if !db.is_autocommit() {
+            eprintln!(
+                "[cadre] the conversation store is stuck inside a transaction: a rollback failed \
+                 and the connection is shared, so later writes will fail until the daemon restarts"
+            );
+        }
+    }
+}
+
+/// Run `work` inside `BEGIN IMMEDIATE` … `COMMIT`, rolling back on **any** exit that is not a commit.
+///
+/// # Why this is a function and not four copies
+///
+/// It was four copies. `rusqlite`'s `transaction()` needs `&mut Connection`, which
+/// [`SqliteConversationStore::with_db`] deliberately does not hand out (one shared handle behind a
+/// `Mutex`), so the explicit form has to exist. What it must not do is stay hand-copied, because the
+/// part that gets omitted is invisible at every individual site — three of the four omitted it, and
+/// the issue that prompted this fix counted only two of the three.
+///
+/// # The part that was omitted
+///
+/// **SQLite leaves the transaction *active* when `COMMIT` returns `SQLITE_BUSY`**, and the documented
+/// recovery is to `ROLLBACK`. Three sites rolled back when the *body* failed and did nothing when the
+/// `COMMIT` itself failed, so a busy commit returned its error to one caller and left an open
+/// transaction on the handle every other store trait shares. The next writer then fails with
+/// `cannot start a transaction within a transaction` and keeps failing until the daemon restarts —
+/// reported nowhere near the cause. Issue #515.
+///
+/// Not a likely failure. No pragmas are set, so this is rollback-journal mode on a single connection
+/// with little self-contention; what reaches it is another process holding a **read** transaction on
+/// the file when this one tries to upgrade to EXCLUSIVE (a backup tool, an editor, a second daemon),
+/// or a disk error. Low-probability, high-blast-radius and **latching**, which is the shape that gets
+/// diagnosed as "the daemon randomly stopped persisting things".
+///
+/// # Why `BEGIN IMMEDIATE` rather than `BEGIN DEFERRED`
+///
+/// **Not** because deferred would let two writers interleave a read-then-write — it would not. A
+/// deferred transaction takes SHARED on its first read and RESERVED on its first *write*, and only
+/// one connection may hold RESERVED, so a second writer is refused at its first write rather than
+/// allowed to duplicate the first one's decision. The comment this replaced claimed otherwise, on
+/// three of these call sites, and was wrong. (Raised by an independent review; checked against
+/// SQLite's lock ladder rather than taken on trust.)
+///
+/// The real reason is **where** the refusal lands. `IMMEDIATE` takes the writer slot at `BEGIN`, so a
+/// contended transaction fails before it has read anything and the caller retries a clean attempt.
+/// Deferred fails part-way, after the reads that chose what to write, which is a harder thing to
+/// recover from and a much harder thing to reason about at each call site.
+///
+/// # Errors
+///
+/// Whatever `work`, `BEGIN` or `COMMIT` failed with. Nothing is left applied. The connection is left
+/// usable unless the rollback *also* failed, which is the one case this cannot repair — and which it
+/// therefore reports, rather than returning an error about something else and staying quiet about the
+/// store being latched.
+pub(super) fn in_transaction<T>(
+    db: &Connection,
+    work: impl FnOnce(&Connection) -> Result<T, ConversationError>,
+) -> Result<T, ConversationError> {
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    // Armed from here: every path out below this line rolls back except the disarm after a commit.
+    let mut guard = RollbackOnDrop(Some(db));
+    let value = work(db)?;
+    db.execute_batch("COMMIT")?;
+    guard.disarm();
+    Ok(value)
 }
 
 /// The vendor's spelling in the `conversations` table.
@@ -701,22 +795,14 @@ impl ConversationStore for SqliteConversationStore {
         let conversation_id = conversation_id.to_string();
         let at = at.to_string();
         self.with_db(move |db| {
-            // `BEGIN IMMEDIATE`, as the TypeScript writes, and **not** `rusqlite`'s
-            // `unchecked_transaction()` — that issues `BEGIN DEFERRED`, which takes its write lock
-            // at the first write, i.e. *after* the `UPDATE` has already decided which binding to
-            // end. Under concurrency that is how two writers both read "one live binding", both
-            // end it, and both insert — which the partial unique index would then reject as a
-            // confusing constraint failure instead of a clean serialisation.
-            db.execute_batch("BEGIN IMMEDIATE")?;
-            let outcome = open_binding_body(db, &conversation_id, &binding, &at);
-            if outcome.is_err() {
-                // Best effort: if the rollback also fails the connection is unusable anyway, and
-                // the original error is the one worth reporting.
-                let _ = db.execute_batch("ROLLBACK");
-                return outcome;
-            }
-            db.execute_batch("COMMIT")?;
-            Ok(())
+            // Atomicity here is invariant I1 (see the trait): two live bindings mean two processes
+            // with the same `--session-id` writing the same transcript in the same cwd. The
+            // `BEGIN IMMEDIATE` argument lives in [`in_transaction`] now — and note that the version
+            // of this comment which claimed deferred would let two writers both end the binding and
+            // both insert was **wrong**; only one connection may hold RESERVED, so the second is
+            // refused at its first write. What `IMMEDIATE` buys is that the refusal arrives before
+            // the `UPDATE` has read anything, so the retry is a clean attempt.
+            in_transaction(db, |db| open_binding_body(db, &conversation_id, &binding, &at))
         })
         .await
     }
@@ -877,14 +963,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                 // and interleaving their inserts. The whole-set replace is the contract
                 // (`SessionMetaStore::save`) — it is what makes eviction free and what keeps the
                 // in-memory order authoritative.
-                db.execute_batch("BEGIN IMMEDIATE")?;
-                let outcome = replace_session_meta(db, &records);
-                if outcome.is_err() {
-                    let _ = db.execute_batch("ROLLBACK");
-                    return outcome;
-                }
-                db.execute_batch("COMMIT")?;
-                Ok(())
+                in_transaction(db, |db| replace_session_meta(db, &records))
             })
             .await?)
     }
@@ -1008,36 +1087,16 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
             // `DEFAULT_MIRROR_TITLE_CAP`, which is 8,192. So the shape that reads as the obvious one
             // would work on the reported 197 rows and fail on a full table.
             //
-            // `BEGIN IMMEDIATE` and not `rusqlite`'s `transaction()`, matching `open_binding` above:
-            // that one needs `&mut Connection`, which `with_db` deliberately does not hand out, and
-            // `unchecked_transaction()` issues `BEGIN DEFERRED`. Nothing here reads before writing so
-            // the deferred lock would be harmless, but having one transaction idiom in the file is
-            // worth more than the distinction.
-            db.execute_batch("BEGIN IMMEDIATE")?;
-            let outcome = (|| -> Result<(), ConversationError> {
+            // Nothing here reads before writing, so `BEGIN IMMEDIATE`'s early lock buys this site
+            // nothing on its own — it is used because one transaction idiom in the file is worth
+            // more than the distinction. See [`in_transaction`].
+            in_transaction(db, |db| {
                 let mut stmt = db.prepare("DELETE FROM mirror_title WHERE session_id = ?")?;
                 for id in &session_ids {
                     stmt.execute(params![id])?;
                 }
                 Ok(())
-            })();
-            if outcome.is_err() {
-                // Best effort, as above: a rollback that also fails leaves an unusable connection,
-                // and the original error is the one worth reporting.
-                let _ = db.execute_batch("ROLLBACK");
-                return outcome;
-            }
-            // **A failed `COMMIT` is rolled back too**, which the two older transactions in this file
-            // do not do. SQLite leaves the transaction *active* when `COMMIT` returns `SQLITE_BUSY`,
-            // and this connection is shared and long-lived — so without this the next writer on it
-            // fails with "cannot start a transaction within a transaction" and the daemon's store is
-            // wedged until restart, reported as an error nowhere near the cause. Tracked for the
-            // neighbours in #515; fixed here rather than propagated. (Raised by an independent review.)
-            if let Err(err) = db.execute_batch("COMMIT") {
-                let _ = db.execute_batch("ROLLBACK");
-                return Err(err.into());
-            }
-            Ok(())
+            })
         })
         .await
         .map_err(|err| crate::mirror_title::MirrorTitleStoreError::Store(err.to_string()))
