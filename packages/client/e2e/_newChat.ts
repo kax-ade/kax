@@ -1,42 +1,51 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
- * Starting a chat on a named machine, from a spec's point of view.
+ * Starting a chat on a named machine, and opening that machine's menu, from a spec's point of view.
  *
- * A one-line helper for what used to be a one-line click. The `+` sat on each machine's row until the
- * row was reduced to one line (design 2026-08-28); the per-machine way in is now an item inside that
- * machine's `...`, so every spec that wanted "a draft on Studio" grew a second click. Shared rather
- * than repeated eight times, because the next change to the menu should be one edit and not eight.
+ * Both are one line here because both moved twice. The `+` sat on each machine's row, went up to the
+ * CHATS heading when the row was cut to one line, and is back on the row for good -- the heading
+ * version had to *infer* which machine it meant, and a chat only ever runs somewhere (design
+ * 2026-08-28). The machine's own menu made the opposite trip: it was a `...` on the row, and is now
+ * the row's **context menu**, which is what gave the `+` its slot back.
  *
- * Deliberately **not** routed through the `+` on the CHATS row, even though that is fewer clicks.
- * That button infers its target, so a spec using it would assert "a draft appeared" without pinning
- * *where* -- and it does not exist in the real workbench frame at all, where the pane's title bar is
- * VS Code's and the button is a contributed action. The machine menu works in both frames and names
- * the machine, which is what these specs are actually about.
+ * Shared rather than repeated eight times, because the next change to either should be one edit.
+ *
+ * There is no CHATS-row `+` to route around any more: it is deleted, along with the view-title action
+ * that carried it in the real workbench frame. Naming the machine was always what these specs were
+ * about, and now it is the only way in.
  */
 
-/** The `...` on one machine's header row. */
-export function machineMenu(page: Page, machine: string): Locator {
-  return page.getByLabel(`more actions for ${machine}`).first();
+/** One machine's header row, found by the one control on it that carries the machine's name. */
+export function machineRow(page: Page, machine: string): Locator {
+  return page.locator(`h3:has([aria-label="new chat on ${machine}"])`).first();
 }
 
-/** Open one machine's `...` and wait for it to actually be on screen. */
+/** The `+` on one machine's header row: start a chat here. */
+export function machineNewChat(page: Page, machine: string): Locator {
+  return page.getByLabel(`new chat on ${machine}`).first();
+}
+
+/**
+ * Open one machine's menu by **right-clicking its row**, and wait for it to be on screen.
+ *
+ * `click({button: "right"})` rather than a dispatched event, because the point of driving this in a
+ * browser is that the real `contextmenu` path works -- including the `preventDefault` that keeps the
+ * webview's own Reload/Inspect menu from appearing beside ours.
+ */
 export async function openMachineMenu(page: Page, machine: string): Promise<void> {
-  await machineMenu(page, machine).click();
+  await machineRow(page, machine).click({ button: "right" });
   await expect(page.getByRole("menu").first()).toBeVisible();
 }
 
 /**
  * Open a draft on one machine, by name.
  *
- * Waits for the menu to take itself away before returning: the rest of the document is `aria-hidden`
- * while a Radix menu is open, so a caller that went straight to asserting on the draft row would be
- * querying a hidden subtree and failing for a reason that has nothing to do with the draft.
+ * One click now: the `+` is on the row. Kept as a helper anyway -- it is the seam that absorbed the
+ * last two moves without touching a caller, which is the whole argument for it.
  */
 export async function newChatOnMachine(page: Page, machine: string): Promise<void> {
-  await openMachineMenu(page, machine);
-  await page.getByRole("menuitem", { name: `new chat on ${machine}` }).click();
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await machineNewChat(page, machine).click();
 }
 
 /**
@@ -46,9 +55,5 @@ export async function newChatOnMachine(page: Page, machine: string): Promise<voi
  * would be a second thing to keep in sync with the seed for no gain.
  */
 export async function newChatOnAnyMachine(page: Page): Promise<void> {
-  const menu = page.getByLabel(/^more actions for /).first();
-  await menu.click();
-  await expect(page.getByRole("menu").first()).toBeVisible();
-  await page.getByRole("menuitem", { name: /^new chat on / }).first().click();
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.getByLabel(/^new chat on /).first().click();
 }

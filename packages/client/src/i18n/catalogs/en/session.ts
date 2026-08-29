@@ -208,15 +208,18 @@ export const session = {
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",
     /**
-     * The machine row's `...`, worded exactly like the chat row's.
+     * The machine row's context menu, worded exactly like the chat row's `...`.
      *
      * The two are the same affordance one level apart, and a reader who has learned "more actions
-     * for X" on a chat should not have to learn a second phrasing for a machine. Same reason the
-     * generic `title` is duplicated rather than shared: one key per surface keeps a translator free
-     * to disagree about the machine case without moving the session one.
+     * for X" on a chat should not have to learn a second phrasing for a machine -- so the wording
+     * survived the menu losing its button (design 2026-08-28). It names the **menu itself** now: a
+     * right-click menu has no trigger to label, and its 0x0 anchor is `aria-hidden`, so this is the
+     * only thing that says which machine the answers inside it are about.
+     *
+     * `machineMenuTitle` ("More actions") went with the trigger: there is no longer anything to
+     * hover.
      */
     machineMenuAria: "more actions for {{machine}}",
-    machineMenuTitle: "More actions",
     /**
      * The two submenus inside it, and the sentence when the horizon empties the list.
      *
@@ -230,9 +233,8 @@ export const session = {
      * list itself. The submenu trigger still carries its current value, so the answer is a hover
      * away rather than gone.
      *
-     * `sortByAria` and `displayAria` keep their wording and move onto the submenu triggers: they
-     * were already the accessible names for these two controls, and renaming them would break the
-     * e2e that reads them for no gain.
+     * `sortByAria` and `displayAria` keep their wording: they were already the accessible names for
+     * these two controls, and renaming them would break the e2e that reads them for no gain.
      */
     sortByLabel: "Sort by",
     showLabel: "Show",

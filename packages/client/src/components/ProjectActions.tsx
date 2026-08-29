@@ -1,15 +1,9 @@
-import { useId } from "react";
-import { Plus } from "lucide-react";
 import type { MachineInfo } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
-import { cn } from "../lib/utils.js";
-import { useNewChatTarget, useOpenNewChat } from "./newChat.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
-import { FOCUS_RING } from "./ui/focus.js";
-import { HIT_TARGET_24 } from "./ui/hit-target.js";
-import type { HostGroup, ProjectCheckout, ProjectEntry } from "./session-list.js";
+import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
 
 /**
  * The project-level actions the retired Projects pane owned, re-homed on the switcher.
@@ -26,60 +20,10 @@ import type { HostGroup, ProjectCheckout, ProjectEntry } from "./session-list.js
  * silently - "spawn" landing on whichever one sorted first is the kind of mistake that is only
  * noticed after the agent has written files.
  *
- * The `+` itself went to the machine rows, and has since moved on again: to the CHATS heading, with
- * the per-machine version inside each machine's `...` (design 2026-08-28). Both live in
- * {@link ../newChat.js}, which owns the one behaviour they share.
+ * The `+` itself went to the machine rows, spent one release on the CHATS heading inferring a target,
+ * and is back on the rows for good (design 2026-08-28): see {@link ./MachineNewChatButton.js}. It has
+ * no home here at all now -- a project is a name, and a name cannot say where to run.
  */
-
-/**
- * The `+` on the CHATS heading: a new chat, without first naming a machine.
- *
- * It replaces one `+` per machine row, which was the surface that could name a target without
- * guessing - and that is exactly what this has to do instead, so it does the guessing in the open:
- * {@link useNewChatTarget} applies four ordered rules and answers `undefined` rather than picking
- * something indefensible. Disabled in that case, with a sentence saying what would fix it.
- *
- * There is deliberately no gate on whether anything is *registered* on the target. The old spawn
- * dialog needed one, because a path was the one thing it could not obtain; the composer's
- * `Add folder…` obtains it, so a machine with nothing checked out is a machine you can start on.
- */
-export function NewChatButton({ hosts }: { hosts: readonly HostGroup[] }) {
-  const t = useT();
-  const openNewChat = useOpenNewChat();
-  const target = useNewChatTarget(hosts);
-  const reasonId = useId();
-  const blocked = target === undefined;
-
-  return (
-    <button
-      type="button"
-      aria-label={t("project.projectActions.newChatAnyAria")}
-      title={blocked ? t("project.projectActions.newChatNoMachine") : t("project.projectActions.newChatAnyTitle")}
-      /*
-        `aria-disabled`, not `disabled`, and for the reason `MachineRowMenu`'s blocked item gives:
-        a natively disabled button leaves the focus order, so the sentence explaining the refusal is
-        reachable only by hovering -- which a keyboard or screen-reader user cannot do. Focusable and
-        inert instead, with the reason named by `aria-describedby`. The click is guarded below, since
-        `aria-disabled` stops nothing on its own.
-      */
-      {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
-      className={cn(
-        `flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground ${HIT_TARGET_24} ${FOCUS_RING}`,
-        blocked ? "cursor-default opacity-50" : "hover:bg-accent hover:text-foreground",
-      )}
-      onClick={() => {
-        if (target !== undefined) openNewChat(target);
-      }}
-    >
-      <Plus className="h-3.5 w-3.5" aria-hidden />
-      {blocked ? (
-        <span id={reasonId} className="sr-only">
-          {t("project.projectActions.newChatNoMachine")}
-        </span>
-      ) : null}
-    </button>
-  );
-}
 
 /**
  * The menu half: reaching the permissions of the machines the selected project lives on.

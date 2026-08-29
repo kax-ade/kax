@@ -135,11 +135,12 @@ beforeEach(() => localStorage.clear());
  * Starting a chat, which opens a **draft** rather than the spawn dialog it used to open.
  *
  * These render the chat list rather than the switcher for the reason they always did: a project is a
- * name, and something further down has to say where a session should run. What changed on
- * 2026-08-28 is that there are now **two** places that say it - the `+` on the CHATS row, which
- * infers a machine, and a `New chat here` item inside each machine's `...`, which names one - so the
- * cases below cover both and the shared behaviour once. The tab itself is the workbench's, and
- * `e2e/interactions.spec.ts` is where a real one is opened.
+ * name, and something further down has to say where a session should run. There is now exactly one
+ * place that says it -- the `+` on a machine's row. The `+` on the CHATS heading is gone with the
+ * four-rule inference behind it, and `New chat here` is gone from the machine menu, because a second
+ * control with the same accessible name one glyph away is a thing to disambiguate rather than to
+ * offer twice (design 2026-08-28). The tab itself is the workbench's, and `e2e/interactions.spec.ts`
+ * is where a real one is opened.
  */
 describe("new chat", () => {
   function renderChats(store = createSessionStore(), controller = stubController()) {
@@ -153,10 +154,9 @@ describe("new chat", () => {
     return { store, controller };
   }
 
-  /** Reach one machine's `New chat here`, which lives behind its row menu. */
+  /** One machine's `+`, on the row itself -- no menu to open on the way. */
   async function newChatOn(user: ReturnType<typeof userEvent.setup>, machine: string): Promise<void> {
-    await user.click(screen.getByLabelText(`more actions for ${machine}`));
-    await user.click(await screen.findByLabelText(`new chat on ${machine}`));
+    await user.click(screen.getByLabelText(`new chat on ${machine}`));
   }
 
   it("creates the machine's draft and a row for it", async () => {
@@ -213,9 +213,8 @@ describe("new chat", () => {
    * this workspace's machine list" tells you which box was meant, and the placeholder it replaced
    * ("Unknown machine is not in…") was a sentence with a hole where its subject should be.
    *
-   * `aria-disabled` rather than `disabled` now that it is a menu item: Radix's `disabled` removes an
-   * item from roving focus and kills its pointer events, which would make the sentence above the one
-   * thing on screen nobody could reach.
+   * `aria-disabled` rather than the native `disabled` this button once used: a disabled button leaves
+   * the focus order, which would make the sentence above the one thing on screen nobody could reach.
    */
   it("refuses a new chat on a machine only a session names", async () => {
     const user = userEvent.setup();
@@ -229,11 +228,17 @@ describe("new chat", () => {
     });
     renderChats(store);
 
-    await user.click(screen.getByLabelText("more actions for m-gone"));
-    const ghost = await screen.findByLabelText("new chat on m-gone");
+    const ghost = screen.getByLabelText("new chat on m-gone");
+    expect((ghost as HTMLButtonElement).disabled).toBe(false);
     expect(ghost.getAttribute("aria-disabled")).toBe("true");
     expect(ghost.getAttribute("title")).toBe("m-gone is not in this workspace's machine list");
+    // The reason, reachable rather than hovered: it is what `aria-describedby` points at.
+    const describedBy = ghost.getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+      "m-gone is not in this workspace's machine list",
+    );
 
+    // `aria-disabled` stops nothing on its own, so the click has to be guarded too.
     await user.click(ghost);
     expect(store.getState().drafts["m-gone"]).toBeUndefined();
   });
@@ -264,50 +269,6 @@ describe("new chat", () => {
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
   });
 
-  /*
-    The CHATS row's `+`. Its target rules are unit-tested against `newChatTarget`; what these two add
-    is that the button is wired to them at all, and that the disabled case is reachable through the
-    real list rather than only through the pure function.
-  */
-  it("starts a chat from the CHATS row on the only machine there is", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    machines(store);
-    store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
-    renderChats(store);
-
-    await user.click(screen.getByLabelText("new chat"));
-
-    expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
-  });
-
-  /*
-    Refused *reachably*, the same rule the machine menu's blocked item follows: a natively `disabled`
-    button leaves the focus order, so the sentence explaining the refusal would be reachable only by
-    hovering -- which a keyboard or screen-reader user cannot do. Raised in review, 2026-08-28.
-  */
-  it("refuses the CHATS row's + when no machine qualifies, reachably", async () => {
-    const user = userEvent.setup();
-    // No machines at all, which is the honest end of an inferred target: there is nothing to infer.
-    const store = createSessionStore();
-    store.getState().applyEvent({ type: "project.list.result", projects: [] });
-    renderChats(store);
-
-    const plus = screen.getByLabelText("new chat") as HTMLButtonElement;
-    expect(plus.disabled).toBe(false);
-    expect(plus.getAttribute("aria-disabled")).toBe("true");
-    expect(plus.title).toBe("Add a machine to this project to start a chat");
-
-    const describedBy = plus.getAttribute("aria-describedby");
-    expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
-      "Add a machine to this project to start a chat",
-    );
-
-    // `aria-disabled` stops nothing on its own, so the click has to be guarded too.
-    await user.click(plus);
-    expect(Object.keys(store.getState().drafts)).toEqual([]);
-  });
 });
 
 describe("permissions", () => {
