@@ -759,7 +759,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // It is also why the skip must not touch `titled_size`: that memo answers "has the
                 // file changed", and conflating it with "may this be stored" would re-read every
                 // out-of-scope transcript on the machine every 15 seconds, for ever.
-                if self.publishable(&cwd) {
+                if self.may_remember(&cwd) {
                     // `size` is the one read *before* the file was opened, so a transcript appended to
                     // during the read is re-derived next sweep rather than remembered at a length it
                     // never had — the same rule `titled_size` above keeps.
@@ -1016,6 +1016,32 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// for an embedder with no project registry to ask.
     fn publishable(&self, cwd: &str) -> bool {
         self.opts.publish_scope.as_ref().is_none_or(|scope| scope(cwd))
+    }
+
+    /// Whether a derived title for `cwd` may be **stored** — [`Self::publishable`], plus the case
+    /// where the question does not arise.
+    ///
+    /// A daemon with no [`MirrorDiscoveryOptions::binding_id`] publishes nothing at all: the field's
+    /// own doc is "`None` keeps them local-only", and `list_session_summaries_for` filters by
+    /// binding, so *no* conversation on such a machine crosses a relay whatever the scope says. The
+    /// privacy gate #485 added is therefore protecting nothing there, while still costing the local
+    /// convenience the table exists for — a re-derive of the whole corpus on every boot, forever.
+    ///
+    /// **This was the regression.** #485 gated the write on `publishable` alone, and a local-only
+    /// daemon has an empty project list, so `within()` matched nothing and *not one title was ever
+    /// remembered*. It shipped because the change was Rust and the suite that caught it is
+    /// TypeScript — `wire-arrival.e2e.test.ts` drives the real binary and measured 60 derivations on
+    /// a cold boot and 60 again on a second.
+    ///
+    /// The same reasoning was already written down one function away, in
+    /// `SessionManager::purge_unpublishable_mirror_titles`: it returns early when there is no
+    /// registry to ask, because "a daemon with no binding to publish over anyway" should not have a
+    /// local convenience destroyed to no end. That argument applies to the write exactly as it
+    /// applies to the delete, and applying it to only one of them is what made this incoherent —
+    /// with the guard here alone, a local-only daemon would remember a title and then delete it on
+    /// the next boot.
+    fn may_remember(&self, cwd: &str) -> bool {
+        self.opts.binding_id.is_none() || self.publishable(cwd)
     }
 
     fn source_for(&self, path: &Path) -> Option<&MirrorSource<Tail>> {
