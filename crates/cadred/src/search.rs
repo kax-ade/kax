@@ -154,24 +154,36 @@ impl MirrorIndex {
 /// is what lets one instance serve every relay binding, so `binding_host` needs no per-binding
 /// construction and the local socket answers from the same object.
 ///
-/// # The echo, and where it is arguably wrong
+/// # The echo, and where it stops
 ///
-/// Two different fields carry a machine id and only one of them is obviously an echo:
+/// Two different fields carry a machine id and only one of them is an echo:
 ///
 /// - **`SessionSearchResult.machine_id`** is envelope, alongside `request_id`. Echoing the request is
 ///   what correlation *means*, and it is right.
 /// - **`SessionSearchHit.machineId`** is data. A client uses it to decide which machine to attach to
-///   or open a session on, so it should be self-describing — and it is currently whatever the caller
-///   put in the command. A caller that sends a stale or wrong id gets hits labelled with it and then
-///   routes to a machine that does not hold them.
+///   or open a session on, so it has to be self-describing. It **is not echoed** (#517): every hit is
+///   stamped with the id of the surface answering, passed to [`SearchService::search`]. A caller that
+///   sends a stale or wrong id used to get hits labelled with it and then routed to a machine that
+///   does not hold them.
 ///
-/// Left as the echo here, deliberately, and this is why rather than an oversight: **there is no
-/// authoritative id at this layer to use instead.** `cadre_daemon::Deps` has none, `SessionManager`
-/// exposes none, and the daemon's own answer (`daemon.rs`'s `stamped_machine_id`) is
-/// `bindings.first()` — a *choice* among per-binding ids that may differ, made for `daemon.info`.
-/// Picking one of several here would be inventing an identity, not reading one. `history.rs` and
-/// `host.rs` echo for the same reason, so a fix belongs at all three at once, together with a
-/// decision about what a multi-binding daemon's own id *is*. Tracked in #517.
+/// # Why the id comes from the caller of this service rather than from the service
+///
+/// Because **a daemon does not have one machine id.** `BindingUplinks` warns in so many words that
+/// two bindings covering one relay make "this box appear on that relay as two machines", and
+/// `daemon.rs`'s `stamped_machine_id` is `bindings.first()` — a *choice* among them, made so
+/// `daemon.info` has something to report. Storing one on this shared service would pick that choice
+/// for every binding and be wrong for all but the first.
+///
+/// So the id belongs to the *surface*: [`RelaySearchHost`] holds its binding's, which is exact, and
+/// `DaemonHost` holds `stamped_machine_id` for the local socket, which is that same arbitrary
+/// first-binding choice — correct there for a reason that does not need it to be canonical, since a
+/// local caller is talking to this daemon over its own socket and any id this daemon answers to is a
+/// true label. The service stays shared, which is the property the note above is protecting: what a
+/// binding needs is its own *host*, not its own `SearchService` or mirror index.
+///
+/// `history.rs` and `host.rs` still echo, and correctly: their machine ids are envelope fields with
+/// no per-datum counterpart. A `SessionHistoryResult` carries one id for one reply to one command,
+/// which is exactly the thing correlation means.
 pub struct SearchService {
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
@@ -242,10 +254,14 @@ impl SearchService {
     /// than by a clock, which is the honest arrangement for work that has to finish before there is
     /// a list to time-box, and it is why those two caps exist at all. A caller measuring end-to-end
     /// latency should expect the lookups on top of the three seconds.
-    pub async fn search(&self, cmd: &SessionSearchCmd) -> SessionSearchResult {
+    /// `answering` is **this machine's own id on the surface the reply leaves by** — the binding's
+    /// for a relay caller, the daemon's stamped one for the local socket. It is stamped on every
+    /// hit; see the struct's own note on why the *envelope* still echoes `cmd.machine_id` and this
+    /// does not.
+    pub async fn search(&self, cmd: &SessionSearchCmd, answering: &str) -> SessionSearchResult {
         let now_ms = (self.now_ms)();
         let roster = self.manager.search_roster();
-        let (targets, missed) = self.targets(cmd, &roster, &cmd.machine_id).await;
+        let (targets, missed) = self.targets(cmd, &roster, answering).await;
 
         // The rings *before* the file scan, and handed in as a seed rather than merged afterwards:
         // `SearchOutcome`'s ranking and its `limit` cap run once, over everything. A merge after the
@@ -257,7 +273,7 @@ impl SearchService {
         // Page one carries them; later pages are the file sweep alone.
         let covered: HashSet<String> = targets.iter().map(|t| t.session_id.clone()).collect();
         let mut seed = if cmd.cursor.is_none() {
-            self.ring_hits(cmd, &roster, &covered, now_ms)
+            self.ring_hits(cmd, &roster, &covered, now_ms, answering)
         } else {
             SearchOutcome::default()
         };
@@ -425,6 +441,7 @@ impl SearchService {
         roster: &[SearchRosterEntry],
         covered: &HashSet<String>,
         now_ms: i64,
+        answering: &str,
     ) -> SearchOutcome {
         let query = SearchQuery::compile(cmd, now_ms);
         let wanted: Option<HashSet<&str>> =
@@ -494,7 +511,7 @@ impl SearchService {
             out.hits.push(matched.into_hit(
                 HitOrigin {
                     cwd: Some(entry.cwd.as_str()),
-                    machine_id: &cmd.machine_id,
+                    machine_id: answering,
                     session_id,
                     session_name: Some(entry.name.as_str()),
                     vendor: entry.vendor,
@@ -580,6 +597,13 @@ pub struct RelaySearchHost {
     inner: Arc<dyn ForwarderHost>,
     search: Arc<SearchService>,
     role_for: ProjectRoleResolver,
+    /// **This binding's** machine id, stamped on every hit this surface answers with.
+    ///
+    /// Per binding rather than per daemon, because a daemon's bindings can genuinely carry different
+    /// ids — `BindingUplinks` warns in so many words that "this box appears on that relay as two
+    /// machines" when two of them cover one relay. There is no single "the daemon's id" to substitute
+    /// for the echo; there is only the id of the surface a given reply leaves by, which is this.
+    machine_id: String,
 }
 
 impl std::fmt::Debug for RelaySearchHost {
@@ -595,8 +619,9 @@ impl RelaySearchHost {
         inner: Arc<dyn ForwarderHost>,
         search: Arc<SearchService>,
         manager: &SessionManager,
+        machine_id: String,
     ) -> Self {
-        Self { inner, role_for: machine_role_resolver(manager), search }
+        Self { inner, role_for: machine_role_resolver(manager), search, machine_id }
     }
 }
 
@@ -647,8 +672,9 @@ impl ForwarderHost for RelaySearchHost {
             let cmd = cmd.clone();
             let caller = caller.clone();
             let search = Arc::clone(&self.search);
+            let answering = self.machine_id.clone();
             tokio::spawn(async move {
-                let result = search.search(&cmd).await;
+                let result = search.search(&cmd, &answering).await;
                 caller.reply(DaemonEvent::SessionSearchResult(result));
             });
         })
@@ -775,6 +801,41 @@ mod tests {
         }
     }
 
+    /// **A hit is stamped with the machine that answered, not the one the caller named.** #517.
+    ///
+    /// `SessionSearchHit.machineId` is *data*: a client reads it to decide which machine to attach to
+    /// or open a session on. Echoing `cmd.machine_id` meant a caller that sent a stale or wrong id got
+    /// its own assertion back on every hit and then routed to a machine that does not hold them —
+    /// self-consistent, and wrong in the one direction that matters.
+    ///
+    /// The command here says `m1` and the answering surface says `m-real`, which is the whole test:
+    /// under the echo the assertion below reads `m1` for both, and there is no arrangement of a
+    /// correct implementation in which a hit carries an id its own daemon never had.
+    ///
+    /// The **envelope** still echoes, and that is asserted too. `SessionSearchResult.machine_id` sits
+    /// beside `request_id` and answers "which request is this" — a reply that renamed itself would
+    /// break correlation for a client fanning out across machines.
+    #[tokio::test]
+    async fn a_hit_carries_the_answering_machine_id_and_the_envelope_carries_the_callers() {
+        let dir = tempdir("stamp");
+        let manager = manager();
+        let service = service(&manager, claude_transcript(&dir, "the deploy is wedged"));
+
+        let result = service.search(&cmd("deploy"), "m-real").await;
+
+        assert!(!result.hits.is_empty(), "the fixture has a hit to stamp: {result:?}");
+        for hit in &result.hits {
+            assert_eq!(
+                hit.machine_id, "m-real",
+                "a hit names the machine that answered, never the id the caller asserted"
+            );
+        }
+        assert_eq!(
+            result.machine_id, "m1",
+            "the envelope still echoes the request, which is what correlation means"
+        );
+    }
+
     /* -------------------------------------------------------------- *
      * The relay surface
      * -------------------------------------------------------------- */
@@ -861,6 +922,7 @@ mod tests {
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
             &manager,
+            "m1".to_owned(),
         );
 
         let wire = Arc::new(Wire::default());
@@ -887,6 +949,7 @@ mod tests {
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
             &manager,
+            "m1".to_owned(),
         );
 
         let wire = Arc::new(Wire::default());
@@ -915,6 +978,7 @@ mod tests {
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
             &manager,
+            "m1".to_owned(),
         );
 
         let wire = Arc::new(Wire::default());
@@ -956,6 +1020,7 @@ mod tests {
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
             &manager,
+            "m1".to_owned(),
         );
 
         let wire = Arc::new(Wire::default());
@@ -981,6 +1046,7 @@ mod tests {
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "the deploy is wedged")),
             &manager,
+            "m1".to_owned(),
         );
         // No machine role for this caller: `machine_role_resolver` answers `None`.
         let host = RelaySearchHost { role_for: Arc::new(|_| None), ..host };
@@ -1003,6 +1069,7 @@ mod tests {
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, "hello")),
             &manager,
+            "m1".to_owned(),
         );
 
         let wire = Arc::new(Wire::default());
@@ -1019,6 +1086,65 @@ mod tests {
             !wire.events.lock().unwrap().is_empty(),
             "the inner host answered session.list, so the passthrough is real"
         );
+    }
+
+    /// **Two bindings, one service, two different ids — and each hit carries its own host's.**
+    ///
+    /// The service-level test a few functions up proves the *stamp*; it does not prove the *wiring*,
+    /// and an independent review pointed out that every host test until now passed `"m1"`, matching
+    /// the command fixture, so `RelaySearchHost::handle` reverting to `cmd.machine_id` would have
+    /// gone unnoticed. This is the wiring: two hosts over one shared `SearchService`, answering the
+    /// same command, and neither may answer with the other's id or with the caller's.
+    ///
+    /// Sharing the service is the point rather than incidental — it is the property
+    /// `SearchService`'s header defends, and the reason the id could not simply live on it.
+    #[tokio::test]
+    async fn two_bindings_over_one_service_each_stamp_their_own_machine_id() {
+        let dir = tempdir("two-bindings");
+        let manager = manager();
+        // One service, two hosts, exactly as `binding_host` builds one per binding.
+        let shared = service(&manager, claude_transcript(&dir, "the deploy is wedged"));
+        let host_a = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b-a")),
+            Arc::clone(&shared),
+            &manager,
+            "m-alpha".to_owned(),
+        );
+        let host_b = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b-b")),
+            shared,
+            &manager,
+            "m-beta".to_owned(),
+        );
+
+        // The command asserts `m1`, which is neither host's id: an echo answers `m1` twice, and a
+        // daemon-wide id answers the same thing twice. Only per-binding gives two answers.
+        // A plain `async fn` rather than an async closure: a closure taking `&RelaySearchHost` and
+        // returning a future cannot express that the borrow outlives the future without HRTB gymnastics.
+        async fn answered(host: &RelaySearchHost) -> SessionSearchResult {
+            let wire = Arc::new(Wire::default());
+            host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.local_caller()).await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(result) = wire.results().into_iter().next() {
+                        return result;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the search was answered")
+        }
+
+        let from_a = answered(&host_a).await;
+        let from_b = answered(&host_b).await;
+
+        assert!(!from_a.hits.is_empty(), "the fixture has a hit: {from_a:?}");
+        assert!(from_a.hits.iter().all(|h| h.machine_id == "m-alpha"), "{:?}", from_a.hits);
+        assert!(from_b.hits.iter().all(|h| h.machine_id == "m-beta"), "{:?}", from_b.hits);
+        // And the envelopes still echo the caller, on both.
+        assert_eq!(from_a.machine_id, "m1");
+        assert_eq!(from_b.machine_id, "m1");
     }
 
     /* -------------------------------------------------------------- *
@@ -1054,7 +1180,7 @@ mod tests {
             Arc::new(|| unreachable!("daemon.info is not asked for here")),
             Arc::new(|| {}),
         )
-        .with_search(service(&manager, claude_transcript(&dir, "the deploy is wedged")));
+        .with_search(service(&manager, claude_transcript(&dir, "the deploy is wedged")), "m1".to_owned());
 
         let channel = Arc::new(Collector::default());
         let ctx = Arc::new(cadre_transport::ReplyContext::new(
@@ -1198,14 +1324,14 @@ mod tests {
         let manager = live_manager("the deploy is wedged").await;
         let service = ringonly_service(&manager);
 
-        let first = service.search(&cmd("deploy")).await;
+        let first = service.search(&cmd("deploy"), "m1").await;
         assert_eq!(first.hits.len(), 1, "the ring is searched: {first:?}");
         assert_eq!(first.hits[0].session_id, "s-live");
         assert!(first.hits[0].seq.is_some(), "a ring hit knows its position in the stream");
 
         let mut paged = cmd("deploy");
         paged.cursor = Some("0:0:0:".to_owned());
-        let second = service.search(&paged).await;
+        let second = service.search(&paged, "m1").await;
         assert!(second.hits.is_empty(), "page two is the file sweep alone: {second:?}");
     }
 
@@ -1255,7 +1381,7 @@ mod tests {
 
         let mut only_second = cmd("deploy");
         only_second.session_ids = Some(vec!["s-second".to_owned()]);
-        let result = service.search(&only_second).await;
+        let result = service.search(&only_second, "m1").await;
 
         assert_eq!(
             locate.asked.lock().unwrap().as_slice(),
