@@ -155,6 +155,9 @@ pub struct DaemonHost {
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
     search: Option<Arc<crate::search::SearchService>>,
+    /// This daemon's own id, stamped on every search hit the local socket answers with. See
+    /// [`Self::with_search`].
+    search_machine_id: String,
     /// Answers `session.history` when set. Optional and shared exactly as `search` is, and for the
     /// same reason -- see [`crate::history`].
     history: Option<Arc<crate::history::HistoryService>>,
@@ -209,6 +212,11 @@ impl DaemonHost {
             default_binding: DefaultBinding::unset(),
             models: None,
             search: None,
+            // Only read when `with_search` has also been called, which sets it. "local" is the same
+            // default `daemon.rs`'s `stamped_machine_id` falls back to for a daemon with no binding,
+            // so an embedder that wires a search without one gets that answer rather than an empty
+            // string on every hit.
+            search_machine_id: "local".to_owned(),
             history: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
         }
@@ -294,7 +302,16 @@ impl DaemonHost {
     /// having timed out. The relay chain wires the same service in `crate::daemon::binding_host`;
     /// both are needed, because neither surface routes the other's commands.
     #[must_use]
-    pub fn with_search(mut self, search: Arc<crate::search::SearchService>) -> Self {
+    /// `machine_id` is what a hit from this surface is stamped with — the daemon's own answer
+    /// (`stamped_machine_id`), not whatever the caller put in the command. A local caller is talking
+    /// to *this* daemon by construction, so echoing its assertion back would only let a wrong one
+    /// through. See `crate::search::SearchService::search`.
+    pub fn with_search(
+        mut self,
+        search: Arc<crate::search::SearchService>,
+        machine_id: String,
+    ) -> Self {
+        self.search_machine_id = machine_id;
         self.search = Some(search);
         self
     }
@@ -560,9 +577,10 @@ impl SessionHost for DaemonHost {
             if let Some(cmd) = crate::search::search_command(&command) {
                 let cmd = cmd.clone();
                 let search = Arc::clone(search);
+                let answering = self.search_machine_id.clone();
                 let ctx = Arc::clone(ctx);
                 tokio::spawn(async move {
-                    let result = search.search(&cmd).await;
+                    let result = search.search(&cmd, &answering).await;
                     ctx.reply(&DaemonEvent::SessionSearchResult(result));
                 });
                 return;
