@@ -46,7 +46,6 @@ import { useCallback } from "react";
 import { ChatList } from "../components/ChatList.js";
 import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
-import { registerChatsViewActions } from "./chatsViewActions.js";
 import { openSessionEditor } from "./panes.js";
 import { addPortal } from "./portals.js";
 import { reportWorkbenchProblem } from "./problems.js";
@@ -191,10 +190,10 @@ function ChatsView() {
   return (
     <ChatList
       /*
-        The pane draws its own "CHATS", so ours would be a second one - and with it the `+` that
-        `ChatList` puts on that row. The button is contributed to the pane's title bar instead
-        (`chatsViewActions.ts`), which `ChatList` wires up for us when it is told not to draw a
-        heading: it is the component that knows which machines the active project has.
+        The pane draws its own "CHATS", so ours would be a second one. Nothing is contributed to the
+        pane's title bar to make up for it: the `+` that used to sit there inferred which machine to
+        start on, and it is gone from both frames -- a chat starts from the machine row that names
+        its target (design 2026-08-28).
       */
       heading={false}
       onOpenSession={openSession}
@@ -311,20 +310,6 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   }
 
   const disposables = [chatsView];
-
-  /*
-    The `+` in the pane's title bar. After the view is registered, so the `when` clause naming it has
-    something to match, and pushed onto the same list so one `dispose()` takes both.
-
-    Caught rather than propagated, like the memento repair above: this contributes one button, and
-    failing it should not cost the reader their sidebar. The machine menus still offer "New chat
-    here", so the affordance is degraded rather than gone.
-  */
-  try {
-    disposables.push(await registerChatsViewActions());
-  } catch (error) {
-    console.warn("[cadre] could not add the new-chat action to the chats pane", error);
-  }
 
   /**
    * Drop VS Code's own views from this container, and **keep** dropping them.

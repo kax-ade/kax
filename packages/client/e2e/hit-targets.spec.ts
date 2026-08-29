@@ -112,17 +112,19 @@ test("the machine header's two controls are each a 24px target, and they do not 
   await gotoScenario(page, "sidebar-default");
 
   /*
-    Two controls now, not three. The gear and the spawn `+` were folded into one `...` when the header
-    became a single line (design 2026-08-28) - so this locates the row by that menu, and the density
-    constraint below is the one that carried over unchanged: the row must still fit in 28.5px, and it
-    now has to do so with the permission glyph and the this-machine glyph on it as well.
+    Two controls, one at each end: the fold beside the name and the `+` at the edge. It was a fold and
+    a `...` for one release, when the gear and the `+` were folded into a menu to buy the single-line
+    header; the menu became the row's *context* menu and the `+` came back (design 2026-08-28), so the
+    count is unchanged and the row is now located by the `+`. The density constraint below is the one
+    that carried over unchanged: the row must still fit in 28.5px, and it has to do so with the
+    permission glyph and the this-machine glyph on it as well.
   */
-  const header = page.locator("h3:has([aria-label^='more actions for'])").first();
+  const header = page.locator("h3:has([aria-label^='new chat on '])").first();
   await expect(header).toBeVisible();
 
   const controls: Record<string, Locator> = {
     fold: header.locator("button[aria-label^='collapse '], button[aria-label^='expand ']"),
-    menu: header.locator("[aria-label^='more actions for']"),
+    plus: header.locator("button[aria-label^='new chat on ']"),
   };
 
   const boxes: Record<string, Box> = {};
