@@ -164,7 +164,12 @@ const DropdownMenuSeparator = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DropdownMenuPrimitive.Separator
     ref={ref}
-    className={cn("-mx-1 my-1 h-px bg-muted", className)}
+    // `bg-border`, not `bg-muted`. A separator is a *boundary*, which is what `--border` is for and
+    // what `PALETTE_PAIRS` holds to 3:1 — and `bg-muted` stopped working the moment #513 gave
+    // `--muted` the same value as `--popover`: a divider inside the panel it divides, at exactly
+    // 1.000 against it. It had been fine only because `--muted` was still the *card* while
+    // `--popover` had moved. (Raised by an independent review.)
+    className={cn("-mx-1 my-1 h-px bg-border", className)}
     {...props}
   />
 ))

@@ -1,4 +1,4 @@
-import { resolveAccent, resolveFocusRing, resolvePopover } from "./contrast.js";
+import { resolveAccent, resolveFocusRing, resolveRaisedSurface } from "./contrast.js";
 import type { Theme, ThemePalette } from "./schema.js";
 
 export type Mode = "light" | "dark";
@@ -27,7 +27,8 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    * reason and a wider blast radius.
    *
    * It used to be `p.surface` - the identical value then given to `--card`, `--popover`,
-   * `--secondary` and `--muted`; `--popover` has since been derived too, see below - so every state
+   * `--secondary` and `--muted`; all three of those are derived now too, see below, and `--card` is
+   * the only one left holding it - so every state
    * written as `hover:bg-accent` or `bg-accent` painted the card colour
    * onto the card: ghost and outline buttons, dropdown and select rows, the settings nav, the session
    * view switch's active tab, the workspace rail. Exactly 1.000 contrast in all six built-in
@@ -39,14 +40,14 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    */
   const accent = resolveAccent(p);
   /**
-   * `--popover` is the third token that cannot be taken on the palette's word, and it is the last
-   * member of the `p.surface` family to be fixed.
+   * The raised surface: `--popover`, `--secondary` and `--muted`, which were the last three members
+   * of the `p.surface` family to be fixed.
    *
-   * It was `p.surface` - the identical value given to `--card` - so a dropdown opened over a
+   * Each was `p.surface` - the identical value given to `--card` - so a dropdown opened over a
    * `bg-card` surface painted that surface's own colour and the panel existed only as its shadow.
    * Exactly 1.000 against what was behind it, the same arithmetic as the `--accent` defect above,
    * and the comment above used to list `--popover` among the tokens sharing the value without
-   * noticing that one of them still floated a whole panel on it. `resolvePopover` measures a step
+   * noticing that one of them still floated a whole panel on it. `resolveRaisedSurface` measures a step
    * off both surfaces instead; unlike the accent it emits an **opaque** colour, because a menu you
    * can read the transcript through is not a menu. See `theme/contrast.ts` for the direction
    * argument - it falls out of the palette's own layering rather than out of light-versus-dark.
@@ -54,17 +55,30 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    * `--popover-foreground` stays the palette's own `fg`, on the same principle as
    * `--accent-foreground`: the derivation adapts, rather than re-colouring the user's text.
    *
-   * **`--secondary` and `--muted` are still `p.surface`, and that is a known gap rather than a
-   * cleared one.** They carry fills too - `bg-muted` is the Markdown code surface and the tab strip
-   * in `signin/CredentialsStep`, `bg-secondary` is the search facet chips - and on a card those are
-   * the card's own colour, exactly as this token was. They are left here because they are a
-   * different question: a code block flush with its card is a defensible design, an invisible
-   * dropdown is not, and deciding what those two fills should be is not something to settle inside a
-   * popover fix. Tracked in #513; do not read their absence from this list as a measurement.
-   * (`--muted-foreground` is unaffected either way - it is a *different* palette field, `p.muted`,
-   * and `PALETTE_PAIRS` already audits it on both surfaces.)
+   * **`--secondary` and `--muted` take the same value** as of #513, which closes the family: every
+   * token that was `p.surface` except `--card` itself is now derived. They carry fills too -
+   * `bg-muted` is the Markdown code surface, the signin tab strip and the segmented control in
+   * `workbench/markdownPane`; `bg-secondary` is the search facet chips and the selected filter - and
+   * on a card each of those *was* the card's own colour.
+   *
+   * One value for all three, because they ask one question and there is one direction with room in
+   * it; see `resolveRaisedSurface`. They stay separate tokens so they can diverge later.
+   *
+   * ## The cost `--muted` carried, and where it was paid
+   *
+   * `--muted-foreground` is `p.muted`, a *different* palette field, and it is the one thing this
+   * move could break: on the card it clears the 4.5 body-text floor (4.52-5.51 across the built-ins)
+   * and on the raised surface it does **not** (3.88-4.53), because the step moves the surface toward
+   * `fg` and therefore toward the mid-grey `muted` sits at. There is no ladder answer - every
+   * candidate visible enough to clear the fill floor is at least that far along.
+   *
+   * So the two call sites that actually painted the pair - `WorktreeHeader`'s clean-status pill and
+   * `UserProfile`'s note - now use `text-foreground`, which is 14.2 on the same fill. That is the
+   * right shape as well as the legible one: a chip is secondary because of its *fill*, not because
+   * its text is faint, and every other `bg-muted` site in the app already did this. Measured before
+   * the change rather than discovered after it; `builtins.test.ts` holds the floor.
    */
-  const popover = resolvePopover(p);
+  const raised = resolveRaisedSurface(p);
   return {
     "--radius": theme.radius,
     "--control-h": d.controlH,
@@ -74,13 +88,13 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--foreground": p.fg,
     "--card": p.surface,
     "--card-foreground": p.fg,
-    "--popover": popover,
+    "--popover": raised,
     "--popover-foreground": p.fg,
     "--primary": p.accent,
     "--primary-foreground": p.accentFg,
-    "--secondary": p.surface,
+    "--secondary": raised,
     "--secondary-foreground": p.fg,
-    "--muted": p.surface,
+    "--muted": raised,
     "--muted-foreground": p.muted,
     "--accent": accent,
     "--accent-foreground": p.fg,

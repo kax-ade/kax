@@ -153,7 +153,10 @@ const SelectSeparator = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Separator
     ref={ref}
-    className={cn("-mx-1 my-1 h-px bg-muted", className)}
+    // `bg-border` for `dropdown-menu.tsx`'s reason: a separator is a boundary, and since #513 gave
+    // `--muted` the same value as `--popover` a `bg-muted` divider is invisible inside the very
+    // panel it divides.
+    className={cn("-mx-1 my-1 h-px bg-border", className)}
     {...props}
   />
 ))

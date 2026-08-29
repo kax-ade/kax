@@ -11,11 +11,12 @@
    under the 1.1 floor that file calibrated against VS Code's own list hover, i.e. fainter than any
    hover a shipped editor draws.
 
-   `--popover` is the same wash composited down to an opaque colour, written out for the same reason
-   and measured 1.175 / 1.213 against the card. It was `--card`'s own value until #462: every
-   dropdown opened over a card painted that card, so the panel existed only as its shadow. Keep
-   these two in step with `resolvePopover` - a stale literal here is a visible flash of the old
-   defect on every cold start, which is exactly the window a first-paint value exists to cover. */
+   `--popover`, `--secondary` and `--muted` are the same wash composited down to one opaque colour -
+   the raised surface - written out for the same reason and measured 1.175 / 1.213 against the card.
+   All three were `--card`'s own value until #462 and #513: a dropdown opened over a card painted
+   that card, so the panel existed only as its shadow, and a chip had no extent at all. Keep them in
+   step with `resolveRaisedSurface` - a stale literal here is a visible flash of the old defect on
+   every cold start, which is exactly the window a first-paint value exists to cover. */
 @layer base {
   :root {
     --font-display: ui-sans-serif, system-ui, sans-serif;
@@ -31,8 +32,8 @@
     --card: #f7f7f8; --card-foreground: #17171c;
     --popover: #e5e5e7; --popover-foreground: #17171c;
     --primary: #4f6bff; --primary-foreground: #ffffff;
-    --secondary: #f7f7f8; --secondary-foreground: #17171c;
-    --muted: #f7f7f8; --muted-foreground: #70707c;
+    --secondary: #e5e5e7; --secondary-foreground: #17171c;
+    --muted: #e5e5e7; --muted-foreground: #70707c;
     --accent: #17171c14; --accent-foreground: #17171c;
     --destructive: #c0362c; --destructive-foreground: #ffffff;
     --border: #e7e7ec; --input: #e7e7ec; --ring: #4f6bff;
@@ -50,8 +51,8 @@
     --card: #16161c; --card-foreground: #ededf3;
     --popover: #27272d; --popover-foreground: #ededf3;
     --primary: #6d7cff; --primary-foreground: #ffffff;
-    --secondary: #16161c; --secondary-foreground: #ededf3;
-    --muted: #16161c; --muted-foreground: #8a8a97;
+    --secondary: #27272d; --secondary-foreground: #ededf3;
+    --muted: #27272d; --muted-foreground: #8a8a97;
     --accent: #ededf314; --accent-foreground: #ededf3;
     --destructive: #ef6a5e; --destructive-foreground: #ffffff;
     --border: #26262f; --input: #26262f; --ring: #6d7cff;
