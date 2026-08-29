@@ -38,7 +38,11 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
               "ml-auto rounded px-1 text-[10px]",
               status.state === "dirty" && "bg-amber-500/20 text-amber-700",
               status.state === "conflict" && "bg-destructive/10 text-destructive",
-              status.state === "clean" && "bg-muted text-muted-foreground",
+              // `text-foreground`, not `text-muted-foreground`: #513 moved `--muted` a measured step
+              // off the card, and `--muted-foreground` on that fill is 3.88 — under the body-text
+              // floor at this size. The pill is secondary because of its *fill*, which is the whole
+              // point of giving it one. Its two neighbours above already carry their own text colour.
+              status.state === "clean" && "bg-muted text-foreground",
             )}
           >
             {status.state}{status.changedFiles > 0 ? ` ${status.changedFiles}` : ""}

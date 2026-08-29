@@ -5,7 +5,7 @@ import {
   MIN_ACCENT_CONTRAST,
   MIN_ACCENT_FG_CONTRAST,
   MIN_BODY_TEXT_CONTRAST,
-  MIN_POPOVER_CONTRAST,
+  MIN_RAISED_SURFACE_CONTRAST,
   MIN_RING_CONTRAST,
   MIN_UI_COMPONENT_CONTRAST,
   composite,
@@ -16,7 +16,7 @@ import {
   quantize,
   resolveAccent,
   resolveFocusRing,
-  resolvePopover,
+  resolveRaisedSurface,
   toHex,
   type AuditPalette,
 } from "./contrast.js";
@@ -300,7 +300,7 @@ describe("resolveAccent", () => {
 
   /**
    * The accent is painted on the popover too - dropdown and select rows are `hover:bg-accent` inside
-   * a `bg-popover` panel - and `resolvePopover` derives a value `resolveAccent` never measured
+   * a `bg-popover` panel - and `resolveRaisedSurface` derives a value `resolveAccent` never measured
    * against. So the guarantee has to be checked on the *derived* surface rather than assumed to
    * carry over from `p.surface`; if it ever stops holding, the accent needs the popover in its own
    * surface list, and this is the test that says so.
@@ -309,7 +309,7 @@ describe("resolveAccent", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
         const palette = theme[mode];
-        const { separation } = washOn(resolveAccent(palette), resolvePopover(palette));
+        const { separation } = washOn(resolveAccent(palette), resolveRaisedSurface(palette));
         expect(separation, `${theme.id} ${mode} on popover`).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
       }
     }
@@ -450,7 +450,7 @@ function fillOn(fill: string, behind: string): number {
   return contrastRatio(top, bottom);
 }
 
-describe("resolvePopover", () => {
+describe("resolveRaisedSurface", () => {
   /**
    * The defect, stated as a measurement.
    *
@@ -463,12 +463,12 @@ describe("resolvePopover", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
         const palette = theme[mode];
-        const popover = resolvePopover(palette);
+        const popover = resolveRaisedSurface(palette);
         // The defect this replaces, named so a regression reads as one rather than as a floor miss.
         expect(popover, `${theme.id} ${mode} is the card again`).not.toBe(palette.surface);
         for (const [name, behind] of [["card", palette.surface], ["background", palette.bg]] as const) {
           expect(fillOn(popover, behind), `${theme.id} ${mode} on ${name}`).toBeGreaterThanOrEqual(
-            MIN_POPOVER_CONTRAST,
+            MIN_RAISED_SURFACE_CONTRAST,
           );
         }
         // `--popover-foreground` is `p.fg`, and menu labels are 10-12px body text on this fill.
@@ -488,7 +488,7 @@ describe("resolvePopover", () => {
   it("emits an opaque colour, because a menu you can read the transcript through is not a menu", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
-        const popover = resolvePopover(theme[mode]);
+        const popover = resolveRaisedSurface(theme[mode]);
         expect(popover, `${theme.id} ${mode}`).toMatch(/^#[0-9a-f]{6}$/);
         expect(parseColor(popover)!.a).toBe(1);
       }
@@ -507,13 +507,13 @@ describe("resolvePopover", () => {
         const palette = theme[mode];
         const alpha = Math.round(ACCENT_ALPHA * 255) / 255;
         const expected = toHex(quantize(composite(parseColor(palette.fg)!, alpha, parseColor(palette.surface)!))!);
-        expect(resolvePopover(palette), `${theme.id} ${mode}`).toBe(expected);
+        expect(resolveRaisedSurface(palette), `${theme.id} ${mode}`).toBe(expected);
       }
     }
   });
 
   /**
-   * The direction argument from `resolvePopover`'s doc comment, as a measurement.
+   * The direction argument from `resolveRaisedSurface`'s doc comment, as a measurement.
    *
    * In the built-in light palettes the card (`#f7f7f8`) is *darker* than the page (`#ffffff`), so a
    * panel lightened off the card lands on or past the window and is invisible against it. Nothing in
@@ -522,12 +522,12 @@ describe("resolvePopover", () => {
    */
   it("steps away from the window rather than towards it, when the card already is", () => {
     const palette = { bg: "#ffffff", surface: "#f7f7f8", fg: "#17171c", accent: "#5b5bd6", muted: "#70707c" };
-    const popover = parseColor(resolvePopover(palette))!;
+    const popover = parseColor(resolveRaisedSurface(palette))!;
     const card = parseColor(palette.surface)!;
     expect(popover.r).toBeLessThan(card.r);
     // And the reason lightening is not available: white is 1.076 off this card, under the floor, so
     // the only lighter colour that clears it against the card is *past* the window it must also clear.
-    expect(contrastRatio({ r: 255, g: 255, b: 255 }, card)).toBeLessThan(MIN_POPOVER_CONTRAST);
+    expect(contrastRatio({ r: 255, g: 255, b: 255 }, card)).toBeLessThan(MIN_RAISED_SURFACE_CONTRAST);
   });
 
   it("escalates when a foreground wash at the base alpha would leave the panel invisible", () => {
@@ -536,12 +536,12 @@ describe("resolvePopover", () => {
     const palette = { bg: "#101014", surface: "#15151a", fg: "#17171c", accent: "#4f6bff", muted: "#8a8a97" };
     const alpha = Math.round(ACCENT_ALPHA * 255) / 255;
     const base = toHex(quantize(composite(parseColor(palette.fg)!, alpha, parseColor(palette.surface)!))!);
-    expect(fillOn(base, palette.surface)).toBeLessThan(MIN_POPOVER_CONTRAST);
+    expect(fillOn(base, palette.surface)).toBeLessThan(MIN_RAISED_SURFACE_CONTRAST);
 
-    const popover = resolvePopover(palette);
+    const popover = resolveRaisedSurface(palette);
     expect(popover).not.toBe(base);
-    expect(fillOn(popover, palette.surface)).toBeGreaterThanOrEqual(MIN_POPOVER_CONTRAST);
-    expect(fillOn(popover, palette.bg)).toBeGreaterThanOrEqual(MIN_POPOVER_CONTRAST);
+    expect(fillOn(popover, palette.surface)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+    expect(fillOn(popover, palette.bg)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
   });
 
   /**
@@ -557,14 +557,14 @@ describe("resolvePopover", () => {
     // `lab()` is valid CSS and deliberately outside what `parseColor` reads, so this is the real
     // trigger rather than a malformed string.
     const palette = { bg: "lab(20% 5 -10)", surface: "#15151a", fg: "#ededf3", accent: "#4f6bff", muted: "#8a8a97" };
-    expect(resolvePopover(palette)).toBe("color-mix(in srgb, var(--foreground) 8%, var(--card))");
-    expect(resolvePopover(palette)).not.toContain("transparent");
+    expect(resolveRaisedSurface(palette)).toBe("color-mix(in srgb, var(--foreground) 8%, var(--card))");
+    expect(resolveRaisedSurface(palette)).not.toContain("transparent");
 
     const mixedAlpha = (fg: number, card: number) => ACCENT_ALPHA * fg + (1 - ACCENT_ALPHA) * card;
     expect(mixedAlpha(1, 1)).toBe(1); // every shipped palette
     expect(mixedAlpha(0.5, 1)).toBeCloseTo(0.96, 5); // a translucent label costs at most 8%
     // And the case that does bite, recorded rather than repaired: `--card` is this same translucent
-    // value, so the surface the panel floats over is equally see-through. See `resolvePopover`.
+    // value, so the surface the panel floats over is equally see-through. See `resolveRaisedSurface`.
     expect(mixedAlpha(1, 0.2)).toBeLessThan(0.3);
   });
 
@@ -577,7 +577,7 @@ describe("resolvePopover", () => {
   it("never reaches that fallback for a shipped palette", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
-        expect(resolvePopover(theme[mode]), `${theme.id} ${mode}`).not.toContain("color-mix");
+        expect(resolveRaisedSurface(theme[mode]), `${theme.id} ${mode}`).not.toContain("color-mix");
       }
     }
   });
@@ -587,17 +587,17 @@ describe("resolvePopover", () => {
       bg: "oklch(0.15 0.02 260)", surface: "oklch(0.2 0.02 260)", fg: "oklch(0.95 0 0)",
       accent: "oklch(0.7 0.2 260)", muted: "oklch(0.6 0.02 260)",
     };
-    const popover = resolvePopover(palette);
+    const popover = resolveRaisedSurface(palette);
     expect(popover).toMatch(/^#[0-9a-f]{6}$/);
-    expect(fillOn(popover, palette.surface)).toBeGreaterThanOrEqual(MIN_POPOVER_CONTRAST);
-    expect(fillOn(popover, palette.bg)).toBeGreaterThanOrEqual(MIN_POPOVER_CONTRAST);
+    expect(fillOn(popover, palette.surface)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+    expect(fillOn(popover, palette.bg)).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
   });
 
   it("is a panel floor, not a text floor or a hover floor", () => {
     // A fill behind text, not text: 4.5 between a menu and its card would be a slab of colour.
-    expect(MIN_POPOVER_CONTRAST).toBeLessThan(MIN_BODY_TEXT_CONTRAST);
+    expect(MIN_RAISED_SURFACE_CONTRAST).toBeLessThan(MIN_BODY_TEXT_CONTRAST);
     // And not SC 1.4.11's 3:1 either - see the constant's own note on why the border carries that.
-    expect(MIN_POPOVER_CONTRAST).toBeLessThan(MIN_UI_COMPONENT_CONTRAST);
+    expect(MIN_RAISED_SURFACE_CONTRAST).toBeLessThan(MIN_UI_COMPONENT_CONTRAST);
   });
 });
 

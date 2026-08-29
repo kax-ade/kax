@@ -6,13 +6,13 @@ import { resolveTheme, type Mode } from "./resolve.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import {
   MIN_ACCENT_CONTRAST,
-  MIN_POPOVER_CONTRAST,
+  MIN_RAISED_SURFACE_CONTRAST,
   composite,
   contrastRatio,
   parseColor,
   quantize,
   resolveAccent,
-  resolvePopover,
+  resolveRaisedSurface,
 } from "./contrast.js";
 import type { Theme } from "./schema.js";
 
@@ -57,7 +57,7 @@ describe("the first-paint defaults in styles.css", () => {
    * token rather than for that.
    */
   for (const mode of ["light", "dark"] as const) {
-    it(`derives --accent and --popover to the values the ${mode} block hard-codes`, () => {
+    it(`derives --accent and the raised surface to the values the ${mode} block hard-codes`, () => {
       const tokens = firstPaintTokens(mode);
       const palette = {
         bg: tokens["--background"]!,
@@ -66,10 +66,15 @@ describe("the first-paint defaults in styles.css", () => {
         accent: tokens["--primary"]!,
         muted: tokens["--muted-foreground"]!,
       };
-      expect(tokens["--popover"], `${mode} --popover`).toBe(resolvePopover(palette));
+      const raised = resolveRaisedSurface(palette);
+      // All three, because #513 gave `--secondary` and `--muted` the same value and a literal that
+      // drifts is a visible flash of the old defect on every cold start.
+      for (const token of ["--popover", "--secondary", "--muted"] as const) {
+        expect(tokens[token], `${mode} ${token}`).toBe(raised);
+        // And the property the literals exist to preserve, stated directly: not the card.
+        expect(tokens[token], `${mode} ${token} is --card again`).not.toBe(tokens["--card"]);
+      }
       expect(tokens["--accent"], `${mode} --accent`).toBe(resolveAccent(palette));
-      // And the property the literal exists to preserve, stated directly: the panel is not the card.
-      expect(tokens["--popover"], `${mode} --popover is --card again`).not.toBe(tokens["--card"]);
     });
   }
 });
@@ -138,29 +143,132 @@ describe("resolveTheme", () => {
   });
 
   /**
-   * `--popover` is the fill of every dropdown, select and popover in the app, and it used to be
-   * `p.surface` - the *same string* `--card` is given - so a menu opened over a card painted the
-   * card. This is the token-level guard: the identity, and then the measurement, because "a
-   * different string" is not the property that matters. `theme/contrast.ts` holds the ladder itself.
+   * `--popover`, `--secondary` and `--muted` are the fills of every dropdown, chip, code surface and
+   * tab strip in the app, and all three used to be `p.surface` - the *same string* `--card` is given
+   * - so each painted the card onto the card. This is the token-level guard: the identity, then the
+   * measurement, because "a different string" is not the property that matters, and finally that
+   * they agree, because #513's argument is that there is one raised surface and not three.
+   * `theme/contrast.ts` holds the ladder itself.
    */
-  it("gives the popover a fill distinct from the surfaces it is opened over", () => {
+  it("gives every raised-surface token a fill distinct from the surfaces behind it", () => {
     for (const theme of [...BUILTIN_THEMES, THEME]) {
       for (const mode of ["light", "dark"] as const) {
         const v = resolveTheme(theme, mode);
-        const popover = v["--popover"]!;
-        expect(popover, `${theme.id} ${mode}`).not.toBe(v["--card"]);
-        expect(popover, `${theme.id} ${mode}`).not.toBe(v["--background"]);
+        for (const token of ["--popover", "--secondary", "--muted"] as const) {
+          const raised = v[token]!;
+          expect(raised, `${theme.id} ${mode} ${token}`).not.toBe(v["--card"]);
+          expect(raised, `${theme.id} ${mode} ${token}`).not.toBe(v["--background"]);
 
-        // Opaque, and measured directly: a panel occludes, so unlike `--accent` there is nothing to
-        // composite. An alpha channel here would be the bug, not a subtler version of the fix.
-        const fill = quantize(parseColor(popover))!;
-        expect(fill.a, `${theme.id} ${mode} is translucent`).toBe(1);
-        for (const token of ["--card", "--background"] as const) {
-          const behind = quantize(parseColor(v[token]!))!;
-          expect(contrastRatio(fill, behind), `${theme.id} ${mode} on ${token}`).toBeGreaterThanOrEqual(
-            MIN_POPOVER_CONTRAST,
-          );
+          // Opaque, and measured directly: these occlude, so unlike `--accent` there is nothing to
+          // composite. An alpha channel here would be the bug, not a subtler version of the fix.
+          const fill = quantize(parseColor(raised))!;
+          expect(fill.a, `${theme.id} ${mode} ${token} is translucent`).toBe(1);
+          for (const behindToken of ["--card", "--background"] as const) {
+            const behind = quantize(parseColor(v[behindToken]!))!;
+            expect(
+              contrastRatio(fill, behind),
+              `${theme.id} ${mode} ${token} on ${behindToken}`,
+            ).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+          }
         }
+        // One surface, not three near-misses. Three separate derivations would give three colours
+        // nobody chose and nobody could tell apart; this is what makes them one decision.
+        expect(v["--secondary"], `${theme.id} ${mode}`).toBe(v["--popover"]);
+        expect(v["--muted"], `${theme.id} ${mode}`).toBe(v["--popover"]);
+      }
+    }
+  });
+
+  /**
+   * **`--muted-foreground` is not legible on `--muted`, and nothing may paint the pair.**
+   *
+   * The one cost of #513. `--muted-foreground` is `p.muted`, a different palette field, and the
+   * raised surface moves *towards* `fg` and therefore towards the mid-grey it sits at: 4.52-5.51 on
+   * the card, 3.88-4.53 on the raised surface. There is no ladder answer, because every candidate
+   * visible enough to clear the fill floor is at least that far along.
+   *
+   * So the fix was at the two call sites that painted it (`WorktreeHeader`, `UserProfile`), and this
+   * records the measurement that forced it — as a *fact about the palette*, so a later reader who
+   * reaches for `text-muted-foreground` on a muted fill finds the number rather than the surprise.
+   */
+  it("records that --muted-foreground is not reliably body-legible on the raised surface", () => {
+    const failing: string[] = [];
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const v = resolveTheme(theme, mode);
+        const fill = quantize(parseColor(v["--muted"]!))!;
+        const text = quantize(parseColor(v["--muted-foreground"]!))!;
+        if (contrastRatio(composite(text, text.a, fill), fill) < 4.5) failing.push(`${theme.id} ${mode}`);
+
+        // The foreground the call sites moved to *is* legible on every one, which is what makes that
+        // a fix rather than a different shade of the same problem.
+        const fg = quantize(parseColor(v["--foreground"]!))!;
+        expect(
+          contrastRatio(composite(fg, fg.a, fill), fill),
+          `${theme.id} ${mode} --foreground on --muted`,
+        ).toBeGreaterThan(4.5);
+      }
+    }
+    /*
+      **The exact set, not a count and not a range.**
+
+      Five of six: `warm-refined dark` measures 4.53 and squeaks over. A first draft asserted all six
+      were under the floor and went red on the sixth — the test doing its job on its own author — and
+      the fix for that was `> 0 && < 6`, which an independent review then correctly called too weak:
+      it passes if four of six become legible, or if a *different* pair is the lone survivor.
+
+      Listing them is the honest middle. It is deliberately brittle: a palette retune that moves this
+      set is a change somebody should look at, because the call-site rule it justifies — never write
+      `text-muted-foreground` on `bg-muted` — is only as good as the measurement under it. Failing
+      loudly with the new set in the message is the behaviour wanted, not a maintenance cost to
+      engineer away.
+    */
+    expect(failing).toEqual([
+      "quiet-editorial light",
+      "quiet-editorial dark",
+      "technical-precision light",
+      "technical-precision dark",
+      "warm-refined light",
+    ]);
+  });
+
+  /**
+   * **A separator inside a panel must not be the panel.** The #513 near-miss, as a measurement.
+   *
+   * `ui/dropdown-menu` and `ui/select` drew their `h-px` separators with `bg-muted`, which worked
+   * only by accident: `--muted` was still the *card* while `--popover` had already moved (#462). The
+   * moment #513 gave them one value, every divider was 1.000 against the panel it divided —
+   * invisible, in the two components a menu is made of. Caught by an independent review, not by this
+   * suite, which is why the property is now pinned here rather than left to the next reader.
+   *
+   * `--border` is the token for a boundary and `PALETTE_PAIRS` already holds it to 3:1 against both
+   * surfaces; this checks it against the *derived* one, which no fixed audit covers.
+   */
+  it("keeps a boundary token visible on the raised surface it divides", () => {
+    /*
+      **Built-ins only**, which is the policy `paletteContrastFailures` already states: the shipped
+      palettes are held to the floors, a third-party one is measured only if somebody asks. The
+      synthetic `THEME` here is exactly the case that policy exists for — its `#ddd` border on `#eee`
+      surface is 1.09 and already fails the existing 3:1 border audit, so holding it to this one too
+      would only re-report a palette nobody ships.
+
+      Worth naming rather than quietly excluding: **a theme whose `border` sits near its `surface`
+      gets a faint separator**, and always did. That is not something #513 introduced and not
+      something this token change can fix — it is the border being wrong, on a palette the audit
+      cannot reach.
+    */
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const v = resolveTheme(theme, mode);
+        const border = quantize(parseColor(v["--border"]!))!;
+        const panel = quantize(parseColor(v["--popover"]!))!;
+        expect(
+          contrastRatio(composite(border, border.a, panel), panel),
+          `${theme.id} ${mode}: a separator on a menu`,
+        ).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+        // And the thing that went wrong: the raised tokens are one colour, so none of them can serve
+        // as a divider on a panel. Stated so a future author reaching for `bg-muted` finds the reason.
+        expect(v["--muted"], `${theme.id} ${mode}`).toBe(v["--popover"]);
       }
     }
   });
