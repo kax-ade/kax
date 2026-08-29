@@ -154,7 +154,14 @@ pub struct DaemonHost {
     /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
-    search: Option<Arc<crate::search::SearchService>>,
+    /// The service **and the id hits from this surface are stamped with**, as one field.
+    ///
+    /// A pair rather than two `Option`/`String` fields, so "a search is wired" and "we know what to
+    /// stamp" cannot come apart. They were separate for one revision, with a comment explaining what
+    /// a bare `search_machine_id` would mean — which was describing a state the public API cannot
+    /// reach, since `with_search` sets both. Encoding the invariant is better than documenting the
+    /// thing that cannot happen. (Raised by an independent review.)
+    search: Option<(Arc<crate::search::SearchService>, String)>,
     /// Answers `session.history` when set. Optional and shared exactly as `search` is, and for the
     /// same reason -- see [`crate::history`].
     history: Option<Arc<crate::history::HistoryService>>,
@@ -294,8 +301,22 @@ impl DaemonHost {
     /// having timed out. The relay chain wires the same service in `crate::daemon::binding_host`;
     /// both are needed, because neither surface routes the other's commands.
     #[must_use]
-    pub fn with_search(mut self, search: Arc<crate::search::SearchService>) -> Self {
-        self.search = Some(search);
+    /// `machine_id` is what a hit from this surface is stamped with, and it is worth naming exactly
+    /// what it is: `daemon.rs`'s `stamped_machine_id`, which is `bindings.first()` — **a choice**
+    /// among ids that may differ, made so `daemon.info` has one answer to give. It is not "the
+    /// daemon's id", because a multi-binding daemon has no such thing (see
+    /// `crate::search::SearchService`).
+    ///
+    /// It is still the right value here, and for a reason that does not depend on the choice being
+    /// canonical: a local caller is talking to *this* daemon over its own socket, so any id this
+    /// daemon answers to is a correct label for the hit, while the caller's assertion may be a wrong
+    /// one. A relay caller gets its own binding's id, which is exact.
+    pub fn with_search(
+        mut self,
+        search: Arc<crate::search::SearchService>,
+        machine_id: String,
+    ) -> Self {
+        self.search = Some((search, machine_id));
         self
     }
 
@@ -556,13 +577,14 @@ impl SessionHost for DaemonHost {
         // search reads transcripts for as long as its budget allows, and holding the read loop for
         // it would stall every other command on this connection behind it. Ordering is not a
         // property a search needs — it changes nothing and answers only its own caller.
-        if let Some(search) = &self.search {
+        if let Some((search, machine_id)) = &self.search {
             if let Some(cmd) = crate::search::search_command(&command) {
                 let cmd = cmd.clone();
                 let search = Arc::clone(search);
+                let answering = machine_id.clone();
                 let ctx = Arc::clone(ctx);
                 tokio::spawn(async move {
-                    let result = search.search(&cmd).await;
+                    let result = search.search(&cmd, &answering).await;
                     ctx.reply(&DaemonEvent::SessionSearchResult(result));
                 });
                 return;

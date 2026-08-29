@@ -586,7 +586,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_shells(Arc::clone(&shells))
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.
-        .with_search(Arc::clone(&search))
+        .with_search(Arc::clone(&search), stamped_machine_id.clone())
         .with_history(Arc::clone(&history))
         // The same binding mirror discovery below attributes a *discovered* session to, and for
         // the same reason: a session no uplink owns is a session no relay ever hears about (#184).
@@ -904,6 +904,10 @@ pub(crate) fn advertisement_with_custom(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn binding_host(
     binding_id: &str,
+    // The machine id **this binding** is known by on its relay, stamped on every search hit it
+    // answers with. Per binding rather than per daemon: two bindings can carry different ids, which
+    // `BindingUplinks` warns about in so many words. See `crate::search::SearchService`.
+    machine_id: &str,
     manager: &SessionManager,
     registry: Arc<cadre_daemon::AdapterRegistry>,
     shells: Arc<ShellManager>,
@@ -941,7 +945,8 @@ pub(crate) fn binding_host(
     // `RelaySearchHost` for `session.search`, which the same catch-all would otherwise swallow —
     // and a swallowed search is worse than a refused one, because the client cannot tell "this
     // machine has no history" from "this machine never answered". See [`crate::search`].
-    let host = crate::search::RelaySearchHost::new(Arc::new(host), search, manager);
+    let host =
+        crate::search::RelaySearchHost::new(Arc::new(host), search, manager, machine_id.to_owned());
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
     let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
@@ -1138,6 +1143,7 @@ mod tests {
         // the point of the test is the wrappers around `ManagerHost`, not what they hold.
         let host = binding_host(
             "b1",
+            "m1",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -1193,6 +1199,7 @@ mod tests {
         let manager = SessionManager::new(Deps::new(Arc::new(create_adapter_registry())));
         let host = binding_host(
             "b1",
+            "m1",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -1264,6 +1271,7 @@ mod tests {
         let manager = SessionManager::new(Deps::new(Arc::new(create_adapter_registry())));
         let host = binding_host(
             "b1",
+            "m1",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
