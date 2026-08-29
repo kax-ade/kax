@@ -63,6 +63,34 @@ export const connection = {
     settingsNote: "该引擎由 {{engineCommit}}（{{engineDate}}）构建，本应用由 {{appCommit}} 构建。重启它即可加载本应用附带的构建。",
   },
 
+  daemonUpdate: {
+    ariaLabel: "引擎版本与本应用不一致",
+    // 刻意不指明方向：引擎也可能比应用更新（例如单独升级过 CLI），此时"有更新的引擎在等待"是错的。
+    title: "本机引擎与应用版本不一致",
+    body: "本应用附带 cadre {{expected}}，而本机正在运行的引擎是 {{actual}}。重启引擎即可加载本应用附带的版本。",
+    restart: "重启引擎",
+    // 中文无复数变化，但仍需提供 _one/_other：i18next 依据 count 选择键名，缺任一个都会回退成键名本身。
+    confirmSessions_one: "将停止 1 个正在运行的会话，且无法从中断处恢复。其记录会保留。",
+    confirmSessions_other: "将停止 {{count}} 个正在运行的会话，且无法从中断处恢复。其记录会保留。",
+    confirmUnknown: "该引擎版本过旧，无法报告正在运行的会话数量。所有正在运行的会话都将被停止，且无法从中断处恢复。",
+    confirmNone: "当前没有正在运行的会话，不会丢失任何内容。",
+    confirmRestart: "停止并重启",
+    cancel: "取消",
+    restarting: "正在重启...",
+    dismiss: "暂不",
+  },
+
+  appUpdate: {
+    ariaLabel: "应用更新已就绪",
+    title: "CADRE {{version}} 已可安装",
+    body: "不会影响正在运行的会话——应用重启期间引擎会继续运行。",
+    install: "安装并重启",
+    always: "以后启动时自动安装",
+    installing: "正在安装...",
+    failed: "该更新未能安装。下次启动应用时会再次提示。",
+    dismiss: "稍后",
+  },
+
   daemonUnavailable: {
     sectionAria: "守护进程不可用",
     titleNoDaemon: "找不到可用的守护进程",

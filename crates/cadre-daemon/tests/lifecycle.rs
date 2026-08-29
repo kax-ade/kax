@@ -282,6 +282,47 @@ async fn stop_all_tears_down_every_session() {
     assert!(h.manager.list_session_summaries().is_empty());
 }
 
+// ------------------------------------------------- what stopping this daemon would destroy
+
+/// `activeSessions` counts what is **running**, and the roster it is drawn from is mostly not.
+///
+/// This is the assertion that separates the field from `list_session_summaries().len()`, which is
+/// the obvious simplification and is wrong: an `ended` conversation still has a summary, so the
+/// roster length on a working machine is many times the number of live agent processes. The number
+/// is rendered to a user immediately before they confirm a restart that kills every one of them, so
+/// overstating it is not the safe direction — it trains the reader to disbelieve the warning.
+#[tokio::test]
+async fn active_sessions_counts_running_ones_not_the_whole_roster() {
+    let h = Harness::build(HarnessOptions {
+        session_ids: vec!["s-1", "s-2"],
+        ..HarnessOptions::default()
+    });
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    assert_eq!(h.manager.active_session_count(), 2);
+
+    h.manager.mark_status("s-1", SessionStatus::Ended);
+    assert_eq!(
+        h.manager.list_session_summaries().len(),
+        2,
+        "the ended session must still hold a summary, or this test proves nothing",
+    );
+    assert_eq!(h.manager.active_session_count(), 1);
+}
+
+/// Nothing running is the state in which a restart is free, so it has to be reported exactly — a
+/// prompt that says "1 session will be stopped" on an idle daemon is the same lie as one that says
+/// zero on a busy one.
+#[tokio::test]
+async fn active_sessions_is_zero_on_an_idle_daemon() {
+    let h = Harness::build(HarnessOptions::default());
+    assert_eq!(h.manager.active_session_count(), 0);
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    assert_eq!(h.manager.active_session_count(), 1);
+    h.manager.stop("s-1").await;
+    assert_eq!(h.manager.active_session_count(), 0);
+}
+
 /// Retiring a conversation must take the derived axes with it. Leaving `origins: spawned` behind
 /// would make a later rediscovery of the same transcript read `alive` on the strength of a session
 /// that has ended.

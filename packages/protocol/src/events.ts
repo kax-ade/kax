@@ -1086,6 +1086,30 @@ export const DaemonInfoResult = z.object({
    * should keep whatever it already had rather than guess from `bindings`.
    */
   machineId: z.string().optional(),
+  /**
+   * How many sessions this daemon is **running right now** — the cost, in the user's work, of
+   * stopping it.
+   *
+   * **Why this is on `daemon.info` rather than left to `session.list`.** Restarting a daemon kills
+   * every session it owns and nothing adopts them back, so any prompt that offers a restart has to
+   * be able to say what that will destroy. The one situation where such a prompt is *mandatory* is
+   * also the one where `session.list` is unreachable: when the daemon's protocol minor differs, the
+   * handshake is refused with 4426 before a client can ask it anything. `daemon.info` is answered
+   * by the **probe**, which never refuses (`crates/cadre-cli/src/probe.rs`), so this is the only
+   * field that can carry the number into the case that needs it most. See
+   * `docs/superpowers/specs/2026-08-29-client-auto-update-design.md` §5.
+   *
+   * **Running only, never the roster size.** Most sessions in a real roster have `ended` — 26 of 28
+   * on the author's machine — so a count that included them would tell a user they were about to
+   * lose twenty-six conversations when the true answer was two. A number that overstates the stakes
+   * of a destructive action is worse than no number, because it teaches the reader to disbelieve it.
+   *
+   * Optional, and absent means "this daemon does not say" rather than zero. A daemon predating this
+   * field omits it, and a reader must render that as *unknown* and keep its confirmation prompt:
+   * treating silence as zero would turn the one case this exists for — an old daemon, which is
+   * precisely what an out-of-date daemon is — into a silent, unconfirmed kill of live work.
+   */
+  activeSessions: z.number().int().nonnegative().optional(),
 });
 export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;
 

@@ -25,7 +25,31 @@ Three limits worth knowing before you go looking for it:
   (`bundle.targets: "all"`) and have never been built or verified by anyone here.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
-- **No auto-update.**
+- **Auto-update is built; no release has been cut yet.** `release.yml` produces signed
+  installers and the `latest.json` feed the app polls, publishing both to
+  [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) under a
+  rolling `latest` tag. The signing key exists and its secrets are set; what is missing
+  is a first run. A build made without `CADRE_UPDATE_FEED_URL` and
+  `CADRE_UPDATE_PUBKEY` — which is every build outside that workflow, including yours —
+  has its updater switched off entirely and contacts nothing.
+
+  Two things to know once it is on, because they are not what other desktop apps do:
+
+  - **Updating the app never touches your running sessions.** `cadred` is spawned
+    detached, so it survives the app being replaced. The installer stages a new
+    `cadre.exe` and leaves the old daemon running.
+  - **You can opt into hands-off updates.** The first update offers "Always install at
+    launch" — after that, updates apply during startup with no prompt. Not on quit: Tauri's
+    installer relaunches the app after any update-driven install, so applying one as you
+    quit would reopen the window you just closed. At launch that relaunch is what you want.
+  - **So the app then asks you to restart the daemon, and that half is destructive.**
+    Restarting it stops every running agent session, and they cannot be resumed where
+    they left off — the transcripts are kept, but a resumed conversation is a fresh
+    `claude`/`codex` process reloading context. The prompt states how many sessions it
+    will stop before you confirm. This is why the two halves are separate rather than one
+    silent restart.
+
+  See [the design](superpowers/specs/2026-08-29-client-auto-update-design.md).
 
 That has a consequence worth knowing before you start: **the desktop app runs the same
 `cadre` binary you do.** The app does not reimplement the daemon — it spawns the binary

@@ -8,8 +8,10 @@ import {
   daemonOriginNote,
   daemonPortFromUrl,
   daemonStatusFromError,
+  daemonVersionSkew,
   engineBuildSkew,
   protocolSkew,
+  restartCost,
 } from "./status.js";
 
 const URL = "ws://127.0.0.1:7878";
@@ -266,6 +268,92 @@ describe("daemon status helpers", () => {
     it("is absent for every non-running state", () => {
       expect(protocolSkew({ state: "stopped", url: URL, canStart: true })).toBeUndefined();
       expect(protocolSkew(null)).toBeUndefined();
+    });
+  });
+
+  /**
+   * The state an app update deliberately leaves behind: a new `cadre` on disk, the old one still
+   * running. See the 2026-08-29 auto-update design §4.
+   */
+  describe("daemon version skew", () => {
+    it("is absent when the running daemon is the version this app ships", () => {
+      expect(daemonVersionSkew(running(), "0.1.0")).toBeUndefined();
+    });
+
+    it("reports both versions and the session count when they differ", () => {
+      expect(daemonVersionSkew(running({ activeSessions: 2 }), "0.2.0")).toEqual({
+        expected: "0.2.0",
+        actual: "0.1.0",
+        activeSessions: 2,
+      });
+    });
+
+    /**
+     * A daemon that predates the field must produce `undefined`, **not** `0`. It is the difference
+     * between "nothing will be lost" and "we cannot tell", and the confirmation below hangs on it.
+     */
+    it("leaves the session count undefined when the daemon does not report one", () => {
+      expect(daemonVersionSkew(running(), "0.2.0")?.activeSessions).toBeUndefined();
+    });
+
+    /**
+     * A bundle built outside Vite reports `"dev"`, which is not a version. Comparing it would fire
+     * on every development build forever, which is how a warning becomes furniture.
+     */
+    it("stays silent for a bundle with no real version", () => {
+      expect(daemonVersionSkew(running(), "dev")).toBeUndefined();
+      expect(daemonVersionSkew(running(), "")).toBeUndefined();
+    });
+
+    /**
+     * A daemon *newer* than the app still reports. It is not the update case — it is a separately
+     * updated CLI — but the disagreement is the fact worth surfacing, and the remedy offered
+     * (restart onto what this app ships) is right in both directions.
+     */
+    it("reports a daemon newer than the app too", () => {
+      expect(daemonVersionSkew(running({ cadreVersion: "0.3.0" }), "0.2.0")).toEqual({
+        expected: "0.2.0",
+        actual: "0.3.0",
+        activeSessions: undefined,
+      });
+    });
+
+    it("is absent for every non-running state", () => {
+      expect(daemonVersionSkew({ state: "stopped", url: URL, canStart: true }, "0.2.0")).toBeUndefined();
+      expect(daemonVersionSkew(null, "0.2.0")).toBeUndefined();
+    });
+  });
+
+  /**
+   * What the confirmation step says. The confirmation itself is unconditional — see `restartCost`
+   * for why a reported zero does not earn a shortcut — so these three cases are copy selection, not
+   * a gate.
+   */
+  describe("restart cost", () => {
+    const skew = (activeSessions: number | undefined) => ({
+      expected: "0.2.0",
+      actual: "0.1.0",
+      activeSessions,
+    });
+
+    it("reports the count when the daemon gives one", () => {
+      expect(restartCost(skew(1))).toEqual({ kind: "known", count: 1 });
+      expect(restartCost(skew(7))).toEqual({ kind: "known", count: 7 });
+    });
+
+    /** Zero is a real answer and gets its own sentence — but not its own shortcut. */
+    it("distinguishes a reported zero from a missing answer", () => {
+      expect(restartCost(skew(0))).toEqual({ kind: "none" });
+      expect(restartCost(skew(undefined))).toEqual({ kind: "unknown" });
+    });
+
+    /**
+     * The case that matters most, and the one an earlier version of this got wrong: an unknown
+     * count comes from a daemon too old to report one — precisely the daemon this prompt exists
+     * for — so it must never collapse into `none`, which reads as "nothing will be lost".
+     */
+    it("never reports an unknown count as none", () => {
+      expect(restartCost(skew(undefined)).kind).not.toBe("none");
     });
   });
 

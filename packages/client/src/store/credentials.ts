@@ -60,8 +60,16 @@ export interface LoadedAccount {
   signedOut: boolean;
 }
 
-/** Whether a Tauri IPC bridge is reachable from this page. */
-function hasTauriBridge(): boolean {
+/**
+ * Whether a Tauri IPC bridge is reachable from this page.
+ *
+ * **Exported, and the one copy.** This bundle runs in a packaged window, under `pnpm dev`, in the
+ * scenario harness and in jsdom, and only the first has a host process to `invoke` — so the check is
+ * needed in several places. It used to be duplicated here and in `platform/recovery-kit.ts`, whose
+ * copy carried the standing instruction that a third appearance should collapse them into one export
+ * here rather than add a fourth. `platform/appUpdate.ts` was that third.
+ */
+export function hasTauriBridge(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 

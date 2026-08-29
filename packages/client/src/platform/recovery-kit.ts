@@ -22,21 +22,10 @@
  * human has to keep. See the rotation design (2026-08-19) §4.
  */
 
+import { hasTauriBridge } from "../store/credentials.js";
+
 /** Result of {@link saveRecoveryKit}, so a caller can tell "the user changed their mind" from "done". */
 export type SaveKitResult = "saved" | "cancelled" | "unsupported";
-
-/**
- * Whether a Tauri IPC bridge is reachable from this page.
- *
- * The same check `store/credentials.ts` and `platform.tauri.ts` make, and for the same reason: this
- * bundle runs in a packaged window, under `pnpm dev`, in the scenario harness and in jsdom, and only
- * the first of those has a host process to `invoke`. Duplicated rather than imported because the
- * helper in `store/credentials.ts` is private to that module; if a third copy ever appears it should
- * become one export there rather than a fourth here.
- */
-function hasTauriBridge(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
 
 /**
  * Collapse a value into one line before it is interpolated into the file.
