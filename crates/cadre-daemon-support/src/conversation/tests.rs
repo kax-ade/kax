@@ -1180,11 +1180,11 @@ async fn deleting_nothing_is_not_an_error_and_does_not_open_the_database() {
 /// **A `COMMIT` that fails leaves the connection usable.** Issue #515.
 ///
 /// SQLite leaves the transaction *active* when `COMMIT` returns `SQLITE_BUSY`, and the documented
-/// recovery is `ROLLBACK`. Four sites in `store.rs` rolled back when the transaction *body* failed
-/// and none of them did when the commit itself failed — so a busy commit returned its error to one
-/// caller and left an open transaction on the handle every store trait shares. The next writer then
-/// failed with `cannot start a transaction within a transaction`, and kept failing until the daemon
-/// restarted, reported nowhere near the cause.
+/// recovery is `ROLLBACK`. Three of the four transaction sites in `store.rs` rolled back when the
+/// transaction *body* failed and did nothing when the commit itself failed — so a busy commit
+/// returned its error to one caller and left an open transaction on the handle every store trait
+/// shares. The next writer then failed with `cannot start a transaction within a transaction`, and
+/// kept failing until the daemon restarted, reported nowhere near the cause.
 ///
 /// The failure is induced rather than mocked, and it is deterministic in this configuration: the
 /// store sets no pragmas, so SQLite is in rollback-journal mode with `busy_timeout` 0. A second
