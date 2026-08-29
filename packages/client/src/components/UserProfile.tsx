@@ -191,8 +191,15 @@ export function UserProfile({
 
            `text-foreground` rather than `text-muted-foreground` since #513: `--muted` is a measured
            step off the card now, and `--muted-foreground` on it is 3.88 — under the 4.5 body-text
-           floor, at 12px. The note stays quiet through its fill and its size instead. */
-        <p role="note" className="rounded-md bg-muted/60 p-2.5 text-xs text-foreground">
+           floor, at 12px. The note stays quiet through its fill and its size instead.
+
+           And the fill is at **full strength** for the same change's sake. `bg-muted/60` composites
+           60% of the raised surface back towards the card it sits on — `#ececee` on `#f7f7f8` in the
+           default light palette, about 1.09, which is *under* the 1.1 the token is measured to clear.
+           The `/60` was a way to soften a fill that used to be the card exactly; now that the token
+           is a measured step, softening it is spending the thing that makes it visible. (Raised by
+           an independent review.) */
+        <p role="note" className="rounded-md bg-muted p-2.5 text-xs text-foreground">
           {t("session.profile.unknown")}
         </p>
       ) : (

@@ -210,17 +210,67 @@ describe("resolveTheme", () => {
       }
     }
     /*
-      **Five of six, not six of six** — `warm-refined dark` measures 4.53 and squeaks over. Asserted
-      as "not reliably legible" rather than as a count, for two reasons: an exact count breaks the
-      day somebody retunes a palette by a hundredth, and the property that matters to a call site is
-      not "how many fail" but "you cannot count on this one". A single failing pair is enough to make
-      `text-muted-foreground` on `bg-muted` the wrong thing to write.
+      **The exact set, not a count and not a range.**
 
-      The first draft of this test asserted all six were under the floor and went red on the sixth,
-      which is the test doing its job on its own author.
+      Five of six: `warm-refined dark` measures 4.53 and squeaks over. A first draft asserted all six
+      were under the floor and went red on the sixth — the test doing its job on its own author — and
+      the fix for that was `> 0 && < 6`, which an independent review then correctly called too weak:
+      it passes if four of six become legible, or if a *different* pair is the lone survivor.
+
+      Listing them is the honest middle. It is deliberately brittle: a palette retune that moves this
+      set is a change somebody should look at, because the call-site rule it justifies — never write
+      `text-muted-foreground` on `bg-muted` — is only as good as the measurement under it. Failing
+      loudly with the new set in the message is the behaviour wanted, not a maintenance cost to
+      engineer away.
     */
-    expect(failing.length, "at least one shipped palette is under the floor").toBeGreaterThan(0);
-    expect(failing.length, `under the floor: ${failing.join(", ")}`).toBeLessThan(BUILTIN_THEMES.length * 2);
+    expect(failing).toEqual([
+      "quiet-editorial light",
+      "quiet-editorial dark",
+      "technical-precision light",
+      "technical-precision dark",
+      "warm-refined light",
+    ]);
+  });
+
+  /**
+   * **A separator inside a panel must not be the panel.** The #513 near-miss, as a measurement.
+   *
+   * `ui/dropdown-menu` and `ui/select` drew their `h-px` separators with `bg-muted`, which worked
+   * only by accident: `--muted` was still the *card* while `--popover` had already moved (#462). The
+   * moment #513 gave them one value, every divider was 1.000 against the panel it divided —
+   * invisible, in the two components a menu is made of. Caught by an independent review, not by this
+   * suite, which is why the property is now pinned here rather than left to the next reader.
+   *
+   * `--border` is the token for a boundary and `PALETTE_PAIRS` already holds it to 3:1 against both
+   * surfaces; this checks it against the *derived* one, which no fixed audit covers.
+   */
+  it("keeps a boundary token visible on the raised surface it divides", () => {
+    /*
+      **Built-ins only**, which is the policy `paletteContrastFailures` already states: the shipped
+      palettes are held to the floors, a third-party one is measured only if somebody asks. The
+      synthetic `THEME` here is exactly the case that policy exists for — its `#ddd` border on `#eee`
+      surface is 1.09 and already fails the existing 3:1 border audit, so holding it to this one too
+      would only re-report a palette nobody ships.
+
+      Worth naming rather than quietly excluding: **a theme whose `border` sits near its `surface`
+      gets a faint separator**, and always did. That is not something #513 introduced and not
+      something this token change can fix — it is the border being wrong, on a palette the audit
+      cannot reach.
+    */
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const v = resolveTheme(theme, mode);
+        const border = quantize(parseColor(v["--border"]!))!;
+        const panel = quantize(parseColor(v["--popover"]!))!;
+        expect(
+          contrastRatio(composite(border, border.a, panel), panel),
+          `${theme.id} ${mode}: a separator on a menu`,
+        ).toBeGreaterThanOrEqual(MIN_RAISED_SURFACE_CONTRAST);
+        // And the thing that went wrong: the raised tokens are one colour, so none of them can serve
+        // as a divider on a panel. Stated so a future author reaching for `bg-muted` finds the reason.
+        expect(v["--muted"], `${theme.id} ${mode}`).toBe(v["--popover"]);
+      }
+    }
   });
 
   it("emits radius", () => {

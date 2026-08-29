@@ -52,12 +52,14 @@ import { PLAN_MARK, planProgress } from "./board.js";
  *   workbench one, so no opaque token is one step in from *both*. When this was written that was
  *   dramatic: `bg-muted` **was** `--card`, because `theme/resolve.ts` collapsed `--muted`,
  *   `--accent`, `--card` and `--secondary` onto one `surface` value. Three of those four are
- *   derived now (#457, #462, #513) and `bg-muted` is a measured step off the card - but the
- *   constraint this paragraph rests on is unchanged, because it was never about the collapse. An
- *   opaque fill is one step in from whichever surface it was measured against and some other
- *   distance from the other; only a wash is one step in from both. The outlines used to cover that -
- *   the fills were already invisible on one of the two surfaces and the ring was doing the work.
- *   With the rings gone the fills have to composite instead.
+ *   derived now (#457, #462, #513) and `bg-muted` is measured to clear *both* surfaces - so the
+ *   invisible-on-one half of this argument is gone. What survives is weaker and still decides it: an
+ *   opaque fill is derived by washing **one** of the two surfaces, so it sits nearer that one, and a
+ *   bubble drawn with it would read as a different depth in the buddy layout than in the workbench.
+ *   A wash has no such asymmetry by construction. That is how these values happen to be built rather
+ *   than a floor the resolver promises, and it is enough. The outlines used to cover the older,
+ *   coarser problem - the fills were already invisible on one of the two surfaces and the ring was
+ *   doing the work. With the rings gone the fills have to composite instead.
  * - **Tool calls and results are not speech.** They stay on the agent's side, directly under its
  *   bubble, monospace and collapsible - output to be read, not something anyone said.
  * - **`data-*` parts are asides.** Status, errors, permission notices and the rest are centred,
