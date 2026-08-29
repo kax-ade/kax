@@ -94,16 +94,67 @@ function servesTarget(
  * the client does not know — and a caller that read that as `"unbound"` would offer to enrol a
  * machine that is already enrolled, which creates a *second* relay row for the same box.
  *
- * A daemon that is not running is `"unbound"` rather than `"unknown"`: it is carrying no uplink at
- * all, which is a fact rather than an absence of one.
+ * # Identity is the directory, not the uplink
+ *
+ * This used to answer from the *running* daemon alone, and a daemon that was not running was
+ * `"unbound"` — reasoning that it "is carrying no uplink at all, which is a fact rather than an
+ * absence of one". True, and beside the point: the question here is not what the process is doing
+ * but what this box is **enrolled as**, and a stopped daemon has not forgotten that. Its bindings
+ * are sitting in `~/.cadre/bindings/`.
+ *
+ * The consequence was the mistake this file says has no undo. With the daemon down, `bindingState`
+ * said `"unbound"` and the app offered to enrol a box that was already on the relay — drawn as a
+ * phantom "This machine" row beside that same box's own, correctly-named row. Worse, the guard meant
+ * to catch that (`enrolledMachineIds`, in `useEnrolThisMachine`) was derived from the *same* absent
+ * `info.bindings`, so it was empty exactly when it was needed: the trigger and its guard shared one
+ * blind spot.
+ *
+ * # A binding named by *either* source is a binding
+ *
+ * `"bound"` is asserted from both together, and the asymmetry is deliberate: a binding one source
+ * names is positive evidence, while neither naming one is only the absence of it. Letting the
+ * directory answer *alone* whenever it was reported would say `"unbound"` for an empty directory
+ * beside a live uplink that plainly serves the target — reachable whenever the two disagree about
+ * where they are reading (a daemon started under a different `CADRE_CONFIG_DIR` than this CLI
+ * resolves), or in the window after a binding file is removed and before the daemon reconciles. The
+ * consequence of getting that wrong is the undeletable second machine, so evidence wins over
+ * absence. Raised by an independent review.
+ *
+ * The directory still settles the *negative* case, which is what retracts the offer promptly: a
+ * binding written a moment ago is on disk before any uplink carries it.
+ *
+ * The old rule survives only for a CLI too old to report the directory at all, where it remains the
+ * best available guess and keeps its original hazard — a stopped daemon there still reads as
+ * unenrolled, which is the pre-existing behaviour rather than a new one.
  */
 export function bindingState(
   status: DaemonStatus | null,
   target: EnrolmentTarget,
 ): "bound" | "unbound" | "unknown" {
   if (status === null) return "unknown";
+  const configured = status.configuredBindings;
+  const live = status.info?.bindings;
+  if ([...(configured ?? []), ...(live ?? [])].some((binding) => servesTarget(binding, target))) {
+    return "bound";
+  }
+  // Nothing serves the target. Only a source that actually reported can turn that into a `"no"`.
+  if (configured !== undefined) return "unbound";
   if (status.state !== "running") return "unbound";
-  const bindings = status.info?.bindings;
-  if (bindings === undefined) return "unknown";
-  return bindings.some((binding) => servesTarget(binding, target)) ? "bound" : "unbound";
+  if (live === undefined) return "unknown";
+  return "unbound";
+}
+
+/**
+ * Every machine id this box holds a binding for on one relay, from both sources at once.
+ *
+ * The union is the point. `enrolledMachineIds` is the last line of defence against drawing a second
+ * row for a box that already has one, so it must not be blinded by whichever source happens to be
+ * missing — reading only `info.bindings` is what let the empty-guard defect through, and reading
+ * only the directory would fail the mirror case of a CLI too old to report it.
+ */
+export function enrolledMachineIdsFor(status: DaemonStatus | null, relayUrl: string): string[] {
+  const seen = [...(status?.configuredBindings ?? []), ...(status?.info?.bindings ?? [])];
+  return [...new Set(
+    seen.filter((binding) => sameRelay(binding.relayUrl, relayUrl)).map((binding) => binding.machineId),
+  )];
 }

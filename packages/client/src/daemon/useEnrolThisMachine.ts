@@ -4,7 +4,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { selectActiveRelayUrl } from "../store/context.js";
 import type { PendingLocalMachine } from "../components/session-list.js";
 import { useLocalDaemonControls } from "./context.js";
-import { bindingState, sameRelay } from "./enrolment.js";
+import { bindingState, enrolledMachineIdsFor } from "./enrolment.js";
 import { canOfferStart } from "./status.js";
 
 /**
@@ -82,7 +82,6 @@ export function useEnrolThisMachine(options: {
   const workspaceId = useSessionState((s) => s.active.workspaceId);
 
   const status = daemon.status;
-  const bindings = status?.info?.bindings;
 
   const pending = useMemo<PendingLocalMachine | undefined>(() => {
     if (!daemon.available || relayUrl === undefined) return undefined;
@@ -93,11 +92,15 @@ export function useEnrolThisMachine(options: {
     return {
       // A label, not an identity -- which is what `pending` means.
       name: options.label,
-      enrolledMachineIds: (bindings ?? [])
-        .filter((binding) => sameRelay(binding.relayUrl, relayUrl))
-        .map((binding) => binding.machineId),
+      /*
+        From both sources, never from `bindings` alone. This guard exists to stop a second row being
+        drawn for a box that already has one, and deriving it from the same `info.bindings` that
+        `bindingState` had just failed to read made it empty precisely when it was needed -- an
+        `includes` over `[]` is always false, so the offer sailed through. See `enrolledMachineIdsFor`.
+      */
+      enrolledMachineIds: enrolledMachineIdsFor(status, relayUrl),
     };
-  }, [daemon.available, status, bindings, relayUrl, workspaceId, options.label]);
+  }, [daemon.available, status, relayUrl, workspaceId, options.label]);
 
   const enrol = useCallback(async (authKey?: string): Promise<EnrolOutcome | null> => {
     if (relayUrl === undefined) return null;

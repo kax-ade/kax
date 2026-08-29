@@ -615,11 +615,24 @@ async fn run_status(args: &StatusArgs) -> u8 {
         },
     )
     .await;
+    // What this box is **enrolled as**, read from `~/.cadre/bindings/` rather than from the running
+    // process. Reported on every status for the same reason `autostart` is: it is a fact about the
+    // machine, not about the daemon, and it is most needed exactly when nothing is listening. The
+    // uplink set on `info.bindings` answers the other question -- what the process is carrying -- and
+    // is absent whenever the daemon is not `running`, which is what made the app read a stopped
+    // daemon as never enrolled and offer to enrol a box that already had a machine row.
+    let configured = crate::verbs::enroll_verb::configured_binding_infos(&cadred::paths::read_bindings(
+        &cadred::paths::default_config_dir(),
+    ));
     if args.json {
-        // `{ ...status, autostart }`, which is the shape `packages/client` parses.
+        // `{ ...status, autostart, configuredBindings }`, which is the shape `packages/client` parses.
         let mut payload = serde_json::to_value(&status).unwrap_or_default();
         if let Some(object) = payload.as_object_mut() {
             object.insert("autostart".into(), serde_json::to_value(&autostart).unwrap_or_default());
+            object.insert(
+                "configuredBindings".into(),
+                serde_json::to_value(&configured).unwrap_or_default(),
+            );
         }
         println!("{}", pretty(&payload));
     } else {

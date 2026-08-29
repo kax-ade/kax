@@ -3,6 +3,7 @@ import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionEventMsg, SessionSumm
 import { emptyContext, selectActiveServer } from "./context.js";
 import { MAX_DRAFT_TEXT } from "./drafts.js";
 import { createSessionStore, DEFAULT_KEYBINDINGS, RECENT_SEARCH_LIMIT } from "./store.js";
+import { LOCAL_MACHINE } from "./controller.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
 import { lastActivityAt } from "../components/session-list.js";
@@ -2038,5 +2039,63 @@ describe("redundant roster frames", () => {
     // And the *shape* is now the incoming one. Asserting only the publish would leave the point of
     // the presence check — which object shape the roster ends up holding — unstated.
     expect(Object.hasOwn(heldIn(store) ?? {}, "modifiedAt")).toBe(true);
+  });
+});
+
+/**
+ * `LOCAL_MACHINE.name` is a **label for a context**, not a name for a machine, and it must never
+ * reach {@link SettingsState.machineNames}.
+ *
+ * `machineNames` is global, persisted, and keyed by machine id — a cache of what the *relay roster*
+ * last called each box, consulted by `nameFor` whenever the roster has nothing to say. The local
+ * context writes into that same cache from `connectLocal` (the `"local"` seed) and from
+ * `daemon.info.result` (the seed re-keyed to the cuid the daemon adopted), and in both cases the
+ * only name it has is the hardcoded placeholder. Two things went wrong because of it:
+ *
+ * - `machineNames["local"] = "This machine"`, which no roster ever overwrites, so every off-roster
+ *   row for the pre-binding seed id renders as a machine called "This machine"; and
+ * - `machineNames[<cuid>] = "This machine"`, which *races* the relay roster's own push of the real
+ *   hostname for the same id — last writer wins, which is what made it intermittent.
+ */
+describe("the remembered machine names", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("does not record the local context's placeholder under the seed id", () => {
+    const store = createSessionStore();
+
+    store.getState().setMachines([LOCAL_MACHINE], "local");
+
+    expect(store.getState().machineNames).toEqual({});
+  });
+
+  it("does not let the local row's placeholder overwrite the roster's real name for one box", () => {
+    const store = createSessionStore();
+    // The relay roster speaks first and says what the box is actually called.
+    store.getState().setMachines(
+      [{ machineId: "m-1", name: "DESKTOP-GKK8GOB", online: true, lastSeenAt: "", capabilities: [] }],
+      "relay-1",
+    );
+    expect(store.getState().machineNames).toEqual({ "m-1": "DESKTOP-GKK8GOB" });
+
+    // Then `daemon.info.result` re-keys the local seed to the cuid the daemon adopted — the same
+    // box, carrying the placeholder. It must not win.
+    store.getState().setMachines([{ ...LOCAL_MACHINE, machineId: "m-1" }], "local");
+
+    expect(store.getState().machineNames).toEqual({ "m-1": "DESKTOP-GKK8GOB" });
+  });
+
+  /**
+   * The write-site fix cannot reach a document already on disk, and this is the entry no roster can
+   * ever correct — `"local"` is not an id any relay hands out. Taken verbatim from a real
+   * `~/.cadre/gui/settings.json` that had been poisoned this way.
+   */
+  it("drops a placeholder a previous build already persisted under the seed id", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      machineNames: { "cmt1ikuzw0002sfsu8fv5nd51": "DESKTOP-GKK8GOB", local: "This machine" },
+    }));
+
+    expect(createSessionStore().getState().machineNames)
+      .toEqual({ "cmt1ikuzw0002sfsu8fv5nd51": "DESKTOP-GKK8GOB" });
   });
 });
