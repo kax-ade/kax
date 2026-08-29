@@ -174,9 +174,12 @@ impl MirrorIndex {
 /// `daemon.info` has something to report. Storing one on this shared service would pick that choice
 /// for every binding and be wrong for all but the first.
 ///
-/// So the id belongs to the *surface*: [`RelaySearchHost`] holds its binding's, `DaemonHost` holds
-/// the daemon's own for the local socket, and the service stays shared — which is the property its
-/// original design note was protecting, and it survives intact.
+/// So the id belongs to the *surface*: [`RelaySearchHost`] holds its binding's, which is exact, and
+/// `DaemonHost` holds `stamped_machine_id` for the local socket, which is that same arbitrary
+/// first-binding choice — correct there for a reason that does not need it to be canonical, since a
+/// local caller is talking to this daemon over its own socket and any id this daemon answers to is a
+/// true label. The service stays shared, which is the property the note above is protecting: what a
+/// binding needs is its own *host*, not its own `SearchService` or mirror index.
 ///
 /// `history.rs` and `host.rs` still echo, and correctly: their machine ids are envelope fields with
 /// no per-datum counterpart. A `SessionHistoryResult` carries one id for one reply to one command,
@@ -1083,6 +1086,65 @@ mod tests {
             !wire.events.lock().unwrap().is_empty(),
             "the inner host answered session.list, so the passthrough is real"
         );
+    }
+
+    /// **Two bindings, one service, two different ids — and each hit carries its own host's.**
+    ///
+    /// The service-level test a few functions up proves the *stamp*; it does not prove the *wiring*,
+    /// and an independent review pointed out that every host test until now passed `"m1"`, matching
+    /// the command fixture, so `RelaySearchHost::handle` reverting to `cmd.machine_id` would have
+    /// gone unnoticed. This is the wiring: two hosts over one shared `SearchService`, answering the
+    /// same command, and neither may answer with the other's id or with the caller's.
+    ///
+    /// Sharing the service is the point rather than incidental — it is the property
+    /// `SearchService`'s header defends, and the reason the id could not simply live on it.
+    #[tokio::test]
+    async fn two_bindings_over_one_service_each_stamp_their_own_machine_id() {
+        let dir = tempdir("two-bindings");
+        let manager = manager();
+        // One service, two hosts, exactly as `binding_host` builds one per binding.
+        let shared = service(&manager, claude_transcript(&dir, "the deploy is wedged"));
+        let host_a = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b-a")),
+            Arc::clone(&shared),
+            &manager,
+            "m-alpha".to_owned(),
+        );
+        let host_b = RelaySearchHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b-b")),
+            shared,
+            &manager,
+            "m-beta".to_owned(),
+        );
+
+        // The command asserts `m1`, which is neither host's id: an echo answers `m1` twice, and a
+        // daemon-wide id answers the same thing twice. Only per-binding gives two answers.
+        // A plain `async fn` rather than an async closure: a closure taking `&RelaySearchHost` and
+        // returning a future cannot express that the borrow outlives the future without HRTB gymnastics.
+        async fn answered(host: &RelaySearchHost) -> SessionSearchResult {
+            let wire = Arc::new(Wire::default());
+            host.handle(ClientCommand::SessionSearchCmd(cmd("deploy")), &wire.local_caller()).await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(result) = wire.results().into_iter().next() {
+                        return result;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the search was answered")
+        }
+
+        let from_a = answered(&host_a).await;
+        let from_b = answered(&host_b).await;
+
+        assert!(!from_a.hits.is_empty(), "the fixture has a hit: {from_a:?}");
+        assert!(from_a.hits.iter().all(|h| h.machine_id == "m-alpha"), "{:?}", from_a.hits);
+        assert!(from_b.hits.iter().all(|h| h.machine_id == "m-beta"), "{:?}", from_b.hits);
+        // And the envelopes still echo the caller, on both.
+        assert_eq!(from_a.machine_id, "m1");
+        assert_eq!(from_b.machine_id, "m1");
     }
 
     /* -------------------------------------------------------------- *
