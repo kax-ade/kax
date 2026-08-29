@@ -1721,3 +1721,93 @@ async fn a_project_lifecycle_is_broadcast_even_though_it_names_no_session() {
     assert_eq!(opened["type"], "project.lifecycle");
     assert_eq!(opened["requestId"], "r-add", "the correlation the client is waiting on");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Per-uplink attribution
+// ---------------------------------------------------------------------------------------------
+
+/// **A summary crossing an uplink must name *that* uplink's machine, not the daemon's.**
+///
+/// A daemon resolves one stamping identity at boot -- `bindings.first().machine_id`,
+/// `crates/cadred/src/daemon.rs` -- while holding a binding per relay, and `read_bindings` sorts
+/// those lexicographically by `bindingId`. So the id every `SessionSummary` carries belongs to
+/// whichever binding happened to sort first, which on every *other* uplink is a machine that relay
+/// has never heard of.
+///
+/// Measured on a real box rather than imagined. Its daemon reported:
+///
+/// ```text
+/// STAMPED id  : cmt9n1b3b0009a1aomsxfr570
+/// live uplinks:
+///     38c4e776905d  cmt9n1b3b0009a1aomsxfr570  http://localhost:8880
+///     d76b77dc8532  cmt2dhtsl0004a92h4oqgxumw  http://192.0.2.110:3000
+/// ```
+///
+/// Uplinked to the second relay as `cmt2dhtsl...`, it stamped every summary `cmt9n1b3b...` -- the
+/// first relay's machine -- and the sidebar drew a phantom host row holding all fifty of that box's
+/// conversations, titled by the raw cuid because no roster could name it.
+///
+/// The registry row was right the whole time (`to_registry_session` uses this uplink's id), which is
+/// what made the two disagree: the relay filed the session under the correct machine while the event
+/// the client renders named the wrong one.
+#[tokio::test]
+async fn a_forwarded_session_list_names_this_uplinks_machine_not_the_daemons() {
+    let h = harness("m-uplink", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    // `summary()` stamps `m-local` -- standing in for the daemon's global id, which here belongs to
+    // a binding for an entirely different relay.
+    h.forwarder.on_daemon_event(&DaemonEvent::SessionListResult(SessionListResult {
+        r#type: SessionListResult::TYPE.to_owned(),
+        sessions: vec![summary("s-1"), summary("s-2")],
+    }));
+
+    let recorded = h.relay.wait_for("the forwarded list", |r| !r.frames().is_empty()).await;
+    let opened = open_frame(&recorded.frames()[0], &key);
+    assert_eq!(opened["type"], "session.list.result");
+    assert_eq!(
+        opened["sessions"][0]["machineId"], "m-uplink",
+        "the summary must name the uplink it crossed, not the daemon's own id",
+    );
+    assert_eq!(opened["sessions"][1]["machineId"], "m-uplink", "every row, not just the first");
+}
+
+/// The same rule for the other carrier, which is the one a *live* session travels on.
+///
+/// `session.lifecycle` is how a spawn, a status change and an ending reach a viewer, so a fix that
+/// covered only `session.list.result` would leave every row correct until it did something -- and
+/// then move it to the phantom machine.
+#[tokio::test]
+async fn a_forwarded_lifecycle_names_this_uplinks_machine_too() {
+    let h = harness("m-uplink", vec![summary("s-1")], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the session grant", |r| {
+            r.grants().iter().any(|g| g.scope == cadre_protocol::generated::FrameScope::Session)
+        })
+        .await;
+    // Session-scoped, unlike the list: a lifecycle names a session, so it is sealed under that
+    // session's key rather than the machine's.
+    let grant = recorded
+        .grants()
+        .into_iter()
+        .find(|g| g.scope == cadre_protocol::generated::FrameScope::Session)
+        .expect("a session-scope grant was published");
+    let key = common::open_grant(&grant, &h.rest.owner.secret_key).expect("the owner opens it");
+
+    h.forwarder.on_daemon_event(&DaemonEvent::SessionLifecycle(
+        cadre_protocol::generated::SessionLifecycle {
+            change: cadre_protocol::generated::SessionLifecycleChange::Created,
+            request_id: None,
+            session_id: "s-1".to_owned(),
+            summary: summary("s-1"),
+            r#type: cadre_protocol::generated::SessionLifecycle::TYPE.to_owned(),
+        },
+    ));
+
+    let recorded = h.relay.wait_for("the forwarded lifecycle", |r| !r.frames().is_empty()).await;
+    let opened = open_frame(&recorded.frames()[0], &key);
+    assert_eq!(opened["type"], "session.lifecycle");
+    assert_eq!(opened["summary"]["machineId"], "m-uplink");
+}
