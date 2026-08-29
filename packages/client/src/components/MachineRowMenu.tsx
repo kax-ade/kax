@@ -326,7 +326,7 @@ function MachineViewGroup({
  * rendering keeps the slot reserved, so nothing on the row moves when it appears, and keeps the
  * button in the accessibility tree and the tab order while invisible: the announcement is the point.
  *
- * `pointer-coarse:opacity-100` is the touch half. `group-hover` never fires there, so without it the
+ * `any-pointer-coarse:opacity-100` is the touch half. `group-hover` never fires there, so without it the
  * button would be permanently invisible and permanently tappable -- reachable only by readers who
  * already knew. See the variant's note in `tailwind.config.js`.
  */
@@ -357,7 +357,7 @@ export const MachineRowMenuButton = forwardRef<
       aria-expanded={open}
       aria-label={t("session.chatList.machineMenuAria", { machine: name })}
       title={t("session.chatList.machineMenuTitle")}
-      className={`shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${open ? "bg-accent text-foreground opacity-100" : ""} ${HIT_TARGET_24} ${FOCUS_RING}`}
+      className={`shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 ${open ? "bg-accent text-foreground opacity-100" : ""} ${HIT_TARGET_24} ${FOCUS_RING}`}
       onClick={onOpen}
     >
       <MoreHorizontal className="h-3 w-3" aria-hidden />

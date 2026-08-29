@@ -83,10 +83,19 @@ describe("MachineRowMenu", () => {
   */
   it("positions against an anchor that is not focusable", () => {
     mount();
-    const anchor = document.querySelector("[aria-haspopup='menu']");
+    const anchor = document.querySelector<HTMLElement>("[aria-haspopup='menu']");
     expect(anchor).not.toBeNull();
-    expect(anchor?.tagName).toBe("SPAN");
     expect(anchor?.getAttribute("aria-hidden")).toBe("true");
+
+    /*
+      Demonstrated, not inferred from the tag. A `<span>` is only non-focusable while it carries
+      neither `tabindex` nor `contenteditable`, so asserting `tagName === "SPAN"` would still permit
+      the hidden-focus regression this test is named for. Asking it to take focus and watching it
+      fail is the claim itself.
+    */
+    anchor?.focus();
+    expect(document.activeElement).not.toBe(anchor);
+
     // Nothing focusable answers to the menu's name inside this component.
     expect(screen.queryByRole("button", { name: "more actions for Studio" })).toBeNull();
   });

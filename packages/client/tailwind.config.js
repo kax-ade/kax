@@ -127,14 +127,22 @@ export default {
   plugins: [
     require("tailwindcss-animate"),
     /*
-      `pointer-coarse:` -- Tailwind 4 ships this variant, Tailwind 3 does not, and a row action that
-      is revealed by `group-hover` needs it: a touch device never hovers, so an `opacity-0` control
-      stays invisible there while remaining perfectly tappable. That is the worst of both, an
-      affordance you can hit only by knowing it is there. Anything wearing this variant is painted
-      unconditionally on a coarse pointer.
+      `any-pointer-coarse:` -- Tailwind 4 ships this variant, Tailwind 3 does not, and a row action
+      that is revealed by `group-hover` needs it: a touch device never hovers, so an `opacity-0`
+      control stays invisible there while remaining perfectly tappable. That is the worst of both, an
+      affordance you can hit only by already knowing it is there.
+
+      **`any-pointer`, not `pointer`.** `pointer` describes only the *primary* input, so a touchscreen
+      laptop driven mainly by its trackpad reports `pointer: fine` -- and would have kept the exact
+      invisible-but-tappable button this exists to prevent, on the one class of device where both
+      inputs are in reach. `any-pointer: coarse` asks the question actually being asked: is there a
+      coarse pointer available at all. The cost is that such a laptop paints the control even while
+      the mouse is in use, which is a visible extra glyph rather than an unreachable action.
+
+      Named as Tailwind 4 names it, so the call sites survive that upgrade unchanged.
     */
     require("tailwindcss/plugin")(({ addVariant }) => {
-      addVariant("pointer-coarse", "@media (pointer: coarse)");
+      addVariant("any-pointer-coarse", "@media (any-pointer: coarse)");
     }),
   ],
 };

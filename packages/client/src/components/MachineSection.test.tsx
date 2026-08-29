@@ -271,9 +271,16 @@ describe("MachineSection - what the header says", () => {
       In the tab order while invisible. `opacity-0` rather than `hidden`/conditional rendering is
       what makes that true, and it is the difference between "revealed on hover" and "mouse-only":
       a `disabled` or unrendered control cannot be tabbed to, so focus could never reveal it.
+
+      A **native button with no `tabindex` at all**, rather than `tabindex !== "-1"`. That weaker
+      check passes for `tabindex="-2"`, and for a `<span role="button">` carrying no `tabindex` --
+      which is exactly the regression that would take this out of the tab order while leaving every
+      other assertion here green. Sequential reachability is then demonstrated rather than inferred,
+      in the test below.
     */
+    expect(trigger.tagName).toBe("BUTTON");
     expect(trigger.hasAttribute("disabled")).toBe(false);
-    expect(trigger.getAttribute("tabindex")).not.toBe("-1");
+    expect(trigger.hasAttribute("tabindex")).toBe(false);
 
     // The gear's label is reused *inside* the menu, so this assertion is about the header specifically.
     expect(within(header).queryByLabelText("settings for Studio")).toBeNull();
@@ -293,10 +300,30 @@ describe("MachineSection - right-click is the rest of the row", () => {
     themselves one control to the left.
   */
   it("opens from the button, and gives it focus back", async () => {
+    const user = userEvent.setup();
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
-    const trigger = within(headerAndSiblings().header).getByRole("button", { name: "more actions for Studio" });
+    const { header } = headerAndSiblings();
+    const trigger = within(header).getByRole("button", { name: "more actions for Studio" });
+    /*
+      By the fold's own two sentences, and anchored. `/Studio$/` alone matches three buttons on this
+      row, and `[aria-expanded]` now matches two -- the `⋯` carries it as well.
+    */
+    const fold = within(header).getByRole("button", { name: /^(collapse|expand) Studio$/ });
 
-    fireEvent.click(trigger);
+    /*
+      **Tabbed to, not focused programmatically.** `trigger.focus()` would prove the element can hold
+      focus and say nothing about whether a reader can *get* there -- the permission glyph between
+      them is a `role="img"` and skipped, so the fold is the previous stop and one Tab is the claim.
+      This is the assertion that fails if the button is ever made `opacity-0` by a means that also
+      takes it out of the tab order.
+    */
+    fold.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+
+    // Opened from the keyboard, which is also what a touch tap arrives as. `fireEvent.click` would
+    // bypass the native activation this is meant to exercise.
+    await user.keyboard("{Enter}");
 
     expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
     expect(trigger.getAttribute("aria-expanded")).toBe("true");

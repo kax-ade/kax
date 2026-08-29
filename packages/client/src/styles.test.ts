@@ -346,7 +346,7 @@ describe("palette alpha modifiers compile to real declarations", () => {
  * Which `@media` queries a class is compiled inside, if any.
  *
  * `compileUtilities` above indexes declarations by class and throws the at-rule context away, which
- * is the whole of the claim for a variant: `pointer-coarse:opacity-100` and `opacity-100` emit the
+ * is the whole of the claim for a variant: `any-pointer-coarse:opacity-100` and `opacity-100` emit the
  * *identical* declaration, and the only thing that distinguishes them is the query wrapped around it.
  */
 async function mediaQueriesFor(config: Record<string, unknown>, className: string): Promise<string[]> {
@@ -368,11 +368,11 @@ async function mediaQueriesFor(config: Record<string, unknown>, className: strin
 }
 
 /**
- * The `pointer-coarse:` variant, asserted here for exactly the reason the rest of this file exists.
+ * The `any-pointer-coarse:` variant, asserted here for exactly the reason the rest of this file exists.
  *
  * It is a **custom variant** (Tailwind 4 ships one, Tailwind 3 does not), registered by a plugin in
  * `tailwind.config.js`. An unregistered variant is not an error: Tailwind treats
- * `pointer-coarse:opacity-100` as a class it does not recognise and emits **no rule at all** -- the
+ * `any-pointer-coarse:opacity-100` as a class it does not recognise and emits **no rule at all** -- the
  * same silent no-op that hid the alpha-modifier defect above for the life of the project, and it
  * would land in the same place, a `className` string that looks right in every unit test and every
  * screenshot taken on a mouse.
@@ -382,16 +382,16 @@ async function mediaQueriesFor(config: Record<string, unknown>, className: strin
  * query is the only thing standing between "revealed on hover" and "permanently invisible and
  * permanently tappable". Nothing a component test or a desktop screenshot can see.
  */
-describe("the pointer-coarse variant compiles to a real media query", () => {
-  it("wraps its utility in (pointer: coarse)", async () => {
-    const queries = await mediaQueriesFor(config, "pointer-coarse:opacity-100");
-    expect(queries, "pointer-coarse:opacity-100 compiled to no media query at all").not.toEqual([]);
-    expect(queries.some((query) => /\(\s*pointer\s*:\s*coarse\s*\)/.test(query)), queries.join("; ")).toBe(true);
+describe("the any-pointer-coarse variant compiles to a real media query", () => {
+  it("wraps its utility in (any-pointer: coarse)", async () => {
+    const queries = await mediaQueriesFor(config, "any-pointer-coarse:opacity-100");
+    expect(queries, "any-pointer-coarse:opacity-100 compiled to no media query at all").not.toEqual([]);
+    expect(queries.some((query) => /\(\s*any-pointer\s*:\s*coarse\s*\)/.test(query)), queries.join("; ")).toBe(true);
   });
 
   it("still emits the declaration the variant is modifying", async () => {
-    const compiledProbe = await compileUtilities(config, ["pointer-coarse:opacity-100"]);
-    expect(compiledProbe.get("pointer-coarse:opacity-100")).toContain("opacity: 1");
+    const compiledProbe = await compileUtilities(config, ["any-pointer-coarse:opacity-100"]);
+    expect(compiledProbe.get("any-pointer-coarse:opacity-100")).toContain("opacity: 1");
   });
 
   /* The control: the same utility unprefixed must *not* be behind a query, or the assertion above
