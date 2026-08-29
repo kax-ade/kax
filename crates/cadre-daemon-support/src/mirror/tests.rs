@@ -1944,6 +1944,59 @@ async fn remembers_every_title_when_no_scope_is_supplied() {
     );
 }
 
+/// **A daemon that publishes nothing remembers every title.** The #485 regression, fenced.
+///
+/// #485 gated the *write* on the publish scope alone. A local-only daemon has no relay binding and
+/// an empty project list, so `within()` matched nothing and not one title was ever stored — every
+/// boot re-derived the whole corpus, forever. It shipped because the change was Rust and the only
+/// suite that noticed is TypeScript (`wire-arrival.e2e.test.ts` drives the real binary and measured
+/// 60 derivations cold and 60 again warm). This is that measurement, in the crate that owns the rule.
+///
+/// `binding_id: None` is the whole condition: `MirrorDiscoveryOptions::binding_id`'s own doc is
+/// "`None` keeps them local-only", so no conversation on such a machine can cross a relay whatever
+/// the scope says, and the privacy gate has nothing to protect while still costing the memo.
+#[tokio::test]
+async fn a_daemon_with_no_binding_remembers_titles_the_scope_would_refuse() {
+    let root = TempDir::new("cadre-scope-title-nobinding");
+    write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+    let f = build_scoped(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        // No binding: this daemon publishes nothing at all.
+        None,
+        MirrorTuning::default(),
+        None,
+        // A scope that refuses this directory, exactly as an empty project list does.
+        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+    );
+    f.discovery.scan_once().await;
+
+    let calls = f.manager.calls();
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("remembered:")).count(),
+        1,
+        "nothing is published, so the scope has nothing to protect and the memo is kept: {calls:?}"
+    );
+
+    // And the guard really is the binding rather than the scope going soft: the same scope, with a
+    // binding, still refuses. Without this half the test would pass against a build that simply
+    // stopped consulting the scope at all.
+    let root2 = TempDir::new("cadre-scope-title-bound");
+    write_titled_transcript(&root2, "blender-2", "/home/me/blender", "Rig the other arm");
+    let bound = build_scoped(
+        |adapter| vec![claude_source(&[root2.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+    );
+    bound.discovery.scan_once().await;
+    let calls = bound.manager.calls();
+    assert!(
+        calls.iter().all(|c| !c.starts_with("remembered:")),
+        "with a binding the scope binds again: {calls:?}"
+    );
+}
+
 /// The skip must not touch the growth memo — issue #485's one real trap.
 ///
 /// `titled_size` answers "has this file changed since I read it", and `publishable` answers "may I

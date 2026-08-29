@@ -375,7 +375,23 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // shared rather than restated so the two cannot disagree about what "registered" means. Before
     // discovery for the reason above: nothing has read the set yet, and no sweep is racing to re-add a
     // row.
-    let publish_scope = crate::mirror::publish_scope(Some(Arc::clone(&projects)));
+    /*
+      **No binding means no purge**, which is the other half of `MirrorDiscovery::may_remember`.
+
+      A daemon with no relay binding publishes nothing whatever the project registry says, so a
+      stored title for it is a local convenience and not a disclosure. Deleting one would cost a
+      re-derive of that conversation on every boot to protect against a publication that cannot
+      happen — and worse, it would contradict the write side, which now keeps those titles: the
+      daemon would remember a title and delete it on the next start, forever.
+
+      Expressed by handing the purge `None`, which is the "nothing is out of scope" it already
+      documents for an embedder with no registry. Same sentence, second reason.
+    */
+    let publish_scope = if bindings.is_empty() {
+        None
+    } else {
+        crate::mirror::publish_scope(Some(Arc::clone(&projects)))
+    };
     manager
         .purge_unpublishable_mirror_titles(publish_scope.as_ref().map(|scope| {
             let scope: &dyn Fn(&str) -> bool = &**scope;
