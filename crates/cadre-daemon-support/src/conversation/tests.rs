@@ -1174,3 +1174,99 @@ async fn deleting_nothing_is_not_an_error_and_does_not_open_the_database() {
     MirrorTitleStore::delete(&store, &["s-absent".to_string()]).await.unwrap();
     assert_eq!(MirrorTitleStore::load(&store).await.unwrap().len(), 1);
 }
+
+// ── transactions ──────────────────────────────────────────────────────────────────────────────
+
+/// **A `COMMIT` that fails leaves the connection usable.** Issue #515.
+///
+/// SQLite leaves the transaction *active* when `COMMIT` returns `SQLITE_BUSY`, and the documented
+/// recovery is `ROLLBACK`. Three of the four transaction sites in `store.rs` rolled back when the
+/// transaction *body* failed and did nothing when the commit itself failed — so a busy commit
+/// returned its error to one caller and left an open transaction on the handle every store trait
+/// shares. The next writer then failed with `cannot start a transaction within a transaction`, and
+/// kept failing until the daemon restarted, reported nowhere near the cause.
+///
+/// The failure is induced rather than mocked, and it is deterministic in this configuration: the
+/// store sets no pragmas, so SQLite is in rollback-journal mode with `busy_timeout` 0. A second
+/// connection holding a read transaction owns a SHARED lock; `BEGIN IMMEDIATE` may still take
+/// RESERVED alongside it, but `COMMIT` needs EXCLUSIVE and cannot get it. That is a real busy commit,
+/// on a real file, through the same code path the daemon uses.
+///
+/// The **second** `in_transaction` is the assertion. The first one failing is expected either way.
+#[test]
+fn a_busy_commit_does_not_wedge_the_connection() {
+    use super::store::in_transaction;
+
+    let dir = TempDir::new("cadre-busy-commit");
+    let path = dir.join("cadre.db");
+
+    let writer = rusqlite::Connection::open(&path).expect("writer");
+    writer.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)").expect("schema");
+
+    let blocked = {
+        // A reader holding SHARED for the length of this block.
+        let reader = rusqlite::Connection::open(&path).expect("reader");
+        reader.execute_batch("BEGIN").expect("reader begin");
+        reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0)).expect("read");
+
+        let outcome = in_transaction(&writer, |db| {
+            db.execute("INSERT INTO t (id) VALUES (1)", [])?;
+            Ok(())
+        });
+        // Not asserted as *the* error: what matters is that it failed at commit time and cleaned up.
+        // A future SQLite that let this commit through would make the setup wrong, not the fix, and
+        // the assertion below would then pass trivially — so the outcome is recorded and checked.
+        reader.execute_batch("ROLLBACK").expect("reader rollback");
+        outcome
+    };
+    assert!(blocked.is_err(), "the commit was expected to be refused while a reader held SHARED");
+
+    // The connection must still be usable. Without the rollback on the commit path this fails with
+    // `cannot start a transaction within a transaction`, which is the wedge.
+    in_transaction(&writer, |db| {
+        db.execute("INSERT INTO t (id) VALUES (2)", [])?;
+        Ok(())
+    })
+    .expect("the connection is still usable after a failed commit");
+
+    let rows: i64 =
+        writer.query_row("SELECT count(*) FROM t", [], |row| row.get(0)).expect("count");
+    assert_eq!(rows, 1, "the refused transaction applied nothing; the later one applied once");
+}
+
+/// A failing **body** rolls back and leaves the connection usable — the half that already worked.
+///
+/// Here so the test above cannot be the only thing standing between this file and a rewrite that
+/// drops the body path while fixing the commit path.
+#[test]
+fn a_failing_body_rolls_back_and_leaves_the_connection_usable() {
+    use super::store::in_transaction;
+
+    let dir = TempDir::new("cadre-failing-body");
+    let path = dir.join("cadre.db");
+    let db = rusqlite::Connection::open(&path).expect("db");
+    db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)").expect("schema");
+
+    let outcome = in_transaction(&db, |db| {
+        db.execute("INSERT INTO t (id) VALUES (1)", [])?;
+        // A duplicate primary key, so the *body* fails after a successful write.
+        db.execute("INSERT INTO t (id) VALUES (1)", [])?;
+        Ok(())
+    });
+    assert!(outcome.is_err());
+
+    in_transaction(&db, |db| {
+        db.execute("INSERT INTO t (id) VALUES (2)", [])?;
+        Ok(())
+    })
+    .expect("usable");
+
+    let ids: Vec<i64> = db
+        .prepare("SELECT id FROM t ORDER BY id")
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(ids, vec![2], "the first transaction's partial write was rolled back whole");
+}
