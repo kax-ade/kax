@@ -187,8 +187,12 @@ export function UserProfile({
       {found === undefined ? (
         /* The sentence this pane exists for. A `userId` is minted by a relay and one machine can be
            bound to several at once, so an unresolvable id is the *expected* outcome for a mention
-           made elsewhere — not an error, and not something to render as a blank profile. */
-        <p role="note" className="rounded-md bg-muted/60 p-2.5 text-xs text-muted-foreground">
+           made elsewhere — not an error, and not something to render as a blank profile.
+
+           `text-foreground` rather than `text-muted-foreground` since #513: `--muted` is a measured
+           step off the card now, and `--muted-foreground` on it is 3.88 — under the 4.5 body-text
+           floor, at 12px. The note stays quiet through its fill and its size instead. */
+        <p role="note" className="rounded-md bg-muted/60 p-2.5 text-xs text-foreground">
           {t("session.profile.unknown")}
         </p>
       ) : (

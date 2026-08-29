@@ -49,11 +49,15 @@ import { PLAN_MARK, planProgress } from "./board.js";
  *
  *   Both of the quiet two are **translucent**, and that is the constraint that picks them. A
  *   transcript is rendered onto `--card` in the buddy layout and onto `--background` in the
- *   workbench one, so no opaque token is one step in from both: `bg-muted` *is* `--card`
- *   (`theme/resolve.ts` collapses `--muted`, `--accent`, `--card` and `--secondary` onto one
- *   `surface` value) and `bg-background` *is* the other. The outlines used to cover that - the
- *   fills were already invisible on one of the two surfaces and the ring was doing the work. With
- *   the rings gone the fills have to composite instead.
+ *   workbench one, so no opaque token is one step in from *both*. When this was written that was
+ *   dramatic: `bg-muted` **was** `--card`, because `theme/resolve.ts` collapsed `--muted`,
+ *   `--accent`, `--card` and `--secondary` onto one `surface` value. Three of those four are
+ *   derived now (#457, #462, #513) and `bg-muted` is a measured step off the card - but the
+ *   constraint this paragraph rests on is unchanged, because it was never about the collapse. An
+ *   opaque fill is one step in from whichever surface it was measured against and some other
+ *   distance from the other; only a wash is one step in from both. The outlines used to cover that -
+ *   the fills were already invisible on one of the two surfaces and the ring was doing the work.
+ *   With the rings gone the fills have to composite instead.
  * - **Tool calls and results are not speech.** They stay on the agent's side, directly under its
  *   bubble, monospace and collapsible - output to be read, not something anyone said.
  * - **`data-*` parts are asides.** Status, errors, permission notices and the rest are centred,

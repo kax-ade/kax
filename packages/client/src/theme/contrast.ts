@@ -354,9 +354,9 @@ export const MIN_ACCENT_FG_CONTRAST = 4.5;
  * other. Not {@link MIN_UI_COMPONENT_CONTRAST}: 3:1 between a menu and its card would be a slab of
  * unrelated colour, which no shipped application draws and SC 1.4.11 does not ask for. What the
  * specification wants identified here is the *panel*, and a panel is identified by its boundary -
- * see `resolvePopover` on why the fill is only half of that.
+ * see `resolveRaisedSurface` on why the fill is only half of that.
  */
-export const MIN_POPOVER_CONTRAST = 1.1;
+export const MIN_RAISED_SURFACE_CONTRAST = 1.1;
 
 /**
  * The strength of the hover fill, as a wash of a palette colour.
@@ -547,19 +547,34 @@ export function resolveAccent(palette: AccentPalette): string {
 }
 
 /**
- * The five palette fields {@link resolvePopover} reads - structurally identical to
+ * The five palette fields {@link resolveRaisedSurface} reads - structurally identical to
  * {@link AccentPalette}, and identical for the same reason: two surfaces a derived token has to be
  * distinguishable on, and three palette colours it may be derived *from*, best first.
  */
-export type PopoverPalette = AccentPalette;
+export type RaisedSurfacePalette = AccentPalette;
 
 /**
- * The value `--popover` is set to: the fill of a floating panel, **measured** against the surfaces
- * it is opened over.
+ * **The one surface a step off the card**, measured against both surfaces it can be painted on.
+ * `--popover`, `--secondary` and `--muted` are all set to it.
+ *
+ * ## Why one value for three tokens
+ *
+ * They ask the same question — *"a fill that is distinguishable from the card it sits on and from the
+ * window behind it"* — and the app has exactly one answer to give, because there is only one direction
+ * with room in it (see "Which direction" below). Three separate derivations would produce three names
+ * for the same colour, or worse, three colours a designer never chose and nobody can tell apart.
+ *
+ * It was called `resolvePopover` when only `--popover` used it (#462), and the rename came with
+ * #513: a function named for one caller, assigned to `--muted`, is exactly the sort of thing that
+ * makes the next reader think the assignment is a mistake.
+ *
+ * The three are still *semantically* distinct and should stay separate tokens — a panel, a chip and a
+ * recessed fill are different things and may want to diverge later. What they may not be is
+ * accidentally identical to the surface behind them, which is what they were.
  *
  * ## The defect this replaces
  *
- * `--popover` was `p.surface`, the string `--card` also gets, so a dropdown opened over a `bg-card`
+ * All three were `p.surface`, the string `--card` also gets, so a dropdown opened over a `bg-card`
  * surface painted the card's own colour - 1.000 against what was behind it, in all six built-in
  * theme/mode pairs. The panel existed only as its shadow. That is the same pathology `resolveAccent`
  * was written for and the same family of tokens; the accent was fixed and this one was left, which
@@ -595,7 +610,7 @@ export type PopoverPalette = AccentPalette;
  *
  * ## What this does not buy, and what still has to
  *
- * A fill that clears {@link MIN_POPOVER_CONTRAST} makes the panel *distinguishable*; it does not make
+ * A fill that clears {@link MIN_RAISED_SURFACE_CONTRAST} makes the panel *distinguishable*; it does not make
  * it *delineated*. 1.1 is a boundary you can find when you look for it, not one that announces
  * itself, which is why VS Code pairs its 1.089 widget with a `menu.border` and why the primitives in
  * `ui/` pair this token with a `border` and a shadow. Both halves are load-bearing, so do not read a
@@ -610,7 +625,7 @@ export type PopoverPalette = AccentPalette;
  * after - and judged on two questions:
  *
  * - **visible**: the opaque result differs from *both* `surface` and `bg` by at least
- *   {@link MIN_POPOVER_CONTRAST}. Both, because a dropdown may be opened over either, and a panel
+ *   {@link MIN_RAISED_SURFACE_CONTRAST}. Both, because a dropdown may be opened over either, and a panel
  *   that is visible on a card and invisible on the window has merely moved the bug.
  * - **legible**: `p.fg`, which stays `--popover-foreground`, keeps {@link MIN_BODY_TEXT_CONTRAST}
  *   against the result. Menu labels are 10-12px body text, so this is the real floor for them.
@@ -640,7 +655,7 @@ export type PopoverPalette = AccentPalette;
  * the fixed one. What matters is that the guarantee is written down: this path is reached only for a
  * notation {@link parseColor} cannot read, and the measured path above is unconditional.
  */
-export function resolvePopover(palette: PopoverPalette): string {
+export function resolveRaisedSurface(palette: RaisedSurfacePalette): string {
   /**
    * `parseColor`, the wide parser, for `resolveAccent`'s reason: this token has no user-agent
    * fallback to defer to, so an `oklch()` palette silently losing panel fills is a wrong answer
@@ -680,7 +695,7 @@ export function resolvePopover(palette: PopoverPalette): string {
       const fill = quantize(composite(source, alpha, surface))!;
       return {
         color: toHex(fill),
-        visible: [bg, surface].every((behind) => contrastRatio(fill, behind) >= MIN_POPOVER_CONTRAST),
+        visible: [bg, surface].every((behind) => contrastRatio(fill, behind) >= MIN_RAISED_SURFACE_CONTRAST),
         /**
          * The label **as painted**, which for a translucent `p.fg` is not `p.fg`: it is emitted
          * verbatim as `--popover-foreground`, so a half-transparent one composites over this fill
