@@ -157,8 +157,13 @@ would be wildly misleading (`crates/cadre-cli/src/format.rs:200`).
 ## 6. Update flow end to end
 
 1. Check on launch, then every 6 hours. Download silently to disk — always safe, disturbs nothing.
-2. Offer "Restart to update"; apply automatically on quit if the user never clicks. Sessions are
-   untouched either way, so this needs no confirmation.
+2. Offer "Install and restart". Sessions are untouched, so this needs no confirmation.
+
+   > **Not built in this cut: applying the update automatically on quit.** The design called for it
+   > and the implementation does not have it — there is no exit hook and no pending-update state, so
+   > an update is applied only when the user clicks. Recorded here rather than left implied, because
+   > a spec that describes behaviour the code does not have is worse than one that admits the gap.
+   > It belongs on the app's exit path, not in a React component. Caught in review.
 3. The installer runs. Tauri exits the app itself before the install step; the `on_before_exit` hook
    is where any app-side cleanup goes. **The daemon is deliberately left running.**
 4. The app relaunches on the new version, sees skew, and shows the §4 banner.

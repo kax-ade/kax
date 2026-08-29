@@ -168,6 +168,26 @@ jobs:
           set -euo pipefail
           version="${{ github.event.inputs.version }}"
           if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
+
+          # Two checks, both because an independent review found the fallback above can produce a
+          # *branch name*: `workflow_dispatch` from a branch leaves GITHUB_REF_NAME as that branch,
+          # and nothing downstream would notice. A manifest whose `version` is not semver is one
+          # every client silently rejects, and the release would look published.
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$version' is not a MAJOR.MINOR.PATCH version. Tag the release v<x.y.z>, or pass the version explicitly when dispatching from a branch." >&2
+            exit 1
+          fi
+
+          # And that it is the version actually *built*. The installers carry `tauri.conf.json`'s
+          # version; publishing a manifest that advertises a different one produces a feed offering
+          # an upgrade to a version no artifact contains, which either never installs or installs
+          # something that still reports the old number and offers itself again forever.
+          built=$(node -p "require('./packages/client/src-tauri/tauri.conf.json').version")
+          if [ "$version" != "$built" ]; then
+            echo "::error::this tag says $version but the app was built as $built. Bump tauri.conf.json (and the two files paths.rs pins to it) before tagging." >&2
+            exit 1
+          fi
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
           node packages/client/scripts/update-manifest.mjs \
             --version "$version" \

@@ -142,7 +142,20 @@ pub async fn cadre_update_install(app: tauri::AppHandle) -> Result<(), String> {
     update
         .download_and_install(|_chunk, _total| {}, || {})
         .await
-        .map_err(|err| format!("the update could not be installed: {err}"))
+        .map_err(|err| format!("the update could not be installed: {err}"))?;
+
+    // Only reached on macOS: on Windows Tauri has already terminated this process above.
+    //
+    // Without this the button's promise is false on exactly one platform. `download_and_install`
+    // replaces the `.app` bundle in place and returns, leaving the *old* code still running with the
+    // new version on disk — so a user who clicked "Install and restart" would see nothing happen,
+    // and would keep seeing the update offered until they quit by hand. Raised by an independent
+    // review, which caught the label and the behaviour disagreeing.
+    //
+    // Safe for the daemon, which is the thing worth checking before restarting anything here: it is
+    // detached rather than a child of this process, so it is untouched by the app exiting and every
+    // running session survives.
+    app.restart();
 }
 
 #[cfg(test)]

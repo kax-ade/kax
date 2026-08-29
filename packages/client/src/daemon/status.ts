@@ -205,16 +205,36 @@ export function daemonVersionSkew(
   return { expected: appVersion, actual, activeSessions: status.info?.activeSessions };
 }
 
+/** What a restart would cost, as the confirmation step needs to phrase it. */
+export type RestartCost =
+  | { kind: "none" }
+  | { kind: "known"; count: number }
+  | { kind: "unknown" };
+
 /**
- * Whether restarting needs the user to confirm first.
+ * What restarting this daemon would destroy.
  *
- * True for "sessions are running" **and for "we do not know"**, which is the whole point: the app
- * may only skip the confirmation when it has positive evidence that nothing will be destroyed.
- * Defaulting an unknown to "no confirmation needed" would silently kill live work on exactly the
- * daemons too old to report — and today that is every daemon.
+ * # Why there is no "skip the confirmation" case
+ *
+ * An earlier version of this returned a boolean and let a reported `0` restart immediately. That was
+ * wrong, and an independent review caught it: `activeSessions` arrives on the status poll, which runs
+ * every {@link DAEMON_POLL_INTERVAL_MS} — so a `0` on screen is up to ten seconds old, and a session
+ * started inside that window would be killed by a click that never mentioned it. A stale zero is not
+ * *positive evidence* that nothing will be lost, and positive evidence is the standard a destructive
+ * action has to meet.
+ *
+ * Re-probing on click was the other candidate and is not better: it narrows the window without
+ * closing it, and it makes the button's behaviour depend on a network round trip. Confirming
+ * unconditionally closes it outright, and costs one click on an action taken once per release.
+ *
+ * So this reports the *cost* and the caller always confirms. `none` still earns its own case — the
+ * confirmation that says "nothing is running" is the one a user can accept instantly, and it is the
+ * honest thing to show when the answer really is zero.
  */
-export function restartNeedsConfirmation(skew: DaemonVersionSkew): boolean {
-  return skew.activeSessions === undefined || skew.activeSessions > 0;
+export function restartCost(skew: DaemonVersionSkew): RestartCost {
+  if (skew.activeSessions === undefined) return { kind: "unknown" };
+  if (skew.activeSessions === 0) return { kind: "none" };
+  return { kind: "known", count: skew.activeSessions };
 }
 
 /** What {@link engineBuildSkew} reports, and everything the copy needs. */

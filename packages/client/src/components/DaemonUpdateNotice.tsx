@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { useLocalDaemonControls } from "../daemon/context.js";
-import { daemonVersionSkew, restartNeedsConfirmation } from "../daemon/status.js";
+import { daemonVersionSkew, restartCost } from "../daemon/status.js";
 import { useT } from "../i18n/index.js";
 import { BUILD_VERSION } from "../platform/buildVersion.js";
 
@@ -48,7 +48,7 @@ export function DaemonUpdateNotice({
   const boot = daemon.status?.info?.nonce ?? "";
   if (skew === undefined || dismissedBoot === boot) return null;
 
-  const sessions = skew.activeSessions;
+  const cost = restartCost(skew);
   const restart = (): void => {
     setConfirming(false);
     daemon.restart();
@@ -70,12 +70,14 @@ export function DaemonUpdateNotice({
           <p className="mt-2 text-foreground">
             {/*
               Three distinct sentences rather than one with a plural rule, because "we do not know"
-              is a different claim from "none" and must not be rendered as a number. `count` drives
-              i18next's own plural selection for the known cases.
+              and "none" are different claims and neither may be rendered as the other. `count`
+              drives i18next's own plural selection for the known case.
             */}
-            {sessions === undefined
+            {cost.kind === "unknown"
               ? t("connection.daemonUpdate.confirmUnknown")
-              : t("connection.daemonUpdate.confirmSessions", { count: sessions })}
+              : cost.kind === "none"
+                ? t("connection.daemonUpdate.confirmNone")
+                : t("connection.daemonUpdate.confirmSessions", { count: cost.count })}
           </p>
           <div className="mt-2 flex gap-2">
             <button
@@ -105,9 +107,9 @@ export function DaemonUpdateNotice({
             className="rounded bg-accent px-2 py-0.5 text-[11px] hover:bg-accent/70"
             aria-busy={daemon.busy === "restart"}
             disabled={daemon.busy !== null}
-            // The only path that skips the confirmation is a daemon that positively reported zero
-            // running sessions. Everything else — any count, or no answer — goes through it.
-            onClick={() => (restartNeedsConfirmation(skew) ? setConfirming(true) : restart())}
+            // Unconditional. A reported zero is up to one poll interval old, so it is not evidence
+            // that nothing is running *now* — see `restartCost`.
+            onClick={() => setConfirming(true)}
           >
             {daemon.busy === "restart"
               ? t("connection.daemonUpdate.restarting")

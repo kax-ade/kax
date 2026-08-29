@@ -64,14 +64,16 @@ export const connection = {
   },
 
   daemonUpdate: {
-    ariaLabel: "引擎版本早于本应用",
-    title: "更新的引擎已安装，等待启用",
-    body: "本应用现已附带 cadre {{expected}}，但本机正在运行的引擎是 {{actual}}。重启引擎即可加载新版本。",
+    ariaLabel: "引擎版本与本应用不一致",
+    // 刻意不指明方向：引擎也可能比应用更新（例如单独升级过 CLI），此时"有更新的引擎在等待"是错的。
+    title: "本机引擎与应用版本不一致",
+    body: "本应用附带 cadre {{expected}}，而本机正在运行的引擎是 {{actual}}。重启引擎即可加载本应用附带的版本。",
     restart: "重启引擎",
     // 中文无复数变化，但仍需提供 _one/_other：i18next 依据 count 选择键名，缺任一个都会回退成键名本身。
     confirmSessions_one: "将停止 1 个正在运行的会话，且无法从中断处恢复。其记录会保留。",
     confirmSessions_other: "将停止 {{count}} 个正在运行的会话，且无法从中断处恢复。其记录会保留。",
     confirmUnknown: "该引擎版本过旧，无法报告正在运行的会话数量。所有正在运行的会话都将被停止，且无法从中断处恢复。",
+    confirmNone: "当前没有正在运行的会话，不会丢失任何内容。",
     confirmRestart: "停止并重启",
     cancel: "取消",
     restarting: "正在重启...",

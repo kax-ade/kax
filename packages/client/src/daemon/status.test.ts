@@ -11,7 +11,7 @@ import {
   daemonVersionSkew,
   engineBuildSkew,
   protocolSkew,
-  restartNeedsConfirmation,
+  restartCost,
 } from "./status.js";
 
 const URL = "ws://127.0.0.1:7878";
@@ -325,33 +325,35 @@ describe("daemon status helpers", () => {
   });
 
   /**
-   * The gate in front of a destructive action. The app may skip it **only** on positive evidence
-   * that nothing will be destroyed; every other answer, including no answer, confirms.
+   * What the confirmation step says. The confirmation itself is unconditional — see `restartCost`
+   * for why a reported zero does not earn a shortcut — so these three cases are copy selection, not
+   * a gate.
    */
-  describe("restart confirmation", () => {
+  describe("restart cost", () => {
     const skew = (activeSessions: number | undefined) => ({
       expected: "0.2.0",
       actual: "0.1.0",
       activeSessions,
     });
 
-    it("is required when sessions are running", () => {
-      expect(restartNeedsConfirmation(skew(1))).toBe(true);
-      expect(restartNeedsConfirmation(skew(7))).toBe(true);
+    it("reports the count when the daemon gives one", () => {
+      expect(restartCost(skew(1))).toEqual({ kind: "known", count: 1 });
+      expect(restartCost(skew(7))).toEqual({ kind: "known", count: 7 });
     });
 
-    /** The one case that may skip it, and it needs the daemon to have actually said so. */
-    it("is not required when the daemon reports no running sessions", () => {
-      expect(restartNeedsConfirmation(skew(0))).toBe(false);
+    /** Zero is a real answer and gets its own sentence — but not its own shortcut. */
+    it("distinguishes a reported zero from a missing answer", () => {
+      expect(restartCost(skew(0))).toEqual({ kind: "none" });
+      expect(restartCost(skew(undefined))).toEqual({ kind: "unknown" });
     });
 
     /**
-     * The case that matters most. An unknown count comes from a daemon too old to report one —
-     * which is precisely the daemon this prompt exists for — so defaulting it to "no confirmation"
-     * would make the very first update the one that kills live work without asking.
+     * The case that matters most, and the one an earlier version of this got wrong: an unknown
+     * count comes from a daemon too old to report one — precisely the daemon this prompt exists
+     * for — so it must never collapse into `none`, which reads as "nothing will be lost".
      */
-    it("is required when the count is unknown", () => {
-      expect(restartNeedsConfirmation(skew(undefined))).toBe(true);
+    it("never reports an unknown count as none", () => {
+      expect(restartCost(skew(undefined)).kind).not.toBe("none");
     });
   });
 

@@ -98,9 +98,16 @@ export const connection = {
    * read past, a number on the button you are about to press is not.
    */
   daemonUpdate: {
-    ariaLabel: "daemon older than this app",
-    title: "A newer engine is installed and waiting",
-    body: "This app now ships cadre {{expected}}, but the engine running on this machine is {{actual}}. Restarting the engine loads the new one.",
+    ariaLabel: "engine version does not match this app",
+    /*
+     * Deliberately direction-neutral. `daemonVersionSkew` reports a daemon *newer* than the app as
+     * well — a separately updated CLI — and a title saying "a newer engine is waiting" would be
+     * false in exactly that case. The body names both versions, which is true either way, and the
+     * remedy is phrased as "the version this app ships" rather than "the new one" for the same
+     * reason. Raised by an independent review.
+     */
+    title: "The engine on this machine doesn't match this app",
+    body: "This app ships cadre {{expected}}; the engine running here is {{actual}}. Restarting the engine loads the version this app ships.",
     restart: "Restart engine",
     /**
      * `_one` / `_other` are i18next's plural suffixes, selected by the `count` we pass. Both spell
@@ -115,6 +122,12 @@ export const connection = {
      * rather than one that guesses in the direction that loses work.
      */
     confirmUnknown: "This engine is too old to say how many sessions it is running. Any that are will be stopped and cannot be resumed where they left off.",
+    /**
+     * Shown rather than skipped. The confirmation is unconditional because a reported zero is up to
+     * one poll interval old, so this sentence is what a user sees when the answer really is none —
+     * and it is the one they can accept without thinking.
+     */
+    confirmNone: "No sessions are running, so nothing will be lost.",
     confirmRestart: "Stop them and restart",
     cancel: "Cancel",
     restarting: "Restarting...",

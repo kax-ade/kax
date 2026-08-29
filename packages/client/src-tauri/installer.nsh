@@ -57,6 +57,28 @@
   cadre_swap_done:
 !macroend
 
+; Put it back if the install did not.
+;
+; The pre-install hook moves the only `cadre.exe` aside before the bundler writes its replacement.
+; If that write does not happen — a bundler change that stops shipping the sidecar, a file operation
+; that failed without aborting — the directory is left with no `cadre.exe` at all, and both the app
+; and every future `cadre` command are broken by an update that appeared to succeed. The old binary
+; is right there under `.old`, so restoring it costs one rename and turns a broken install into a
+; stale one, which the app already detects and explains.
+;
+; Raised by an independent review. Not a full rollback: an installer that aborts outright never
+; reaches this hook, and that case still needs a reinstall — which is what `resolve_native_cli`
+; already tells the user, naming the missing binary.
+!macro NSIS_HOOK_POSTINSTALL
+  IfFileExists "$INSTDIR\cadre.exe" cadre_restore_done 0
+    IfFileExists "$INSTDIR\cadre.exe.old" 0 cadre_restore_done
+      DetailPrint "the new cadre.exe was not installed; restoring the previous one"
+      ClearErrors
+      Rename "$INSTDIR\cadre.exe.old" "$INSTDIR\cadre.exe"
+      ClearErrors
+  cadre_restore_done:
+!macroend
+
 ; Uninstall removes the app; a daemon still running from a renamed image would leave a file behind
 ; that nothing ever sweeps, because the sweep above only runs on *install*. Best-effort for the same
 ; reason: a held file is a running daemon, and the uninstaller is not the place to kill one.
