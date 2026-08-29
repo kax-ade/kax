@@ -113,8 +113,16 @@ jobs:
         working-directory: crates
         run: cargo build -p cadre-cli --release --locked
 
+      # `createUpdaterArtifacts` is passed here rather than committed to `tauri.conf.json`, and the
+      # reason is `installer.yml`: that workflow builds the same config with **no signing key**, and
+      # the CLI's error for that case ("A public key has been found, but no private key") is gated on
+      # a key being present. Rather than depend on whether an empty `pubkey` counts as present, the
+      # flag only exists in the one build that has a key to sign with. Same boundary as the feed URL
+      # and the pubkey: the committed config describes the app, this workflow describes our release.
       - name: Build and sign
-        run: pnpm --filter @cadre/client tauri build
+        run: >
+          pnpm --filter @cadre/client tauri build
+          --config '{"bundle":{"createUpdaterArtifacts":true}}'
         env:
           # Signs the update artifact. Without these the bundler emits no `.sig` and
           # `update-manifest.mjs` fails rather than publishing an entry every client would reject.
