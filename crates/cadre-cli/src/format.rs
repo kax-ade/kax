@@ -159,6 +159,9 @@ mod tests {
             models: None,
             bindings: Vec::new(),
             machine_id: None,
+            // Absent, matching the fixture's stated compatibility case: a daemon older than the
+            // field says nothing, and a reader must render that as unknown rather than as zero.
+            active_sessions: None,
             // Absent by default: the fixture stands for the compatibility case (a daemon older
             // than #451, or one built outside a checkout), and the tests that care set it.
             build: None,

@@ -1,0 +1,196 @@
+name: Release
+
+# Cut a release and publish the update feed the desktop app reads.
+#
+# # Why this is separate from `installer.yml`
+#
+# That workflow answers "does packaging still work" and uploads an artifact to the Actions tab. This
+# one produces the thing users actually receive: signed installers plus the `latest.json` manifest
+# `tauri-plugin-updater` polls. They share most of their build steps and almost none of their
+# purpose, and merging them would mean either signing every packaging check or publishing every
+# green build.
+#
+# # What has to exist before this can run
+#
+# Four secrets, none of which this repository can generate for itself:
+#
+#   TAURI_SIGNING_PRIVATE_KEY           the minisign secret key, from `pnpm tauri signer generate`
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#   CADRE_UPDATE_PUBKEY                 the matching public key, baked into the client
+#   RELEASES_REPO_TOKEN                 a token that may create releases on the public repo below
+#
+# **Generate the keypair yourself and keep the private half out of this repository.** It is the
+# credential that decides what every installed client will accept as a legitimate update, and it is
+# unrecoverable: lose it and every existing install is permanently orphaned, because no future
+# release can ever be verified against the key they already trust. Back it up somewhere that is not
+# CI before the first release.
+#
+# The public key is not a secret, but it lives in the secret store anyway rather than in
+# `tauri.conf.json`, so that a fork building this tree gets an inert updater rather than one pointed
+# at our feed. `paths.rs` has a test asserting the committed config stays empty.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 0.2.0). Defaults to the tag.'
+        required: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Where the manifest and installers are served from. The releases-only repository is public so the
+  # updater can fetch without credentials, while this repository stays private. Changing this to an
+  # object store later needs no client change: the manifest is a plain static file either way.
+  RELEASES_REPO: AlayaCapybara/gear-cadre-releases
+
+jobs:
+  build:
+    name: ${{ matrix.leg }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      # One failing platform must not delete the artifacts of the others: a Windows-only release is
+      # publishable, and `update-manifest.mjs` reports which platforms it left out.
+      fail-fast: false
+      matrix:
+        include:
+          - leg: windows-x86_64
+            runner: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+          # macOS is built once per architecture rather than as one universal bundle. A universal
+          # `.app` would also need a universal `cadre` sidecar, which Tauri does not build for you,
+          # and that is separate work from shipping an updater.
+          - leg: darwin-aarch64
+            runner: macos-14
+            rust-target: aarch64-apple-darwin
+          - leg: darwin-x86_64
+            runner: macos-13
+            rust-target: x86_64-apple-darwin
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+          targets: ${{ matrix.rust-target }}
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            packages/client/src-tauri
+            crates
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The workspace first: `beforeBuildCommand` rebuilds the client bundle, which cannot resolve
+      # `@cadre/protocol` and friends until their `dist` exists.
+      - name: Build workspace
+        run: pnpm build
+
+      # The binary the app actually drives, bundled as a sidecar. Built here rather than left to
+      # `beforeBuildCommand` so a compile error in the CLI reads as one, and so the release link of
+      # the port's crates is timed separately from bundling.
+      - name: Build the native CLI
+        working-directory: crates
+        run: cargo build -p cadre-cli --release --locked
+
+      - name: Build and sign
+        run: pnpm --filter @cadre/client tauri build
+        env:
+          # Signs the update artifact. Without these the bundler emits no `.sig` and
+          # `update-manifest.mjs` fails rather than publishing an entry every client would reject.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # What makes this build *ours*: the feed it polls and the key it trusts. Both are read by
+          # `src-tauri/src/update.rs` through `option_env!`, and a build without them has its updater
+          # switched off entirely — which is what a fork of this tree gets.
+          CADRE_UPDATE_FEED_URL: https://github.com/${{ env.RELEASES_REPO }}/releases/latest/download/latest.json
+          CADRE_UPDATE_PUBKEY: ${{ secrets.CADRE_UPDATE_PUBKEY }}
+          # The relay this distribution offers at sign-in, matching `installer.yml`.
+          CADRE_OFFICIAL_RELAY_URL: https://cadre.alayalab.ai
+
+      # `if-no-files-found: error` on both, because the two halves are equally load-bearing: an
+      # installer with no `.sig` is unusable to the updater, and a `.sig` with no installer is a
+      # manifest entry pointing at nothing.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.leg }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe
+            packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz
+            packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+
+  publish:
+    name: publish the feed
+    needs: build
+    # Not `success()`: a release with one platform missing is better than no release, and the
+    # manifest script prints which legs it left out rather than hiding the gap.
+    if: ${{ !cancelled() }}
+    # `ubuntu-latest` and **not** `[self-hosted, Linux, X64, build]` like every other Linux job in
+    # this repository. This job's whole second half is `gh`, which is preinstalled on the hosted
+    # image and absent from the org's self-hosted fleet — the exact one-line change that broke #298
+    # and that `scripts/check-workflow-runner-tools.mjs` exists to catch. Do not "align" it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+
+      - name: Compose latest.json
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ github.event.inputs.version }}"
+          if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          node packages/client/scripts/update-manifest.mjs \
+            --version "$version" \
+            --base-url "https://github.com/${RELEASES_REPO}/releases/download/v$version" \
+            --dir artifacts \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # `latest.json` is uploaded alongside the installers and `--clobber`ed, so re-running this job
+      # after fixing one platform replaces the manifest instead of appending a second one.
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.manifest.outputs.version }}"
+          tag="v$version"
+          if ! gh release view "$tag" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$RELEASES_REPO" --title "$tag" \
+              --notes "CADRE $tag. Unsigned by Apple/Microsoft; see docs/install.md."
+          fi
+          # `latest.json` last. Until it lands the release offers no update, so a partial upload
+          # cannot leave clients fetching a manifest whose installers are not there yet.
+          find artifacts -type f ! -name latest.json -print0 \
+            | xargs -0 gh release upload "$tag" --repo "$RELEASES_REPO" --clobber
+          gh release upload "$tag" --repo "$RELEASES_REPO" --clobber artifacts/latest.json
