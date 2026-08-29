@@ -23,6 +23,8 @@
 
 use std::sync::Arc;
 
+use cadre_protocol::generated::DaemonBindingInfo;
+
 use super::invite::{
     create_workspace, describe_auth_key_state, list_auth_keys, list_workspaces, mint_auth_key,
     parse_ttl_seconds, revoke_auth_key, select_workspace, MintOptions, RelaySession,
@@ -502,6 +504,34 @@ pub fn run_bindings() -> u8 {
     0
 }
 
+/// The §7.3-safe projection of the binding directory, for `daemon status --json`.
+///
+/// **Never serialize [`cadred::paths::Binding`] itself.** It derives `Serialize` and carries
+/// `secretKey` alongside `publicKey`, and this payload is printed to stdout and pasted into bug
+/// reports. `DaemonBindingInfo` is the ids-and-URLs shape the daemon already publishes on
+/// `daemon.info`, so both answers about bindings share one wire type.
+///
+/// The empty `workspace_id` becomes `None` rather than `""`: on disk the field is `#[serde(default)]`
+/// and an unscoped binding spells that as empty, while on the wire "absent" is what
+/// `servesTarget` reads as "serves every workspace on this relay". Passing `""` through would make
+/// an unscoped binding match nothing.
+#[must_use]
+pub fn configured_binding_infos(bindings: &[cadred::paths::Binding]) -> Vec<DaemonBindingInfo> {
+    bindings
+        .iter()
+        .map(|binding| DaemonBindingInfo {
+            binding_id: binding.binding_id.clone(),
+            machine_id: binding.machine_id.clone(),
+            relay_url: binding.relay_url.clone(),
+            workspace_id: if binding.workspace_id.is_empty() {
+                None
+            } else {
+                Some(binding.workspace_id.clone())
+            },
+        })
+        .collect()
+}
+
 /// The lines [`run_bindings`] prints, separated from the reading so the format can be asserted
 /// without a home directory: `default_config_dir` resolves `CADRE_CONFIG_DIR`, and a test that set
 /// it would be racing every other test in the binary for one process-wide variable.
@@ -552,6 +582,40 @@ mod tests {
         ]
         .join("  ");
         assert_eq!(lines, vec![expected]);
+    }
+
+    /// The same rule as the printed form, for the field `daemon status --json` now carries.
+    ///
+    /// `Binding` derives `Serialize`, so the whole struct — `secretKey` included — is one careless
+    /// `to_value` away from stdout. This asserts the projection, not the intent.
+    #[test]
+    fn the_configured_bindings_payload_carries_no_key_material() {
+        let infos = super::configured_binding_infos(&[binding(
+            "7d5c485b3b89",
+            "http://relay.test",
+            "ws-1",
+            "m-1",
+        )]);
+        let json = serde_json::to_string(&infos).expect("serializes");
+
+        assert!(!json.contains("sk-must-never-be-printed"), "{json}");
+        assert!(!json.contains("secretKey"), "{json}");
+        assert!(!json.contains("publicKey"), "{json}");
+        assert!(json.contains("\"machineId\":\"m-1\""), "{json}");
+        assert!(json.contains("\"workspaceId\":\"ws-1\""), "{json}");
+    }
+
+    /// An unscoped binding serves every workspace on its relay, and it has to reach the client
+    /// spelling that. On disk the field is `#[serde(default)]`, so "unscoped" is `""`; on the wire
+    /// `servesTarget` reads *absent* as the wildcard and would treat `""` as a workspace id that
+    /// matches nothing — turning the one binding that serves everything into one that serves nothing.
+    #[test]
+    fn an_unscoped_binding_reaches_the_wire_with_no_workspace_at_all() {
+        let infos = super::configured_binding_infos(&[binding("b", "http://relay.test", "", "m-1")]);
+
+        assert_eq!(infos[0].workspace_id, None);
+        let json = serde_json::to_string(&infos).expect("serializes");
+        assert!(!json.contains("workspaceId"), "{json}");
     }
 
     /// **The secret key must never reach stdout.** A binding file carries one, and §7.3's rule for

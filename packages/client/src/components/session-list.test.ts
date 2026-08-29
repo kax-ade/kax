@@ -1385,14 +1385,28 @@ describe("buildChatListModel, the pending local machine", () => {
    * A box enrolled for a *sibling* workspace on the same relay is `"unbound"` for this one, so the
    * hook still offers it. It is already on screen under its relay name, and drawing it twice would
    * read as two machines -- so the ids it does hold suppress the offer.
+   *
+   * **The roster row has to carry the sibling scope for this to be the case it names.** It used to be
+   * built unscoped, and `machineForWorkspace` admits an unscoped row into every workspace -- so the
+   * machine was listed by the plainest arm there is and the test passed without ever reaching the
+   * filter it was written about. Scoped to `ws-other`, the workspace arm now rejects it and it is on
+   * screen only because it holds a checkout of this workspace's project, which is the listing arm
+   * `machineForWorkspace` does not gate. That is the shape the suppression actually meets.
    */
   it("does not offer a machine that is already listed under another workspace's binding", () => {
+    const sibling = { ...machine("m-1", "Studio"), workspaceId: "ws-other" };
     const model = buildChatListModel({
-      machines: [machine("m-1", "Studio")],
+      machines: [sibling],
       sessions: [],
-      projects: [],
+      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
       transcripts: new Map(),
-      org: emptyWorkspace(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a"),
+        ])],
+      }]),
       workspaceId: "ws-core",
       pendingLocalMachine: { name: "This machine", enrolledMachineIds: ["m-1"] },
     });

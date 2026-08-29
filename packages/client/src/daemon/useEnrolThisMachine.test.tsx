@@ -187,6 +187,39 @@ describe("useEnrolThisMachine, the offer", () => {
     }));
     expect(seen.current?.pending).toEqual({ name: "This machine", enrolledMachineIds: ["m-sibling"] });
   });
+
+  /*
+    The reported bug, end to end: a stopped daemon used to offer to enrol a box that was already on
+    the relay.
+
+    `bindingState` answered from `state !== "running"` alone and said "unbound", while
+    `enrolledMachineIds` came from the same absent `info.bindings` and came back empty -- so the
+    trigger fired and the guard, sharing its blind spot, could not stop it. The sidebar drew a
+    "This machine" row beside that very box's own row, and redeeming it would have minted a second,
+    undeletable machine on the relay. The binding directory is reported whatever the daemon is
+    doing, so both halves can now see it.
+  */
+  it("offers nothing for a stopped daemon whose binding directory already serves this workspace", () => {
+    const { seen } = mount(controls({
+      status: { state: "stopped", url: "ws://127.0.0.1:7878", configuredBindings: [binding()] },
+    }));
+    expect(seen.current?.pending).toBeUndefined();
+  });
+
+  /*
+    And when the box is enrolled here only for a *sibling* workspace, the offer stands - but it must
+    now carry the id, which is what lets the roster suppress a second row. Empty was the whole defect.
+  */
+  it("carries the ids from the binding directory when the daemon is not running", () => {
+    const { seen } = mount(controls({
+      status: {
+        state: "stopped",
+        url: "ws://127.0.0.1:7878",
+        configuredBindings: [binding({ machineId: "m-sibling", workspaceId: "ws-other" })],
+      },
+    }));
+    expect(seen.current?.pending).toEqual({ name: "This machine", enrolledMachineIds: ["m-sibling"] });
+  });
 });
 
 describe("useEnrolThisMachine, the click", () => {
