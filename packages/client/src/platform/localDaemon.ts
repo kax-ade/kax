@@ -35,6 +35,25 @@ export interface DaemonStatus {
    * `cadre up`. The UI must not offer Stop for those; it shows where to stop it instead.
    */
   canStop?: boolean;
+  /**
+   * The relay bindings in `~/.cadre/bindings/` — **what this box is enrolled as**, whatever the
+   * daemon happens to be doing.
+   *
+   * Beside `info.bindings` rather than instead of it, because the two answer different questions and
+   * only disagreeing made that clear. `info.bindings` is recomputed from the uplinks the *process is
+   * carrying* (`crates/cadred/src/bindings.rs`), so it is liveness; this is the directory, so it is
+   * identity. Read from the config dir by the CLI itself, which is why it survives a daemon that is
+   * stopped, starting, or wedged on a port conflict.
+   *
+   * The distinction is not academic. `bindingState` used to answer "is this box enrolled here?" from
+   * liveness alone, and a stopped daemon therefore read as *never enrolled* — so the app offered to
+   * enrol a machine that was already on the relay, and redeeming that offer mints a second machine
+   * row for one box which nothing can delete.
+   *
+   * Optional, and absent is not empty: a CLI older than the field reports nothing, which must stay
+   * distinguishable from a genuinely empty directory. See `daemon/enrolment.ts`.
+   */
+  configuredBindings?: DaemonBinding[];
   info?: {
     pid: number;
     port: number;

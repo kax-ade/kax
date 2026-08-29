@@ -834,6 +834,32 @@ function loadCollapsedMachines(value: unknown): Record<string, true> {
  * Same shape of validation as {@link loadCollapsedMachines}, and same reason: this document is
  * hand-editable and older launches wrote versions of it that knew nothing about this field.
  */
+/**
+ * The context every window starts on, and the one whose machine row is a placeholder.
+ *
+ * Named because two rules turn on it now rather than one: which context a stray `setMachines` lands
+ * in, and which remembered name is not worth keeping.
+ */
+const LOCAL_CONTEXT_ID = "local";
+
+/**
+ * The remembered names, minus the one entry that should never have been written.
+ *
+ * `"local"` is cadred's id for itself while it is bound to no relay, so no relay roster ever carries
+ * that id and **nothing can correct an entry filed under it**. Builds before `setMachines` stopped
+ * recording the local context's placeholder wrote `{"local": "This machine"}` into this document,
+ * and `nameFor` then titled every off-roster row for the seed id after it — a machine called "This
+ * machine" that no machine ever was, sitting in the sidebar beside the real ones.
+ *
+ * Dropped on the way in because fixing the write site cannot reach a document already on disk. The
+ * sibling case needs no migration: a name mis-filed under a real cuid is overwritten by that
+ * machine's next roster push, which is the correction this key can never get.
+ */
+function loadMachineNames(value: unknown): Record<string, string> {
+  const { [LOCAL_CONTEXT_ID]: _placeholder, ...named } = loadLastFolders(value);
+  return named;
+}
+
 function loadLastFolders(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const folders: Record<string, string> = {};
@@ -1059,7 +1085,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
-      machineNames: loadLastFolders(parsed.machineNames),
+      machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
       lastFolders: loadLastFolders(parsed.lastFolders),
       // Same rule again, and for these two the *reason* is a member this build added: see
@@ -2121,9 +2147,21 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     setMachines: (machines, contextId) => {
-      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+      const target = contextId ?? get().active.contextId;
+      get().patchContext(target, (ctx) => {
         ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
       });
+      /*
+        **Never from the local context**, whose row is not a roster row.
+
+        It is `LOCAL_MACHINE`, and its `name` is a hardcoded label for a *context* — "This machine" —
+        rather than anything the box is called. Recording it here filed a UI placeholder as a
+        machine's name in a global, persisted cache, twice over: under the seed id `"local"`, where no
+        roster ever overwrites it, and under the cuid the row adopts on `daemon.info.result`, where it
+        *raced* the relay roster's push of the real hostname for the same box. Last writer won, which
+        is what made a machine intermittently render as "This machine".
+      */
+      if (target === LOCAL_CONTEXT_ID) return;
       /*
         Remember what each one is called, so a row for a machine that later drops off the roster
         still reads as a machine rather than as a cuid. See {@link SettingsState.machineNames}.
