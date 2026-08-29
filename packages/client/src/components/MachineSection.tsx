@@ -118,9 +118,15 @@ export function MachineSection({
 
   return (
     <div className="mb-1">
+      {/* Louder than the rows under it (2026-08-29). The machine used to be set *below* its own
+          sessions -- 10px medium against their 14px regular -- so the grouping read upside down: the
+          thing that owns the block was the faintest text in it. `text-xs font-bold` against the
+          rows' `text-xs` regular puts the weight where the hierarchy is, without either of them
+          growing the row. The whole contrast is carried here rather than by thinning the titles,
+          which at 12px only made them look washed out. */}
       <h3
         ref={rowRef}
-        className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
+        className="flex items-center gap-1.5 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground"
         onContextMenu={
           menu
             ? (event) => {

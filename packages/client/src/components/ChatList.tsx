@@ -781,7 +781,14 @@ const SessionRow = memo(function SessionRow({
             one already served. */}
         <span
           className={cn(
-            "min-w-0 flex-1 select-none truncate text-sm",
+            /* Quieter than the machine heading above it (2026-08-29): `text-xs` regular against its
+               `text-xs font-bold`. The titles are what you *scan*, and at 14px they were the largest
+               text in the sidebar, which made a list of twenty chats read as twenty peers rather
+               than as chats belonging to machines.
+               The size carries that on its own -- `font-light` was tried and read as washed out at
+               12px, so the weight stays at the body default and the contrast comes from the heading
+               getting heavier instead. */
+            "min-w-0 flex-1 select-none truncate text-xs font-normal",
             session.done === true && "text-muted-foreground line-through",
           )}
           onClick={(event) => {
