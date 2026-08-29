@@ -811,10 +811,14 @@ impl RelayForwarder {
     /// lock is dropped before delivery. Nothing here awaits: sealing is pure CPU and the relay
     /// client's send is a queue push.
     pub fn on_daemon_event(&self, event: &DaemonEvent) {
-        let value = match serde_json::to_value(event) {
+        let mut value = match serde_json::to_value(event) {
             Ok(value) => value,
             Err(_) => return,
         };
+        // Before anything reads it, including both `mirror_spawn_answer` calls: whatever the daemon
+        // stamped, what leaves *this* uplink names *this* uplink's machine. See
+        // [`Self::restamp_summaries`].
+        self.restamp_summaries(event, &mut value);
         let session_id = event_session_id(&value);
         // **Only what the gate below would drop, and that is the point.** A spawn that was
         // *refused* names a session id this daemon minted and never started, so `owns_session` says
@@ -2396,6 +2400,62 @@ impl RelayForwarder {
     }
 
     // ---------------------------------------------------------------- small helpers
+
+    /// Rewrite the `machineId` on every summary leaving this uplink to **this uplink's** machine.
+    ///
+    /// # Why the daemon's own answer is wrong here
+    ///
+    /// A daemon resolves one identity at startup — `bindings.first().machine_id`,
+    /// `crates/cadred/src/daemon.rs` — and stamps every `SessionSummary` with it, while holding one
+    /// binding *per relay*. `crates/cadred/src/paths.rs` sorts the binding files lexicographically by
+    /// `bindingId`, so "first" is an arbitrary pick rather than the relay anyone is looking at. On
+    /// every uplink but that one, the id it stamped names a machine the relay has never heard of, and
+    /// the client — which groups strictly by `machineId` — draws a phantom host row holding that
+    /// box's whole history, titled by the raw cuid because no roster can name it.
+    ///
+    /// Observed on a two-relay box: uplinked as `cmt2dhtsl…`, stamping `cmt9n1b3b…` (its machine on
+    /// an unrelated relay), fifty conversations filed under the phantom. Upgrading the daemon does
+    /// not help, and nothing on disk can be cleaned to fix it: no session carries a durable
+    /// `machine_id` anywhere in the daemon's schema, so the value is recomputed from the binding set
+    /// at every boot.
+    ///
+    /// # Why here, and not by changing what the daemon stamps
+    ///
+    /// One process genuinely has several identities — one per binding — so there is no single right
+    /// answer for it to stamp; the answer only exists per uplink, which is exactly where this sits.
+    /// Moving the daemon's own id instead would also relocate every registered project, which is
+    /// filed by `(machineId, path)`.
+    ///
+    /// This makes the two halves agree by construction. [`Self::to_registry_session`] already files
+    /// the relay's row under `inner.machine_id`; the event the client renders now says the same
+    /// thing, where before the registry was right and the event was wrong.
+    ///
+    /// Restricted to the two carriers rather than rewriting every `machineId` in sight: a
+    /// `project.*` payload names the machine it is filed under, and that id is the daemon's by
+    /// definition — rewriting it would corrupt the project list rather than repair it.
+    fn restamp_summaries(&self, event: &DaemonEvent, value: &mut serde_json::Value) {
+        let stamp = |summary: &mut serde_json::Value, id: &str| {
+            if let Some(object) = summary.as_object_mut() {
+                object.insert("machineId".to_owned(), serde_json::Value::String(id.to_owned()));
+            }
+        };
+        let id = &self.inner.machine_id;
+        match event {
+            DaemonEvent::SessionLifecycle(_) => {
+                if let Some(summary) = value.get_mut("summary") {
+                    stamp(summary, id);
+                }
+            }
+            DaemonEvent::SessionListResult(_) => {
+                if let Some(sessions) = value.get_mut("sessions").and_then(|s| s.as_array_mut()) {
+                    for summary in sessions.iter_mut() {
+                        stamp(summary, id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 
     /// Real E2E meta (replacing the 0a placeholder): `secretbox` under the session key.
     fn to_registry_session(&self, summary: &SessionSummary) -> RegistrySession {
