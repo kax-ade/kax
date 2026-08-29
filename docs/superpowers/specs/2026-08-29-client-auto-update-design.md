@@ -161,12 +161,19 @@ would be wildly misleading (`crates/cadre-cli/src/format.rs:200`).
    once, offer **"Always install at launch"** — taken, it installs now and every future update
    during startup, with no further prompting.
 
-   > **This was "apply on quit" until the NSIS template was read, and on quit is impossible.**
-   > `WindowsUpdateInstallMode::nsis_args` passes `/R` in **both** `passive` and `quiet` modes, and
-   > the template's `.onInstSuccess` answers that flag with
-   > `nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe"` — it relaunches the app.
-   > `installerArgs` only appends, so the flag cannot be removed. An update applied as the app closed
-   > would reopen the window the user had just shut.
+   > **This was "apply on quit" until the NSIS template was read.** No *silent* on-quit install
+   > exists here. `WindowsUpdateInstallMode::nsis_args` passes `/R` in both silent modes (`passive`,
+   > `quiet`), and the template's `.onInstSuccess` answers that flag with
+   > `nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe"` — it relaunches the app. An
+   > update applied as the app closed would reopen the window the user had just shut.
+   >
+   > `/R` cannot simply be removed: it is emitted by `install_mode.nsis_args()`, a different link in
+   > the argument chain from the user's `installerArgs`, so `clear_installer_args()` does not touch
+   > it (`updater.rs:801-816`). `basicUi` is the one mode that emits no flags and therefore does not
+   > relaunch — but it is interactive by design, and `install_mode` is global config with no
+   > per-call override, so taking it would make the ordinary "Install and restart" button interactive
+   > and non-restarting too. So on-quit is a **bad trade**, not an impossibility; the earlier wording
+   > here overstated it.
    >
    > At launch the identical relaunch is *correct*: it leaves them running the new version, which is
    > the whole objective. So the constraint chose the design rather than blocking it. Opt-in and

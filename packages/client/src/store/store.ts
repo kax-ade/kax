@@ -430,12 +430,13 @@ export interface SessionState {
   /**
    * Whether a staged app update installs itself during startup, without asking.
    *
-   * **Why launch and not quit.** The obvious design is to apply an update as the app closes, and it
-   * cannot work here: Tauri's updater passes `/R` to the NSIS installer in both `passive` and
-   * `quiet` modes, and the template's `.onInstSuccess` relaunches the app when it sees that flag.
-   * Installing on quit would therefore reopen the window the user had just closed. At launch the
-   * same relaunch is exactly right - it leaves them running the new version, which is what they
-   * asked for.
+   * **Why launch and not quit.** The obvious design is to apply an update as the app closes, and no
+   * *silent* form of it exists here: Tauri's updater passes `/R` to the NSIS installer in both of its
+   * silent modes (`passive`, `quiet`), and the template's `.onInstSuccess` relaunches the app when it
+   * sees that flag, so an on-quit install would reopen the window the user had just closed. Only
+   * `basicUi` omits `/R`, and it is interactive and set globally, so buying an on-quit path with it
+   * would make every install interactive. At launch the same relaunch is exactly right - it leaves
+   * them running the new version, which is what they asked for.
    *
    * `false` out of the box, and the banner offers to set it: nothing surprising happens on a
    * machine whose owner has never opted in. Sessions are unaffected either way - the daemon is

@@ -21,12 +21,18 @@ import {
  *
  * # Why a launch-time install rather than the on-quit one the design first asked for
  *
- * On-quit is impossible with this plugin, and it took reading the bundled NSIS template to find out.
- * `WindowsUpdateInstallMode::nsis_args` passes `/R` in **both** `passive` and `quiet` modes, and the
- * template's `.onInstSuccess` responds to that flag with
- * `nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe"` — it relaunches the app.
- * `installerArgs` only appends, so the flag cannot be removed. Installing as the app closed would
- * therefore reopen the window the user had just shut.
+ * A *silent* on-quit install is not available, which took reading the bundled NSIS template to
+ * establish. `WindowsUpdateInstallMode::nsis_args` passes `/R` in both silent modes — `passive` and
+ * `quiet` — and the template's `.onInstSuccess` answers that flag with
+ * `nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe"`, relaunching the app. Installing as
+ * the app closed would therefore reopen the window the user had just shut.
+ *
+ * `/R` cannot be dropped: it comes from `install_mode.nsis_args()`, a separate link in the argument
+ * chain from the user's `installerArgs`, so `clear_installer_args()` does not reach it. The one mode
+ * that omits it is `basicUi`, which emits no mode flags at all — but it is interactive by design
+ * (the user clicks through a wizard) and `install_mode` is read from global config with no per-call
+ * override, so adopting it to buy an on-quit path would also make the ordinary button interactive
+ * and non-restarting. That is a trade, not an impossibility, and it is a bad one.
  *
  * At launch the very same relaunch is correct: it leaves them running the new version, which is the
  * point. So the constraint picks the design rather than fighting it.
