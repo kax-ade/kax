@@ -124,5 +124,17 @@ export default {
       height: { control: "var(--control-h)" },
     },
   },
-  plugins: [require("tailwindcss-animate")],
+  plugins: [
+    require("tailwindcss-animate"),
+    /*
+      `pointer-coarse:` -- Tailwind 4 ships this variant, Tailwind 3 does not, and a row action that
+      is revealed by `group-hover` needs it: a touch device never hovers, so an `opacity-0` control
+      stays invisible there while remaining perfectly tappable. That is the worst of both, an
+      affordance you can hit only by knowing it is there. Anything wearing this variant is painted
+      unconditionally on a coarse pointer.
+    */
+    require("tailwindcss/plugin")(({ addVariant }) => {
+      addVariant("pointer-coarse", "@media (pointer: coarse)");
+    }),
+  ],
 };

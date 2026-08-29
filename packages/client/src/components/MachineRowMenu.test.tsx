@@ -72,17 +72,23 @@ describe("MachineRowMenu", () => {
   });
 
   /*
-    And no `...`: the anchor the menu positions against is not a control. `queryByRole` rather than
-    `queryByLabelText`, because the label the `...` used to wear is now on the menu -- so the claim is
-    that nothing *focusable* answers to it, which is also what keeps it out of the row's tab order.
+    The anchor the menu positions against is **not a control**, and that is a stronger claim than the
+    `tabIndex={-1}` it used to make. A native `<button>` stays programmatically focusable however you
+    label it, so an `aria-hidden` one can still take focus while announcing nothing -- the exact
+    pairing that hides a focus bug from a screen reader. Asserting the *tag* is what rules it out;
+    asserting `tabindex` would pass again the moment someone put the button back.
+
+    This component renders the anchor only. The reachable `⋯` is `MachineRowMenuButton`, mounted by
+    the row -- see `MachineSection.test.tsx`.
   */
-  it("renders no reachable trigger", () => {
+  it("positions against an anchor that is not focusable", () => {
     mount();
-    expect(screen.queryByRole("button", { name: "more actions for Studio" })).toBeNull();
-    expect(screen.queryByTitle("More actions")).toBeNull();
     const anchor = document.querySelector("[aria-haspopup='menu']");
-    expect(anchor?.getAttribute("tabindex")).toBe("-1");
+    expect(anchor).not.toBeNull();
+    expect(anchor?.tagName).toBe("SPAN");
     expect(anchor?.getAttribute("aria-hidden")).toBe("true");
+    // Nothing focusable answers to the menu's name inside this component.
+    expect(screen.queryByRole("button", { name: "more actions for Studio" })).toBeNull();
   });
 
   /*

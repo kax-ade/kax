@@ -216,10 +216,14 @@ export const session = {
      * right-click menu has no trigger to label, and its 0x0 anchor is `aria-hidden`, so this is the
      * only thing that says which machine the answers inside it are about.
      *
-     * `machineMenuTitle` ("More actions") went with the trigger: there is no longer anything to
-     * hover.
+     * `machineMenuTitle` ("More actions") is back with the trigger (design 2026-08-30). The menu
+     * kept its own `aria-label` when the button returned rather than deferring to it: the button is
+     * one of two ways in, and a right-click menu still has to say which machine it belongs to.
+     * Sharing `machineMenuAria` between the two is deliberate -- the button *is* "more actions for
+     * Studio", and giving it a second phrasing would put two names on one affordance.
      */
     machineMenuAria: "more actions for {{machine}}",
+    machineMenuTitle: "More actions",
     /**
      * The two submenus inside it, and the sentence when the horizon empties the list.
      *

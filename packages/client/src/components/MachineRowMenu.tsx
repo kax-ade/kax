@@ -1,6 +1,8 @@
-import { useState } from "react";
-import { ArrowDownWideNarrow, CalendarRange, Settings } from "lucide-react";
+import { forwardRef, useState } from "react";
+import { ArrowDownWideNarrow, CalendarRange, MoreHorizontal, Settings } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
+import { FOCUS_RING } from "./ui/focus.js";
+import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import {
@@ -22,9 +24,10 @@ export interface MenuAnchor {
 }
 
 /**
- * Everything a machine can do that its row does not already show, on **right-click**.
+ * Everything a machine can do that its row does not already show: on **right-click**, and from a
+ * `⋯` that stays out of the way until it is wanted ({@link MachineRowMenuButton}).
  *
- * # Why a context menu and not a `...`
+ * # Why right-click is the fast path, and not the only one
  *
  * These items were a gear and two `Select`s on a second line, then a `...` on the row itself. The
  * `...` bought the one-line row, and it cost the row's last trailing slot -- which is the slot the
@@ -33,19 +36,27 @@ export interface MenuAnchor {
  * permission), the one thing they *do* often is the `+`, and the rest moves to where every desktop
  * reader already looks for the rest: right-click.
  *
- * Keyboard readers are not left out. The menu opens from the `contextmenu` event, which browsers
+ * For one release that was the *whole* answer, and it was too narrow. The button is back as a
+ * hover-and-focus-revealed control (design 2026-08-30) because right-click alone left the menu
+ * unreachable on touch and unannounced to a screen reader -- see {@link MachineRowMenuButton} for
+ * the three findings and how one button closes all of them. It costs no width at rest, so the
+ * argument above survives intact.
+ *
+ * Keyboard readers get both routes. The menu opens from the `contextmenu` event, which browsers
  * also fire for the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd> -- and because {@link MachineSection}
  * listens on the whole header row, the event bubbles there from whichever control inside it has
- * focus. There is no `...` to tab to, and there is no state reachable only by mouse.
+ * focus. Tab reaches the `⋯` itself, which reveals on focus. There is no state reachable only by
+ * mouse.
  *
  * # Anchored at the cursor, via a zero-size trigger
  *
  * Radix ships a `ContextMenu` primitive and this repo does not depend on it; adding one for a single
  * row is a dependency for a positioning trick. `DropdownMenu` positions against its trigger, so the
- * trigger is a 0x0 fixed-position button placed where the click landed. It is `aria-hidden` and
- * `tabIndex={-1}`: nothing can reach it, it exists only to be measured. The alternative -- anchoring
+ * trigger is a 0x0 fixed-position `<span>` placed where the click landed. It is `aria-hidden` and
+ * non-interactive: nothing can reach it, it exists only to be measured. The alternative -- anchoring
  * to the row -- would open the menu in the same place wherever you clicked, which reads as a
- * dropdown that has lost its button.
+ * dropdown that has lost its button. The `⋯` opens it at *its own* corner for the same reason, so a
+ * button-opened menu hangs off the button rather than off the last place a pointer happened to be.
  *
  * Because that trigger is unreachable, closing has to be told where focus goes: Radix would hand it
  * back to the anchor, which is `aria-hidden` and `pointer-events-none`, so a reader who pressed
@@ -113,18 +124,29 @@ export function MachineRowMenu({
           if (!open) onClose();
         }}
       >
-        <DropdownMenuTrigger
-          aria-hidden
-          tabIndex={-1}
-          /*
-            Zero-size and unclickable: this is an anchor, not a control. `fixed` because the
-            coordinates are the event's `clientX/Y`, which are viewport-relative -- offsetting them
-            by the scroll position of whatever the sidebar is inside would be one more thing to get
-            wrong on every scroll.
-          */
-          className="pointer-events-none fixed h-0 w-0 p-0 opacity-0"
-          style={{ left: at?.x ?? 0, top: at?.y ?? 0 }}
-        />
+        {/*
+          `asChild` with a `<span>`, so the anchor is not a control at all.
+
+          Radix renders a `<button>` by default, and `tabIndex={-1}` only takes it out of *sequential*
+          navigation -- a native button stays programmatically focusable, so an `aria-hidden` one is a
+          thing assistive technology is told to ignore that can still receive focus. That pairing is
+          exactly what makes a stray `focus()` invisible to a screen reader instead of merely wrong.
+          A `<span>` has nothing to take, which is the honest shape for something whose entire job is
+          to be measured.
+        */}
+        <DropdownMenuTrigger asChild>
+          <span
+            aria-hidden
+            /*
+              Zero-size and unclickable: this is an anchor, not a control. `fixed` because the
+              coordinates are the event's `clientX/Y`, which are viewport-relative -- offsetting them
+              by the scroll position of whatever the sidebar is inside would be one more thing to get
+              wrong on every scroll.
+            */
+            className="pointer-events-none fixed h-0 w-0 p-0 opacity-0"
+            style={{ left: at?.x ?? 0, top: at?.y ?? 0 }}
+          />
+        </DropdownMenuTrigger>
         {/* The machine's name is on the menu itself. It is the only thing here that says *which*
             machine these answers are about: the two groups name it, but `Machine settings` cannot
             without repeating it in the one item where it reads worst.
@@ -281,3 +303,64 @@ function MachineViewGroup({
     </DropdownMenuRadioGroup>
   );
 }
+
+/**
+ * The `⋯` that opens {@link MachineRowMenu} without a right-click.
+ *
+ * # Why it came back
+ *
+ * The row shed its `...` to make room for the `+` (design 2026-08-28), leaving `contextmenu` as the
+ * only way in. That was defensible for a mouse and wrong for everyone else, in three ways a review
+ * caught together: a touch device has no right-click and no reliable long-press `contextmenu`, so
+ * ordering, horizon and settings were **unreachable**; nothing on the row carried `aria-haspopup`,
+ * so a screen reader was never told a menu existed to press <kbd>Menu</kbd> for; and the only
+ * element with menu semantics was the `aria-hidden` anchor, which announces nothing by design.
+ *
+ * A real button answers all three at once. Right-click still works and is still the fast path.
+ *
+ * # Why it costs no width at rest
+ *
+ * `opacity-0` until the row is hovered, this control is focused, or the menu it owns is open -- the
+ * same idiom the chat row's `...` already uses one level down, which is also the answer to "why does
+ * the machine row behave differently from its own children". Opacity rather than conditional
+ * rendering keeps the slot reserved, so nothing on the row moves when it appears, and keeps the
+ * button in the accessibility tree and the tab order while invisible: the announcement is the point.
+ *
+ * `pointer-coarse:opacity-100` is the touch half. `group-hover` never fires there, so without it the
+ * button would be permanently invisible and permanently tappable -- reachable only by readers who
+ * already knew. See the variant's note in `tailwind.config.js`.
+ */
+export const MachineRowMenuButton = forwardRef<
+  HTMLButtonElement,
+  {
+    name: string;
+    /** Whether the menu is up, for `aria-expanded` and for staying lit while it is. */
+    open: boolean;
+    /** Open at this button. The caller positions the menu, for the reason {@link MenuAnchor} gives. */
+    onOpen: () => void;
+  }
+>(function MachineRowMenuButton({ name, open, onOpen }, ref) {
+  const t = useT();
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      /*
+        `aria-haspopup` and `aria-expanded` by hand rather than by being Radix's trigger. The trigger
+        slot is spent on the 0x0 anchor -- the menu has to open at the pointer for a right-click, and
+        Radix positions against its trigger -- so this button drives the same controlled state from
+        the outside and states its own semantics. The two never disagree, because `open` is that one
+        piece of state rather than a second copy of it.
+      */
+      aria-haspopup="menu"
+      aria-expanded={open}
+      aria-label={t("session.chatList.machineMenuAria", { machine: name })}
+      title={t("session.chatList.machineMenuTitle")}
+      className={`shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 ${open ? "bg-accent text-foreground opacity-100" : ""} ${HIT_TARGET_24} ${FOCUS_RING}`}
+      onClick={onOpen}
+    >
+      <MoreHorizontal className="h-3 w-3" aria-hidden />
+    </button>
+  );
+});

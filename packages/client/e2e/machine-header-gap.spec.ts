@@ -29,22 +29,34 @@ test("the machine header's blank falls between the fold and the right-hand clust
   // Either sentence, because which one is a fact about the stored fold state rather than the layout.
   const fold = header.getByLabel(/^(collapse|expand) /);
   const permission = header.getByRole("img", { name: "You can run and type here" });
+  /*
+    The `⋯` is `opacity-0` until the row is hovered, which does **not** remove its box -- that is the
+    point of using opacity rather than conditional rendering, and measuring it unhovered is what pins
+    it. If it were ever switched to `hidden` or to a `&&`, the slot would collapse and this locator
+    would return null rather than quietly measuring a row that reflows on hover.
+  */
+  const menuButton = header.getByRole("button", { name: /^more actions for/ });
   const plus = header.getByLabel(/^new chat on/);
 
   const headerBox = await header.boundingBox();
   const foldBox = await fold.boundingBox();
   const permissionBox = await permission.boundingBox();
+  const menuBox = await menuButton.boundingBox();
   const plusBox = await plus.boundingBox();
   expect(headerBox).not.toBeNull();
   expect(foldBox).not.toBeNull();
   expect(permissionBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
   expect(plusBox).not.toBeNull();
-  if (headerBox === null || foldBox === null || permissionBox === null || plusBox === null) return;
+  if (headerBox === null || foldBox === null || permissionBox === null) return;
+  if (menuBox === null || plusBox === null) return;
 
-  // Left to right: fold, then the permission glyph, then the `+`. Geometry rather than DOM order,
-  // because `order`/`ml-auto` can put those two into disagreement and it is the pixels a reader sees.
+  // Left to right: fold, permission glyph, `⋯`, `+`. Geometry rather than DOM order, because
+  // `order`/`ml-auto` can put those two into disagreement and it is the pixels a reader sees.
   expect(foldBox.x).toBeLessThan(permissionBox.x);
-  expect(permissionBox.x).toBeLessThan(plusBox.x);
+  expect(permissionBox.x).toBeLessThan(menuBox.x);
+  // The `+` stays outermost: it is the action, and the edge is where the pointer arrives.
+  expect(menuBox.x).toBeLessThan(plusBox.x);
 
   /*
     The blank itself, stated as a **ratio against the cluster's own gap** rather than as a pixel
@@ -57,10 +69,13 @@ test("the machine header's blank falls between the fold and the right-hand clust
     eat the width -- cannot satisfy the ratio by making both gaps tiny.
   */
   const blank = permissionBox.x - (foldBox.x + foldBox.width);
-  const clusterGap = plusBox.x - (permissionBox.x + permissionBox.width);
+  // Between *adjacent* members. The cluster is three wide now (permission, `⋯`, `+`), so measuring
+  // end to end would fold two controls' widths into what is supposed to be a gap.
+  const clusterGap = menuBox.x - (permissionBox.x + permissionBox.width);
   expect(blank).toBeGreaterThan(24);
   expect(blank).toBeGreaterThan(clusterGap * 4);
-  // ...and the right-hand cluster stays a cluster: the `+` is right after the permission icon, not
-  // separated from it by slack of its own.
+  // ...and the right-hand cluster stays a cluster: each member sits against the last, not separated
+  // from it by slack of its own.
   expect(clusterGap).toBeLessThan(16);
+  expect(plusBox.x - (menuBox.x + menuBox.width)).toBeLessThan(16);
 });

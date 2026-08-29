@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -103,8 +103,15 @@ function rowOrder(header: HTMLElement): string[] {
   return [...header.children].map((child) => {
     /* The two deliberately unspoken children: the flex gap, and the 0x0 anchor the context menu
        positions against. Both are `aria-hidden`, so neither is in the order a screen reader walks --
-       they are named here only so that a *third* one appearing would be visible in the diff. */
-    if (child.getAttribute("aria-hidden") === "true") return child.tagName === "BUTTON" ? "menu anchor" : "spacer";
+       they are named here only so that a *third* one appearing would be visible in the diff.
+
+       Told apart by `aria-haspopup`, not by tag. Both are `<span>`s now: the anchor stopped being a
+       `<button>` (design 2026-08-30) precisely because an `aria-hidden` button is focusable, and a
+       helper keyed on the tag would have quietly relabelled it "spacer" and let a *missing* anchor
+       read as a present one. */
+    if (child.getAttribute("aria-hidden") === "true") {
+      return child.getAttribute("aria-haspopup") === "menu" ? "menu anchor" : "spacer";
+    }
     return child.getAttribute("aria-label") ?? child.textContent ?? "";
   });
 }
@@ -218,6 +225,7 @@ describe("MachineSection - what the header says", () => {
       "spacer",
       "2",
       "You can run and type here",
+      "more actions for Studio",
       "new chat on Studio",
       "menu anchor",
     ]);
@@ -237,27 +245,72 @@ describe("MachineSection - what the header says", () => {
       "collapse Studio",
       "spacer",
       "You can run and type here",
+      "more actions for Studio",
       "new chat on Studio",
       "menu anchor",
     ]);
   });
 
-  /* One trailing control, and it is the `+`. The `...` that used to hold this slot is gone. */
-  it("offers a plus and no `...`", () => {
+  /*
+    Two trailing controls: the `⋯` and, outermost, the `+`.
+
+    The `⋯` came back (design 2026-08-30) after right-click-only left the menu unreachable on touch
+    and unannounced to a screen reader. This asserts the **announcement**, which is the half a
+    "renders a button" test would miss: a control that opens a menu has to say so, or a reader has
+    no reason to press it and no cue that <kbd>Menu</kbd> would do anything either.
+  */
+  it("offers a plus, and a menu button that announces itself", () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     const { header } = headerAndSiblings();
     expect(within(header).getByLabelText("new chat on Studio")).toBeTruthy();
-    expect(within(header).queryByRole("button", { name: "more actions for Studio" })).toBeNull();
+
+    const trigger = within(header).getByRole("button", { name: "more actions for Studio" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    /*
+      In the tab order while invisible. `opacity-0` rather than `hidden`/conditional rendering is
+      what makes that true, and it is the difference between "revealed on hover" and "mouse-only":
+      a `disabled` or unrendered control cannot be tabbed to, so focus could never reveal it.
+    */
+    expect(trigger.hasAttribute("disabled")).toBe(false);
+    expect(trigger.getAttribute("tabindex")).not.toBe("-1");
+
     // The gear's label is reused *inside* the menu, so this assertion is about the header specifically.
     expect(within(header).queryByLabelText("settings for Studio")).toBeNull();
   });
+
 });
 
 describe("MachineSection - right-click is the rest of the row", () => {
   /*
-    The menu has no visible trigger, so this is the only way in -- and the only test that says the
-    row is wired to one at all. `contextmenu` rather than a click, because that is the event the
-    <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd> also produce.
+    The `⋯` is the other way in, and the one that works without a right-click at all -- which is the
+    whole reason it exists (design 2026-08-30). A plain click, because that is what a touch tap and a
+    keyboard <kbd>Enter</kbd> both arrive as.
+
+    Escape then hands focus **to the button**, not to the fold. The row's fallback is the fold, so a
+    test that only checked "focus went somewhere in the row" would pass with the button's own state
+    thrown away -- and a reader who tabbed to the `⋯`, opened it and dismissed it would silently find
+    themselves one control to the left.
+  */
+  it("opens from the button, and gives it focus back", async () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    const trigger = within(headerAndSiblings().header).getByRole("button", { name: "more actions for Studio" });
+
+    fireEvent.click(trigger);
+
+    expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  /*
+    Right-click stays the fast path, and is the route the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd>
+    also produce -- so this is the case that would notice if the row stopped listening on the header.
   */
   it("opens the machine's menu, naming the machine", async () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
@@ -369,9 +422,16 @@ describe("MachineSection - the pending row", () => {
     expect(within(header).queryByLabelText("new chat on Studio")).toBeNull();
   });
 
-  /* ...and no menu either: nothing to order, and no settings for a machine the relay has not got. */
-  it("has no context menu", () => {
+  /*
+    ...and no menu either: nothing to order, and no settings for a machine the relay has not got.
+
+    Both routes, because they are now two: the `⋯` must be absent as well as the right-click inert.
+    Offering a button here would be offering a menu whose every item acts on an id this row does not
+    have yet.
+  */
+  it("has no context menu, and no button for one", () => {
     mountPending();
+    expect(within(headerAndSiblings().header).queryByRole("button", { name: "more actions for Studio" })).toBeNull();
     fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
     expect(screen.queryByRole("menu")).toBeNull();
   });
