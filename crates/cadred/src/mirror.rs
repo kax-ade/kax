@@ -351,6 +351,153 @@ mod tests {
     use super::*;
     use cadre_daemon_support::mirror::MirrorTuning;
 
+    /// Poll a captured event log until `done`, or give up after ten seconds.
+    ///
+    /// The tailer polls at `MirrorTuning::default().poll` (250 ms), so ten seconds is forty
+    /// chances: long enough that a failure is the mirror not delivering rather than the test being
+    /// impatient.
+    async fn wait_until(
+        seen: &Arc<std::sync::Mutex<Vec<String>>>,
+        done: impl Fn(&[String]) -> bool,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if done(&seen.lock().expect("sink")) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// **The mirror keeps mirroring** — a line appended after someone attached reaches them.
+    ///
+    /// This is the assertion the mirror never had. Everything around it was covered: that a
+    /// transcript is discovered, that a tailer materialises on attach, that stopping one ends its
+    /// stream, that a status flips on growth. What no test anywhere asserted is the thing the
+    /// feature *is* — that while Claude keeps writing, the reader keeps seeing it. The one
+    /// existing live-append test (`claude_tail::tests`, #229) deliberately asserts
+    /// `delivered <= APPENDED`, so a mirror that delivered nothing at all satisfied it.
+    ///
+    /// Written through the real tail adapter and the real `session.attach`, because the seam being
+    /// checked is the whole chain: poll loop -> `ClaudeThread` -> normalizer -> pump -> replay ring
+    /// -> broadcast. A fake adapter would prove only that the daemon forwards what it is handed.
+    #[tokio::test]
+    async fn a_line_appended_after_attach_reaches_the_viewer() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("root");
+        let session_id = "11111111-2222-3333-4444-888888888888";
+        let transcript = projects.join(format!("{session_id}.jsonl"));
+        std::fs::write(
+            &transcript,
+            "{\"uuid\":\"u-1\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\
+             \"message\":{\"role\":\"user\",\"content\":\"started outside cadre\"}}\n",
+        )
+        .expect("transcript");
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+        assert!(manager.is_deferred_mirror(session_id), "discovery adopted nothing");
+
+        // Every event this viewer is sent, as JSON — the payload shape is not what is under test,
+        // only whether the appended words arrive at all.
+        //
+        // **Both halves of the wire, because they are different channels.** A `session.attach` is
+        // answered on the connection's own `reply`, while everything a session emits afterwards is
+        // a *broadcast* to the handlers registered with `on_event` — which is what the socket
+        // server subscribes on behalf of each client. Capturing only the `ReplyContext` sees the
+        // replayed ring and nothing live, so a mirror that never emitted another event again would
+        // look identical to one working perfectly.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let broadcasts = Arc::clone(&seen);
+        let _unsubscribe = manager.on_event(move |event| {
+            if let Ok(json) = serde_json::to_string(&event) {
+                broadcasts.lock().expect("sink").push(json);
+            }
+        });
+        let sink = Arc::clone(&seen);
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "c-1".to_string(),
+            identity: Some(cadre_protocol::generated::Viewer {
+                user_id: "u-1".to_string(),
+                name: "Alice".to_string(),
+                avatar: None,
+            }),
+            binding_id: None,
+            reply: Arc::new(move |event| {
+                if let Ok(json) = serde_json::to_string(&event) {
+                    sink.lock().expect("sink").push(json);
+                }
+            }),
+        };
+        manager
+            .handle(
+                cadre_protocol::generated::ClientCommand::SessionAttach(
+                    cadre_protocol::generated::SessionAttach {
+                        r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                        session_id: session_id.to_string(),
+                        from_seq: 0,
+                    },
+                ),
+                &ctx,
+            )
+            .await;
+        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+
+        // **Wait for the backfill first, and that wait is what makes this test about live append.**
+        // Appending immediately races the tailer's first poll: the line lands before the window is
+        // even opened, arrives as part of the backfill, and the test then passes without a single
+        // byte having been tailed. Measured — that is exactly what the first draft of this did.
+        let backfilled = wait_until(&seen, |events| {
+            events.iter().any(|e| e.contains("started outside cadre"))
+        })
+        .await;
+        assert!(backfilled, "the mirror delivered no backfill, so nothing is caught up yet");
+
+        // Claude writes its next turn, exactly as it does while a human watches.
+        const MARKER: &str = "APPENDED-WHILE-WATCHING";
+        {
+            use std::io::Write as _;
+            let mut file =
+                std::fs::OpenOptions::new().append(true).open(&transcript).expect("append");
+            writeln!(
+                file,
+                "{{\"uuid\":\"u-2\",\"parentUuid\":\"u-1\",\"cwd\":\"C:/work\",\
+                 \"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"id\":\"m-1\",\
+                 \"content\":[{{\"type\":\"text\",\"text\":\"{MARKER}\"}}]}}}}"
+            )
+            .expect("append");
+        }
+
+        let arrived = wait_until(&seen, |events| events.iter().any(|e| e.contains(MARKER))).await;
+        let events = seen.lock().expect("sink").clone();
+        assert!(
+            arrived,
+            "the mirror went silent: {} events reached the viewer after attach, none carrying the \
+             appended turn.\n{}",
+            events.len(),
+            events.join("\n")
+        );
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_discovered_transcript_reaches_the_manager_as_a_deferred_mirror() {
         // The whole seam, end to end, on a transcript this test writes: discovery walks a root,
