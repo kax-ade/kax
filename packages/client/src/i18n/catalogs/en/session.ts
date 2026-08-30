@@ -553,6 +553,23 @@ export const session = {
      * already happened, it takes no ellipsis, and one editorial change should not move both.
      */
     thinking: "Thinking",
+    /**
+     * A tool call's status, said in words beside the dot that paints it.
+     *
+     * The dot is the visible signal and it is `aria-hidden`; these are what a reader who cannot see
+     * colour gets instead, in an `sr-only` span. The block they replaced said `[ok]` and `[error]`
+     * in the transcript itself, so dropping the words entirely would have made colour the only
+     * honest signal — which is the one cue that reader does not get.
+     */
+    toolOk: "succeeded",
+    toolFailed: "failed",
+    toolRunning: "running",
+    /**
+     * The rest of a tool result, as a count of the lines held back. Claude Code says
+     * `… +37 lines (ctrl+o to expand)`; here the line *is* the control, so it says how many and
+     * stops.
+     */
+    toolMoreLines: "… +{{count}} lines",
     agentSpeaker: "Agent",
     unnamedSpeaker: "A person",
     you: "You",

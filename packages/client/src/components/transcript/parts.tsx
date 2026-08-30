@@ -10,6 +10,7 @@ import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
+import { previewLines, resultText, toolHeadline } from "./tool-line.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -485,68 +486,162 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
  * said.
  */
 export function TranscriptToolCall({
-  toolCallId,
   toolName,
   argsText,
   result,
   isError,
   providerMetadata,
 }: ToolCallMessagePartProps) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  // `aria-expanded` on a button that controls nothing nameable is half a statement — see
+  // `ThinkingPart`, which needs this for the same reason and gets the id the same way.
+  const bodyId = useId();
   // A synthesized call carrying an orphaned result: there was no `tool_call` event, so drawing a
-  // `[tool] unknown` header would invent one.
-  const orphan = providerMetadata?.["cadre"]?.["orphanResult"] === true && toolName === UNKNOWN_TOOL_NAME;
+  // header for it would invent one.
+  const orphan =
+    providerMetadata?.["cadre"]?.["orphanResult"] === true && toolName === UNKNOWN_TOOL_NAME;
+
+  const running = result === undefined;
+  const failed = isError === true;
+  const output = resultText(result);
+  const args = parseArgs(argsText);
+  const input = prettyJson(args);
+  const { shown, hidden } = previewLines(output);
+  // Expanding reveals the call's whole input as well as the rest of its output. The header names
+  // only the argument that identifies the call (`Bash(cargo test)`), which is the right line to
+  // read at a glance and the wrong one to audit an `Edit` from — so the payload is a click away
+  // rather than gone. This is what the old `<details>` block showed on every call, unasked.
+  const hasBody = output.length > 0 || input !== undefined;
+
+  const lines = open ? previewLines(output, Number.POSITIVE_INFINITY).shown : shown;
+  const headline = toolHeadline(toolName, args);
+  const status = running
+    ? t("session.transcript.toolRunning")
+    : failed
+      ? t("session.transcript.toolFailed")
+      : t("session.transcript.toolOk");
+
+  const header = (
+    <>
+      {/* The dot is the status, as Claude Code draws it. It is `aria-hidden` and followed by the
+          same word in text, because colour on its own is exactly the cue a reader who cannot see
+          it does not get — which is why the row it replaced said `[ok]` in words. */}
+      <span
+        aria-hidden
+        className={cn(
+          "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
+          running
+            ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
+            : failed
+              ? "bg-destructive"
+              : "bg-ok",
+        )}
+      />
+      <span className="sr-only">{status}</span>
+      <span className="min-w-0 break-words text-foreground">
+        {toolName}
+        {headline === undefined ? null : (
+          <span className="text-muted-foreground">{`(${headline})`}</span>
+        )}
+      </span>
+    </>
+  );
 
   return (
     <div
+      // The handle both the unit tests and the e2e specs find a tool block by. It replaces the
+      // `<details>` element they used to locate — that was never a deliberate contract, just the
+      // only stable thing in the markup, so removing the disclosure would otherwise have left them
+      // matching on the tool's *name* in free text and picking up the prose around it.
+      //
+      // Absent on an orphan, which is a result with no call: stamping it `unknown` would put a
+      // handle for "a tool call happened here" on the one case where the whole point is that none
+      // is known to have.
+      data-tool-call={orphan ? undefined : toolName}
       className={cn(
         // Indented, so the measure has the indent taken out of it - see `INDENTED_MEASURE`.
         INDENTED_MEASURE,
         // `whitespace-pre-wrap break-words` is not decoration: tool output is frequently
         // multi-line, and the viewport used to supply both. Dropping them here would silently
         // reflow every short result onto one line.
-        // The same wash as the agent's bubble, for the reason in this file's header: `bg-background`
-        // was one step in from the buddy pane and invisible on the workbench one, and the ring that
-        // used to cover that is gone. Sharing the agent's fill is right rather than merely
-        // convenient - this is the agent's column - and the indent, the monospace and the gap are
-        // what say "machinery, not speech".
-        "ml-2 space-y-1 overflow-hidden whitespace-pre-wrap break-words rounded-md bg-accent px-2 py-1.5 font-mono text-xs leading-relaxed",
+        //
+        // **No fill, and that is the change.** This was a `bg-accent` card with the payload in a
+        // second `bg-muted` block inside it, so a transcript that is mostly tool calls read as a
+        // column of nested boxes with the conversation lost between them. Claude Code spends no
+        // chrome at all here: a dot, a name, and the output indented under a corner. The indent and
+        // the monospace are what say "machinery, not speech" — the border never was.
+        "ml-2 overflow-hidden whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
       )}
     >
-      {orphan ? null : <div className="text-muted-foreground">{callBody(toolName, argsText)}</div>}
-      {result === undefined ? null : (
-        <div className={isError === true ? "text-destructive" : "text-ok"}>{resultBody(toolCallId, result, isError === true)}</div>
+      {orphan ? null : hasBody ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
+          onClick={() => setOpen((was) => !was)}
+        >
+          {header}
+        </button>
+      ) : (
+        // Nothing to open — a call still running, or one whose result was empty. A button that
+        // toggles nothing announces an affordance that is not there.
+        <div className="flex w-full items-start gap-1.5">{header}</div>
       )}
+      {hasBody ? (
+        <div id={bodyId} className={cn("mt-0.5", failed ? "text-destructive" : "text-muted-foreground")}>
+          {open && input !== undefined ? <ToolLine corner>{input}</ToolLine> : null}
+          {lines.map((line, index) => (
+            <ToolLine
+              // Index: these are lines of one immutable string, so position *is* identity and
+              // nothing is reordered or inserted between them.
+              key={index}
+              corner={index === 0 && !(open && input !== undefined)}
+            >
+              {line}
+            </ToolLine>
+          ))}
+          {hidden > 0 && !open ? (
+            <ToolLine>
+              <button
+                type="button"
+                className="opacity-70 hover:opacity-100"
+                onClick={() => setOpen(true)}
+              >
+                {t("session.transcript.toolMoreLines", { count: hidden })}
+              </button>
+            </ToolLine>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function callBody(toolName: string, argsText: string): ReactNode {
-  const summary = `[tool] ${toolName}`;
-  const input = prettyJson(parseArgs(argsText));
-  if (!input) return summary;
-  return <Disclosure summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
-}
-
 /**
- * The tag is read off `isError`, not assumed.
+ * One line of a tool's output, indented under the header with Claude Code's corner on the first.
  *
- * It used to be `[ok]` unconditionally, so a failed call rendered `[ok] <the error>` - the label
- * contradicting both the red it was painted in and the text beside it. That also left colour as the
- * *only* honest signal, which is exactly the cue a reader who cannot see it does not get.
+ * The marker sits in its own fixed cell rather than being prepended to the text, so a line that
+ * wraps aligns under itself instead of under the corner — which is the whole reason the corner is
+ * legible as a bracket rather than as a character that happens to be there.
+ *
+ * `└` (U+2514) rather than Claude Code's `⎿` (U+23BF). The terminal it draws in has a font chosen
+ * to cover box-drawing oddities; a browser has whatever the reader's system supplies, and U+23BF is
+ * absent from common UI stacks — it rendered here as a fallback glyph sitting on the baseline
+ * instead of a corner. U+2514 is in every monospace face and says the same thing.
  */
-function resultBody(toolCallId: string, output: unknown, isError: boolean): ReactNode {
-  const tag = isError ? "[error]" : "[ok]";
-  const summary = `${tag} ${toolCallId}`;
+const CORNER = "└";
 
-  if (typeof output === "string") {
-    if (output.length === 0) return summary;
-    if (output.length <= DETAIL_THRESHOLD) return `${tag} ${output}`;
-    return <Disclosure summary={summary} body={output} open={false} />;
-  }
-
-  const json = prettyJson(output);
-  if (!json) return summary;
-  return <Disclosure summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
+function ToolLine({ corner = false, children }: { corner?: boolean; children: ReactNode }) {
+  return (
+    <div className="flex gap-1.5 pl-1">
+      <span aria-hidden className="w-3 shrink-0 select-none opacity-60">
+        {corner ? CORNER : ""}
+      </span>
+      <span className="min-w-0 break-words">{children}</span>
+    </div>
+  );
 }
 
 /**

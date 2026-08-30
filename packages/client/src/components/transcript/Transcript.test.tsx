@@ -71,7 +71,9 @@ describe("transcript rendering", () => {
   it("renders assistant text and tool calls", () => {
     mount([evt(0, "assistant_text", { text: "hello world" }), evt(1, "tool_call", { name: "Bash" })]);
     expect(screen.getByText("hello world")).toBeDefined();
-    expect(screen.getByText(/\[tool\] Bash/)).toBeDefined();
+    // The call carries no input, so the header is the bare tool name with no parenthesised
+    // argument after it.
+    expect(screen.getByText("Bash")).toBeDefined();
   });
 
   /**
@@ -617,16 +619,21 @@ describe("transcript rendering", () => {
       evt(1, "tool_result", { toolCallId: "t-1", output: { ok: true } }),
     ]);
 
-    const summary = screen.getByText((content, element) => element?.tagName.toLowerCase() === "summary" && content.includes("Read"));
-    fireEvent.click(summary);
+    // Collapsed, the header names the file and the first lines of the result are already on
+    // screen; the call's *input* is not. Asserted before the click, because otherwise this test
+    // passes whether or not expanding does anything - the result is visible either way.
+    expect(screen.getByText(/"ok": true/)).toBeDefined();
+    expect(screen.queryByText(/file_path/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
     expect(screen.getByText(/file_path/)).toBeDefined();
     expect(screen.getByText(/"ok": true/)).toBeDefined();
   });
 
   it("renders an orphaned tool result without inventing a call line", () => {
     mount([evt(0, "tool_result", { toolCallId: "t-missing", output: "stranded output" })]);
-    expect(screen.getByText("[ok] stranded output")).toBeDefined();
-    expect(screen.queryByText(/\[tool\]/)).toBeNull();
+    expect(screen.getByText("stranded output")).toBeDefined();
+    expect(document.querySelector("[data-tool-call]")).toBeNull();
   });
 
   it("labels a failed tool result as an error rather than as ok", () => {
@@ -634,11 +641,14 @@ describe("transcript rendering", () => {
       evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
       evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
     ]);
-    // The tag used to be `[ok]` unconditionally, so a failure read `[ok] CADRE refused the call`
-    // in red - the word contradicting the colour it was painted in. That also left the colour as
-    // the only truthful signal, which is the one a reader who cannot see it does not get.
-    expect(screen.getByText("[error] CADRE refused the call")).toBeDefined();
-    expect(screen.queryByText(/\[ok\]/)).toBeNull();
+    // The status is a coloured dot now, and the dot is `aria-hidden`. What must survive that is
+    // the *non-colour* signal: the tag used to be `[ok]` unconditionally, so a failure read
+    // `[ok] CADRE refused the call` in red - the word contradicting the colour it was painted in -
+    // and leaving colour as the only truthful signal is the one cue a reader who cannot see it
+    // does not get. So the word moved into an `sr-only` span rather than being dropped.
+    expect(screen.getByText("CADRE refused the call")).toBeDefined();
+    expect(screen.getByText("failed")).toBeDefined();
+    expect(screen.queryByText("succeeded")).toBeNull();
   });
 });
 
@@ -1065,9 +1075,9 @@ describe("transcript windowing", () => {
     expect(container.querySelectorAll("[data-turn-speaker]")).toHaveLength(1);
     // 120 live entries: the last 119 `tool_call`s plus the `tool_result`, which folds into a call
     // that is not here and therefore draws nothing of its own.
-    expect(screen.getAllByText("[tool] Read")).toHaveLength(119);
-    expect(screen.queryByText(`[tool] ${UNKNOWN_TOOL_NAME}`)).toBeNull();
-    expect(screen.queryByText("[ok] slept")).toBeNull();
+    expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(119);
+    expect(container.querySelector(`[data-tool-call="${UNKNOWN_TOOL_NAME}"]`)).toBeNull();
+    expect(screen.queryByText("slept")).toBeNull();
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("182");
   });
 
@@ -1091,9 +1101,9 @@ describe("transcript windowing", () => {
     // Backed off onto call 119, so the window is that call plus every result - each of which now has
     // the call it folds into. Nothing renders as an orphan and nothing renders empty.
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("119");
-    expect(screen.getAllByText("[tool] Read")).toHaveLength(1);
-    expect(screen.getByText("[ok] body 119")).toBeDefined();
-    expect(screen.queryByText(`[tool] ${UNKNOWN_TOOL_NAME}`)).toBeNull();
+    expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(1);
+    expect(screen.getByText("body 119")).toBeDefined();
+    expect(container.querySelector(`[data-tool-call="${UNKNOWN_TOOL_NAME}"]`)).toBeNull();
   });
 
   /**
