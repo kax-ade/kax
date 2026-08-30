@@ -30,8 +30,12 @@ test.describe("machine session horizon", () => {
   /**
    * Open the machine's menu, which is the row's **context menu**: right-click it.
    *
-   * There is no `...` to click any more -- it gave its slot back to the `+` -- so this is also the
-   * one case in the file that would notice if the row stopped listening for `contextmenu` at all.
+   * There is no `...` to click. It gave its slot back to the `+` (design 2026-08-28), came back for
+   * one release to answer touch and assistive tech (#529), and is gone for good now that the
+   * machine's *name* opens a settings page carrying these same two controls (design 2026-08-30). So
+   * this is the one case in the file that would notice if the row stopped listening for
+   * `contextmenu` at all -- and `e2e/machine-settings-view.spec.ts` is the one that would notice if
+   * the page stopped offering the controls the menu is now merely an accelerator for.
    */
   async function openMenu(page: Page): Promise<void> {
     await page.locator(ROW).first().click({ button: "right" });

@@ -10,12 +10,14 @@ import type {
 import { useState } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { MachineRowMenu } from "../MachineRowMenu.js";
-import { MachineSettingsModal } from "./MachineSettingsModal.js";
+import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
+import { WorkspacePageHost } from "../workspacePages/WorkspacePageHost.js";
+import { resetWorkspacePage } from "../workspacePages/route.js";
 import { stubPathTree } from "../../test-support/path-tree-stub.js";
 
 /*
@@ -133,19 +135,31 @@ function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; 
   return store;
 }
 
+/*
+  The page is route state now, so a case that opened it through a caller could leak its route into
+  the next one -- `route.ts` is a module-level slot and vitest shares the module graph across a file.
+*/
+beforeEach(() => {
+  resetWorkspacePage();
+});
+
 function renderModal(store: ReturnType<typeof createSessionStore>, controller: Controller) {
   return render(
     <AppProvider value={{ store, controller }}>
-      <MachineSettingsModal open machineId="m-1" machineName="Studio" onClose={vi.fn()} />
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "folders", nonce: 1 }}
+      />
     </AppProvider>,
   );
 }
 
-/** The same modal opened straight onto the Providers page, which is what `initialSection` does. */
+/** The same page opened straight onto Providers, which is what a caller's `section` does. */
 function renderProviders(store: ReturnType<typeof createSessionStore>, controller: Controller) {
   return render(
     <AppProvider value={{ store, controller }}>
-      <MachineSettingsModal open machineId="m-1" machineName="Studio" initialSection="providers" onClose={vi.fn()} />
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "providers", nonce: 1 }}
+      />
     </AppProvider>,
   );
 }
@@ -288,17 +302,23 @@ function OpenMenu({ machineId = "m-1", name = "Studio" }: { machineId?: string; 
 
 describe("MachineRowMenu -> machine settings", () => {
   /*
-    The route to this modal is a menu item rather than a gear (design 2026-08-28), and the menu is the
-    row's right-click menu -- so the case starts with it open. Kept here rather than in
-    `MachineRowMenu`'s own suite because what it proves is about the *modal*: that it opens, and that
-    it survives the menu content unmounting underneath it, which is the failure the open state living
-    on the menu's owner exists to prevent.
+    The route to this page is a menu item (design 2026-08-28), and the menu is the row's right-click
+    menu -- so the case starts with it open. Kept here rather than in `MachineRowMenu`'s own suite
+    because what it proves is about the *page*: that it opens, and that it survives the menu content
+    unmounting underneath it.
+
+    `WorkspacePageHost` is mounted beside the menu rather than stubbed, so this drives the real
+    wiring end to end: the item writes a module-level route, the React tree that rendered the click
+    is torn down, and the host -- which is not part of it -- paints the page anyway. That
+    independence is the whole reason the modal's `useState` had to live outside the menu content and
+    the route does not.
   */
-  it("opens machine settings, and the modal outlives the menu", async () => {
+  it("opens machine settings, and the page outlives the menu", async () => {
     const store = seed();
     render(
       <AppProvider value={{ store, controller: stubController() }}>
         <OpenMenu />
+        <WorkspacePageHost />
       </AppProvider>,
     );
     await userEvent.click(await screen.findByLabelText("settings for Studio"));
@@ -306,13 +326,12 @@ describe("MachineRowMenu -> machine settings", () => {
     // would match twice.
     expect(await screen.findByLabelText("machine settings sections")).toBeTruthy();
     expect(screen.getByText("The folders you work in on Studio.")).toBeTruthy();
-    // The menu itself is gone - which is the point. A `useState` held inside the menu's content
-    // would have been destroyed with it, and the modal above would never have appeared.
+    // The menu itself is gone - which is the point.
     expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 
-describe("MachineSettingsModal - local folders", () => {
+describe("MachineSettingsPage - local folders", () => {
   it("lists this machine's registered folders and nobody else's", () => {
     const store = seed({
       projects: [project(), project({ projectId: "p-2", machineId: "m-2", name: "elsewhere", path: "C:/other" })],
@@ -582,7 +601,7 @@ describe("MachineSettingsModal - local folders", () => {
  * what the component does: the roster's copy arrives once per connection and would not move after a
  * write, so the surface doing the editing cannot be the one reading a boot-time snapshot.
  */
-describe("MachineSettingsModal - providers", () => {
+describe("MachineSettingsPage - providers", () => {
   const withProviders = (over: Partial<Controller> = {}) =>
     stubController({ readMachineProviders: vi.fn(async () => snapshot()), ...over });
 

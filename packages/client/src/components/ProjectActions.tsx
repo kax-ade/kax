@@ -3,6 +3,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
+import { openMachineSettings } from "./workspacePages/route.js";
 import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
 
 /**
@@ -29,19 +30,17 @@ import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
  * The menu half: reaching the permissions of the machines the selected project lives on.
  *
  * Rendered inside the switcher's `DropdownMenuContent`, so it returns a fragment of items rather
- * than a menu of its own - and therefore **owns no dialog state**. Selecting an item unmounts the
- * menu content and everything React rendered inside it, so a modal (or the `useState` that decides
- * to show one) held here would be destroyed in the same tick it was asked for, and the action would
- * silently do nothing. The choice is reported upwards instead, and the switcher opens the dialog
- * from a sibling that outlives the menu.
+ * than a menu of its own. That used to mean it could **own no dialog state**: selecting an item
+ * unmounts the menu content and everything React rendered inside it, so a modal -- or the
+ * `useState` that decided to show one -- held here was destroyed in the same tick it was asked for,
+ * and the action silently did nothing. The choice was reported upwards, and the switcher opened the
+ * dialog from a sibling that outlived the menu.
+ *
+ * Machine settings is a workspace page now, so the request survives on its own: `openMachineSettings`
+ * writes to a module-level route that no React tree owns. The item calls it here, and the switcher
+ * is one piece of state and one prop lighter for it.
  */
-export function ProjectActions({
-  entry,
-  onPermissions,
-}: {
-  entry: ProjectEntry;
-  onPermissions: (machineId: string) => void;
-}) {
+export function ProjectActions({ entry }: { entry: ProjectEntry }) {
   const t = useT();
   const machines = useSessionState((s) => s.machines);
   const activeServer = useSessionState(selectActiveServer);
@@ -72,7 +71,11 @@ export function ProjectActions({
           <DropdownMenuItem
             key={machineId}
             aria-label={t("project.projectActions.permissionsAria", vars)}
-            onSelect={() => onPermissions(machineId)}
+            /* No `returnTo`: this menu hangs off the switcher, not off a page, so the way back is
+               the chat underneath -- which is exactly what closing the page gives. */
+            onSelect={() =>
+              openMachineSettings({ machineId, machineName: vars.machine, section: "permissions" })
+            }
           >
             <span className="text-sm">{t("project.projectActions.permissionsLabel", vars)}</span>
           </DropdownMenuItem>

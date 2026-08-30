@@ -5,7 +5,8 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
-import { MachineRowMenu, MachineRowMenuButton, type MenuAnchor } from "./MachineRowMenu.js";
+import { MachineRowMenu, type MenuAnchor } from "./MachineRowMenu.js";
+import { openMachineSettings } from "./workspacePages/route.js";
 import { MachineStatusDot } from "./MachineRowMarks.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
@@ -37,22 +38,34 @@ import type { HostGroup } from "./session-list.js";
  * them -- the reader's eye had to skip a column to reach the names it came for.
  *
  * The right end is the machine's **state and its one action**, in that order: how many chats the
- * fold is hiding, what you may do here, the `⋯` that is invisible until wanted, and the `+` that
- * starts a chat. The action is outermost, where the pointer already is when it comes in from the
- * edge, and because a glyph moving under the cursor as the row's state changes is worse than a
- * count that does -- which is also why the `⋯` reserves its slot at `opacity-0` rather than being
- * conditionally rendered. Nothing on the row moves when it fades in.
+ * fold is hiding, what you may do here, and the `+` that starts a chat. The action is outermost,
+ * where the pointer already is when it comes in from the edge, and because a glyph moving under the
+ * cursor as the row's state changes is worse than a count that does.
  *
  * Everything at both ends is `shrink-0`, so the name is still the only thing that gives way. The
  * spacer between them is what holds the two apart -- the name grows into it, so it collapses first.
  *
+ * # The name is the way into the machine's settings
+ *
+ * A `⋯` sat between the permission glyph and the `+` for one release, opening the same menu as a
+ * right-click. It is gone (design 2026-08-30) and the *name* is a button now, because the two were
+ * answering the same question badly: a machine's settings are a place, and a place is reached by
+ * pressing the thing that names it, not by finding a glyph that appears on hover and choosing an
+ * item from a list. `openMachineSettings` opens {@link MachineSettingsPage} on Local folders.
+ *
+ * This is also what keeps the removal honest. The `⋯` came back once (#529) because right-click
+ * alone left ordering, horizon and settings **unreachable** on touch and unannounced to a screen
+ * reader. All three are now on a page a plain button opens, so nothing is mouse-only; what the row
+ * lost is an accelerator, not a route.
+ *
  * # Right-click is the rest of it
  *
- * Ordering, horizon and settings are on the row's context menu ({@link MachineRowMenu}), which is
- * what gave the `+` its slot back. The handler is on the whole `<h3>` rather than on the name: the
- * target of a right-click is the row, and a reader who hits the gap between two glyphs has still
+ * Ordering and horizon are also on the row's context menu ({@link MachineRowMenu}), where they are a
+ * click away rather than a page away. The handler is on the whole `<h3>` rather than on the name:
+ * the target of a right-click is the row, and a reader who hits the gap between two glyphs has still
  * hit the machine. It also means the <kbd>Menu</kbd> key opens it from whichever control inside the
- * row has focus, since browsers deliver that as a `contextmenu` event that bubbles.
+ * row has focus, since browsers deliver that as a `contextmenu` event that bubbles -- and the name
+ * being a button is what guarantees every row has such a control in every state.
  */
 export function MachineSection({
   host,
@@ -115,27 +128,11 @@ export function MachineSection({
     const live = recorded !== null && recorded.isConnected && rowRef.current?.contains(recorded) === true;
     (live ? recorded : foldRef.current)?.focus();
   };
-  /** No menu on the pending row, and therefore no right-click and no `⋯` on it either. */
-  const menu = addSlot === undefined;
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
   /**
-   * Open the menu at the `⋯`, rather than wherever the pointer last was.
-   *
-   * The anchor is a point either way -- see {@link MenuAnchor} -- so this hands it the button's own
-   * bottom-left corner and the menu drops from the control that opened it, which is what a reader
-   * expects of a button and what a right-click deliberately does *not* do.
-   *
-   * Focus is recorded explicitly instead of read off `document.activeElement`, because a click may
-   * not have moved it here at all: some browsers do not focus a button on mousedown, so the
-   * right-click path's "whatever is focused" rule would send Escape somewhere else entirely.
+   * No menu on the pending row, and therefore no right-click on it either -- and no settings, since
+   * a box that is not enrolled has no id to configure.
    */
-  const openMenuAtButton = () => {
-    const button = menuButtonRef.current;
-    if (button === null) return;
-    const box = button.getBoundingClientRect();
-    returnFocusTo.current = button;
-    setMenuAt({ x: box.left, y: box.bottom });
-  };
+  const menu = addSlot === undefined;
 
   return (
     <div className="mb-1">
@@ -185,8 +182,37 @@ export function MachineSection({
           unknown={!host.known && host.pending !== true}
         />
         {/* No `flex-1`: the name takes the width it needs and the spacer below yields it, so a short
-            name keeps its fold adjacent instead of stranding it half a row away. */}
-        <span className="min-w-0 truncate">{host.name}</span>
+            name keeps its fold adjacent instead of stranding it half a row away.
+
+            A button on every enrolled row, and plain text on the pending one -- the same gate the
+            menu is behind, and for the same reason: there is nothing to open for a box with no id.
+
+            `HIT_TARGET_24` like its neighbours, because the text line is **16px** and that is under
+            the floor the rest of the row is held to -- measured, not assumed: the assertion in
+            `e2e/hit-targets.spec.ts` was written first and failed at 16. The square is a centred
+            `::before` and costs no layout, so the row keeps its height.
+
+            **The truncation moved to an inner `<span>` for that to work at all.** `truncate` is
+            `overflow: hidden`, which clips an absolutely-positioned pseudo-element to the padding
+            box -- so a `truncate` button would have reported a 24px target to `getComputedStyle` and
+            offered a 16px one to the pointer. Nothing but a real browser measurement catches that;
+            `hitBox` reads the computed square, and the `hits()` check beside it is what proves the
+            square is genuinely clickable rather than merely declared.
+
+            `text-left` because a button centres its text and the row does not. */}
+        {menu ? (
+          <button
+            type="button"
+            aria-label={t("session.chatList.machineSettingsAria", { machine: host.name })}
+            title={t("session.chatList.machineSettingsTitle")}
+            className={`min-w-0 rounded text-left hover:text-foreground hover:underline ${HIT_TARGET_24} ${FOCUS_RING}`}
+            onClick={() => openMachineSettings({ machineId: host.machineId, machineName: host.name, section: "folders" })}
+          >
+            <span className="block truncate">{host.name}</span>
+          </button>
+        ) : (
+          <span className="min-w-0 truncate">{host.name}</span>
+        )}
         {/* At most one row in the list carries this: `useThisMachineId` returns a single id, or
             nothing at all in a local context, where the one machine is already *named* "This
             machine" and a mark saying the same would have nothing to distinguish it from. */}
@@ -226,19 +252,6 @@ export function MachineSection({
             own note on why "not asked yet" must not be painted as a refusal. On the row rather than
             under it now, so the answer landing no longer changes the header's height. */}
         <MachinePermissionIcon machineId={host.machineId} />
-        {/* Inside the `+`, not outside it: the `+` stays the outermost thing on the row, because it
-            is the action a reader comes to this row to take and the edge is where the pointer
-            arrives. This one is the escape hatch, so it sits between the glyphs it belongs with and
-            the action it does not. It is `opacity-0` at rest, so the slot it reserves is the only
-            width it ever spends -- nothing on the row moves when it appears. */}
-        {menu ? (
-          <MachineRowMenuButton
-            ref={menuButtonRef}
-            name={host.name}
-            open={menuAt !== null}
-            onOpen={openMenuAtButton}
-          />
-        ) : null}
         {addSlot ?? <MachineNewChatButton machineId={host.machineId} name={host.name} known={host.known} />}
         {menu ? (
           <MachineRowMenu

@@ -5,6 +5,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { MachineSection } from "./MachineSection.js";
+import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 import type { HostGroup } from "./session-list.js";
 import type { SessionSummary } from "@cadre/protocol";
 
@@ -220,12 +221,14 @@ describe("MachineSection - what the header says", () => {
     );
     expect(rowOrder(headerAndSiblings().header)).toEqual([
       "machine online",
-      "Studio",
+      // The name, which is a button now and therefore announces what pressing it does rather than
+      // only what it says. `rowOrder` reports the accessible name, so this slot reads "settings for
+      // Studio" while the visible text is still "Studio".
+      "settings for Studio",
       "expand Studio",
       "spacer",
       "2",
       "You can run and type here",
-      "more actions for Studio",
       "new chat on Studio",
       "menu anchor",
     ]);
@@ -241,98 +244,109 @@ describe("MachineSection - what the header says", () => {
     const order = rowOrder(headerAndSiblings().header);
     expect(order).toEqual([
       "machine online",
-      "Studio",
+      "settings for Studio",
       "collapse Studio",
       "spacer",
       "You can run and type here",
-      "more actions for Studio",
       "new chat on Studio",
       "menu anchor",
     ]);
   });
 
   /*
-    Two trailing controls: the `⋯` and, outermost, the `+`.
+    One trailing control, the `+`, and the machine's **name** as the way into its settings.
 
-    The `⋯` came back (design 2026-08-30) after right-click-only left the menu unreachable on touch
-    and unannounced to a screen reader. This asserts the **announcement**, which is the half a
-    "renders a button" test would miss: a control that opens a menu has to say so, or a reader has
-    no reason to press it and no cue that <kbd>Menu</kbd> would do anything either.
+    The `⋯` that used to sit between them is gone (design 2026-08-30). What replaces it is not
+    another glyph: the name is a real button, so the row's one non-obvious action is on the one thing
+    a reader was already looking at. This pins the announcement as well as the element, because the
+    button's visible text says only "Studio" -- the accessible name is the sole place the row states
+    that pressing it opens settings.
   */
-  it("offers a plus, and a menu button that announces itself", () => {
+  it("makes the name the button that opens machine settings", () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     const { header } = headerAndSiblings();
     expect(within(header).getByLabelText("new chat on Studio")).toBeTruthy();
 
-    const trigger = within(header).getByRole("button", { name: "more actions for Studio" });
-    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    const trigger = within(header).getByRole("button", { name: "settings for Studio" });
+    expect(trigger.textContent).toBe("Studio");
     /*
-      In the tab order while invisible. `opacity-0` rather than `hidden`/conditional rendering is
-      what makes that true, and it is the difference between "revealed on hover" and "mouse-only":
-      a `disabled` or unrendered control cannot be tabbed to, so focus could never reveal it.
-
       A **native button with no `tabindex` at all**, rather than `tabindex !== "-1"`. That weaker
-      check passes for `tabindex="-2"`, and for a `<span role="button">` carrying no `tabindex` --
-      which is exactly the regression that would take this out of the tab order while leaving every
-      other assertion here green. Sequential reachability is then demonstrated rather than inferred,
-      in the test below.
+      check passes for `tabindex="-2"` and for a `<span role="button">` carrying no `tabindex`, which
+      is exactly the regression that would take the row's only focus host out of the tab order while
+      leaving every other assertion here green -- and with it the <kbd>Menu</kbd>-key route to the
+      context menu, which needs *something* inside the row to be focused.
     */
     expect(trigger.tagName).toBe("BUTTON");
     expect(trigger.hasAttribute("disabled")).toBe(false);
     expect(trigger.hasAttribute("tabindex")).toBe(false);
 
-    // The gear's label is reused *inside* the menu, so this assertion is about the header specifically.
-    expect(within(header).queryByLabelText("settings for Studio")).toBeNull();
+    // And nothing left on the row that opens a menu: right-click is the only route to it now. The
+    // 0x0 anchor carries `aria-haspopup` too, hence the exclusion rather than a bare query.
+    expect(within(header).queryByRole("button", { name: "more actions for Studio" })).toBeNull();
+    const advertised = [...header.querySelectorAll("[aria-haspopup=menu]")].filter(
+      (node) => node.getAttribute("aria-hidden") !== "true",
+    );
+    expect(advertised).toEqual([]);
+  });
+
+  /*
+    Pressing it asks for the page, on Local folders.
+
+    Asserted on the route rather than by mounting `WorkspacePageHost`: what this row is responsible
+    for is the *request*. Rendering the page here would drag `LocalFoldersSection` and its controller
+    into a suite about a sidebar row, and would fail for reasons that have nothing to do with it.
+  */
+  it("asks for this machine's settings page, landing on folders", async () => {
+    const user = userEvent.setup();
+    resetWorkspacePage();
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    await user.click(within(headerAndSiblings().header).getByRole("button", { name: "settings for Studio" }));
+    expect(getWorkspaceRoute()).toMatchObject({
+      page: "machine",
+      machineId: "m-1",
+      machineName: "Studio",
+      section: "folders",
+    });
   });
 
 });
 
 describe("MachineSection - right-click is the rest of the row", () => {
   /*
-    The `⋯` is the other way in, and the one that works without a right-click at all -- which is the
-    whole reason it exists (design 2026-08-30). A plain click, because that is what a touch tap and a
-    keyboard <kbd>Enter</kbd> both arrive as.
+    The keyboard route, which is the one the `⋯` used to carry and the reason its removal is not a
+    regression: <kbd>Menu</kbd>/<kbd>Shift+F10</kbd> arrive as a `contextmenu` event that bubbles to
+    the header from whichever control inside the row has focus. The name being a button is what
+    guarantees there *is* such a control on every enrolled row -- before this the row could be
+    entered only at the fold, and a row whose name was plain text had nothing to press the key on.
 
-    Escape then hands focus **to the button**, not to the fold. The row's fallback is the fold, so a
-    test that only checked "focus went somewhere in the row" would pass with the button's own state
-    thrown away -- and a reader who tabbed to the `⋯`, opened it and dismissed it would silently find
-    themselves one control to the left.
+    **Tabbed to, not focused programmatically.** `name.focus()` alone would prove the element can
+    hold focus and say nothing about whether a reader can get there; the status dot before it is a
+    `role="img"` and skipped, so the name is the row's first stop and one Tab from outside is the
+    claim.
+
+    Escape then hands focus back **to the name**, not to the fold. The row's fallback is the fold, so
+    a test that only checked "focus went somewhere in the row" would pass with the recorded control
+    thrown away -- and a reader who opened the menu from the name would silently find themselves one
+    control to the right of where they started.
   */
-  it("opens from the button, and gives it focus back", async () => {
+  it("opens from the focused name, and gives it focus back", async () => {
     const user = userEvent.setup();
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     const { header } = headerAndSiblings();
-    const trigger = within(header).getByRole("button", { name: "more actions for Studio" });
-    /*
-      By the fold's own two sentences, and anchored. `/Studio$/` alone matches three buttons on this
-      row, and `[aria-expanded]` now matches two -- the `⋯` carries it as well.
-    */
-    const fold = within(header).getByRole("button", { name: /^(collapse|expand) Studio$/ });
+    const name = within(header).getByRole("button", { name: "settings for Studio" });
 
-    /*
-      **Tabbed to, not focused programmatically.** `trigger.focus()` would prove the element can hold
-      focus and say nothing about whether a reader can *get* there -- the permission glyph between
-      them is a `role="img"` and skipped, so the fold is the previous stop and one Tab is the claim.
-      This is the assertion that fails if the button is ever made `opacity-0` by a means that also
-      takes it out of the tab order.
-    */
-    fold.focus();
     await user.tab();
-    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).toBe(name);
 
-    // Opened from the keyboard, which is also what a touch tap arrives as. `fireEvent.click` would
-    // bypass the native activation this is meant to exercise.
-    await user.keyboard("{Enter}");
+    // What the browser delivers for the Menu key, from the element that has focus.
+    fireEvent.contextMenu(name, { clientX: 40, clientY: 60 });
 
     expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(document.activeElement).toBe(name));
   });
 
   /*
@@ -342,8 +356,14 @@ describe("MachineSection - right-click is the rest of the row", () => {
   it("opens the machine's menu, naming the machine", async () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     fireEvent.contextMenu(headerAndSiblings().header, { clientX: 40, clientY: 60 });
-    expect(await screen.findByRole("menu", { name: "more actions for Studio" })).toBeTruthy();
-    expect(screen.getByLabelText("settings for Studio")).toBeTruthy();
+    const menu = await screen.findByRole("menu", { name: "more actions for Studio" });
+    /*
+      Scoped to the menu, because the row's name carries this same label: one action offered twice
+      (the name and this item), deliberately sharing one phrasing so it does not read as two. An
+      unscoped `getByLabelText` matched both and failed on the ambiguity -- which is the assertion
+      doing its job, and the reason it is anchored to the menu rather than made vaguer.
+    */
+    expect(within(menu).getByLabelText("settings for Studio")).toBeTruthy();
   });
 
   /*

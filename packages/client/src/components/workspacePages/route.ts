@@ -18,19 +18,42 @@
  * There is no history and no back. A page is a place the sidebar sends you, and the way back is
  * the chat list, which never left the screen. A stack would need a rule for what happens when the
  * workspace changes underneath it, for a cost nobody asked to pay.
+ *
+ * `machine` bends that once, and only once: it is the single page reachable *from another page*
+ * (workspace settings > Machines > permissions), so it carries a `returnTo` naming the anchor to go
+ * back to. One optional field, not a history - see {@link MachineSettingsRoute.returnTo}.
+ *
+ * # Why the route is a union
+ *
+ * `machine` needs a machine, and the other three must not carry one. A single interface with every
+ * field optional would let `{ page: "machine" }` typecheck with nothing to render and
+ * `{ page: "search", machineId }` typecheck with a field nothing reads. Discriminating on `page`
+ * makes the host's `route.page === "machine"` branch narrow to a shape that has the id, so the page
+ * component takes the route itself rather than six props unpacked from it.
  */
 
 import { useSyncExternalStore } from "react";
+import type { Vendor } from "@cadre/protocol";
 
-export type WorkspacePageId = "search" | "settings" | "members";
+export type WorkspacePageId = "search" | "settings" | "members" | "machine";
+
+/** The three that are opened by name alone, which is every page the workspace nav lists. */
+export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine">;
 
 /** A heading on the settings page a caller can ask to be scrolled to. */
 export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "machines";
 
-export interface WorkspaceRoute {
-  readonly page: WorkspacePageId;
-  /** Where to land on the settings page. `undefined` means the top. */
-  readonly anchor?: WorkspaceSettingsAnchor;
+/**
+ * Which page of machine settings is open.
+ *
+ * `view` is the machine's own session-list order and horizon. It is here rather than only on the
+ * row's context menu because the `...` that used to open that menu is gone: the menu is a
+ * mouse-and-keyboard accelerator now, and this is the route a touch reader has to it.
+ */
+export type MachineSettingsSection = "view" | "folders" | "providers" | "permissions";
+
+/** What every route carries, whichever page it names. */
+interface RouteCommon {
   /**
    * Bumped on every open request.
    *
@@ -40,6 +63,40 @@ export interface WorkspaceRoute {
    */
   readonly nonce: number;
 }
+
+export interface MachineSettingsRoute extends RouteCommon {
+  readonly page: "machine";
+  readonly machineId: string;
+  /**
+   * What to call the machine in the page header.
+   *
+   * Carried rather than resolved from the roster, because the roster is not always the source: a
+   * machine a session named but no roster entry covers (`machine-off-roster-session`) has a name on
+   * its host group and nothing in `state.machines`. Every caller already holds the name it drew on
+   * the row it was clicked from, so passing it costs nothing and works in the case a lookup does
+   * not. The cost is a stale title if the machine is renamed while the page is open, which is a
+   * trade a rename does not currently make anyway.
+   */
+  readonly machineName: string;
+  readonly section: MachineSettingsSection;
+  /** Which agent's page is open under Providers. Meaningless for the other sections. */
+  readonly vendor?: Vendor;
+  /**
+   * The settings-page anchor to offer a way back to, for the one caller that opens this from
+   * another page. Absent for every other route in, where the way back is the chat underneath.
+   */
+  readonly returnTo?: WorkspaceSettingsAnchor;
+}
+
+export type WorkspaceRoute =
+  | (RouteCommon & { readonly page: "search" })
+  | (RouteCommon & { readonly page: "members" })
+  | (RouteCommon & {
+      readonly page: "settings";
+      /** Where to land on the settings page. `undefined` means the top. */
+      readonly anchor?: WorkspaceSettingsAnchor;
+    })
+  | MachineSettingsRoute;
 
 let route: WorkspaceRoute | undefined;
 let nonce = 0;
@@ -55,9 +112,42 @@ function emit(): void {
  * A fresh object every time, never a mutated one: `useSyncExternalStore` compares snapshots by
  * identity, so an in-place edit would leave every subscriber rendering the previous page.
  */
-export function openWorkspacePage(id: WorkspacePageId, anchor?: WorkspaceSettingsAnchor): void {
+export function openWorkspacePage(id: PlainWorkspacePageId, anchor?: WorkspaceSettingsAnchor): void {
   nonce += 1;
-  route = { page: id, ...(anchor === undefined ? {} : { anchor }), nonce };
+  route =
+    id === "settings"
+      ? { page: id, ...(anchor === undefined ? {} : { anchor }), nonce }
+      : { page: id, nonce };
+  emit();
+}
+
+/**
+ * Show one machine's settings. The only way to build a `machine` route, and the reason it is not
+ * {@link openWorkspacePage} with more arguments: three of these fields are required and none of them
+ * mean anything on the other pages.
+ *
+ * `section` is required rather than defaulted here, so that every call site says where it lands and
+ * a reader of the call site can see it. The rail passes the machine straight back through with a new
+ * section, which is what makes the rail's position route state rather than a second copy of it.
+ */
+export function openMachineSettings(options: {
+  machineId: string;
+  machineName: string;
+  section: MachineSettingsSection;
+  vendor?: Vendor;
+  returnTo?: WorkspaceSettingsAnchor;
+}): void {
+  nonce += 1;
+  const { machineId, machineName, section, vendor, returnTo } = options;
+  route = {
+    page: "machine",
+    machineId,
+    machineName,
+    section,
+    ...(vendor === undefined ? {} : { vendor }),
+    ...(returnTo === undefined ? {} : { returnTo }),
+    nonce,
+  };
   emit();
 }
 
@@ -69,7 +159,7 @@ export function closeWorkspacePage(): void {
 }
 
 /** Open it, or close it if it is already the one on screen - what a nav row's second press means. */
-export function toggleWorkspacePage(id: WorkspacePageId): void {
+export function toggleWorkspacePage(id: PlainWorkspacePageId): void {
   if (route?.page === id) closeWorkspacePage();
   else openWorkspacePage(id);
 }
@@ -97,6 +187,18 @@ export function useWorkspaceRoute(): WorkspaceRoute | undefined {
 /** Just which page, for the nav rows that only need to know which one to mark. */
 export function useWorkspacePage(): WorkspacePageId | undefined {
   return useWorkspaceRoute()?.page;
+}
+
+/**
+ * The open route, read outside React.
+ *
+ * For the callers that *cause* a page to open and want to assert that they did, without standing up
+ * `WorkspacePageHost` and everything the page renders underneath it. `MachineSection`'s suite is
+ * about a row in the sidebar; making it mount a settings page to prove the row asked for one would
+ * be testing the page from the wrong file.
+ */
+export function getWorkspaceRoute(): WorkspaceRoute | undefined {
+  return route;
 }
 
 /** Test hook: drop the open page so one case cannot leak into the next. */

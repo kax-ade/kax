@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
-import { MachineSettingsModal, type MachineSection } from "./MachineSettingsModal.js";
+import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
+import type { MachineSettingsSection } from "../workspacePages/route.js";
 
 /**
  * **Machine settings are read-only unless the relay says you may write here.**
@@ -101,7 +102,7 @@ function stubController(): Controller {
   } as unknown as Controller;
 }
 
-function mount(section: MachineSection, permission?: "none" | "read" | "write") {
+function mount(section: MachineSettingsSection, permission?: "none" | "read" | "write") {
   const store = createSessionStore();
   store.getState().setMachines([
     { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
@@ -112,7 +113,9 @@ function mount(section: MachineSection, permission?: "none" | "read" | "write") 
   const controller = stubController();
   render(
     <AppProvider value={{ store, controller }}>
-      <MachineSettingsModal open machineId="m-1" machineName="Studio" initialSection={section} onClose={vi.fn()} />
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section, nonce: 1 }}
+      />
     </AppProvider>,
   );
   return controller;

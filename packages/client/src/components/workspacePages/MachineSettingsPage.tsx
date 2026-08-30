@@ -1,0 +1,236 @@
+import { useState } from "react";
+import { ChevronLeft } from "lucide-react";
+import type { Vendor } from "@cadre/protocol";
+import { useT, type MessageKey } from "../../i18n/index.js";
+import { cn } from "../../lib/utils.js";
+import { LocalFoldersSection } from "../machine/LocalFoldersSection.js";
+import { ProvidersSection } from "../machine/ProvidersSection.js";
+import { PermissionsSection } from "../machine/PermissionsSection.js";
+import { ViewSection } from "../machine/ViewSection.js";
+import { openWorkspacePage, type MachineSettingsRoute, type MachineSettingsSection } from "./route.js";
+
+/**
+ * Keys, not labels, and for the reason `SettingsModal` gives: the array is module scope, so
+ * resolving the text here would translate it once at import and pin the rail to the launch language.
+ */
+const SECTIONS = [
+  { id: "view", labelKey: "machine.settings.view" },
+  { id: "folders", labelKey: "machine.settings.folders" },
+  { id: "providers", labelKey: "machine.settings.providers" },
+  { id: "permissions", labelKey: "machine.settings.permissions" },
+] as const satisfies readonly {
+  id: MachineSettingsSection;
+  labelKey: MessageKey;
+}[];
+
+/**
+ * The agents, in the order the rail lists them — and *all three* even where a machine cannot run
+ * one, for the reason `ProvidersSection` gives: configuration is exactly what somebody does before a
+ * vendor has ever run here.
+ */
+const PROVIDER_VENDORS: readonly Vendor[] = ["claude", "codex", "gemini"];
+
+/** Product names, spelled the same in every language. `SessionPanel` keeps the same map. */
+const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+
+/**
+ * Per-machine settings, as a page in the editor area.
+ *
+ * # Why it stopped being a dialog
+ *
+ * It was an 820x560 `Modal` opened from a gear on a machine row, sized to match `SettingsModal` so
+ * the two scopes read alike. The machine row lost its `...` (design 2026-08-30), which took the gear
+ * with it and left the machine's *name* as the way in - and a name is a link to a place, not a
+ * button that summons a box over the conversation you were reading. So this is a workspace page:
+ * same `WorkspacePageHost` frame as Search, Workspace settings and Members, with the same Escape,
+ * the same close button, and the same rule that going to a conversation dismisses it.
+ *
+ * The app-level `SettingsModal` is still a dialog, and the family resemblance survives that: the
+ * rail, the `aria-current="page"` marking and the Providers group are unchanged. What changed is
+ * the frame around them, which is the part that was making a claim about the machine's importance
+ * that it could not keep.
+ *
+ * # The route says where to *land*; the rail moves on its own
+ *
+ * `section` and `vendor` are local state seeded from the route, not read from it every render. The
+ * alternative -- a rail click being an `openMachineSettings` with a new section -- is tempting
+ * because it deletes this state, and it is wrong: it would make the rail work only while something
+ * is publishing a route, so this component could not be rendered on its own. The scenario registry
+ * renders it on its own seventeen times, and so does every case in `MachineSettingsPage.test.tsx`.
+ * A component whose navigation only works inside one particular host is a component you cannot
+ * photograph or test without standing the host up first.
+ *
+ * Re-seeded when a **caller** opens the page again, which is what {@link MachineSettingsRoute.nonce}
+ * is for. Two of the four callers land on a section other than the rail's default, so "already open
+ * on Providers, asked for Permissions" is a real sequence and the local copy has to yield to it.
+ * Done during render rather than in an effect -- React's documented answer for adjusting state when
+ * a prop changes -- because an effect can only correct the position *after* the render it missed has
+ * been committed, so the page would paint once on the wrong section and then swap.
+ *
+ * The machine itself is not handled here: `WorkspacePageHost` keys this component on `machineId`, so
+ * a different machine is a different mount and `useState` seeds it correctly by construction.
+ */
+export function MachineSettingsPage({
+  route,
+  fetchImpl,
+}: {
+  route: MachineSettingsRoute;
+  /** A test seam, forwarded to the one section that talks to the relay over REST. */
+  fetchImpl?: typeof fetch;
+}) {
+  const t = useT();
+  const { machineId, machineName, returnTo } = route;
+  const [section, setSection] = useState<MachineSettingsSection>(route.section);
+  /**
+   * Which agent's page is open under Providers.
+   *
+   * Kept **beside** `section` rather than folded into it, and that is what makes the read lazy *and*
+   * singular: `ProvidersSection` stays at the same position in the tree while this changes, so React
+   * keeps the one instance -- and with it the one `machine.providers.read` the whole group needs.
+   * Encoding the vendor in `section` would remount on every rail click and ask the machine again
+   * each time, which is the regression a nested rail invites. Fenced by "asks the machine once,
+   * however many agent pages are visited".
+   */
+  const [vendor, setVendor] = useState<Vendor>(route.vendor ?? "claude");
+  /** The last open request this component has adopted. See the note on re-seeding above. */
+  const [seen, setSeen] = useState(route.nonce);
+  if (seen !== route.nonce) {
+    setSeen(route.nonce);
+    setSection(route.section);
+    // Only when the caller named one: a caller that opens Providers without saying which agent is
+    // asking for "wherever I was", and jumping back to Claude would undo a rail click.
+    if (route.vendor !== undefined) setVendor(route.vendor);
+  }
+
+  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+  const providers = current.id === "providers";
+
+  return (
+    <div className="flex h-full">
+      <nav
+        aria-label={t("machine.settings.navAria")}
+        className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2"
+      >
+        {/* No machine name at the top of the rail any more: the page header above says it, and it
+            says it in chrome that does not scroll. The dialog needed its own copy because a `Modal`
+            titles itself "Machine settings" and nothing in it named the box. */}
+        {SECTIONS.map((s) =>
+          /*
+            **Providers is a group, not a destination.** Each agent gets its own rail entry and its
+            own page, because "how does this machine sign in to Claude" and "…to Codex" are two
+            settings rather than two tabs of one. A parent that were *also* clickable would have to
+            invent a fourth thing to show, so the heading is a label and the three children carry
+            `aria-current`.
+          */
+          s.id === "providers" ? (
+            <div key={s.id} className="pt-1">
+              <div
+                id="machine-settings-providers-group"
+                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+              >
+                {t(s.labelKey)}
+              </div>
+              <div
+                role="group"
+                aria-labelledby="machine-settings-providers-group"
+                className="flex flex-col gap-0.5"
+              >
+                {PROVIDER_VENDORS.map((candidate) => {
+                  const here = providers && candidate === vendor;
+                  return (
+                    <button
+                      key={candidate}
+                      type="button"
+                      aria-current={here ? "page" : undefined}
+                      // Indented rather than badged, which is the whole of the nesting cue: seven
+                      // rows at `w-44` in a full-width page leave the rail well short of scrolling,
+                      // so the structure can be spatial rather than a disclosure.
+                      className={cn(
+                        "w-full rounded-md py-1 pl-5 pr-2 text-left text-xs",
+                        here ? "bg-background font-medium" : "hover:bg-background/60",
+                      )}
+                      onClick={() => {
+                        setSection("providers");
+                        setVendor(candidate);
+                      }}
+                    >
+                      {VENDOR_LABELS[candidate]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <button
+              key={s.id}
+              type="button"
+              aria-current={s.id === current.id ? "page" : undefined}
+              // `bg-background` for the selected row, like `SettingsModal`: this column is
+              // itself `bg-accent`, so accent on accent would make the selection invisible.
+              className={cn(
+                "w-full rounded-md px-2 py-1 text-left text-xs",
+                s.id === current.id ? "bg-background font-medium" : "hover:bg-background/60",
+              )}
+              onClick={() => setSection(s.id)}
+            >
+              {t(s.labelKey)}
+            </button>
+          ),
+        )}
+      </nav>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-2 px-4 py-2">
+          {/*
+            The one page reachable from another page, and therefore the one with a way back.
+
+            Rendered only when a caller asked for it, so the link never promises a history that does
+            not exist: arriving from a machine row leaves you with the chat underneath, which is what
+            the close button already returns to.
+          */}
+          {returnTo !== undefined ? (
+            <button
+              type="button"
+              className="flex shrink-0 items-center gap-0.5 rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={() => openWorkspacePage("settings", returnTo)}
+            >
+              <ChevronLeft className="h-3 w-3" aria-hidden />
+              {t("machine.settings.backToWorkspace")}
+            </button>
+          ) : null}
+          {/* A breadcrumb on the provider pages, because "Claude" alone would not say which of
+              the three settings scopes this page is. */}
+          <span className="min-w-0 truncate text-sm font-medium">
+            {providers
+              ? t("machine.settings.providerCrumb", { vendor: VENDOR_LABELS[vendor] })
+              : t(current.labelKey)}
+          </span>
+        </div>
+        <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
+          {current.id === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
+          {current.id === "folders" ? (
+            <LocalFoldersSection machineId={machineId} machineName={machineName} />
+          ) : null}
+          {/*
+            Mounted only while one of its pages is current, which is what makes its read lazy: the
+            section fires `machine.providers.read` on mount, and rendering both sections would send
+            that command to every machine whose settings anybody ever opened.
+
+            **One element for all three agents, not one per rail entry.** Only `vendor` changes as
+            the rail moves inside the group, so React reconciles rather than remounts and the read
+            happens once for the whole group -- which is what the tab strip this replaced gave for
+            free and a page-per-agent would otherwise have thrown away. The host keys this component
+            on the machine alone for the same reason; see its note.
+          */}
+          {providers ? (
+            <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
+          ) : null}
+          {/* Lazy for the same reason: this one reads the relay on mount, and an always-mounted
+              copy would ask about every machine whose settings anybody ever opened. */}
+          {current.id === "permissions" ? (
+            <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
