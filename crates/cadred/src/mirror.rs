@@ -176,6 +176,14 @@ impl MirrorManager<Tail> for ManagerMirrors {
     async fn refresh_liveness(&self) {
         self.0.refresh_liveness().await;
     }
+
+    fn tail_offset(&self, session_id: &str) -> Option<u64> {
+        self.0.mirror_tail_offset(session_id)
+    }
+
+    async fn remirror(&self, session_id: &str) {
+        self.0.remirror(session_id).await;
+    }
 }
 
 /// [`MirrorLocator`] over `@cadre/adapter`'s per-vendor first-line readers.

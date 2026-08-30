@@ -30,6 +30,10 @@ struct RecordingManager {
     /// because the freshness rule under test lives *in* the set — a double with its own comparison
     /// would be asserting the double.
     entries: Mutex<crate::mirror_entry::MirrorEntrySet>,
+    /// What a session's tailer claims to have read, when the test is playing one. `None` — the
+    /// default — is "this mirror has no tailer", which is what a deferred one really answers and
+    /// what leaves the stall watchdog disarmed for every test that is not about it.
+    offsets: Mutex<HashMap<String, u64>>,
 }
 
 /// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
@@ -156,6 +160,14 @@ impl MirrorManager<TestTail> for RecordingManager {
 
     async fn forget_entries(&self, paths: &[String]) {
         self.entries.lock().unwrap().forget(paths);
+    }
+
+    fn tail_offset(&self, session_id: &str) -> Option<u64> {
+        self.offsets.lock().unwrap().get(session_id).copied()
+    }
+
+    async fn remirror(&self, session_id: &str) {
+        self.push(format!("remirrored:{session_id}"));
     }
 }
 
@@ -820,6 +832,106 @@ async fn more_transcripts_than_the_old_listed_cap_are_all_listed() {
     assert!(
         !f.manager.calls().iter().any(|call| call.starts_with("drop")),
         "something was evicted to make room: {:?}",
+        f.manager.calls()
+    );
+}
+
+/// **new** — a tailer that has stopped reading a transcript that is still being written is rebuilt.
+///
+/// The reported defect: a mirror stops showing new output, and reopening the session does not help
+/// either. Reopening cannot help, because `session.attach` materialises a tailer only for a mirror
+/// that is *deferred* — one that is already live is left exactly as it is, working or not.
+///
+/// Every mechanism that could explain the stall was tested and none reproduced it: a line appended
+/// after an attach arrives, an evicted mirror that is reopened resumes, a replay of 1,278 real
+/// transcripts through the thread reconstructor drops nothing, and a freshly started daemon
+/// delivers 264 events for the conversation an hours-old one delivers 2 for. So this watches the
+/// invariant instead of the mechanism: a tailer on a file that is growing must make progress. Two
+/// consecutive sweeps that find its offset frozen beside a larger file rebuild it.
+#[tokio::test]
+async fn rebuilds_a_tailer_that_stopped_reading_a_growing_transcript() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "stalled-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered_ids(), vec!["stalled-1".to_string()]);
+
+    // A tailer exists and claims to have read the opening line, and never moves again.
+    f.manager.offsets.lock().unwrap().insert("stalled-1".to_string(), 10);
+
+    // The first growth is the one that learns the offset; there is nothing to compare it against
+    // yet, so it cannot be a strike.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    f.discovery.scan_once().await;
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        "rebuilt on the first observation, with no previous offset to call it frozen against"
+    );
+
+    // Strike one.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    f.discovery.scan_once().await;
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        "rebuilt on one strike; a single sweep can land mid-read of a large append"
+    );
+
+    // Strike two.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    f.discovery.scan_once().await;
+    assert!(
+        f.manager.calls().contains(&"remirrored:stalled-1".to_string()),
+        "the tailer was left stopped on a transcript that grew three times: {:?}",
+        f.manager.calls()
+    );
+}
+
+/// **new** — the other half, and the one that decides whether the watchdog is safe to arm.
+///
+/// A rebuild is cheap but not free, and a watchdog that fires on a *healthy* tailer would restart
+/// every mirror on the machine every fifteen seconds. Neither half of the signature means anything
+/// alone: an idle conversation has a frozen offset beside a still file, and a busy one has a moving
+/// offset beside a growing file. Only frozen-beside-growing is a stall.
+#[tokio::test]
+async fn leaves_a_tailer_that_is_keeping_up_alone() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "healthy-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    for round in 0..4 {
+        append(&path, r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#);
+        // Reading along with the file, as a tailer that is working does.
+        let read_to = std::fs::metadata(&path).unwrap().len();
+        f.manager.offsets.lock().unwrap().insert("healthy-1".to_string(), read_to);
+        f.discovery.scan_once().await;
+        assert!(
+            !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+            "round {round}: rebuilt a tailer that was keeping up: {:?}",
+            f.manager.calls()
+        );
+    }
+
+    // And a mirror with no tailer at all is not a stalled one: a deferred mirror reads nothing by
+    // design, which is the state most mirrors on a real machine are in.
+    f.manager.offsets.lock().unwrap().remove("healthy-1");
+    for _ in 0..3 {
+        append(&path, r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#);
+        f.discovery.scan_once().await;
+    }
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        "rebuilt a mirror that has no tailer to rebuild: {:?}",
         f.manager.calls()
     );
 }

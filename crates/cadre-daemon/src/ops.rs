@@ -626,6 +626,45 @@ impl SessionManager {
         Ok(())
     }
 
+    /// How far a live mirror's tailer has read, or `None` when this session has no tailer.
+    ///
+    /// The observable half of the stall watchdog: discovery knows how big the transcript is, this
+    /// knows how much of it has been consumed, and neither can answer on its own. See
+    /// `MirrorDiscovery`'s `visit`, which is where the two are compared.
+    #[must_use]
+    pub fn mirror_tail_offset(&self, session_id: &str) -> Option<u64> {
+        self.inner.with_state(|state| {
+            // Live mirrors only. A deferred one has no tailer *by design*, and answering `0` for it
+            // would read as a tailer that has consumed nothing — which is the watchdog's alarm.
+            if !state.live_mirrors.contains_key(session_id) {
+                return None;
+            }
+            state.sessions.get(session_id).and_then(|session| session.agent.tail_offset())
+        })
+    }
+
+    /// Rebuild a live mirror's tailer in place.
+    ///
+    /// **The repair half of the watchdog, and it is deliberately the eviction path.** `evict_mirror`
+    /// already stops a tailer, snapshots the byte offset it reached and the replay ring it built,
+    /// and returns the mirror to the deferred map; materialising then resumes from exactly there.
+    /// So a rebuild costs no re-read, loses no event and leaves no gap — the mechanism for making a
+    /// tailer disappear and come back invisibly is the one eviction is built on, and it is reused
+    /// rather than reimplemented.
+    ///
+    /// A no-op for a mirror that is not live, so a watchdog racing an eviction cannot resurrect a
+    /// tailer nobody asked for.
+    pub async fn remirror(&self, session_id: &str) {
+        if !self.inner.with_state(|state| state.live_mirrors.contains_key(session_id)) {
+            return;
+        }
+        self.evict_mirror(session_id).await;
+        // The error is dropped rather than reported: nobody asked for this, so there is no caller
+        // to answer, and a failed rebuild leaves the mirror deferred — which the next attach
+        // retries. That is the same recovery an eviction already relies on.
+        let _ = self.materialise_mirror(session_id).await;
+    }
+
     /// Enforce the live-tailer cap **on a timer**, not only when a new mirror is opened.
     ///
     /// `evict_live_mirrors` is reached from one place: materialising a *new* mirror. So the cap is
