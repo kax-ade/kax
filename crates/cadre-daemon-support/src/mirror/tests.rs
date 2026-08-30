@@ -1879,20 +1879,20 @@ async fn publishes_everything_when_no_scope_is_supplied() {
     );
 }
 
-/// **An out-of-scope conversation is titled on the local list and not remembered on disk.**
+/// **A conversation outside every registered folder is titled *and* remembered.**
 ///
-/// Issue #485, part one, and the *pair* of assertions is the whole point — the two halves pull in
-/// opposite directions and a fix that got either alone would be a different bug:
+/// Issue #485 reversed. It used to be titled on the local list but not written to `mirror_title`,
+/// because a derived title is often the first thing the human typed and a stored row for an unshared
+/// folder is a durable copy of a private prompt. The trade did not hold: only 294 of ~575
+/// conversations on the machine this was reported from were inside a registered folder, so the rest
+/// re-derived on every boot and wore their folder name until they did — on the screen of the person
+/// who wrote those prompts.
 ///
-/// - `title:` for both, because the publish scope is not the local list's business. Skipping this
-///   would put the folder name back on the roster of the machine's own owner, which is #436 returning
-///   in the name of privacy nobody asked for.
-/// - `remembered:` for the registered folder only. Roughly a quarter of Claude titles and *all* Codex
-///   ones are the first thing the human typed, verbatim, so a stored row for an unshared folder is a
-///   durable copy of a private prompt bought for nothing: the table exists to make the first
-///   *published* roster right, and this conversation has no published roster.
+/// The publication gate is a different one and still binds; `does_not_bind_a_conversation_outside_/// every_registered_folder` is where that is asserted, and it is what actually keeps a title off a
+/// relay. Both halves are needed: a build that stopped remembering would fail here, and a build that
+/// started publishing would fail there.
 #[tokio::test]
-async fn titles_an_out_of_scope_conversation_locally_but_does_not_remember_it() {
+async fn titles_and_remembers_a_conversation_outside_every_registered_folder() {
     let root = TempDir::new("cadre-scope-title");
     write_titled_transcript(&root, "cadre-1", "/home/me/cadre", "Repair the relay handshake");
     write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
@@ -1911,18 +1911,20 @@ async fn titles_an_out_of_scope_conversation_locally_but_does_not_remember_it() 
     assert!(calls.contains(&"title:blender-1:Rig the character arm".to_string()), "{calls:?}");
 
     let remembered: Vec<&String> = calls.iter().filter(|c| c.starts_with("remembered:")).collect();
-    assert_eq!(remembered.len(), 1, "only the registered folder's title was stored: {calls:?}");
-    assert!(remembered[0].starts_with("remembered:cadre-1:Repair the relay handshake:"), "{calls:?}");
-    // The cwd travels with it, so the *next* boot can ask the scope question before discovery has
-    // walked anything. See `MirrorTitleRecord::cwd`.
-    assert!(remembered[0].ends_with(":/home/me/cadre"), "{calls:?}");
+    assert_eq!(remembered.len(), 2, "and both are kept for the next boot: {calls:?}");
+    assert!(
+        remembered.iter().any(|c| c.starts_with("remembered:blender-1:Rig the character arm:")),
+        "the unregistered folder's title is stored too: {calls:?}"
+    );
+    // The cwd still travels with the row. It is provenance now rather than a scope test, but a row
+    // that lost it would be a row that cannot say which folder it belongs to.
+    assert!(
+        remembered.iter().any(|c| c.ends_with(":/home/me/blender")),
+        "{calls:?}"
+    );
 }
 
-/// With no scope supplied, everything is remembered — the pre-#485 behaviour, kept for an embedder
-/// with no project registry to ask.
-///
-/// Asserted so the permissive default is on the record here too. Without it, a build that stopped
-/// remembering *anything* would pass the test above.
+/// With no scope supplied, everything is remembered — as it is with one. Kept as the embedder's case.
 #[tokio::test]
 async fn remembers_every_title_when_no_scope_is_supplied() {
     let root = TempDir::new("cadre-scope-title-none");
@@ -1944,68 +1946,46 @@ async fn remembers_every_title_when_no_scope_is_supplied() {
     );
 }
 
-/// **A daemon that publishes nothing remembers every title.** The #485 regression, fenced.
+/// **The binding does not change what is remembered**, which is what makes the rule one rule.
 ///
-/// #485 gated the *write* on the publish scope alone. A local-only daemon has no relay binding and
-/// an empty project list, so `within()` matched nothing and not one title was ever stored — every
-/// boot re-derived the whole corpus, forever. It shipped because the change was Rust and the only
-/// suite that noticed is TypeScript (`wire-arrival.e2e.test.ts` drives the real binary and measured
-/// 60 derivations cold and 60 again warm). This is that measurement, in the crate that owns the rule.
-///
-/// `binding_id: None` is the whole condition: `MirrorDiscoveryOptions::binding_id`'s own doc is
-/// "`None` keeps them local-only", so no conversation on such a machine can cross a relay whatever
-/// the scope says, and the privacy gate has nothing to protect while still costing the memo.
+/// Two daemons over the same refusing scope, one publishing and one not. #485 made these disagree —
+/// the write was gated on the scope, then un-gated for a daemon with no binding to publish over, so
+/// "is this remembered" had two answers depending on a fact about the relay that has nothing to do
+/// with the local roster. Both now say yes, and this is the test that would catch a build
+/// reintroducing either half of that gate.
 #[tokio::test]
-async fn a_daemon_with_no_binding_remembers_titles_the_scope_would_refuse() {
-    let root = TempDir::new("cadre-scope-title-nobinding");
-    write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
-    let f = build_scoped(
-        |adapter| vec![claude_source(&[root.path()], adapter)],
-        // No binding: this daemon publishes nothing at all.
-        None,
-        MirrorTuning::default(),
-        None,
-        // A scope that refuses this directory, exactly as an empty project list does.
-        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
-    );
-    f.discovery.scan_once().await;
+async fn remembers_a_title_the_scope_refuses_whether_or_not_the_daemon_publishes() {
+    for (label, binding) in [("local-only", None), ("bound", Some("b1"))] {
+        let root = TempDir::new("cadre-scope-title-binding");
+        write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
+        let f = build_scoped(
+            |adapter| vec![claude_source(&[root.path()], adapter)],
+            binding,
+            MirrorTuning::default(),
+            None,
+            // A scope that refuses this directory, exactly as an empty project list does.
+            Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
+        );
+        f.discovery.scan_once().await;
 
-    let calls = f.manager.calls();
-    assert_eq!(
-        calls.iter().filter(|c| c.starts_with("remembered:")).count(),
-        1,
-        "nothing is published, so the scope has nothing to protect and the memo is kept: {calls:?}"
-    );
-
-    // And the guard really is the binding rather than the scope going soft: the same scope, with a
-    // binding, still refuses. Without this half the test would pass against a build that simply
-    // stopped consulting the scope at all.
-    let root2 = TempDir::new("cadre-scope-title-bound");
-    write_titled_transcript(&root2, "blender-2", "/home/me/blender", "Rig the other arm");
-    let bound = build_scoped(
-        |adapter| vec![claude_source(&[root2.path()], adapter)],
-        Some("b1"),
-        MirrorTuning::default(),
-        None,
-        Some(Arc::new(|cwd: &str| cwd == "/home/me/cadre")),
-    );
-    bound.discovery.scan_once().await;
-    let calls = bound.manager.calls();
-    assert!(
-        calls.iter().all(|c| !c.starts_with("remembered:")),
-        "with a binding the scope binds again: {calls:?}"
-    );
+        let calls = f.manager.calls();
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("remembered:")).count(),
+            1,
+            "the {label} daemon did not remember a refused folder's title: {calls:?}"
+        );
+    }
 }
 
-/// The skip must not touch the growth memo — issue #485's one real trap.
+/// A title is read once and memoised, however the scope answers.
 ///
-/// `titled_size` answers "has this file changed since I read it", and `publishable` answers "may I
-/// store the answer". Conflating them would make every out-of-scope transcript on the machine look
-/// un-titled forever, so every 15-second sweep would re-read all of them — turning a privacy fix into
-/// a permanent I/O leak proportional to the corpus. Asserted by running the pass **twice** and
-/// counting reads: the second pass must open nothing.
+/// `titled_size` answers "has this file changed since I read it", and nothing else may be folded into
+/// it: an entry that came back un-memoised would be re-read by every 15-second sweep, for ever, which
+/// is an I/O leak proportional to the corpus. #485 made this a live trap by adding a second question
+/// beside the memo; the trap is gone with the gate, and the memo it protected is asserted here still.
+/// Run the pass **twice** and count reads: the second must open nothing.
 #[tokio::test]
-async fn a_skipped_write_still_memoises_the_read() {
+async fn a_derived_title_is_memoised_and_not_read_again() {
     let root = TempDir::new("cadre-scope-title-memo");
     write_titled_transcript(&root, "blender-1", "/home/me/blender", "Rig the character arm");
     let locate = claude_locator();
@@ -2018,13 +1998,13 @@ async fn a_skipped_write_still_memoises_the_read() {
     );
     f.discovery.scan_once().await;
     let after_first = locate.title_calls.load(Ordering::SeqCst);
-    assert_eq!(after_first, 1, "the out-of-scope transcript was read once");
+    assert_eq!(after_first, 1, "the transcript was read once");
 
     f.discovery.derive_titles().await;
     assert_eq!(
         locate.title_calls.load(Ordering::SeqCst),
         after_first,
-        "and never again -- the skip is about storing, not about re-reading"
+        "and never again -- growth is the only trigger"
     );
 }
 

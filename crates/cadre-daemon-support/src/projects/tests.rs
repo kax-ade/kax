@@ -1327,3 +1327,83 @@ async fn a_session_outside_every_checkout_dates_no_worktree() {
     let listed = manager.list(&listing_project()).await.unwrap();
     assert_eq!(activity_of(&listed, "main"), None);
 }
+
+/// **`hydrate` fills the registry without a command being dispatched.**
+///
+/// `list_projects` is synchronous and reads an in-memory `Vec` that only `registry.hydrate()` fills,
+/// and until [`ProjectManager::hydrate`] existed the sole caller of that was `ensure_hydrated`, which
+/// runs inside the async *command* handlers. Nothing at daemon boot sends a command, so every
+/// synchronous reader saw an empty registry during start-up — and three of them decide things there:
+/// the mirror-title purge deleted the whole cache, `MirrorDiscovery` handed `binding_id: None` to
+/// every conversation the boot sweep adopted, and `FsAuthorizer` refused real requests.
+///
+/// The first assertion is the one that gives the second its meaning: without it a build whose
+/// `hydrate` did nothing would still pass, because `MemStore` would be read by something else
+/// eventually.
+#[tokio::test]
+async fn hydrate_fills_the_registry_without_a_command() {
+    let root = TempDir::new("cadre-projects-hydrate");
+    let store = Arc::new(MemStore::default());
+    // A project registered by some earlier run, as `state.json` would hold it.
+    store.save(&[sample_project()]).await.unwrap();
+
+    let manager = ProjectManager::new(ProjectManagerDeps {
+        vcs: git_registry(),
+        store: Arc::clone(&store) as Arc<dyn ProjectStore>,
+        worktree_root: Some(root.join("wts")),
+        new_id: counter_ids(),
+        create_watcher: inert_watchers(),
+    });
+
+    assert!(
+        manager.list_projects().is_empty(),
+        "a freshly constructed manager has read nothing yet -- this is the state the daemon booted in"
+    );
+
+    manager.hydrate().await.expect("hydrate");
+
+    let listed = manager.list_projects();
+    assert_eq!(listed.len(), 1, "the registered folder is visible to a synchronous reader");
+    assert_eq!(listed[0].path, sample_project().path);
+}
+
+/// Hydrating twice is one read, and hydrating beside the command handlers is not a second one.
+///
+/// They share an `OnceCell`, so a boot-time hydrate means the first command finds the work done
+/// rather than racing it. Asserted because the alternative — two independent flags — would reload
+/// `state.json` under a command and could observe a different file than the boot did.
+#[tokio::test]
+async fn hydrating_twice_reads_the_store_once() {
+    let root = TempDir::new("cadre-projects-hydrate-twice");
+    let store = Arc::new(CountingStore::default());
+    let manager = ProjectManager::new(ProjectManagerDeps {
+        vcs: git_registry(),
+        store: Arc::clone(&store) as Arc<dyn ProjectStore>,
+        worktree_root: Some(root.join("wts")),
+        new_id: counter_ids(),
+        create_watcher: inert_watchers(),
+    });
+
+    manager.hydrate().await.expect("first");
+    manager.hydrate().await.expect("second");
+    // A command, which goes through `ensure_hydrated` — the same cell.
+    manager.handle(ProjectCommand::ProjectList, &Reply::discarding()).await;
+
+    assert_eq!(store.loads.load(Ordering::SeqCst), 1, "the store was read exactly once");
+}
+
+#[derive(Default)]
+struct CountingStore {
+    loads: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ProjectStore for CountingStore {
+    async fn load(&self) -> Result<Vec<ProjectInfo>, StoreError> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+    async fn save(&self, _projects: &[ProjectInfo]) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
