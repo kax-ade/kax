@@ -5734,6 +5734,8 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub title: Option<String>,
+    #[serde(rename = "titlePending", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title_pending: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub tracked: Option<bool>,
     pub vendor: Vendor,

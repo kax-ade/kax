@@ -378,7 +378,12 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// Record what a conversation is about. **Not silent, unlike [`Self::mark_modified`]**: a title
     /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
     /// name on every screen until something else happens to it.
-    fn mark_title(&self, session_id: &str, title: &str);
+    ///
+    /// `None` is "the derivation ran and there was nothing to find", which has to be reported for
+    /// the same reason a title does: a client hiding rows until the daemon has decided will hide
+    /// them for ever otherwise. It is the answer for a transcript with neither a vendor title nor a
+    /// human turn inside the read budget.
+    fn mark_title(&self, session_id: &str, title: Option<&str>);
     /// Remember this title across restarts, at the size it was derived from.
     ///
     /// Separate from [`Self::mark_title`] because that one is synchronous — it mutates the summary
@@ -846,19 +851,32 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 continue;
             };
             let title = locate.title(&path).await;
-            {
+            let first_attempt = {
                 // Recorded whether or not a title was found. A transcript with neither a vendor title
                 // nor a human turn is a real answer, and re-asking it on every sweep for the life of
                 // the daemon would be the one case that pays the full read budget forever.
                 let mut state = self.state.lock().expect("mirror state");
                 let Some(entry) = state.tracked.get_mut(&path) else { continue };
+                let first = entry.titled_size.is_none();
                 entry.titled_size = Some(size);
+                first
+            };
+            // **Reported either way**, and the `None` call is not a formality: it is what releases a
+            // row the client is holding back until the daemon has decided what to call it. A
+            // transcript with nothing to derive from would otherwise stay hidden for the life of the
+            // daemon — the one conversation nobody could ever see.
+            //
+            // Only on the *first* read, though. A conversation that had nothing to be called still
+            // has nothing to be called every time it grows, and saying so again answers a question
+            // nobody is still asking — the row was released the first time.
+            if title.is_none() && first_attempt {
+                self.opts.manager.mark_title(&session_id, None);
             }
             if let Some(title) = title {
                 // **Always.** The local list is not the publish scope's business — see
                 // [`MirrorDiscoveryOptions::publish_scope`] on the asymmetry — so the person at the
                 // keyboard keeps the real name of every conversation on their machine.
-                self.opts.manager.mark_title(&session_id, &title);
+                self.opts.manager.mark_title(&session_id, Some(&title));
                 // **Persisted for every conversation on the machine, published or not.**
                 //
                 // This reverses issue #485, which gated the write on the publish scope because a

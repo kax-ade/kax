@@ -78,7 +78,7 @@ impl MirrorManager<Tail> for ManagerMirrors {
         );
     }
 
-    fn mark_title(&self, session_id: &str, title: &str) {
+    fn mark_title(&self, session_id: &str, title: Option<&str>) {
         self.0.mark_title(session_id, title);
     }
 

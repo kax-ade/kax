@@ -78,8 +78,14 @@ impl MirrorManager<TestTail> for RecordingManager {
         self.push(format!("{status}:{session_id}"));
     }
 
-    fn mark_title(&self, session_id: &str, title: &str) {
-        self.push(format!("title:{session_id}:{title}"));
+    /// Recorded distinctly for the two answers, because they are two answers. `untitled:` is the
+    /// derivation having *run* and found nothing — the call that releases a row a client is holding
+    /// back, and therefore the one a test asserting that behaviour has to be able to see.
+    fn mark_title(&self, session_id: &str, title: Option<&str>) {
+        match title {
+            Some(title) => self.push(format!("title:{session_id}:{title}")),
+            None => self.push(format!("untitled:{session_id}")),
+        }
     }
 
     /// Recorded separately from `mark_title`, because #485 made them two different decisions: the
@@ -836,6 +842,54 @@ async fn more_transcripts_than_the_old_listed_cap_are_all_listed() {
     );
 }
 
+/// **new** — a transcript with nothing to derive a title from still reports a verdict.
+///
+/// A client hides a discovered row until the daemon has decided what to call it, so that the row
+/// never appears named after its folder and then renamed under the reader's eye. That hiding is only
+/// safe if every row is decided: a transcript with neither a vendor title nor a human turn has no
+/// title and never will, and if the daemon simply said nothing the row would stay hidden for the
+/// life of the daemon — the one conversation nobody could ever see.
+///
+/// Reported **once**, on the first read. It still has nothing to be called each time it grows, and
+/// saying so again answers a question nobody is still asking.
+#[tokio::test]
+async fn reports_a_verdict_for_a_transcript_with_no_title_to_derive() {
+    let root = TempDir::new("cadre-disc");
+    // `write_transcript` writes a record with no `title` field, which is what `TestLocator::title`
+    // reads — so this transcript is genuinely underivable rather than merely unread.
+    let path = write_transcript(&root, "nameless-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    f.discovery.derive_titles().await;
+
+    assert!(
+        f.manager.calls().contains(&"untitled:nameless-1".to_string()),
+        "the derivation found nothing and said nothing, so the row waits for ever: {:?}",
+        f.manager.calls()
+    );
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("title:nameless-1")),
+        "a title was invented for a transcript that has none: {:?}",
+        f.manager.calls()
+    );
+
+    // It grows, is re-read, and still has nothing to be called. The verdict is not repeated.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"nameless-1"}"#);
+    f.discovery.scan_once().await;
+    f.discovery.derive_titles().await;
+    assert_eq!(
+        f.manager.calls().iter().filter(|c| c.as_str() == "untitled:nameless-1").count(),
+        1,
+        "the verdict was repeated on growth: {:?}",
+        f.manager.calls()
+    );
+}
+
 /// **new** — a tailer that has stopped reading a transcript that is still being written is rebuilt.
 ///
 /// The reported defect: a mirror stops showing new output, and reopening the session does not help
@@ -1195,11 +1249,14 @@ async fn flips_an_ended_mirror_back_to_running_when_its_file_grows_again() {
     *clock.lock().unwrap() = 2500;
     f.discovery.scan_once().await; // growth -> running
 
+    // `untitled:` alongside `modified:`: this fixture's transcript has no title to derive, so the
+    // derivation reports that once. It is a fact about the *name*, and this test is about the
+    // status flips — the same reason `modified:` was already filtered out.
     let statuses: Vec<String> = f
         .manager
         .calls()
         .into_iter()
-        .filter(|call| !call.starts_with("modified:"))
+        .filter(|call| !call.starts_with("modified:") && !call.starts_with("untitled:"))
         .collect();
     assert_eq!(
         statuses,
@@ -1650,11 +1707,12 @@ async fn re_lists_a_mirror_that_was_dropped_for_the_cap_and_became_active_again(
     append(&a, r#"{"type":"user","cwd":"/x","sessionId":"aaa-1"}"#);
     f.discovery.scan_once().await; // aaa-1 grew, so it takes the slot back
 
+    // As above: these fixtures have no derivable title, and this test is about listing.
     let lifecycle: Vec<String> = f
         .manager
         .calls()
         .into_iter()
-        .filter(|call| !call.starts_with("modified:"))
+        .filter(|call| !call.starts_with("modified:") && !call.starts_with("untitled:"))
         .collect();
     assert_eq!(
         lifecycle,

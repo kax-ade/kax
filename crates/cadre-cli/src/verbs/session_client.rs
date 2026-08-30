@@ -993,6 +993,7 @@ mod tests {
             cwd: ".".to_string(),
             // The CLI reads `name`, which the daemon has already resolved a title into.
             title: None,
+            title_pending: None,
             done: None,
             endpoint: None,
             last_seq: 0,

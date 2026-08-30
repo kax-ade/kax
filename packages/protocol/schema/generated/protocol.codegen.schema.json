@@ -6408,6 +6408,9 @@
           "type": "string",
           "minLength": 1
         },
+        "titlePending": {
+          "type": "boolean"
+        },
         "projectId": {
           "$ref": "#/$defs/ProjectId"
         },

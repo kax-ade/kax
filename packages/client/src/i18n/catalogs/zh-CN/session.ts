@@ -86,6 +86,7 @@ export const session = {
     disconnected: "未连接到守护进程，所以此列表为空是因为这个原因，而不是因为没有内容可显示。",
     noProjects: "还没有项目。打开侧边栏顶部的项目菜单，选择“添加项目…”。",
     noSessions: "此项目中没有会话",
+    naming: "正在读取对话……",
     machineOnline: "机器在线",
     machineOffline: "机器离线",
     machineNoAccess: "无权访问此机器",

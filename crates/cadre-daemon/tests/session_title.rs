@@ -105,7 +105,7 @@ async fn a_derived_title_replaces_the_folder_name() {
     assert_eq!(summary_of(&h, "s-mirror").name, "cadre", "the folder, to begin with");
     assert_eq!(summary_of(&h, "s-mirror").title, None);
 
-    h.manager.mark_title("s-mirror", "Replace SSH key on remote host");
+    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
     let row = summary_of(&h, "s-mirror");
     assert_eq!(row.name, "Replace SSH key on remote host");
@@ -122,7 +122,7 @@ async fn a_derived_title_never_overwrites_a_name_a_person_chose() {
     let h = harness().await;
     h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
 
-    h.manager.mark_title("s-mirror", "Replace SSH key on remote host");
+    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
     let row = summary_of(&h, "s-mirror");
     assert_eq!(row.name, "the deploy one", "a derived title took the name a person typed");
@@ -137,7 +137,7 @@ async fn a_derived_title_never_overwrites_a_name_a_person_chose() {
 #[tokio::test]
 async fn a_rename_beats_a_title_that_arrived_first() {
     let h = harness().await;
-    h.manager.mark_title("s-mirror", "Replace SSH key on remote host");
+    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
     h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
 
@@ -153,7 +153,7 @@ async fn a_rename_beats_a_title_that_arrived_first() {
 #[tokio::test]
 async fn clearing_a_name_falls_back_to_the_derived_title() {
     let h = harness().await;
-    h.manager.mark_title("s-mirror", "Replace SSH key on remote host");
+    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
     h.manager.handle(rename("s-mirror", "the deploy one"), &quiet_ctx("c-a", Some(ALICE))).await;
     assert_eq!(summary_of(&h, "s-mirror").name, "the deploy one");
 
@@ -185,14 +185,14 @@ async fn clearing_a_name_with_nothing_derived_falls_back_to_the_folder() {
 #[tokio::test]
 async fn an_unchanged_title_is_not_re_broadcast() {
     let h = harness().await;
-    h.manager.mark_title("s-mirror", "Replace SSH key on remote host");
+    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
     assert_eq!(lifecycle_count(&h, "s-mirror"), 1);
 
-    h.manager.mark_title("s-mirror", "Replace SSH key on remote host");
+    h.manager.mark_title("s-mirror", Some("Replace SSH key on remote host"));
 
     assert_eq!(lifecycle_count(&h, "s-mirror"), 1, "the same title was broadcast twice");
 
-    h.manager.mark_title("s-mirror", "Rotate the deploy key instead");
+    h.manager.mark_title("s-mirror", Some("Rotate the deploy key instead"));
     assert_eq!(lifecycle_count(&h, "s-mirror"), 2, "a changed title is a real update");
 }
 
@@ -200,7 +200,7 @@ async fn an_unchanged_title_is_not_re_broadcast() {
 #[tokio::test]
 async fn a_title_for_an_unknown_session_is_ignored() {
     let h = harness().await;
-    h.manager.mark_title("s-nobody", "Replace SSH key on remote host");
+    h.manager.mark_title("s-nobody", Some("Replace SSH key on remote host"));
     assert!(h.out.events().is_empty(), "{:?}", h.out.events().len());
 }
 
@@ -241,7 +241,7 @@ async fn a_remembered_title_is_on_the_first_roster_after_a_restart() {
         discovered(&h, "s-mirror");
         assert_eq!(summary_of(&h, "s-mirror").name, "cadre", "the folder, to begin with");
 
-        h.manager.mark_title("s-mirror", "Repair the relay handshake");
+        h.manager.mark_title("s-mirror", Some("Repair the relay handshake"));
         h.manager.remember_mirror_title("s-mirror", "Repair the relay handshake", 4_096, CWD).await;
         assert_eq!(summary_of(&h, "s-mirror").name, "Repair the relay handshake");
     }
@@ -293,7 +293,7 @@ async fn a_rename_still_beats_a_remembered_title() {
         h.manager.hydrate_session_meta().await;
         h.manager.hydrate_mirror_titles().await;
         discovered(&h, "s-mirror");
-        h.manager.mark_title("s-mirror", "What the file says");
+        h.manager.mark_title("s-mirror", Some("What the file says"));
         h.manager.remember_mirror_title("s-mirror", "What the file says", 4_096, CWD).await;
         h.manager.handle(rename("s-mirror", "What I call it"), &quiet_ctx("c-a", Some(ALICE))).await;
         assert_eq!(summary_of(&h, "s-mirror").name, "What I call it");

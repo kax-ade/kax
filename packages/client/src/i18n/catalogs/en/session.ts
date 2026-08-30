@@ -181,6 +181,17 @@ export const session = {
       "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show.",
     noProjects: "No projects yet. Open the project menu at the top of the sidebar and choose \"Add project…\".",
     noSessions: "No sessions in this project",
+    /**
+     * Shown in place of a machine's rows while the daemon is still working out what its
+     * conversations are about.
+     *
+     * A discovered row is listed before its title is derived, and a client holds it back rather than
+     * draw it named after its folder and rename it a second later. This is what stands in — and it
+     * exists because the alternative was the *horizon's* empty state ("No sessions in the last
+     * 7 days") explaining an absence it had nothing to do with, beside a button that would not have
+     * helped.
+     */
+    naming: "Reading conversations...",
     machineOnline: "machine online",
     machineOffline: "machine offline",
     /**

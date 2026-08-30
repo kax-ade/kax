@@ -9754,6 +9754,36 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * The moment a daemon is still working out what a machine's conversations are about.
+     *
+     * Worth a shot rather than only an assertion because what is being judged is an *absence*: rows
+     * are held back so that none of them is drawn named after its folder and renamed a second
+     * later, and the question is whether what stands in reads as "busy" rather than as "broken" or
+     * as "empty". The machine heading, its count and its controls all stay.
+     */
+    id: "sidebar-naming",
+    title: "Sidebar - conversations still being read",
+    description:
+      "Every row on one machine held back while the daemon derives its titles, so none of them "
+      + "flashes its folder name first.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      // Every row on both machines, which is what a daemon that has just started really has — and
+      // it puts both halves of the rule in one shot. Studio still shows the conversation that is
+      // *open*, because a row you are looking at must not vanish however correct the filter is;
+      // Travel has nothing open and so stands the note up in place of its rows.
+      //
+      // Snapshotted before re-seeding, because `seedSession` writes back into the very map this
+      // iterates.
+      for (const summary of [...store.getState().sessions.values()]) {
+        seedSession(store, { ...summary, titlePending: true });
+      }
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
     id: "sidebar-deep-history",
     title: "Sidebar - Months Of History",
     description:
