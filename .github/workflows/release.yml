@@ -207,21 +207,27 @@ jobs:
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
+      # No `cache: pnpm`, and no `Swatinem/rust-cache` below. Both are **redundant on a persistent
+      # runner and actively expensive**, which the first self-hosted run demonstrated: the
+      # `Post Run Swatinem/rust-cache` step spent longer compressing and uploading a multi-gigabyte
+      # Rust cache to GitHub than several of the build steps took, and it would do that on every
+      # run - for a machine whose `_work`, `CARGO_HOME` and target directories are still there when
+      # the next job starts.
+      #
+      # This matches what the rest of the repository already does on the persistent fleet, where
+      # `setup-go` runs with `cache: false` for the same reason (and
+      # `scripts/check-workflow-machine-scope.mjs` checks it).
+      #
+      # **Re-add both if a hosted leg ever returns to this matrix** - on an ephemeral runner the
+      # trade reverses completely and an uncached Rust build is the expensive thing.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-          cache: pnpm
 
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
         with:
           toolchain: '1.96.0'
           targets: ${{ matrix.rust-target }}
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: |
-            packages/client/src-tauri
-            crates
 
       - name: Install
         run: pnpm install --frozen-lockfile
