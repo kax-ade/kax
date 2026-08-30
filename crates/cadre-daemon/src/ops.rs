@@ -1135,7 +1135,14 @@ impl SessionManager {
                     }
                 }
                 Next::Awaken => {
-                    self.awaken(&session_id, ctx, None).await;
+                    // The model chosen while the conversation was resting, if one was. This is the
+                    // moment it becomes honourable — there was no agent to tell until now, which is
+                    // why `session.setModel` parked it instead of starting one. See
+                    // `State::pending_rebind`.
+                    let parked = self
+                        .inner
+                        .with_state(|state| state.pending_rebind.remove(&session_id));
+                    self.awaken(&session_id, ctx, parked).await;
                     // Run the action the awakening was performed *for*, but only if it took. This
                     // guard is load-bearing, not defensive: the action that triggers an awakening is
                     // the same one that gets retried after it.

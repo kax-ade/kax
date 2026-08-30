@@ -323,6 +323,20 @@ pub(crate) struct State {
     pub mirror_resume_ids: HashMap<String, String>,
 
     pub session_bindings: HashMap<String, String>,
+    /// What a resting conversation has been *asked* to come back as, until something wakes it.
+    ///
+    /// A conversation nothing is running still has a model picker beside the composer, because the
+    /// composer's own note promises that sending will start the agent again — and a process that is
+    /// about to be started can be started under any model. Choosing one therefore has to be
+    /// recordable without starting anything: a picker that launched a vendor process on selection
+    /// would be a control whose cost nobody agreed to, and one that did nothing at all is the
+    /// defect this map exists to fix.
+    ///
+    /// Consumed by [`crate::SessionManager::awaken`], which is the only place it can be honoured —
+    /// there is no agent to tell until one exists. Not durable: a daemon restart forgets it, which
+    /// is the same tier of promise as `deferred_mirrors`' offsets and for the same reason (the
+    /// binding the conversation actually resumes under is recorded when it resumes).
+    pub pending_rebind: HashMap<String, cadre_protocol::generated::RebindTarget>,
     pub origins: HashMap<String, Origin>,
     /// Conversations awakened or taken over in place, keyed by vendor-native id. Never cleared,
     /// because the transcript outlives the session.
@@ -533,6 +547,7 @@ impl State {
             live_mirror_cap_warned: false,
             mirror_resume_ids: HashMap::new(),
             session_bindings: HashMap::new(),
+            pending_rebind: HashMap::new(),
             origins: HashMap::new(),
             taken_over: HashSet::new(),
             claimed_native_ids: HashSet::new(),

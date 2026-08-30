@@ -1380,6 +1380,59 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
     h.manager.stop_all().await;
 }
 
+/// The same rule for a conversation **CADRE started** and which has since exited.
+///
+/// Its sibling above covers a *discovered* one. Both are worth pinning because they reached the
+/// answer down different routes and only one of them was ever right by construction: a discovered
+/// conversation matched an explicit `Dead` arm, while this one fell past it into the `known` check,
+/// whose `state.sessions` lookup answers about the *agent*. That made the outcome depend on whether
+/// the corpse was still in the map — `set_model` against an exited agent, reported as success, or
+/// `unknown session` about a conversation plainly on the roster. Neither is a model change, and
+/// both are silent: a targeted `reply_error` correlates with nothing in `sentText`, so no
+/// send-failure notice is written and the picker just snaps back.
+///
+/// One arm, keyed on the conversation resting rather than on who started it, answers both.
+#[tokio::test]
+async fn a_model_chosen_on_a_conversation_cadre_started_survives_until_it_resumes() {
+    let h = spawn_with(
+        FakeAdapterOptions { keep_open: false, ..adapter_options() },
+        args_with(|_| {}),
+    )
+    .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead, "the fixture is not resting");
+
+    h.manager
+        .handle(
+            ClientCommand::SessionSetModel(cadre_protocol::generated::SessionSetModel {
+                r#type: cadre_protocol::generated::SessionSetModel::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                model: "claude-opus-5".to_string(),
+            }),
+            &h.ctx,
+        )
+        .await;
+
+    assert!(
+        !h.out.error_text().contains("unknown session"),
+        "the daemon denied the conversation exists: {}",
+        h.out.error_text()
+    );
+    assert_eq!(
+        h.summary().model.as_deref(),
+        Some("claude-opus-5"),
+        "the conversation does not report the model that was chosen"
+    );
+    assert_eq!(
+        h.manager.state_of("s-1"),
+        SessionState::Dead,
+        "choosing a model restarted the agent; the composer promises the *send* does that"
+    );
+    h.manager.stop_all().await;
+}
+
 /// The second write intent (§4): a `session.rebind` against a discovered conversation is a request
 /// to *start* a binding, not to change one, so it awakens into the mode asked for.
 ///
@@ -1435,17 +1488,25 @@ async fn a_rebind_of_a_discovered_conversation_awakens_it_into_the_mode_asked_fo
     manager.stop_all().await;
 }
 
-/// #149 C6 — the same branch, asked for something other than a mode.
+/// #149 C6 — the model asked for reaches the agent, **at the moment there is an agent to tell.**
 ///
-/// `session.setModel` against a discovered conversation is a `session.rebind` carrying `model` and
-/// nothing else, so it lands in the branch above. That branch used to forward `to.mode` alone: the
-/// conversation woke under the vendor default, the caller was told nothing, and the roster then
-/// reported a binding nobody asked for. Silent wrong-model, reported as success.
+/// C6's guarantee is that a `session.setModel` carrying `model` and nothing else is not silently
+/// dropped: the conversation must not come back under the vendor default while the caller is told
+/// the switch succeeded. This asserts that guarantee at the end that matters — the `SpawnOptions`
+/// the process was actually started with — and it is unchanged.
 ///
-/// Asserted at both ends, because either alone can pass while the defect stands: the adapter is what
-/// the process was actually started with, and `binding_of` is what every client is shown.
+/// **What changed is when.** This used to start a vendor process on the selection itself, because
+/// the target went straight to `awaken`. That made the model picker beside a resting conversation a
+/// control that launches something, which nobody asks for by choosing from a dropdown, and the
+/// reader has 477 resting conversations to choose in. So a model-only target against a `Dead`
+/// conversation is now *recorded* (`State::pending_rebind`) and honoured by the next awakening —
+/// which is exactly what the composer beside it already promises: "Sending starts Claude again."
+///
+/// Asserted at three ends, because any one alone can pass while the defect stands: nothing is
+/// started by the pick, the summary moves so the picker (which is not optimistic) can draw it, and
+/// the process that eventually starts carries the model.
 #[tokio::test]
-async fn awakening_a_discovered_conversation_carries_the_model_that_was_asked_for() {
+async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_starts_next() {
     let adapter = FakeAdapter::new(adapter_options());
     let mut registry = AdapterRegistry::new();
     registry.register(adapter.clone());
@@ -1477,6 +1538,34 @@ async fn awakening_a_discovered_conversation_carries_the_model_that_was_asked_fo
                 r#type: SessionSetModel::TYPE.to_string(),
                 session_id: "found-2".to_string(),
                 model: "opus".to_string(),
+            }),
+            &caller,
+        )
+        .await;
+
+    assert_eq!(
+        manager.state_of("found-2"),
+        SessionState::Dead,
+        "choosing a model started a vendor process; a dropdown must not do that"
+    );
+    assert_eq!(adapter.starts().len(), 0, "nothing should have been launched by the pick");
+    assert_eq!(
+        manager.list_session_summaries()[0].model.as_deref(),
+        Some("opus"),
+        "the picker draws whatever the daemon last reported, so a choice it never reports is a \
+         choice the reader watches snap back"
+    );
+
+    // And now the send the composer's note promises. This is where the parked model is spent.
+    manager
+        .handle(
+            ClientCommand::SessionInput(cadre_protocol::generated::SessionInput {
+                r#type: cadre_protocol::generated::SessionInput::TYPE.to_string(),
+                session_id: "found-2".to_string(),
+                user_id: "u".to_string(),
+                text: "carry on".to_string(),
+                client_msg_id: "m-1".to_string(),
+                mentions: vec![],
             }),
             &caller,
         )

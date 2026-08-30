@@ -92,6 +92,27 @@ enum Plan {
     T1(Box<T1Plan>),
 }
 
+/// Does this target ask for a different **model** and nothing else?
+///
+/// The question a resting conversation needs answered before it decides whether a rebind is worth
+/// starting a process for. Every other field names something only a running agent has — a mode to
+/// execute in, an endpoint to authenticate through, servers to connect, a terminal's size — so a
+/// target carrying one of them is a request to *start* something and is honoured by awakening. A
+/// model on its own is a fact about the next launch, and can simply be remembered.
+///
+/// `vendor` counts as "something else" even though an awakening refuses to change it: a target that
+/// asks for one must reach the arm that says so, rather than being quietly parked as if it had been
+/// accepted.
+fn model_only(to: &RebindTarget) -> bool {
+    to.model.is_some()
+        && to.vendor.is_none()
+        && to.mode.is_none()
+        && to.endpoint.is_none()
+        && to.mcp_servers.is_none()
+        && to.cols.is_none()
+        && to.rows.is_none()
+}
+
 impl SessionManager {
     // ------------------------------------------------------------- accessors
 
@@ -218,6 +239,39 @@ impl SessionManager {
                 SessionState::Occupied => {
                     let message = state.occupied_refusal(session_id);
                     state.reply_error(ctx, session_id, &message, None);
+                    return Plan::Done;
+                }
+                // **Choosing a model for a conversation that is resting records the choice; it does
+                // not start a process.**
+                //
+                // The composer leaves the picker live beside "Nothing is running this session.
+                // Sending starts Claude again", which is right — a process about to be started can
+                // be started under any model. What the two existing routes did with that click was
+                // wrong in both directions: a *discovered* conversation fell into the awaken arm
+                // below and launched a vendor process on a selection, and one CADRE had spawned
+                // fell past it to the `known` check, whose `state.sessions` lookup either answered
+                // `unknown session` about the conversation the reader was looking at or, for a
+                // corpse still in the map, ran `set_model` against an agent that had exited and
+                // reported success. Silently, both ways: a targeted `reply_error` correlates with
+                // nothing in `sentText`, so no send-failure notice is written and the picker simply
+                // snaps back.
+                //
+                // Model-only, deliberately. A target carrying a `mode` is the second write intent
+                // (§4) — "open this in a terminal" is a request to *start* something, and the arm
+                // below still honours it by awakening. This one carries no such request.
+                //
+                // The summary moves now rather than at the awakening, because the picker is not
+                // optimistic: it draws whatever the daemon last reported, so a choice the daemon
+                // acknowledged only by silence is a choice the reader watches fail.
+                SessionState::Dead if model_only(&to) => {
+                    if let Some(summary) = state.summaries.get_mut(session_id) {
+                        summary.model = to.model.clone();
+                    }
+                    state.pending_rebind.insert(session_id.to_string(), to);
+                    // `Created`, which is this daemon's spelling of "roster refresh, here is the
+                    // current summary" — see `SessionManager::mark_title`, which moves a name the
+                    // same way. A new `change` value would break every client switching on three.
+                    state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
                     return Plan::Done;
                 }
                 // The second write intent (§4): switching a discovered conversation to the terminal
