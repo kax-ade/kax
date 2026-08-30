@@ -9,6 +9,7 @@ use std::time::Duration;
 use cadre_archive::{KeyRotationSink, SessionKeyStore};
 use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::mirror_entry::{MirrorEntryStore, DEFAULT_MIRROR_ENTRY_CAP};
 use cadre_daemon_support::mirror_title::{MirrorTitleStore, DEFAULT_MIRROR_TITLE_CAP};
 use cadre_daemon_support::session_meta::{SessionMetaStore, DEFAULT_SESSION_META_CAP};
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
@@ -266,6 +267,17 @@ pub struct Deps {
     /// How many transcripts' titles are remembered. See
     /// [`cadre_daemon_support::mirror_title::DEFAULT_MIRROR_TITLE_CAP`].
     pub mirror_title_cap: usize,
+    /// Where `locate` results are remembered across restarts. The same `SqliteConversationStore`
+    /// once more, a fourth facet of the one `cadre.db`.
+    ///
+    /// Separate from [`Self::mirror_title_store`] because they answer different questions about
+    /// different things: that one is keyed by session and says what a conversation is *about*, this
+    /// one is keyed by file path and says which session a transcript *is* — a question asked before
+    /// any session id is known. See [`cadre_daemon_support::mirror_entry`].
+    pub mirror_entry_store: Option<Arc<dyn MirrorEntryStore>>,
+    /// How many transcripts' `locate` results are remembered. See
+    /// [`cadre_daemon_support::mirror_entry::DEFAULT_MIRROR_ENTRY_CAP`].
+    pub mirror_entry_cap: usize,
 }
 
 /// Where a `session.spawn` `target` points.
@@ -324,6 +336,8 @@ impl Deps {
             session_meta_cap: DEFAULT_SESSION_META_CAP,
             mirror_title_store: None,
             mirror_title_cap: DEFAULT_MIRROR_TITLE_CAP,
+            mirror_entry_store: None,
+            mirror_entry_cap: DEFAULT_MIRROR_ENTRY_CAP,
         }
     }
 }
@@ -903,6 +917,46 @@ impl SessionManager {
     #[must_use]
     pub fn mirror_title_size(&self, session_id: &str) -> Option<u64> {
         self.inner.with_state(|state| state.mirror_titles.derived_size(session_id))
+    }
+
+    /// What `locate` last read out of this transcript, if the file is still exactly as it was.
+    ///
+    /// Returns the located triple `(session_id, resume_id, cwd)`, or `Some(None)` for a remembered
+    /// **refusal** — a distinction the caller needs, because a refusal is an answer and a miss is
+    /// not. `None` means the file has never been read, or has changed since it was.
+    ///
+    /// Synchronous, so a sweep can consult it while choosing what to spend its read budget on. See
+    /// [`cadre_daemon_support::mirror_entry`].
+    #[must_use]
+    pub fn mirror_entry_cached(
+        &self,
+        path: &str,
+        size: u64,
+        modified_ms: i64,
+    ) -> Option<Option<(String, String, String)>> {
+        self.inner.with_state(|state| {
+            state.mirror_entries.fresh(path, size, modified_ms).and_then(|record| {
+                // All three or none. A located row is written with every field and a refusal with
+                // none, so a row carrying *some* of them was written by something this code does not
+                // understand — a hand-edited database, or a future column set. Reported as a cache
+                // **miss**, so the file is read again: the alternative readings are to register a
+                // session under a half-known identity, or to refuse a transcript for ever on the
+                // strength of a row nobody can vouch for. A miss costs one head read.
+                match (&record.session_id, &record.resume_id, &record.cwd) {
+                    (Some(session_id), Some(resume_id), Some(cwd)) => {
+                        Some(Some((session_id.clone(), resume_id.clone(), cwd.clone())))
+                    }
+                    (None, None, None) => Some(None),
+                    _ => None,
+                }
+            })
+        })
+    }
+
+    /// Every transcript path with a remembered answer, for a full sweep naming the ones now gone.
+    #[must_use]
+    pub fn mirror_entry_paths(&self) -> Vec<String> {
+        self.inner.with_state(|state| state.mirror_entries.paths())
     }
 
     #[must_use]

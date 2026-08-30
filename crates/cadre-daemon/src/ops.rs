@@ -1811,6 +1811,85 @@ impl SessionManager {
         }
     }
 
+    /// Read the remembered `locate` results into memory. Once, at boot.
+    ///
+    /// Before discovery starts, for [`Self::hydrate_mirror_titles`]'s reason and more strictly: the
+    /// set is consulted by the very first sweep to decide which transcripts have to be opened, so a
+    /// hydrate that landed after it would let that sweep re-read the whole corpus — which is the
+    /// cost the table exists to remove.
+    ///
+    /// A failed read is logged and survivable: an empty set costs one cold walk, which is exactly
+    /// the behaviour that predates the table.
+    pub async fn hydrate_mirror_entries(&self) {
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        let cap = self.inner.deps.mirror_entry_cap;
+        match store.load().await {
+            Ok(records) => self.inner.with_state(|state| {
+                state.mirror_entries =
+                    cadre_daemon_support::mirror_entry::MirrorEntrySet::from_records(records, cap);
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the remembered transcript locations could not be read ({err}) -- every                  transcript will be read again"
+            ),
+        }
+    }
+
+    /// Remember what `locate` said about one transcript, in memory and on disk.
+    ///
+    /// `located` is `None` for a refusal, and storing that is the point rather than a special case:
+    /// most files under a vendor root are subagent transcripts and non-interactive rollouts, and
+    /// without a remembered refusal every one of them is re-opened on every boot.
+    ///
+    /// A failed write is logged and dropped, like a title's: the answer is in the set for this
+    /// daemon's life, and the only thing lost is the shortcut on the next boot.
+    pub async fn remember_mirror_entry(
+        &self,
+        path: &str,
+        vendor: cadre_protocol::generated::Vendor,
+        size: u64,
+        modified_ms: i64,
+        located: Option<(&str, &str, &str)>,
+    ) {
+        let record = cadre_daemon_support::mirror_entry::MirrorEntryRecord {
+            path: path.to_string(),
+            vendor: serde_json::to_value(vendor)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            session_id: located.map(|(session_id, _, _)| session_id.to_string()),
+            resume_id: located.map(|(_, resume_id, _)| resume_id.to_string()),
+            cwd: located.map(|(_, _, cwd)| cwd.to_string()),
+            size,
+            modified_ms,
+            updated_at: self.inner.with_state(|state| state.now()),
+        };
+        self.inner.with_state(|state| state.mirror_entries.insert(record.clone()));
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        let cap = self.inner.deps.mirror_entry_cap;
+        if let Err(err) = store.put(&record, cap).await {
+            eprintln!("[cadre] a transcript location could not be remembered ({err})");
+        }
+    }
+
+    /// Forget the remembered answers for transcripts that are gone.
+    ///
+    /// Memory first, disk second, so a failed delete still stops the row being consulted by this
+    /// daemon and leaves it for the next boot to retry — the same order and the same reasoning the
+    /// title purge used when it existed.
+    pub async fn forget_mirror_entries(&self, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        self.inner.with_state(|state| state.mirror_entries.forget(paths));
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        if let Err(err) = store.delete(paths).await {
+            eprintln!(
+                "[cadre] {} remembered transcript location(s) for deleted files could not be                  dropped ({err}) -- the next start will try again",
+                paths.len()
+            );
+        }
+    }
+
     /// Remember a freshly derived title, in memory and on disk.
     ///
     /// Split from [`crate::SessionManager::mark_title`] because that one is synchronous — it runs

@@ -349,6 +349,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The same `cadre.db`, a third facet of it. See `cadre_daemon_support::mirror_title` for why the
     // derived title is its own table rather than a column on `session_meta`.
     deps.mirror_title_store = Some(Arc::clone(&conversations) as Arc<_>);
+    // The fourth facet of the same `cadre.db`: what `locate` read out of each transcript, so the boot
+    // sweep stats the vendor roots instead of re-reading every file under them.
+    deps.mirror_entry_store = Some(Arc::clone(&conversations) as Arc<_>);
     let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
@@ -385,6 +388,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // lock while the first summaries are built, and a title that arrives after them is a roster that
     // named every conversation after its folder first.
     manager.hydrate_mirror_titles().await;
+    // Before discovery for a sharper version of the same reason: the first sweep consults this set to
+    // decide which transcripts it has to open at all, so a hydrate landing after it would re-read the
+    // whole corpus — the exact cost the table exists to remove.
+    manager.hydrate_mirror_entries().await;
     // **Nothing is purged from it.** Issue #485 used to delete every hydrated title whose folder was
     // not registered; that pass is gone, because the table is now written for every conversation on
     // the machine rather than only the publishable ones. See `MirrorDiscovery::derive_titles` for

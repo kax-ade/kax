@@ -217,6 +217,22 @@ pub struct MirrorLocation {
     pub cwd: String,
 }
 
+/// A remembered `locate` result — see [`crate::mirror_entry`] for what it saves.
+///
+/// An enum rather than `Option<MirrorLocation>` because there are **three** answers and only two of
+/// them are "I know": located, refused, and never read. Collapsing the first two would make a cached
+/// refusal indistinguishable from a cache miss, which is exactly the case the table exists for — the
+/// refusals outnumber the adoptions on a real corpus, and a miss costs the read they are meant to
+/// avoid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedLocate {
+    /// This file was read before, and this is what it said.
+    Located(MirrorLocation),
+    /// This file was read before and `locate` refused it — a subagent transcript, or a rollout with
+    /// no interactive turn. Not a failure; an answer.
+    Refused,
+}
+
 /// Running or ended. The manager's `markStatus` also accepts `"error"`; discovery never sends it,
 /// so the seam does not carry it — a variant no caller can produce is a variant no reader can
 /// trust.
@@ -353,6 +369,49 @@ pub trait MirrorManager<Tail>: Send + Sync {
     fn derived_size(&self, _session_id: &str) -> Option<u64> {
         None
     }
+    /// What `locate` last said about this file, if it was read at exactly this `(size, mtime)`.
+    ///
+    /// **Synchronous**, unlike [`Self::remember_entry`] beside it, and for a reason worth stating:
+    /// this is consulted inside [`MirrorDiscovery::sweep`] while deciding whether a candidate costs
+    /// a read, so an `await` here would put the lookup back on the I/O path the cache exists to
+    /// leave. Same split as [`Self::derived_size`] and [`Self::remember_title`].
+    ///
+    /// Freshness is the callee's to judge — see `MirrorEntrySet::fresh` — so a caller cannot read a
+    /// stale row by forgetting to compare.
+    ///
+    /// **Defaulted to `None`**, meaning "never read", which is the honest answer for an embedder
+    /// with no store and keeps every in-memory test manager valid. The cost of not implementing it
+    /// is the cold walk that predates the table.
+    fn cached_entry(&self, _path: &Path, _size: u64, _modified_ms: i64) -> Option<CachedLocate> {
+        None
+    }
+    /// Remember what `locate` said about this file — `None` for a refusal, which is an answer and
+    /// the more common one.
+    ///
+    /// **Defaulted to a no-op**, like [`Self::remember_title`].
+    async fn remember_entry(
+        &self,
+        _path: &Path,
+        _vendor: Vendor,
+        _size: u64,
+        _modified_ms: i64,
+        _located: Option<&MirrorLocation>,
+    ) {
+    }
+    /// Every path with a remembered answer, so a full sweep can name the ones whose file is gone.
+    ///
+    /// **Defaulted to empty**, which makes [`Self::forget_entries`] a no-op for an embedder with no
+    /// store — correct, since there is nothing to retire.
+    fn cached_paths(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Forget the remembered answers for files that are gone.
+    ///
+    /// Called only from a **full** sweep, which is the one pass authoritative about what exists —
+    /// the same rule that governs retiring a mirror and pruning the in-memory refusal memo. A
+    /// `scan_paths` visiting a watcher's subset must never call this: it would forget every row
+    /// outside that report and re-read the lot on the next boot.
+    async fn forget_entries(&self, _paths: &[String]) {}
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
@@ -844,11 +903,30 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let visit_at = std::time::Instant::now();
         for (index, path, info) in candidates {
             if !tracked.contains(&path) {
-                if spent >= budget {
-                    left_behind += 1;
-                    continue;
+                // **Only a read is rationed, and a remembered answer is not a read.**
+                //
+                // The budget exists because adoption costs a `locate`; that is the sentence this
+                // whole mechanism rests on. Once [`crate::mirror_entry`] can answer for an unchanged
+                // file, adopting it is a map lookup, and charging the boot slice for one would leave
+                // conversations off the first roster to protect against work nobody is doing.
+                //
+                // This is what makes the roster *complete* on a warm boot rather than merely fast:
+                // `initial_adopt` is 64, a real machine has hundreds of conversations, and before
+                // this the rest arrived over the following seconds no matter how well-known they
+                // were. A cold boot is unchanged — nothing is remembered, so every candidate is a
+                // miss and the slice bounds them exactly as it did.
+                let remembered = self
+                    .opts
+                    .manager
+                    .cached_entry(&path, info.size, info.modified_ms)
+                    .is_some();
+                if !remembered {
+                    if spent >= budget {
+                        left_behind += 1;
+                        continue;
+                    }
+                    spent += 1;
                 }
-                spent += 1;
             }
             self.visit(&self.opts.sources[index], &path, &info, now).await;
         }
@@ -924,6 +1002,31 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // Awaited with the lock released, like every other `drop_mirror` on this path.
         for session_id in vanished {
             self.opts.manager.drop_mirror(&session_id).await;
+        }
+        // And the remembered `locate` answers for files that are gone — the durable half of the
+        // retirement above, under the same `complete` guard and for a sharper reason. Nothing else
+        // ever revisits a row whose file has been deleted: the cache is consulted by path, and a path
+        // that no longer exists is never a candidate again. Left alone it is a permanent leak bounded
+        // only by `DEFAULT_MIRROR_ENTRY_CAP`, which is a bound on the damage rather than a cleanup.
+        //
+        // Restricted to paths under a root **this build knows**, so a row belonging to a source that
+        // was configured out — a vendor removed, a root changed — is kept rather than deleted by a
+        // sweep that was never looking for it. Same instinct as `!complete` above: absence of
+        // evidence is not evidence of absence, and the cost of keeping a stale row is one lookup.
+        if complete {
+            let gone: Vec<String> = self
+                .opts
+                .manager
+                .cached_paths()
+                .into_iter()
+                .filter(|path| {
+                    let path = Path::new(path);
+                    self.source_for(path).is_some() && !seen.contains(path)
+                })
+                .collect();
+            if !gone.is_empty() {
+                self.opts.manager.forget_entries(&gone).await;
+            }
         }
         Some(left_behind)
     }
@@ -1128,13 +1231,45 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             modified_ms,
             created_ms,
         } = *info;
-        let Some(loc) = source.locate.locate(path).await else {
-            self.state
-                .lock()
-                .expect("mirror state")
-                .rejected
-                .insert(path.to_path_buf(), (modified_ms, size));
-            return;
+        // **The remembered answer first, and a file read only if there is none.** See
+        // [`crate::mirror_entry`]: `locate` is a head read, `tracked` and `rejected` are in-memory
+        // only, and so every restart re-read every transcript on the machine to learn what it had
+        // already learned. A hit here is the whole of that saving; a miss costs what it always cost.
+        //
+        // Note which two things are cached together. A *refusal* is an answer as much as a location
+        // is, and it is the majority one — roughly 1,500 of 2,507 files on the corpus measured are
+        // subagent transcripts and non-interactive rollouts — so `Refused` short-circuits to the same
+        // memo the uncached path writes below, rather than falling through to a read.
+        let cached = self.opts.manager.cached_entry(path, size, modified_ms);
+        let loc = match cached {
+            Some(CachedLocate::Refused) => {
+                self.state
+                    .lock()
+                    .expect("mirror state")
+                    .rejected
+                    .insert(path.to_path_buf(), (modified_ms, size));
+                return;
+            }
+            Some(CachedLocate::Located(loc)) => loc,
+            None => {
+                let located = source.locate.locate(path).await;
+                // Written whichever way it went, and **before** the claimed/tracked re-checks below:
+                // those are about what this daemon is already doing with the session, which is not a
+                // fact about the file and must not decide whether the file's own answer is kept.
+                self.opts
+                    .manager
+                    .remember_entry(path, source.vendor, size, modified_ms, located.as_ref())
+                    .await;
+                let Some(loc) = located else {
+                    self.state
+                        .lock()
+                        .expect("mirror state")
+                        .rejected
+                        .insert(path.to_path_buf(), (modified_ms, size));
+                    return;
+                };
+                loc
+            }
         };
         {
             let mut state = self.state.lock().expect("mirror state");

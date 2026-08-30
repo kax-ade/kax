@@ -26,6 +26,10 @@ struct RecordingManager {
     registered: Mutex<Vec<DeferredMirror<TestTail>>>,
     claimed: Mutex<HashSet<String>>,
     liveness_refreshes: AtomicUsize,
+    /// The `locate` cache, as the daemon holds it. A real `MirrorEntrySet` rather than a stub,
+    /// because the freshness rule under test lives *in* the set — a double with its own comparison
+    /// would be asserting the double.
+    entries: Mutex<crate::mirror_entry::MirrorEntrySet>,
 }
 
 /// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
@@ -93,6 +97,53 @@ impl MirrorManager<TestTail> for RecordingManager {
     async fn refresh_liveness(&self) {
         self.liveness_refreshes.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn cached_entry(&self, path: &Path, size: u64, modified_ms: i64) -> Option<CachedLocate> {
+        self.entries.lock().unwrap().fresh(&path.display().to_string(), size, modified_ms).map(
+            |record| match (&record.session_id, &record.resume_id, &record.cwd) {
+                (Some(session_id), Some(resume_id), Some(cwd)) => {
+                    CachedLocate::Located(MirrorLocation {
+                        vendor: if record.vendor == "codex" { Vendor::Codex } else { Vendor::Claude },
+                        session_id: session_id.clone(),
+                        resume_id: resume_id.clone(),
+                        cwd: cwd.clone(),
+                    })
+                }
+                _ => CachedLocate::Refused,
+            },
+        )
+    }
+
+    async fn remember_entry(
+        &self,
+        path: &Path,
+        vendor: Vendor,
+        size: u64,
+        modified_ms: i64,
+        located: Option<&MirrorLocation>,
+    ) {
+        // Deliberately **not** pushed onto `calls`: that log is asserted on as an exact sequence by
+        // a dozen older cases, and a cache write is not a manager action they are about. The cache is
+        // observed through `cached_paths` instead.
+        self.entries.lock().unwrap().insert(crate::mirror_entry::MirrorEntryRecord {
+            path: path.display().to_string(),
+            vendor: if vendor == Vendor::Codex { "codex".into() } else { "claude".into() },
+            session_id: located.map(|l| l.session_id.clone()),
+            resume_id: located.map(|l| l.resume_id.clone()),
+            cwd: located.map(|l| l.cwd.clone()),
+            size,
+            modified_ms,
+            updated_at: format!("2026-08-30T00:00:00.{modified_ms:03}Z"),
+        });
+    }
+
+    fn cached_paths(&self) -> Vec<String> {
+        self.entries.lock().unwrap().paths()
+    }
+
+    async fn forget_entries(&self, paths: &[String]) {
+        self.entries.lock().unwrap().forget(paths);
+    }
 }
 
 /// A stand-in for `locateClaude` / `locateCodex`: session id from the filename, `cwd` from the
@@ -104,6 +155,10 @@ struct TestLocator {
     /// How often `title` was asked, so a test can pin *when* titles are derived rather than only
     /// that they are.
     title_calls: AtomicUsize,
+    /// How often `locate` was asked. The `mirror_entry` cache exists to drive this to zero for a
+    /// file that has not changed, and "the roster filled without opening anything" is a claim only a
+    /// counter can support.
+    locate_calls: AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -122,6 +177,7 @@ impl MirrorLocator for TestLocator {
     }
 
     async fn locate(&self, path: &Path) -> Option<MirrorLocation> {
+        self.locate_calls.fetch_add(1, Ordering::SeqCst);
         let stem = path.file_stem()?.to_str()?.to_string();
         let raw = tokio::fs::read_to_string(path).await.ok()?;
         let first = raw.lines().next()?;
@@ -193,6 +249,7 @@ fn claude_source(
         locate: Arc::new(TestLocator {
             vendor: Vendor::Claude,
             title_calls: AtomicUsize::new(0),
+            locate_calls: AtomicUsize::new(0),
         }),
         adapter,
     }
@@ -205,6 +262,7 @@ fn codex_source(roots: &[&Path], adapter: Arc<CountingAdapter>) -> MirrorSource<
         locate: Arc::new(TestLocator {
             vendor: Vendor::Codex,
             title_calls: AtomicUsize::new(0),
+            locate_calls: AtomicUsize::new(0),
         }),
         adapter,
     }
@@ -225,7 +283,11 @@ fn claude_source_with(
 }
 
 fn claude_locator() -> Arc<TestLocator> {
-    Arc::new(TestLocator { vendor: Vendor::Claude, title_calls: AtomicUsize::new(0) })
+    Arc::new(TestLocator {
+        vendor: Vendor::Claude,
+        title_calls: AtomicUsize::new(0),
+        locate_calls: AtomicUsize::new(0),
+    })
 }
 
 /// A transcript whose last line names what the conversation is about, as [`TestLocator::title`]
@@ -312,6 +374,35 @@ fn build_scoped(
         manager,
         adapter,
     }
+}
+
+/// [`build`], but over a manager the caller already holds.
+///
+/// The point is the `mirror_entry` cache: two `MirrorDiscovery`s over one manager is what a restart
+/// looks like from discovery's side — fresh in-memory `tracked` and `rejected`, the same durable
+/// answers underneath — and it is the only way to assert that the second one opens nothing.
+fn build_with_manager(
+    sources: impl FnOnce(Arc<CountingAdapter>) -> Vec<MirrorSource<TestTail>>,
+    manager: Arc<RecordingManager>,
+) -> Arc<MirrorDiscovery<TestTail>> {
+    build_with_manager_tuned(sources, manager, MirrorTuning::default())
+}
+
+fn build_with_manager_tuned(
+    sources: impl FnOnce(Arc<CountingAdapter>) -> Vec<MirrorSource<TestTail>>,
+    manager: Arc<RecordingManager>,
+    tuning: MirrorTuning,
+) -> Arc<MirrorDiscovery<TestTail>> {
+    let adapter = Arc::new(CountingAdapter::default());
+    Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+        manager: manager as Arc<dyn MirrorManager<TestTail>>,
+        sources: sources(adapter),
+        machine_id: "local".into(),
+        binding_id: None,
+        publish_scope: None,
+        tuning,
+        now_ms: None,
+    }))
 }
 
 // ── Cases ─────────────────────────────────────────────────────────────────────────────────────
@@ -2061,4 +2152,187 @@ async fn a_panicking_stat_shard_loses_its_own_slice_and_no_other() {
         want,
         "surviving shards must arrive in handle order, whichever finished first"
     );
+}
+
+// ── the locate cache ──────────────────────────────────────────────────────────────────────────
+
+/// **A second daemon over a warm index adopts without opening a single transcript.**
+///
+/// This is the whole of [`crate::mirror_entry`], measured the only way it can be: by counting reads.
+/// `tracked` and `rejected` are in-memory, so before the table every restart re-`locate`d every
+/// `.jsonl` under both vendor roots — ~2,507 of them on the machine this was written for, ~180 ms
+/// warm and ~28 s cold — to learn what the previous boot already knew.
+///
+/// Two discoveries over one `RecordingManager`, which is what carries the cache between them exactly
+/// as `cadre.db` does in the real thing. The first pair of assertions gives the last one its meaning:
+/// without them a build whose cache never populated would still show zero reads on a fixture that
+/// adopted nothing.
+#[tokio::test]
+async fn a_warm_index_adopts_without_reading_a_transcript() {
+    let root = TempDir::new("cadre-entry-warm");
+    write_transcript(&root, "one", "/home/me/cadre");
+    write_transcript(&root, "two", "/home/me/cadre");
+    let manager = Arc::new(RecordingManager::default());
+
+    let cold_locate = claude_locator();
+    let cold = build_with_manager(
+        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&cold_locate))],
+        Arc::clone(&manager),
+    );
+    cold.scan_once().await;
+    assert_eq!(manager.registered_ids().len(), 2, "the cold boot adopted both");
+    assert_eq!(cold_locate.locate_calls.load(Ordering::SeqCst), 2, "and paid a read for each");
+
+    // A second daemon: new discovery, new in-memory `tracked`, the same remembered answers.
+    let warm_locate = claude_locator();
+    let warm = build_with_manager(
+        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&warm_locate))],
+        Arc::clone(&manager),
+    );
+    warm.scan_once().await;
+
+    assert_eq!(
+        warm_locate.locate_calls.load(Ordering::SeqCst),
+        0,
+        "the warm boot re-opened a transcript it had already read"
+    );
+}
+
+/// A transcript that **grew** is read again; its neighbour that did not is still free.
+///
+/// The pair matters. A cache that never invalidated would pass the test above and be wrong; one that
+/// invalidated everything on any change would pass it and be useless.
+#[tokio::test]
+async fn a_changed_transcript_is_re_read_and_its_neighbour_is_not() {
+    let root = TempDir::new("cadre-entry-changed");
+    write_transcript(&root, "still", "/home/me/cadre");
+    let grew = write_transcript(&root, "grew", "/home/me/cadre");
+    let manager = Arc::new(RecordingManager::default());
+
+    let cold = build_with_manager(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Arc::clone(&manager),
+    );
+    cold.scan_once().await;
+
+    // Append, which moves both halves of the freshness key.
+    append(&grew, "{\"note\":\"more\"}");
+
+    let warm_locate = claude_locator();
+    let warm = build_with_manager(
+        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&warm_locate))],
+        Arc::clone(&manager),
+    );
+    warm.scan_once().await;
+
+    assert_eq!(
+        warm_locate.locate_calls.load(Ordering::SeqCst),
+        1,
+        "exactly the changed transcript was re-read"
+    );
+}
+
+/// **A remembered refusal is not re-read either**, which is most of what the table buys.
+///
+/// Roughly 1,500 of the 2,507 files on the corpus measured are subagent transcripts and
+/// non-interactive rollouts. `locate` refuses each, and before this every one was re-opened and
+/// re-parsed on every boot to be refused again. A cache that stored only successes would leave the
+/// majority of the work exactly where it was.
+#[tokio::test]
+async fn a_remembered_refusal_is_not_read_again() {
+    let root = TempDir::new("cadre-entry-refusal");
+    // No `cwd`, so the locator refuses it — the reduced stand-in for a subagent transcript.
+    let path = root.path().join("refused.jsonl");
+    std::fs::write(&path, "{\"note\":\"no cwd here\"}\n").unwrap();
+    let manager = Arc::new(RecordingManager::default());
+
+    let cold_locate = claude_locator();
+    let cold = build_with_manager(
+        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&cold_locate))],
+        Arc::clone(&manager),
+    );
+    cold.scan_once().await;
+    assert_eq!(cold_locate.locate_calls.load(Ordering::SeqCst), 1, "refused, having read it");
+    assert!(manager.registered_ids().is_empty(), "and adopted nothing");
+
+    let warm_locate = claude_locator();
+    let warm = build_with_manager(
+        |adapter| vec![claude_source_with(&[root.path()], adapter, Arc::clone(&warm_locate))],
+        Arc::clone(&manager),
+    );
+    warm.scan_once().await;
+
+    assert_eq!(
+        warm_locate.locate_calls.load(Ordering::SeqCst),
+        0,
+        "the refusal was re-derived instead of remembered"
+    );
+    assert!(manager.registered_ids().is_empty(), "and it is still refused");
+}
+
+/// **The boot slice is spent only on transcripts it has to read**, so a warm roster arrives whole.
+///
+/// `initial_adopt` rations adoption because adoption costs a `locate`; that sentence is what the
+/// budget rests on. Once the answer is remembered adoption costs a map lookup, and charging the
+/// slice for one would leave conversations off the first roster to protect against work nobody is
+/// doing — which is the reported symptom, a machine with hundreds of conversations showing 64.
+///
+/// `initial_adopt: 1` against three transcripts: cold lists one and defers two, warm defers none.
+#[tokio::test]
+async fn the_boot_slice_is_spent_only_on_transcripts_it_has_to_read() {
+    let root = TempDir::new("cadre-entry-budget");
+    write_transcript(&root, "a", "/home/me/cadre");
+    write_transcript(&root, "b", "/home/me/cadre");
+    write_transcript(&root, "c", "/home/me/cadre");
+    let manager = Arc::new(RecordingManager::default());
+    let tuning = MirrorTuning { initial_adopt: 1, ..MirrorTuning::default() };
+
+    let cold = build_with_manager_tuned(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Arc::clone(&manager),
+        tuning,
+    );
+    assert_eq!(cold.adopt_recent(1).await, Some(2), "the cold slice deferred the other two");
+    assert_eq!(manager.registered_ids().len(), 1, "and adopted its one");
+    // The hydrate task behind the boot, which is what fills the cache for the next start.
+    cold.scan_once().await;
+    assert_eq!(manager.registered_ids().len(), 3);
+
+    let warm = build_with_manager_tuned(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Arc::clone(&manager),
+        tuning,
+    );
+    assert_eq!(
+        warm.adopt_recent(1).await,
+        Some(0),
+        "nothing was deferred: every answer was already known, so nothing cost a read"
+    );
+}
+
+/// A row whose transcript has been deleted is forgotten by the sweep that notices.
+///
+/// Nothing else ever revisits it — the cache is keyed by path, and a path that no longer exists is
+/// never a candidate again — so without this the table grows for the life of the machine and is
+/// bounded only by its cap, which is a bound on the damage rather than a cleanup.
+#[tokio::test]
+async fn a_deleted_transcript_loses_its_remembered_answer() {
+    let root = TempDir::new("cadre-entry-deleted");
+    let doomed = write_transcript(&root, "doomed", "/home/me/cadre");
+    write_transcript(&root, "kept", "/home/me/cadre");
+    let manager = Arc::new(RecordingManager::default());
+
+    let discovery = build_with_manager(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Arc::clone(&manager),
+    );
+    discovery.scan_once().await;
+    assert_eq!(manager.cached_paths().len(), 2);
+
+    std::fs::remove_file(&doomed).unwrap();
+    discovery.scan_once().await;
+
+    let remaining = manager.cached_paths();
+    assert_eq!(remaining.len(), 1, "the deleted transcript's row went with it: {remaining:?}");
+    assert!(remaining[0].ends_with("kept.jsonl"), "{remaining:?}");
 }
