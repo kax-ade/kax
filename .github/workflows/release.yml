@@ -262,16 +262,38 @@ jobs:
       - name: Build and sign
         shell: bash
         run: |
-          pnpm --filter @cadre/client tauri build --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":true}}"
+          set -euo pipefail
+          # Written as a file rather than passed as a JSON string. Two reasons, both learned the
+          # hard way: PowerShell strips the quotes out of an inline `--config` (which is why this
+          # step also pins `shell: bash`), and the override is no longer small enough to read as a
+          # one-liner.
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync(process.argv[1], JSON.stringify({
+              version: process.env.VERSION,
+              bundle: { createUpdaterArtifacts: true },
+              plugins: { updater: {
+                pubkey: process.env.CADRE_UPDATE_PUBKEY,
+                endpoints: [process.env.CADRE_UPDATE_FEED_URL],
+              } },
+            }, null, 2));
+          ' "$RUNNER_TEMP/tauri.override.json"
+          pnpm --filter @cadre/client tauri build --config "$RUNNER_TEMP/tauri.override.json"
         env:
           VERSION: ${{ needs.version.outputs.version }}
           # Signs the update artifact. Without these the bundler emits no `.sig` and
           # `update-manifest.mjs` fails rather than publishing an entry every client would reject.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # What makes this build *ours*: the feed it polls and the key it trusts. Both are read by
-          # `src-tauri/src/update.rs` through `option_env!`, and a build without them has its updater
-          # switched off entirely — which is what a fork of this tree gets.
+          # What makes this build *ours*: the feed it polls and the key it trusts.
+          #
+          # These reach the artifact **twice, by two different routes, and both are needed.**
+          # `src-tauri/src/update.rs` reads them through `option_env!` at compile time - that is the
+          # switch that leaves a fork's build with no updater at all. The *bundler* reads
+          # `plugins.updater.pubkey` from the config when `createUpdaterArtifacts` is on, and the
+          # committed config carries `""` on purpose, so without the override above it fails with
+          # `failed to decode pubkey: Missing comment in public key` - an empty string is valid
+          # base64 that decodes to nothing. One secret feeds both, so they cannot disagree.
           # The literal `latest` tag, not `/releases/latest/download/` - that path is GitHub's
           # "most recent release" redirect, which resolves by release order rather than by name and
           # would silently follow any other release someone published. This URL names exactly the
