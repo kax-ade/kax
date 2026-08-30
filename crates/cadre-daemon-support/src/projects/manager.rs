@@ -369,6 +369,40 @@ impl ProjectManager {
         futures::future::join_all(watchers.iter().map(|watcher| watcher.stop())).await;
     }
 
+    /// Read the registry off disk now, rather than on whichever command happens to arrive first.
+    ///
+    /// [`Self::list_projects`] is synchronous and empty until this has run, and until it existed the
+    /// only thing that ran it was a *command* handler. That made "which folders are registered" a
+    /// question the daemon could not answer during its own boot — and three things ask it there:
+    ///
+    /// * `purge_unpublishable_mirror_titles`, which deletes every stored title whose folder is not
+    ///   registered. Against an empty registry that is the whole table, deterministically, on every
+    ///   start: 294 rows in and 0 out on the machine this was reported from, followed by minutes of
+    ///   re-derivation. The cache exists to make the first roster carry real names; unhydrated, it
+    ///   could never do that.
+    /// * `MirrorDiscovery`'s publish scope, which decides a conversation's `binding_id` **once**, in
+    ///   `list`. A mirror adopted by the boot sweep against an empty registry is un-published for
+    ///   the life of the daemon, and the next start races the same way — so this is the more
+    ///   damaging of the two, being silent rather than merely wasteful.
+    /// * `FsAuthorizer`'s root list, which fails closed and self-corrects, but refuses real requests
+    ///   until it does.
+    ///
+    /// Cheap enough to await on the boot path: [`super::registry::ProjectRegistry::hydrate`] is a
+    /// single `state.json` read, which is why the fix is to call it early rather than to make the
+    /// three readers async.
+    ///
+    /// Idempotent, and safe to call beside the command handlers — it shares their `OnceCell`, so a
+    /// boot-time hydrate simply means the first command finds the work already done.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading `state.json` failed with. A caller on the boot path should log and carry on:
+    /// an unhydrated registry is the behaviour that predates this method, not a reason to refuse to
+    /// start.
+    pub async fn hydrate(&self) -> Result<(), ProjectError> {
+        self.ensure_hydrated().await
+    }
+
     async fn ensure_hydrated(&self) -> Result<(), ProjectError> {
         // `get_or_try_init` rather than `get_or_init`: a hydrate that fails must be retryable, and
         // an `OnceCell` that stored the failure would make every later command fail with a stale

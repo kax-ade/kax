@@ -247,18 +247,46 @@ CREATE TABLE IF NOT EXISTS session_meta (
 -- in-memory memo uses, persisted: Claude rewrites its `ai-title` as a conversation develops, so a
 -- title is only good for the file length it was derived at.
 --
--- `cwd` is where the conversation ran, and it is what makes the row's own continued existence
--- answerable: #484 stopped publishing conversations outside every registered folder, and #485 is the
--- rows already written for them. The scope question is asked at boot, before discovery has walked
--- anything, so the row has to carry the directory rather than have it looked up. NULL for a row
--- written before this column, which the boot purge treats as out of scope — see
--- [`crate::mirror_title::MirrorTitleRecord::cwd`].
+-- `cwd` is where the conversation ran. It arrived for #485, which asked at boot whether the folder
+-- was registered and deleted the rows that said no; that pass is gone and the column is provenance
+-- now — which folder a remembered title belongs to, for a conversation whose transcript may since
+-- have moved. NULL for a row written before the column existed, and no longer grounds for dropping
+-- one — see [`crate::mirror_title::MirrorTitleRecord::cwd`].
 CREATE TABLE IF NOT EXISTS mirror_title (
   session_id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   size INTEGER NOT NULL,
   updated_at TEXT NOT NULL,
   cwd TEXT
+);
+-- What `locate` read out of a transcript, so a restart does not read it again.
+--
+-- `mirror_title` above saves the *title* pass; this saves the *adoption* pass, which is the larger
+-- of the two. Discovery walks both vendor roots on every boot and, for each `.jsonl` it has not seen,
+-- opens the file to learn which session it is and where it ran. `tracked` and the `rejected` memo are
+-- in memory only, so after a restart every file is unseen again: ~2,507 of them on the machine this
+-- was written for, ~180 ms warm and ~28 s cold. Keyed by `(size, modified_ms)`, an unchanged file
+-- needs a `stat` and nothing more.
+--
+-- Keyed by **path**, unlike `mirror_title`, because that is the question being asked — have I read
+-- this file before — and it is asked before anything knows a session id. A vendor that moves a file
+-- costs one re-read at the new path, which is correct rather than merely acceptable: the old path is
+-- retired by the same sweep that retires a deleted transcript.
+--
+-- **A NULL `session_id` means `locate` refused the file**, and storing that is most of the value:
+-- roughly 1,500 of those 2,507 are subagent transcripts and non-interactive rollouts that are re-read
+-- and re-refused on every boot. `size` and `modified_ms` are the refusal's key exactly as they are the
+-- adoption's — mtime alone cannot see a completing write, which is why both are in the comparison.
+CREATE TABLE IF NOT EXISTS mirror_entry (
+  path TEXT PRIMARY KEY,
+  vendor TEXT NOT NULL,
+  session_id TEXT,
+  resume_id TEXT,
+  cwd TEXT,
+  size INTEGER NOT NULL,
+  modified_ms INTEGER NOT NULL,
+  created_ms INTEGER,
+  updated_at TEXT NOT NULL
 );
 -- One-time migrations that have already run, so they do not run again. The only key so far is
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
@@ -1100,6 +1128,110 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
         })
         .await
         .map_err(|err| crate::mirror_title::MirrorTitleStoreError::Store(err.to_string()))
+    }
+}
+
+/// The `locate` cache — see [`crate::mirror_entry`] for what it saves and why it is keyed by path.
+#[async_trait::async_trait]
+impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
+    async fn load(
+        &self,
+    ) -> Result<Vec<crate::mirror_entry::MirrorEntryRecord>, crate::mirror_entry::MirrorEntryStoreError>
+    {
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT path, vendor, session_id, resume_id, cwd, size, modified_ms, updated_at
+                 FROM mirror_entry",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(crate::mirror_entry::MirrorEntryRecord {
+                    path: row.get(0)?,
+                    vendor: row.get(1)?,
+                    session_id: row.get(2)?,
+                    resume_id: row.get(3)?,
+                    cwd: row.get(4)?,
+                    // Clamped like `mirror_title.size`, and in the same safe direction: a corrupt
+                    // length reads as 0, which matches no real file, so the entry is re-read rather
+                    // than trusted. A cache whose failure mode is "do the work again" is the only
+                    // acceptable one here, because the alternative is registering a session under
+                    // the wrong id.
+                    size: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+                    modified_ms: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(|err| crate::mirror_entry::MirrorEntryStoreError::Store(err.to_string()))
+    }
+
+    async fn put(
+        &self,
+        record: &crate::mirror_entry::MirrorEntryRecord,
+        cap: usize,
+    ) -> Result<(), crate::mirror_entry::MirrorEntryStoreError> {
+        let record = record.clone();
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT INTO mirror_entry (path, vendor, session_id, resume_id, cwd, size,
+                     modified_ms, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(path) DO UPDATE SET vendor = excluded.vendor,
+                     session_id = excluded.session_id, resume_id = excluded.resume_id,
+                     cwd = excluded.cwd, size = excluded.size,
+                     modified_ms = excluded.modified_ms, updated_at = excluded.updated_at",
+                params![
+                    record.path,
+                    record.vendor,
+                    record.session_id,
+                    record.resume_id,
+                    record.cwd,
+                    i64::try_from(record.size).unwrap_or(i64::MAX),
+                    record.modified_ms,
+                    record.updated_at
+                ],
+            )?;
+            // Pruned on write for `mirror_title::put`'s reason, and with the same deliberate
+            // arbitrariness in the tie-break: evicting the wrong row costs one re-read of one file,
+            // never anything a person chose.
+            db.execute(
+                "DELETE FROM mirror_entry WHERE path IN (
+                     SELECT path FROM mirror_entry
+                     ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                 )",
+                params![i64::try_from(cap).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| crate::mirror_entry::MirrorEntryStoreError::Store(err.to_string()))
+    }
+
+    async fn delete(
+        &self,
+        paths: &[String],
+    ) -> Result<(), crate::mirror_entry::MirrorEntryStoreError> {
+        if paths.is_empty() {
+            // Before opening the database, as in `MirrorTitleStore::delete`: a sweep that retired
+            // nothing must not create a `cadre.db` for a daemon that never wrote one.
+            return Ok(());
+        }
+        let paths = paths.to_vec();
+        self.with_db(move |db| {
+            // One prepared statement re-executed rather than a generated `IN (?, ?, …)`, for
+            // `MirrorTitleStore::delete`'s reason: SQLite caps a statement at 999 parameters by
+            // default and this list is bounded only by `DEFAULT_MIRROR_ENTRY_CAP`, which is 16,384.
+            in_transaction(db, |db| {
+                let mut stmt = db.prepare("DELETE FROM mirror_entry WHERE path = ?")?;
+                for path in &paths {
+                    stmt.execute(params![path])?;
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|err| crate::mirror_entry::MirrorEntryStoreError::Store(err.to_string()))
     }
 }
 

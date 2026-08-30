@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::mirror::{
-    DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions, MirrorLocation,
+    CachedLocate, DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions, MirrorLocation,
     MirrorLocator, MirrorManager, MirrorSource, MirrorStartOptions, MirrorStatus,
 };
 use cadre_protocol::generated::{SessionStatus, Vendor};
@@ -88,6 +88,62 @@ impl MirrorManager<Tail> for ManagerMirrors {
 
     fn derived_size(&self, session_id: &str) -> Option<u64> {
         self.0.mirror_title_size(session_id)
+    }
+
+    fn cached_entry(
+        &self,
+        path: &std::path::Path,
+        vendor: Vendor,
+        size: u64,
+        modified_ms: i64,
+    ) -> Option<CachedLocate> {
+        // The caller's vendor is passed *down* as part of the question rather than read back off the
+        // row. Discovery has already matched this path to a source — the roots are disjoint, so
+        // exactly one owns it — and a row written under one vendor and replayed under another would
+        // hand a transcript's identity to the wrong normalizer. `MirrorEntrySet::fresh` refuses the
+        // mismatch, so the answer is a miss and the file is read again.
+        self.0
+            .mirror_entry_cached(
+                &path.display().to_string(),
+                cadre_daemon_support::mirror_entry::vendor_key(vendor),
+                size,
+                modified_ms,
+            )
+            .map(|located| match located {
+                Some((session_id, resume_id, cwd)) => {
+                    CachedLocate::Located(MirrorLocation { vendor, session_id, resume_id, cwd })
+                }
+                None => CachedLocate::Refused,
+            })
+    }
+
+    async fn remember_entry(
+        &self,
+        path: &std::path::Path,
+        vendor: Vendor,
+        size: u64,
+        modified_ms: i64,
+        located: Option<&MirrorLocation>,
+    ) {
+        self.0
+            .remember_mirror_entry(
+                &path.display().to_string(),
+                vendor,
+                size,
+                modified_ms,
+                located.map(|loc| {
+                    (loc.session_id.as_str(), loc.resume_id.as_str(), loc.cwd.as_str())
+                }),
+            )
+            .await;
+    }
+
+    fn cached_paths(&self) -> Vec<String> {
+        self.0.mirror_entry_paths()
+    }
+
+    async fn forget_entries(&self, paths: &[String]) {
+        self.0.forget_mirror_entries(paths).await;
     }
 
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>) {
@@ -253,12 +309,12 @@ pub fn create_discovery(
 ///
 /// # Why this is a named function rather than a closure inside `create_mirror_discovery`
 ///
-/// Two callers now ask the same question and they must not answer it differently. Discovery uses it
-/// to decide whether a conversation gets a binding (#484); the #485 boot purge uses it to decide
-/// whether a *stored title* may stay. If those two drifted — one matching case-sensitively, say, or
-/// one forgetting that an empty root claims everything — the daemon would publish a conversation
-/// whose title it had deleted, or keep a title for a conversation it refuses to publish. Sharing the
-/// predicate makes that class of disagreement unrepresentable rather than merely unlikely.
+/// It had two callers — discovery, deciding whether a conversation gets a binding (#484), and the
+/// #485 boot purge, deciding whether a *stored title* could stay — and they must not have answered
+/// the same question differently. The purge is gone, so only the binding decision remains, but the
+/// name stays: this is the one definition of "inside a registered folder", and the moment it is
+/// inlined the next caller writes a second one that matches case-sensitively, or that lets an empty
+/// root claim every directory on the machine.
 #[must_use]
 pub fn publish_scope(
     projects: Option<Arc<cadre_daemon_support::projects::ProjectManager>>,
