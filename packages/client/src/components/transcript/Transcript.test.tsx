@@ -68,6 +68,34 @@ function visibleSpeakers(): string[] {
 }
 
 describe("transcript rendering", () => {
+  /**
+   * The blank pane, which was reported as "opening a session shows a white screen".
+   *
+   * A conversation the daemon lists with a transcript drew an empty scroll box while its events
+   * were in flight — and drew the same empty scroll box forever if they never came. Nothing on
+   * screen distinguished those from a hung window, so the state most in need of explaining was the
+   * one with no words on it.
+   */
+  it("says the conversation is loading rather than drawing an empty pane", () => {
+    render(
+      <TranscriptRuntimeProvider events={[]} sessionId="s-1">
+        <TranscriptThread pending />
+      </TranscriptRuntimeProvider>,
+    );
+    // Found by its words and then checked for liveness, rather than by role: `TranscriptAnnouncer`
+    // is a `status` region too, and `getByRole("status")` matches both. The two never speak at once
+    // — the announcer reads the tail of a transcript, and this only exists while there is none.
+    const notice = screen.getByText(/Loading this conversation/u);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+  });
+
+  it("says nothing once the transcript is here", () => {
+    // The other half, and the one a `pending` flag gets wrong by defaulting to true: a conversation
+    // with events must not carry a loading line under them.
+    mount([evt(0, "assistant_text", { text: "hello world" })]);
+    expect(screen.queryByText(/Loading this conversation/u)).toBeNull();
+  });
+
   it("renders assistant text and tool calls", () => {
     mount([evt(0, "assistant_text", { text: "hello world" }), evt(1, "tool_call", { name: "Bash" })]);
     expect(screen.getByText("hello world")).toBeDefined();

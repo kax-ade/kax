@@ -285,6 +285,7 @@ export const session = {
 
   transcript: {
     thinking: "思考过程",
+    loading: "正在加载该会话……",
     toolOk: "已完成",
     toolFailed: "已失败",
     toolRunning: "执行中",

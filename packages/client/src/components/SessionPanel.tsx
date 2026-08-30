@@ -305,6 +305,22 @@ export function SessionPanel({
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
   /**
+   * The daemon says this conversation has a transcript, and none of it is here.
+   *
+   * `lastSeq` is the daemon's own high-water mark for the session, so `>= 0` means it has emitted at
+   * least one event — while `events` being empty means none of them has reached this pane. That gap
+   * is an ordinary moment (the attach is a round trip) and it is also what a conversation whose
+   * events never arrive looks like forever. Either way the reader is owed a word: an empty scroll
+   * box is the "white screen" this was reported as.
+   *
+   * Stated as a fact about *this* pane rather than as a spinner on a request, deliberately — there
+   * is no single request to hang it off. The transcript arrives as a replay of the ring on attach
+   * *and* as `session.history` pages *and* as live events, and a flag per fetch would be three
+   * flags that can each be wrong. "The daemon has some and we have none" is true regardless of which
+   * of the three is late.
+   */
+  const transcriptPending = (session?.lastSeq ?? -1) >= 0 && events.length === 0;
+  /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
    * A boolean off the slice rather than the slice itself, so the selector publishes on the flag and
@@ -1330,6 +1346,7 @@ export function SessionPanel({
         */}
         <TranscriptThread
           seam={seam}
+          pending={transcriptPending}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
         {pending?.event.kind === "permission_request" ? (

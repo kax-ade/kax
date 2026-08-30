@@ -561,6 +561,15 @@ export const session = {
      * in the transcript itself, so dropping the words entirely would have made colour the only
      * honest signal — which is the one cue that reader does not get.
      */
+    /**
+     * The transcript has not arrived yet, shown *instead of an empty scroll box* — which is what
+     * this state used to be, and what was reported as "opening a session shows a white screen".
+     *
+     * A sentence about the conversation rather than about a request: three things deliver a
+     * transcript (the replay ring, `session.history` pages, live events) and the reader does not
+     * care which of them is late.
+     */
+    loading: "Loading this conversation...",
     toolOk: "succeeded",
     toolFailed: "failed",
     toolRunning: "running",
