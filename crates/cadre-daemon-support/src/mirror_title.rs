@@ -10,7 +10,7 @@
 //! Not for the CPU. A cold derive of every transcript on the machine this was written on is **695 ms**
 //! for 481 sessions, once per boot; that is worth something but it is not worth a table.
 //!
-//! It is for the **roster being right the first time it is published**. `discovered_summary` names a
+//! It is for the **roster being right the first time it is shown**. `discovered_summary` names a
 //! conversation `basename(cwd)` and leaves `title: None`, because deriving one costs a transcript
 //! read and #435's boot split exists precisely so the roster does not wait on those. A title
 //! therefore arrives a sweep *later*, as a lifecycle broadcast. Every client connecting in that
@@ -19,6 +19,27 @@
 //! at registration, through the seam every registration already goes through
 //! ([`crate::session_meta`]'s neighbour, `State::apply_session_meta`), so the *first* `session.list`
 //! carries real names.
+//!
+//! # Which conversations get a row: all of them
+//!
+//! Issue #485 once gated the write on the publish scope, so that only a conversation inside a
+//! registered folder was remembered. The reasoning was that a derived title is often the first thing
+//! the human typed, verbatim, and a row for a folder nobody shared is a durable copy of a private
+//! prompt bought for no benefit — the table existing, on that reading, to make the first *published*
+//! roster right.
+//!
+//! That gate is gone. What it missed is who the first roster is for: on the machine this was
+//! reported from only 294 of ~575 conversations sat inside a registered folder, so the other half
+//! re-derived on every boot and showed their folder name until they did. The person looking at that
+//! list is the owner of the machine — the author of the very prompts the gate was protecting — and
+//! #436 was reported by them, about their own screen.
+//!
+//! **The gate that keeps a title off a relay is a different one and is untouched.** A conversation
+//! is published only when it carries a `binding_id`, decided in `MirrorDiscovery::list` from
+//! `MirrorDiscoveryOptions::publish_scope`; `list_session_summaries_for` filters on it. Writing a
+//! row into a local SQLite file — the same file that already holds this daemon's conversations, and
+//! which sits beside the transcript vault the titles were read out of — is a different act from
+//! sending one to a relay, and only the second ever needed a scope.
 //!
 //! # Why a title may still be re-derived
 //!
@@ -60,49 +81,17 @@ pub struct MirrorTitleRecord {
     pub updated_at: String,
     /// The directory the conversation ran in, or `None` for a row written before the column existed.
     ///
-    /// # Why a title needs to remember where it came from
+    /// Kept as provenance rather than as a test. It arrived for issue #485, which asked "is this cwd
+    /// inside a registered folder" at boot — before discovery has walked anything, so the row had to
+    /// carry its own answer — and deleted the rows that said no. That scope gate is gone (see the
+    /// module docs), and with it the only reader that ever *judged* this field.
     ///
-    /// Issue #485. This table is written for *every* conversation discovery adopts, and discovery
-    /// scans the whole vendor root on purpose — but #484 stopped **publishing** the ones outside every
-    /// registered folder, so those rows now describe conversations that never leave the machine.
-    /// About a quarter of Claude transcripts and *all* Codex ones derive their title from the first
-    /// thing the human typed, which makes a row for an unregistered folder a verbatim line of
-    /// somebody's prompt, stored for a conversation they never shared. 197 of 483 on the machine this
-    /// was reported from, across 57 directories including unrelated game and Perforce trees.
-    ///
-    /// The scope question is "is this cwd inside a registered folder", and it is asked at boot,
-    /// **before** discovery has walked anything — so the row has to carry its own answer. Hence a
-    /// column rather than a lookup.
-    ///
-    /// # Why `None` means "delete this row"
-    ///
-    /// A row written before the column existed cannot answer the question, and there is no way to
-    /// recover the answer: the id alone does not say where the conversation ran. Keeping such rows
-    /// would keep precisely the ones #485 is about, so [`MirrorTitleSet::out_of_scope`] treats an
-    /// absent cwd as out of scope and the boot purge drops it. The cost is one cold derive of that
-    /// conversation — 695 ms for 481 of them, measured, off the boot path — which is what every boot
-    /// paid before this table existed. It is also **self-limiting**: every row written from now on
-    /// carries a cwd, so after one boot there are none left to consider and the pass finds nothing.
-    /// That is why it needs no `daemon_meta` marker to stop it running twice.
+    /// It stays because it is cheap and answers a question no other column can: which folder a
+    /// remembered title belongs to, for a conversation whose transcript may since have moved or been
+    /// deleted. `None` is now simply an old row, carrying one less fact than a new one, and is not
+    /// grounds for dropping it — re-deriving that title would cost a transcript read to learn
+    /// something the row already knows.
     pub cwd: Option<String>,
-}
-
-impl MirrorTitleRecord {
-    /// Whether this row should no longer be kept — **the one statement of the #485 rule**.
-    ///
-    /// Out of scope when `publishable` rejects the directory it records, or when it records none; see
-    /// [`Self::cwd`] for why an unanswerable row counts as a rejected one.
-    ///
-    /// A method on the record rather than a loop body, because two callers apply it to two different
-    /// collections and must not drift: `SessionManager::purge_unpublishable_mirror_titles` runs it
-    /// over the rows it re-reads from the table, and [`MirrorTitleSet::out_of_scope`] runs it over the
-    /// hydrated set. Those lists are deliberately not the same — the set is capped and the table is
-    /// not — so the *rule* is the thing that has to be shared, and duplicating it is how one of them
-    /// ends up keeping a row the other deleted.
-    #[must_use]
-    pub fn out_of_scope(&self, publishable: &dyn Fn(&str) -> bool) -> bool {
-        !self.cwd.as_deref().is_some_and(publishable)
-    }
 }
 
 /// How many transcripts' titles are remembered.
@@ -112,18 +101,15 @@ impl MirrorTitleRecord {
 /// transcript that has been deleted. Unbounded it is a durable leak that grows on its own.
 ///
 /// Larger than the session-meta cap because the populations differ. That one holds rows a person
-/// created by hand; this one holds a row per **publishable** conversation on the machine, and the
-/// corpus measured while writing this was 481 live sessions against 2,389 transcript files. A cap
-/// under the corpus would evict rows the next sweep immediately re-derives, which is the cost this
-/// module exists to avoid, so the number is set well above it.
+/// created by hand; this one holds a row per **listed** conversation on the machine, and the corpus
+/// measured while writing this was 481 live sessions against 2,389 transcript files. A cap under the
+/// corpus would evict rows the next sweep immediately re-derives, which is the cost this module
+/// exists to avoid, so the number is set well above it.
 ///
-/// "Publishable" narrowed this population and the cap was deliberately **not** lowered to match.
-/// Before #485 a row was written for every transcript discovery ever adopted; now it is only those
-/// inside a registered folder, which on the reported machine was 286 of 483 rather than all of them.
-/// The headroom is the point — the number has to hold for somebody who registers everything — and a
-/// cap tuned to one machine's ratio of shared to unshared folders would be a worse constant than a
-/// generous one. (Raised by an independent review, which noticed this comment still claimed "every
-/// transcript".)
+/// The headroom was already the point when #485 briefly narrowed the population to publishable
+/// conversations only, and the cap was deliberately not lowered to match. Now that every conversation
+/// gets a row again the number needs no revisiting: 8,192 was chosen to hold for somebody who
+/// registers everything, which is the same population as everybody.
 pub const DEFAULT_MIRROR_TITLE_CAP: usize = 8192;
 
 /// Read and write derived titles.
@@ -153,9 +139,11 @@ pub trait MirrorTitleStore: Send + Sync {
 
     /// Forget these sessions' titles. Ids that are not in the table are not an error.
     ///
-    /// Written for the #485 boot purge, which is a *bulk* deletion of rows the publish scope
-    /// excludes — hence a slice rather than one id at a time: the reported machine had 197 to drop,
-    /// and 197 round trips to delete 197 rows is a boot cost for no benefit.
+    /// A slice rather than one id at a time: it was written for the #485 boot purge, a bulk deletion
+    /// of the rows the publish scope excluded, where the reported machine had 197 to drop and 197
+    /// round trips would have been a boot cost for no benefit. That pass is gone (see the module
+    /// docs) and nothing in this workspace deletes a title today — the shape is kept because a cache
+    /// store that cannot forget a row has no answer to "this transcript is gone".
     ///
     /// # Errors
     ///
@@ -271,34 +259,10 @@ impl MirrorTitleSet {
         self.evict_to_cap();
     }
 
-    /// The sessions **in this set** whose stored title should no longer be kept — issue #485, by
-    /// [`MirrorTitleRecord::out_of_scope`]'s rule.
-    ///
-    /// Note what this is *not* enough for on its own: the set is capped and the table is not, so a row
-    /// past the cap is absent here and would go undeleted for ever if the purge decided from this.
-    /// `SessionManager::purge_unpublishable_mirror_titles` therefore re-reads the table and applies
-    /// the rule to that; this exists for callers holding only the set, and for the unit tests of the
-    /// rule below.
-    ///
-    /// Sorted, so a caller that logs the count or a test that asserts the list gets a stable order out
-    /// of a `HashMap` iteration that has none.
-    #[must_use]
-    pub fn out_of_scope(&self, publishable: &dyn Fn(&str) -> bool) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .titles
-            .values()
-            .filter(|record| record.out_of_scope(publishable))
-            .map(|record| record.session_id.clone())
-            .collect();
-        ids.sort_unstable();
-        ids
-    }
-
     /// Drop these sessions from the set. Ids that are absent are ignored.
     ///
-    /// The in-memory half of the purge above. It matters that this runs even when the table write
-    /// fails: the set is what `State::apply_session_meta` reads, so a row left on disk still stops
-    /// naming a roster once this has run, and the next boot retries the disk half.
+    /// The in-memory half of any deletion: the set is what `State::apply_session_meta` reads, so a row
+    /// left on disk still stops naming a roster once this has run.
     pub fn forget(&mut self, session_ids: &[String]) {
         for id in session_ids {
             self.titles.remove(id);
@@ -369,71 +333,6 @@ mod tests {
         assert_eq!(set.len(), 2);
         assert_eq!(set.title("s-1"), Some("grew 9"));
         assert!(set.title("s-2").is_some(), "the neighbour survived ten re-derivations");
-    }
-
-    /// A row is out of scope when the predicate rejects the directory it recorded — issue #485.
-    #[test]
-    fn out_of_scope_names_the_rows_the_publish_scope_rejects() {
-        let mut set = MirrorTitleSet::with_cap(8);
-        set.insert(MirrorTitleRecord { cwd: Some("C:/work/shared".into()), ..record("s-in", "a") });
-        set.insert(MirrorTitleRecord { cwd: Some("D:/games/mod".into()), ..record("s-out", "b") });
-        set.insert(MirrorTitleRecord { cwd: Some("C:/work/shared/sub".into()), ..record("s-deep", "c") });
-
-        let publishable = |cwd: &str| cwd.starts_with("C:/work/shared");
-        assert_eq!(set.out_of_scope(&publishable), vec!["s-out".to_string()]);
-    }
-
-    /// **A row with no cwd is out of scope**, which is what clears the pre-#485 table.
-    ///
-    /// Those rows are the whole of the reported defect — 197 of 483 on the machine it came from — and
-    /// the id alone cannot say where the conversation ran, so there is nothing to test them against.
-    /// Keeping them would keep exactly the data the issue is about. See [`MirrorTitleRecord::cwd`].
-    #[test]
-    fn a_row_that_predates_the_cwd_column_is_out_of_scope() {
-        let mut set = MirrorTitleSet::with_cap(8);
-        set.insert(MirrorTitleRecord { cwd: None, ..record("s-legacy", "a") });
-        set.insert(MirrorTitleRecord { cwd: Some("C:/work/shared".into()), ..record("s-known", "b") });
-
-        // Even a predicate that says yes to everything cannot rescue it: there is no directory to ask
-        // about, so this is not the scope refusing the row, it is the row having no answer.
-        assert_eq!(set.out_of_scope(&|_: &str| true), vec!["s-legacy".to_string()]);
-    }
-
-    /// The purge is **self-limiting**, which is why it needs no `daemon_meta` marker to run once.
-    ///
-    /// Every row written after #485 carries a cwd, so once the legacy rows are gone a second pass over
-    /// the same registered folder finds nothing. A purge that re-fired on rows it had already blessed
-    /// would re-derive the whole corpus on every boot forever — the opposite of what the table is for.
-    #[test]
-    fn a_second_pass_over_the_same_scope_finds_nothing_left() {
-        let mut set = MirrorTitleSet::with_cap(8);
-        set.insert(MirrorTitleRecord { cwd: None, ..record("s-legacy", "a") });
-        set.insert(MirrorTitleRecord { cwd: Some("C:/work/shared".into()), ..record("s-known", "b") });
-        let publishable = |cwd: &str| cwd.starts_with("C:/work/shared");
-
-        let first = set.out_of_scope(&publishable);
-        set.forget(&first);
-        assert_eq!(set.len(), 1);
-        assert_eq!(set.title("s-known"), Some("title for s-known"), "the in-scope row survived");
-        assert!(set.out_of_scope(&publishable).is_empty(), "nothing left to purge");
-    }
-
-    /// Un-registering a folder puts its stored titles out of scope, and this is what notices.
-    ///
-    /// The reason the pass runs on **every** boot rather than once behind a marker: it is not only a
-    /// migration for the legacy rows, it is the standing answer to "this folder is no longer shared".
-    #[test]
-    fn a_folder_that_stops_being_registered_takes_its_titles_with_it() {
-        let mut set = MirrorTitleSet::with_cap(8);
-        set.insert(MirrorTitleRecord { cwd: Some("C:/work/shared".into()), ..record("s-a", "a") });
-        set.insert(MirrorTitleRecord { cwd: Some("C:/work/retired".into()), ..record("s-b", "b") });
-
-        assert!(set.out_of_scope(&|cwd: &str| cwd.starts_with("C:/work/")).is_empty());
-        // The same set, a narrower registry.
-        assert_eq!(
-            set.out_of_scope(&|cwd: &str| cwd == "C:/work/shared"),
-            vec!["s-b".to_string()],
-        );
     }
 
     /// `forget` ignores an id it has never seen, so a failed table delete retried next boot — over a

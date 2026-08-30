@@ -271,6 +271,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         new_id: cadre_daemon_support::projects::uuid_ids(),
         create_watcher: cadre_daemon_support::projects::default_create_watcher(),
     }));
+    // **Immediately, and before anything asks which folders are registered.**
+    //
+    // `list_projects()` is synchronous and empty until the registry hydrates, and hydration used to
+    // happen only inside a *command* handler. Everything this function does afterwards therefore ran
+    // against an empty registry: the mirror-title purge below deleted the entire cache every boot,
+    // and `MirrorDiscovery`'s publish scope handed `binding_id: None` to every conversation the boot
+    // sweep adopted — permanently, because `list` decides it once. See
+    // `ProjectManager::hydrate` for the full account.
+    //
+    // A failure is logged rather than fatal: an unhydrated registry is exactly the behaviour that
+    // predates this call, and a daemon that refuses to start because it could not read `state.json`
+    // would be a worse answer than one that starts with no projects and picks them up on the first
+    // command.
+    if let Err(err) = projects.hydrate().await {
+        eprintln!("[cadred] the project registry could not be read at boot ({err})");
+    }
 
     let mut deps = Deps::new(Arc::clone(&registry));
     // What tells `occupied` from `dead` for a conversation this daemon does not execute. Always
@@ -333,6 +349,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The same `cadre.db`, a third facet of it. See `cadre_daemon_support::mirror_title` for why the
     // derived title is its own table rather than a column on `session_meta`.
     deps.mirror_title_store = Some(Arc::clone(&conversations) as Arc<_>);
+    // The fourth facet of the same `cadre.db`: what `locate` read out of each transcript, so the boot
+    // sweep stats the vendor roots instead of re-reading every file under them.
+    deps.mirror_entry_store = Some(Arc::clone(&conversations) as Arc<_>);
     let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
@@ -369,35 +388,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // lock while the first summaries are built, and a title that arrives after them is a roster that
     // named every conversation after its folder first.
     manager.hydrate_mirror_titles().await;
-    // And then drop the ones that should not have been kept -- issue #485, the other half of #484.
-    // Here rather than inside the hydrate because the scope lives in `projects`, which the manager
-    // does not know about; `crate::mirror::publish_scope` is the *same* predicate discovery is given,
-    // shared rather than restated so the two cannot disagree about what "registered" means. Before
-    // discovery for the reason above: nothing has read the set yet, and no sweep is racing to re-add a
-    // row.
-    /*
-      **No binding means no purge**, which is the other half of `MirrorDiscovery::may_remember`.
-
-      A daemon with no relay binding publishes nothing whatever the project registry says, so a
-      stored title for it is a local convenience and not a disclosure. Deleting one would cost a
-      re-derive of that conversation on every boot to protect against a publication that cannot
-      happen — and worse, it would contradict the write side, which now keeps those titles: the
-      daemon would remember a title and delete it on the next start, forever.
-
-      Expressed by handing the purge `None`, which is the "nothing is out of scope" it already
-      documents for an embedder with no registry. Same sentence, second reason.
-    */
-    let publish_scope = if bindings.is_empty() {
-        None
-    } else {
-        crate::mirror::publish_scope(Some(Arc::clone(&projects)))
-    };
-    manager
-        .purge_unpublishable_mirror_titles(publish_scope.as_ref().map(|scope| {
-            let scope: &dyn Fn(&str) -> bool = &**scope;
-            scope
-        }))
-        .await;
+    // Before discovery for a sharper version of the same reason: the first sweep consults this set to
+    // decide which transcripts it has to open at all, so a hydrate landing after it would re-read the
+    // whole corpus — the exact cost the table exists to remove.
+    manager.hydrate_mirror_entries().await;
+    // **Nothing is purged from it.** Issue #485 used to delete every hydrated title whose folder was
+    // not registered; that pass is gone, because the table is now written for every conversation on
+    // the machine rather than only the publishable ones. See `MirrorDiscovery::derive_titles` for
+    // why the trade was made, and note that the gate which keeps a title *off a relay* is a
+    // different one — `binding_id`, decided in `MirrorDiscovery::list` from the same
+    // `crate::mirror::publish_scope` — and is untouched.
 
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is

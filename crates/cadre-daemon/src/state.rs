@@ -472,6 +472,13 @@ pub(crate) struct State {
     /// first roster, and a roster published without one names every conversation after its folder.
     /// See [`cadre_daemon_support::mirror_title`].
     pub mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet,
+    /// What `locate` last read out of each transcript file, loaded once at boot.
+    ///
+    /// Lives here rather than inside `MirrorDiscovery` for [`Self::mirror_titles`]'s reason: the
+    /// store is the manager's, and discovery reaches it through the `MirrorManager` seam. Unlike
+    /// that one it is never consulted while a summary is built — it is read during a sweep, to
+    /// decide whether a file has to be opened. See [`cadre_daemon_support::mirror_entry`].
+    pub mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet,
 
     /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
@@ -555,6 +562,7 @@ impl State {
                 deps_meta_cap,
             ),
             mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
+            mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet::default(),
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,

@@ -1811,92 +1811,78 @@ impl SessionManager {
         }
     }
 
-    /// Drop every remembered title for a conversation the publish scope excludes — issue #485.
+    /// Read the remembered `locate` results into memory. Once, at boot.
     ///
-    /// # Why this exists as well as the skip in `derive_titles`
+    /// Before discovery starts, for [`Self::hydrate_mirror_titles`]'s reason and more strictly: the
+    /// set is consulted by the very first sweep to decide which transcripts have to be opened, so a
+    /// hydrate that landed after it would let that sweep re-read the whole corpus — which is the
+    /// cost the table exists to remove.
     ///
-    /// #484 stopped *publishing* conversations from unregistered folders; this is the other half, the
-    /// data already derived for them. `derive_titles` no longer writes such rows, but that does
-    /// nothing about the ones already on disk — and it cannot, because the whole point of the table is
-    /// that an unchanged transcript is never re-read, so the rows this is about are exactly the rows
-    /// no future sweep will visit. Without a pass they would sit in `cadre.db` forever. 197 of 483 on
-    /// the machine this was reported from, across 57 directories including unrelated game and Perforce
-    /// trees; roughly a quarter of Claude titles and *all* Codex ones are the first thing the human
-    /// typed, verbatim.
-    ///
-    /// # Why it runs on every boot rather than once behind a marker
-    ///
-    /// Because it is not only a migration. A folder can be **unregistered**, and the day it is, every
-    /// title stored for it is out of scope and this is what notices. That it also happens to clear the
-    /// pre-#485 rows on first run is a consequence of `cwd` being absent from them, not a separate
-    /// mechanism — see [`cadre_daemon_support::mirror_title::MirrorTitleRecord::cwd`].
-    ///
-    /// It is cheap enough to mean it: the decision is a predicate over an already-loaded map, and the
-    /// delete is skipped entirely when nothing qualifies, which after the first boot is the normal
-    /// case.
-    ///
-    /// # Ordering
-    ///
-    /// Immediately after [`Self::hydrate_mirror_titles`] and **before discovery starts**, which is
-    /// what makes it safe: the set has been read, nothing has consulted it yet to build a summary, and
-    /// no sweep is racing to re-add a row. `scope` is `None` for an embedder with no project registry
-    /// to ask, and then nothing is out of scope — the same permissive default
-    /// [`cadre_daemon_support::mirror::MirrorDiscoveryOptions::publish_scope`] documents, and for the
-    /// same reason: a daemon with no binding publishes nothing anyway, so a purge there could only
-    /// destroy a local convenience to no end.
-    pub async fn purge_unpublishable_mirror_titles(&self, scope: Option<&dyn Fn(&str) -> bool>) {
-        let Some(publishable) = scope else { return };
-        let Some(store) = self.inner.deps.mirror_title_store.clone() else { return };
-        /*
-          Decided from the **table**, not from the hydrated set, and re-read rather than borrowed from
-          `hydrate_mirror_titles`.
+    /// A failed read is logged and survivable: an empty set costs one cold walk, which is exactly
+    /// the behaviour that predates the table.
+    pub async fn hydrate_mirror_entries(&self) {
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        let cap = self.inner.deps.mirror_entry_cap;
+        match store.load().await {
+            Ok(records) => self.inner.with_state(|state| {
+                state.mirror_entries =
+                    cadre_daemon_support::mirror_entry::MirrorEntrySet::from_records(records, cap);
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the remembered transcript locations could not be read ({err}) -- every                  transcript will be read again"
+            ),
+        }
+    }
 
-          `MirrorTitleSet::from_records` trims to the process's cap, so any row past it is not in the
-          set at all — and a table can hold more than this build's cap, which is the case
-          `MirrorTitleSet::from_records`' own doc and `hydration_trims_a_table_bigger_than_the_cap`
-          exist for: `put` prunes to whatever cap *it* was handed, so a database written by a build
-          with a larger cap, or by an embedder with its own, comes back longer. Deciding from the set
-          would leave exactly those rows undeletable for ever, since nothing else revisits them.
-          (Raised by an independent review.)
-
-          The cost is one extra `SELECT` at boot over a table bounded by the cap. Worth it: "delete the
-          rows already written" has to mean the rows, and a purge that silently covers a prefix of them
-          is the kind of almost-working cleanup that reads as done.
-        */
-        let records = match store.load().await {
-            Ok(records) => records,
-            Err(err) => {
-                eprintln!(
-                    "[cadre] the remembered conversation titles could not be re-read to check their \
-                     folders ({err}) -- nothing was deleted, and the next start will try again"
-                );
-                return;
-            }
+    /// Remember what `locate` said about one transcript, in memory and on disk.
+    ///
+    /// `located` is `None` for a refusal, and storing that is the point rather than a special case:
+    /// most files under a vendor root are subagent transcripts and non-interactive rollouts, and
+    /// without a remembered refusal every one of them is re-opened on every boot.
+    ///
+    /// A failed write is logged and dropped, like a title's: the answer is in the set for this
+    /// daemon's life, and the only thing lost is the shortcut on the next boot.
+    pub async fn remember_mirror_entry(
+        &self,
+        path: &str,
+        vendor: cadre_protocol::generated::Vendor,
+        size: u64,
+        modified_ms: i64,
+        located: Option<(&str, &str, &str)>,
+    ) {
+        let record = cadre_daemon_support::mirror_entry::MirrorEntryRecord {
+            path: path.to_string(),
+            vendor: cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
+            session_id: located.map(|(session_id, _, _)| session_id.to_string()),
+            resume_id: located.map(|(_, resume_id, _)| resume_id.to_string()),
+            cwd: located.map(|(_, _, cwd)| cwd.to_string()),
+            size,
+            modified_ms,
+            updated_at: self.inner.with_state(|state| state.now()),
         };
-        // The rule itself lives on the record, shared with `MirrorTitleSet::out_of_scope`, so the two
-        // collections cannot be judged by two different tests.
-        let mut stale: Vec<String> = records
-            .into_iter()
-            .filter(|record| record.out_of_scope(publishable))
-            .map(|record| record.session_id)
-            .collect();
-        stale.sort_unstable();
-        if stale.is_empty() {
+        self.inner.with_state(|state| state.mirror_entries.insert(record.clone()));
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        let cap = self.inner.deps.mirror_entry_cap;
+        if let Err(err) = store.put(&record, cap).await {
+            eprintln!("[cadre] a transcript location could not be remembered ({err})");
+        }
+    }
+
+    /// Forget the remembered answers for transcripts that are gone.
+    ///
+    /// Memory first, disk second, so a failed delete still stops the row being consulted by this
+    /// daemon and leaves it for the next boot to retry — the same order and the same reasoning the
+    /// title purge used when it existed.
+    pub async fn forget_mirror_entries(&self, paths: &[String]) {
+        if paths.is_empty() {
             return;
         }
-        // Memory first, disk second, and the order is deliberate. The set is what
-        // `State::apply_session_meta` reads while a summary is built, so dropping it here stops the
-        // title reaching a roster even if the delete below fails — and a failed delete leaves the rows
-        // for the next boot to retry. The reverse order would leave a window where the table is clean
-        // and the set still names the conversation. `forget` ignores an id the set never held, which is
-        // the ordinary case for a row the cap kept out of it.
-        self.inner.with_state(|state| state.mirror_titles.forget(&stale));
-        if let Err(err) = store.delete(&stale).await {
+        self.inner.with_state(|state| state.mirror_entries.forget(paths));
+        let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };
+        if let Err(err) = store.delete(paths).await {
             eprintln!(
-                "[cadre] {} remembered title(s) for conversations outside every registered folder \
-                 could not be deleted ({err}) -- they will not be published, and the next start will \
-                 try again",
-                stale.len()
+                "[cadre] {} remembered transcript location(s) for deleted files could not be                  dropped ({err}) -- the next start will try again",
+                paths.len()
             );
         }
     }

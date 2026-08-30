@@ -139,6 +139,32 @@
 //! The eight without one are Codex rollouts whose first human turn is past the read budget or which
 //! have none; **no Claude conversation on this machine falls back to the folder**.
 //!
+//! ## What remembering `locate` buys (`crate::mirror_entry`)
+//!
+//! Same rig, two consecutive real `cadre up` runs over the same state directory, 2026-08-30. The
+//! left column is the first boot after the table was introduced, so nothing is remembered yet; the
+//! right is the very next boot.
+//!
+//! | | cold (nothing remembered) | warm |
+//! | --- | --- | --- |
+//! | awaited boot sweep | 1,233 ms, adopted 64, **deferred 2,386** | **134 ms, adopted 4, deferred 0** |
+//! | the hydrate sweep behind it | **51,718 ms** for the other 2,387 | not needed |
+//! | `derive_titles` | n=191 | **n=7** |
+//! | rows written | 2,425 | — |
+//!
+//! Of those 2,425 remembered answers, **1,940 are refusals** — subagent transcripts and
+//! non-interactive rollouts — against 485 locations. That ratio is the argument for storing a
+//! refusal at all: four fifths of the reads this removes were files that were never going to be
+//! adopted, re-opened and re-refused on every boot since the daemon existed.
+//!
+//! `deferred 0` is the part that shows on screen. `initial_adopt` rations *reads*, so once an answer
+//! is remembered it is not charged for — and the awaited pass therefore lists the whole roster
+//! rather than the newest 64 of it, with `mirror_title` naming every row as it arrives.
+//!
+//! The four adoptions and seven titles on the warm boot are not cache misses in the interesting
+//! sense: they are transcripts that genuinely changed between the two runs, which on a machine with
+//! live agents on it is the expected floor rather than an error term.
+//!
 //! ## The sweep itself
 //!
 //! `examples/mirror_footprint.rs`, release build (its locator is a simplified first-line read, so it
@@ -215,6 +241,22 @@ pub struct MirrorLocation {
     pub session_id: String,
     pub resume_id: String,
     pub cwd: String,
+}
+
+/// A remembered `locate` result — see [`crate::mirror_entry`] for what it saves.
+///
+/// An enum rather than `Option<MirrorLocation>` because there are **three** answers and only two of
+/// them are "I know": located, refused, and never read. Collapsing the first two would make a cached
+/// refusal indistinguishable from a cache miss, which is exactly the case the table exists for — the
+/// refusals outnumber the adoptions on a real corpus, and a miss costs the read they are meant to
+/// avoid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedLocate {
+    /// This file was read before, and this is what it said.
+    Located(MirrorLocation),
+    /// This file was read before and `locate` refused it — a subagent transcript, or a rollout with
+    /// no interactive turn. Not a failure; an answer.
+    Refused,
 }
 
 /// Running or ended. The manager's `markStatus` also accepts `"error"`; discovery never sends it,
@@ -353,6 +395,55 @@ pub trait MirrorManager<Tail>: Send + Sync {
     fn derived_size(&self, _session_id: &str) -> Option<u64> {
         None
     }
+    /// What `locate` last said about this file, if it was read at exactly this `(size, mtime)`.
+    ///
+    /// **Synchronous**, unlike [`Self::remember_entry`] beside it, and for a reason worth stating:
+    /// this is consulted inside [`MirrorDiscovery::sweep`] while deciding whether a candidate costs
+    /// a read, so an `await` here would put the lookup back on the I/O path the cache exists to
+    /// leave. Same split as [`Self::derived_size`] and [`Self::remember_title`].
+    ///
+    /// Freshness is the callee's to judge — see `MirrorEntrySet::fresh` — so a caller cannot read a
+    /// stale row by forgetting to compare.
+    ///
+    /// **Defaulted to `None`**, meaning "never read", which is the honest answer for an embedder
+    /// with no store and keeps every in-memory test manager valid. The cost of not implementing it
+    /// is the cold walk that predates the table.
+    fn cached_entry(
+        &self,
+        _path: &Path,
+        _vendor: Vendor,
+        _size: u64,
+        _modified_ms: i64,
+    ) -> Option<CachedLocate> {
+        None
+    }
+    /// Remember what `locate` said about this file — `None` for a refusal, which is an answer and
+    /// the more common one.
+    ///
+    /// **Defaulted to a no-op**, like [`Self::remember_title`].
+    async fn remember_entry(
+        &self,
+        _path: &Path,
+        _vendor: Vendor,
+        _size: u64,
+        _modified_ms: i64,
+        _located: Option<&MirrorLocation>,
+    ) {
+    }
+    /// Every path with a remembered answer, so a full sweep can name the ones whose file is gone.
+    ///
+    /// **Defaulted to empty**, which makes [`Self::forget_entries`] a no-op for an embedder with no
+    /// store — correct, since there is nothing to retire.
+    fn cached_paths(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Forget the remembered answers for files that are gone.
+    ///
+    /// Called only from a **full** sweep, which is the one pass authoritative about what exists —
+    /// the same rule that governs retiring a mirror and pruning the in-memory refusal memo. A
+    /// `scan_paths` visiting a watcher's subset must never call this: it would forget every row
+    /// outside that report and re-read the lot on the next boot.
+    async fn forget_entries(&self, _paths: &[String]) {}
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
@@ -731,40 +822,28 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // [`MirrorDiscoveryOptions::publish_scope`] on the asymmetry — so the person at the
                 // keyboard keeps the real name of every conversation on their machine.
                 self.opts.manager.mark_title(&session_id, &title);
-                // **Persisted only if it could ever be published.** Issue #485: this table exists to
-                // make the *first published roster* right, and a conversation outside every registered
-                // folder has no published roster to be right on. What it does have is a title that is
-                // often the first thing the human typed verbatim, so storing one for a folder nobody
-                // shared is a durable copy of a private prompt bought for no benefit at all.
+                // **Persisted for every conversation on the machine, published or not.**
                 //
-                // The cost of skipping is one re-derivation per boot for those conversations — 695 ms
-                // for 481 of them, measured, off the boot path — which is exactly what the local
-                // experience was before this table existed.
+                // This reverses issue #485, which gated the write on the publish scope because a
+                // derived title is often the first thing the human typed, verbatim — so a row for an
+                // unshared folder is a durable copy of a private prompt. That reasoning was sound
+                // about the *content* and wrong about the *cost*, and the cost is what the gate was
+                // traded for: the table's whole purpose is to make the roster right the first time it
+                // is shown, and on the machine this was reported from only 294 of ~575 conversations
+                // sat inside a registered folder. The other half re-derived on every single boot and
+                // showed their folder name until they did, which is #436 returning for whoever is at
+                // the keyboard — the person whose prompts these are.
                 //
-                // Asked here rather than cached at adoption, because the answer moves — but be exact
-                // about *when* a newly registered folder starts being remembered, because it is not
-                // the very next pass. `titled_size` is set above unconditionally, so a transcript
-                // whose title was read and skipped is not revisited until it **grows** or until the
-                // next boot re-derives it (the memo is seeded from the store, which has no row for
-                // it, so it comes back as `None`).
+                // What protects the prompt is unchanged, and it is not this line. A title crosses a
+                // relay only when its conversation carries a `binding_id`, and that is decided in
+                // [`Self::list`] from [`Self::publishable`] — #484's gate, still in force. Storing a
+                // title in a local SQLite file the daemon already keeps transcripts beside is a
+                // different act from publishing one, and only the second needed a scope.
                 //
-                // That is the right moment rather than a missed one, because it is exactly when the
-                // conversation starts publishing. `binding_id` is decided once, in `list`, and
-                // `relist` only fires for an entry `make_room` had un-listed — so registering a
-                // folder mid-run does not attach a binding to the conversations already adopted from
-                // it either. They begin publishing at the next start, which is the same start that
-                // stores their titles. A title persisted earlier would sit in the table waiting for a
-                // published roster that does not exist yet.
-                //
-                // It is also why the skip must not touch `titled_size`: that memo answers "has the
-                // file changed", and conflating it with "may this be stored" would re-read every
-                // out-of-scope transcript on the machine every 15 seconds, for ever.
-                if self.may_remember(&cwd) {
-                    // `size` is the one read *before* the file was opened, so a transcript appended to
-                    // during the read is re-derived next sweep rather than remembered at a length it
-                    // never had — the same rule `titled_size` above keeps.
-                    self.opts.manager.remember_title(&session_id, &title, size, &cwd).await;
-                }
+                // `size` is the one read *before* the file was opened, so a transcript appended to
+                // during the read is re-derived next sweep rather than remembered at a length it
+                // never had — the same rule `titled_size` above keeps.
+                self.opts.manager.remember_title(&session_id, &title, size, &cwd).await;
             }
         }
     }
@@ -856,11 +935,35 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let visit_at = std::time::Instant::now();
         for (index, path, info) in candidates {
             if !tracked.contains(&path) {
-                if spent >= budget {
-                    left_behind += 1;
-                    continue;
+                // **Only a read is rationed, and a remembered answer is not a read.**
+                //
+                // The budget exists because adoption costs a `locate`; that is the sentence this
+                // whole mechanism rests on. Once [`crate::mirror_entry`] can answer for an unchanged
+                // file, adopting it is a map lookup, and charging the boot slice for one would leave
+                // conversations off the first roster to protect against work nobody is doing.
+                //
+                // This is what makes the roster *complete* on a warm boot rather than merely fast:
+                // `initial_adopt` is 64, a real machine has hundreds of conversations, and before
+                // this the rest arrived over the following seconds no matter how well-known they
+                // were. A cold boot is unchanged — nothing is remembered, so every candidate is a
+                // miss and the slice bounds them exactly as it did.
+                let remembered = self
+                    .opts
+                    .manager
+                    .cached_entry(
+                        &path,
+                        self.opts.sources[index].vendor,
+                        info.size,
+                        info.modified_ms,
+                    )
+                    .is_some();
+                if !remembered {
+                    if spent >= budget {
+                        left_behind += 1;
+                        continue;
+                    }
+                    spent += 1;
                 }
-                spent += 1;
             }
             self.visit(&self.opts.sources[index], &path, &info, now).await;
         }
@@ -936,6 +1039,31 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // Awaited with the lock released, like every other `drop_mirror` on this path.
         for session_id in vanished {
             self.opts.manager.drop_mirror(&session_id).await;
+        }
+        // And the remembered `locate` answers for files that are gone — the durable half of the
+        // retirement above, under the same `complete` guard and for a sharper reason. Nothing else
+        // ever revisits a row whose file has been deleted: the cache is consulted by path, and a path
+        // that no longer exists is never a candidate again. Left alone it is a permanent leak bounded
+        // only by `DEFAULT_MIRROR_ENTRY_CAP`, which is a bound on the damage rather than a cleanup.
+        //
+        // Restricted to paths under a root **this build knows**, so a row belonging to a source that
+        // was configured out — a vendor removed, a root changed — is kept rather than deleted by a
+        // sweep that was never looking for it. Same instinct as `!complete` above: absence of
+        // evidence is not evidence of absence, and the cost of keeping a stale row is one lookup.
+        if complete {
+            let gone: Vec<String> = self
+                .opts
+                .manager
+                .cached_paths()
+                .into_iter()
+                .filter(|path| {
+                    let path = Path::new(path);
+                    self.source_for(path).is_some() && !seen.contains(path)
+                })
+                .collect();
+            if !gone.is_empty() {
+                self.opts.manager.forget_entries(&gone).await;
+            }
         }
         Some(left_behind)
     }
@@ -1016,32 +1144,6 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// for an embedder with no project registry to ask.
     fn publishable(&self, cwd: &str) -> bool {
         self.opts.publish_scope.as_ref().is_none_or(|scope| scope(cwd))
-    }
-
-    /// Whether a derived title for `cwd` may be **stored** — [`Self::publishable`], plus the case
-    /// where the question does not arise.
-    ///
-    /// A daemon with no [`MirrorDiscoveryOptions::binding_id`] publishes nothing at all: the field's
-    /// own doc is "`None` keeps them local-only", and `list_session_summaries_for` filters by
-    /// binding, so *no* conversation on such a machine crosses a relay whatever the scope says. The
-    /// privacy gate #485 added is therefore protecting nothing there, while still costing the local
-    /// convenience the table exists for — a re-derive of the whole corpus on every boot, forever.
-    ///
-    /// **This was the regression.** #485 gated the write on `publishable` alone, and a local-only
-    /// daemon has an empty project list, so `within()` matched nothing and *not one title was ever
-    /// remembered*. It shipped because the change was Rust and the suite that caught it is
-    /// TypeScript — `wire-arrival.e2e.test.ts` drives the real binary and measured 60 derivations on
-    /// a cold boot and 60 again on a second.
-    ///
-    /// The same reasoning was already written down one function away, in
-    /// `SessionManager::purge_unpublishable_mirror_titles`: it returns early when there is no
-    /// registry to ask, because "a daemon with no binding to publish over anyway" should not have a
-    /// local convenience destroyed to no end. That argument applies to the write exactly as it
-    /// applies to the delete, and applying it to only one of them is what made this incoherent —
-    /// with the guard here alone, a local-only daemon would remember a title and then delete it on
-    /// the next boot.
-    fn may_remember(&self, cwd: &str) -> bool {
-        self.opts.binding_id.is_none() || self.publishable(cwd)
     }
 
     fn source_for(&self, path: &Path) -> Option<&MirrorSource<Tail>> {
@@ -1166,13 +1268,45 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             modified_ms,
             created_ms,
         } = *info;
-        let Some(loc) = source.locate.locate(path).await else {
-            self.state
-                .lock()
-                .expect("mirror state")
-                .rejected
-                .insert(path.to_path_buf(), (modified_ms, size));
-            return;
+        // **The remembered answer first, and a file read only if there is none.** See
+        // [`crate::mirror_entry`]: `locate` is a head read, `tracked` and `rejected` are in-memory
+        // only, and so every restart re-read every transcript on the machine to learn what it had
+        // already learned. A hit here is the whole of that saving; a miss costs what it always cost.
+        //
+        // Note which two things are cached together. A *refusal* is an answer as much as a location
+        // is, and it is the majority one — roughly 1,500 of 2,507 files on the corpus measured are
+        // subagent transcripts and non-interactive rollouts — so `Refused` short-circuits to the same
+        // memo the uncached path writes below, rather than falling through to a read.
+        let cached = self.opts.manager.cached_entry(path, source.vendor, size, modified_ms);
+        let loc = match cached {
+            Some(CachedLocate::Refused) => {
+                self.state
+                    .lock()
+                    .expect("mirror state")
+                    .rejected
+                    .insert(path.to_path_buf(), (modified_ms, size));
+                return;
+            }
+            Some(CachedLocate::Located(loc)) => loc,
+            None => {
+                let located = source.locate.locate(path).await;
+                // Written whichever way it went, and **before** the claimed/tracked re-checks below:
+                // those are about what this daemon is already doing with the session, which is not a
+                // fact about the file and must not decide whether the file's own answer is kept.
+                self.opts
+                    .manager
+                    .remember_entry(path, source.vendor, size, modified_ms, located.as_ref())
+                    .await;
+                let Some(loc) = located else {
+                    self.state
+                        .lock()
+                        .expect("mirror state")
+                        .rejected
+                        .insert(path.to_path_buf(), (modified_ms, size));
+                    return;
+                };
+                loc
+            }
         };
         {
             let mut state = self.state.lock().expect("mirror state");
