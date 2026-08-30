@@ -271,6 +271,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         new_id: cadre_daemon_support::projects::uuid_ids(),
         create_watcher: cadre_daemon_support::projects::default_create_watcher(),
     }));
+    // **Immediately, and before anything asks which folders are registered.**
+    //
+    // `list_projects()` is synchronous and empty until the registry hydrates, and hydration used to
+    // happen only inside a *command* handler. Everything this function does afterwards therefore ran
+    // against an empty registry: the mirror-title purge below deleted the entire cache every boot,
+    // and `MirrorDiscovery`'s publish scope handed `binding_id: None` to every conversation the boot
+    // sweep adopted — permanently, because `list` decides it once. See
+    // `ProjectManager::hydrate` for the full account.
+    //
+    // A failure is logged rather than fatal: an unhydrated registry is exactly the behaviour that
+    // predates this call, and a daemon that refuses to start because it could not read `state.json`
+    // would be a worse answer than one that starts with no projects and picks them up on the first
+    // command.
+    if let Err(err) = projects.hydrate().await {
+        eprintln!("[cadred] the project registry could not be read at boot ({err})");
+    }
 
     let mut deps = Deps::new(Arc::clone(&registry));
     // What tells `occupied` from `dead` for a conversation this daemon does not execute. Always
