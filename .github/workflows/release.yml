@@ -342,6 +342,27 @@ jobs:
         with:
           path: artifacts
 
+      # `productName` is "Gear Cadre", so every installer this bundles has a **space in its name** -
+      # and that broke publishing twice over.
+      #
+      #   * `xargs` splits on whitespace, so the upload was handed `.../nsis/Gear` and failed with
+      #     `no matches found`. (The commands below now use null delimiters regardless.)
+      #   * GitHub renames release assets itself, replacing each space with a period. So even a
+      #     correct upload would land as `Gear.Cadre_0.1.5_x64-setup.exe` while the manifest, built
+      #     from the local filename, pointed at `Gear%20Cadre_...` - a URL that 404s for every
+      #     client, on a release that looked perfectly published.
+      #
+      # Renaming here, before the manifest is composed, makes the local name, the asset name and the
+      # URL the same string. Doing the same substitution GitHub does keeps that true.
+      - name: Normalise artifact names
+        shell: bash
+        run: |
+          set -euo pipefail
+          find artifacts -depth -name '* *' -print0 | while IFS= read -r -d '' f; do
+            mv "$f" "$(dirname "$f")/$(basename "$f" | tr ' ' '.')"
+          done
+          find artifacts -type f | sort
+
       - name: Compose latest.json
         shell: bash
         env:
@@ -379,20 +400,23 @@ jobs:
           # Artifacts first, manifest last, and never the other way round: until `latest.json` names
           # them a client polling mid-publish simply sees the old release, whereas publishing the
           # manifest first would point every client at URLs that 404.
-          find artifacts -type f ! -name latest.json | sort > "$RUNNER_TEMP"/uploads.txt
-          if [ ! -s "$RUNNER_TEMP"/uploads.txt ]; then
+          # `-print0` / `-0`: see the normalisation step above. The names no longer contain spaces,
+          # but a path list split on whitespace is the kind of bug that comes back the moment
+          # somebody renames the product, so it is delimited properly rather than left to luck.
+          find artifacts -type f ! -name latest.json -print0 | sort -z > "$RUNNER_TEMP"/uploads.nul
+          if [ ! -s "$RUNNER_TEMP"/uploads.nul ]; then
             echo "::error::no artifacts to publish" >&2
             exit 1
           fi
-          xargs -a "$RUNNER_TEMP"/uploads.txt gh release upload "$RELEASE_TAG" --repo "$RELEASES_REPO" --clobber
+          xargs -0 -a "$RUNNER_TEMP"/uploads.nul gh release upload "$RELEASE_TAG" --repo "$RELEASES_REPO" --clobber
 
           # Prune what an earlier release left behind. Installer filenames carry the version, so
           # without this the rolling release accumulates every build ever published and offers stale
           # downloads beside the current one.
-          xargs -a "$RUNNER_TEMP"/uploads.txt -n1 basename > "$RUNNER_TEMP"/keep.txt
+          xargs -0 -a "$RUNNER_TEMP"/uploads.nul -n1 basename > "$RUNNER_TEMP"/keep.txt
           echo latest.json >> "$RUNNER_TEMP"/keep.txt
           gh release view "$RELEASE_TAG" --repo "$RELEASES_REPO" --json assets --jq '.assets[].name' > "$RUNNER_TEMP"/have.txt
-          while read -r asset; do
+          while IFS= read -r asset; do
             if ! grep -qxF "$asset" "$RUNNER_TEMP"/keep.txt; then
               echo "pruning stale asset: $asset"
               gh release delete-asset "$RELEASE_TAG" "$asset" --repo "$RELEASES_REPO" --yes
