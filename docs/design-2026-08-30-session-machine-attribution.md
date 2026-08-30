@@ -111,13 +111,30 @@ already handles the unresolvable case by abandoning the upload (`archive.rs:407-
 explicit is better than silently filing it under an arbitrary binding — which is what rev 1 would
 have done, and what stamping `bindings.first()` into the archive would do.
 
-### §4.1 A latent bug this probably fixes — verify, do not assume
+### §4.1 The suspected latent bug — tested, and **refuted as stated**
 
-A CLI spawn stores `machine_id: "cli"`, so consumers 1 and 2 look up an owner and workspace for a
-machine `"cli"` that does not exist. If they return `None`, **archiving is silently abandoned for
-every CLI-spawned session**. The only `ArchiveEnvironment` implementation in the workspace is a test
-double that ignores the id (`crates/cadre-daemon/tests/common/archive.rs:278-298`), so nothing
-exercises this. Needs a falsifying test before being claimed.
+Rev 1 and the first draft of rev 2 claimed a CLI spawn stores `machine_id: "cli"`, so owner and
+workspace resolution fails and **archiving is silently abandoned for every CLI-spawned session**.
+That was tested, and it is wrong.
+
+`cadred` never wires archiving: `deps.archive` stays `None`
+(`crates/cadred/src/daemon.rs:316-321`, deliberate — it needs a relay-authenticated `ArchiveClient`
+and this crate has no credential flow), and `archive.rs:338` returns before any tenancy resolution
+when there is no environment. So nothing is abandoned *because of* the machine id. Nothing is
+archived at all in the shipped daemon, whatever the spawn called itself.
+
+What is true, and is now pinned by
+`the_archive_tenancy_is_resolved_from_the_name_the_client_sent`
+(`crates/cadre-daemon/tests/archive.rs`): **with archiving wired**, the tenancy lookup is asked about
+the client's literal. The test observes `workspace_id_for` receiving `"cli"`, and
+`ArchiveCreateRequest.machine_id` carrying `"cli"` to the relay — where §4 shows it becomes the
+writer-lease and key-grant identity. Only `workspace_id_for` is consulted for a spawn, because the
+spawn already carries an owner.
+
+So this is a **dormant hazard, not a live bug**: an authorization input sourced from an unvalidated
+client string, invisible until somebody turns archiving on. That lowers its urgency and raises the
+cost of getting §2 wrong, since §2 is what decides which id that will be. The test fails if the stamp
+changes, so whoever wires archiving cannot miss it.
 
 ## §5 Durable history
 

@@ -41,6 +41,8 @@ const T: &str = "2026-06-09T00:00:00.000Z";
 
 struct Built {
     manager: SessionManager,
+    /// The archive environment, when one was wired — so a test can assert on what it was *asked*.
+    env: Option<Arc<TestArchiveEnv>>,
     client: Arc<RecordingArchiveClient>,
     keys: Arc<SessionKeyStore>,
     rotations: Arc<RecordingRotations>,
@@ -73,19 +75,21 @@ fn build(with_archive: bool, workspace_known: bool, transcript: bool) -> Built {
     // One attempt: the retry window exists for Codex's late thread id, and waiting it out here
     // would make every "no transcript" test take three seconds.
     deps.archive_locate_attempts = 1;
+    let mut env = None;
     if with_archive {
-        let env = if workspace_known {
+        let wired = if workspace_known {
             TestArchiveEnv::new(Arc::clone(&client) as Arc<_>)
         } else {
             TestArchiveEnv::without_workspace(Arc::clone(&client) as Arc<_>)
         };
-        deps.archive = Some(env as Arc<_>);
+        env = Some(Arc::clone(&wired));
+        deps.archive = Some(wired as Arc<_>);
     }
     let manager = SessionManager::new(deps);
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    Built { manager, client, keys, rotations, locate, out, _dir: dir }
+    Built { manager, env, client, keys, rotations, locate, out, _dir: dir }
 }
 
 fn spawn(machine: &str) -> ClientCommand {
@@ -124,6 +128,35 @@ async fn starts_an_archiver_for_a_spawned_session_when_archive_deps_exist() {
     // Asked for the *session's* transcript, with the vendor session id the adapter knows (none, for
     // this double) — the lazy read the Codex case needs.
     assert_eq!(b.locate.asked(), vec![(Vendor::Claude, "s-1".to_string(), None)]);
+    b.manager.stop_all().await;
+}
+
+/// **Whatever the client calls itself is what the archive is asked about.**
+///
+/// `session.spawn` carries a required `machineId` and nothing validates it (`ops.rs:311` copies it
+/// straight into the stored summary), so both CLI spawn paths send the literal `"cli"`
+/// (`cadre-cli/src/verbs/session_client.rs:596`, `run_wrapper.rs:468`) and the GUI defaults to
+/// `"local"` (`controller.ts:2887`). This pins where that string ends up: not on a label, but in
+/// `workspace_id_for`, which selects the tenancy the archive is filed under — and, through
+/// `ArchiverInit.machine_id`, the identity the relay checks writer leases and key grants against.
+///
+/// It is dormant today rather than broken: `cadred` leaves `deps.archive` as `None`
+/// (`crates/cadred/src/daemon.rs:316`), so nothing in the shipped daemon reaches this resolution at
+/// all. That is exactly why it wants a test — the hazard is invisible until archiving is wired, and
+/// then it is an authorization input sourced from an unvalidated client string.
+///
+/// Asserted as `["cli"]` rather than "not the daemon's id" so the day this changes, the test says
+/// what it changed to.
+#[tokio::test]
+async fn the_archive_tenancy_is_resolved_from_the_name_the_client_sent() {
+    let b = build(true, true, true);
+    b.manager.handle(spawn("cli"), &quiet_ctx("c-1", Some(("u-owner", "Owner")))).await;
+    b.manager.await_archiver_start("s-1").await;
+
+    let env = b.env.as_ref().expect("this build wires an archive environment");
+    assert_eq!(env.asked(), vec!["cli".to_string()], "the tenancy lookup got the client's claim");
+    // And it is what the relay is told the archive belongs to.
+    assert_eq!(b.client.creates()[0].machine_id.as_deref(), Some("cli"));
     b.manager.stop_all().await;
 }
 
