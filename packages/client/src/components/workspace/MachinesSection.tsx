@@ -1,7 +1,6 @@
-import { useState } from "react";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
-import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
+import { openMachineSettings } from "../workspacePages/route.js";
 import { Button } from "../ui/button.js";
 import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
 import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
@@ -15,7 +14,9 @@ import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
  * because a page in a settings modal is already a place to stand. And `RelayOnlySwitch` is gone,
  * because it is a client-wide privacy setting that already lives in app Settings > Connection.
  *
- * `fetchImpl` is a test seam, threaded to the machine-settings Permissions page.
+ * It takes no `fetchImpl` any more. It used to thread one into the machine-settings *modal* it
+ * rendered inline; that modal is a workspace page now, mounted by `WorkspacePageHost`, which is
+ * where the seam is threaded instead. A roster row asks for a page and stops there.
  *
  * "No active server" splits in two, and the two need different advice: on a server but looking at a
  * workspace it does not cover, or on no server at all. Telling someone already on a server to join one
@@ -29,14 +30,13 @@ import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
  * uplink up on its own, so the button's whole story ends with the roster refresh — there is no restart
  * to schedule and no banner to carry it.
  */
-export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
+export function MachinesSection() {
   const server = useSessionState(selectActiveServer);
   const machines = useSessionState((s) => s.machines);
   const hasAnyServer = useSessionState((s) => s.servers.length > 0);
   const controller = useController();
   const enrolment = useEnrolThisMachine({ label: "This machine" });
   const thisMachineId = useThisMachineId();
-  const [sharingMachineId, setSharingMachineId] = useState<string>();
 
   if (!server) {
     return (
@@ -98,12 +98,24 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
               {/* Opens machine settings on its Permissions page rather than expanding a panel
                   here. There is one place a machine's permissions are set, and a second copy of
                   the controls in this list would be a second thing to keep in step with the rule
-                  they encode. */}
+                  they encode.
+
+                  This is the one caller that opens machine settings from *another page*, so it is
+                  the one that passes `returnTo`: the workspace settings page it replaces is not
+                  underneath the way a chat is, and dismissing to the editor would strand a reader
+                  who came here to check one machine in a roster of six. */}
               <button
                 type="button"
                 title={`permissions for ${machine.name}`}
                 className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
-                onClick={() => setSharingMachineId(machine.machineId)}
+                onClick={() =>
+                  openMachineSettings({
+                    machineId: machine.machineId,
+                    machineName: machine.name,
+                    section: "permissions",
+                    returnTo: "machines",
+                  })
+                }
               >
                 permissions
               </button>
@@ -123,16 +135,6 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   </span>
                 ))}
               </div>
-            ) : null}
-            {sharingMachineId === machine.machineId ? (
-              <MachineSettingsModal
-                open
-                machineId={machine.machineId}
-                machineName={machine.name}
-                initialSection="permissions"
-                fetchImpl={fetchImpl}
-                onClose={() => setSharingMachineId(undefined)}
-              />
             ) : null}
           </li>
         ))}

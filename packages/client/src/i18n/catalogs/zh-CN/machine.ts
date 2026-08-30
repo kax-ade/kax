@@ -3,8 +3,11 @@ import type { Catalog } from "../en/index.js";
 export const machine: Catalog["machine"] = {
   settings: {
     title: "机器设置",
+    pageTitle: "机器设置 — {{machine}}",
     navAria: "机器设置分区",
     closeAria: "关闭机器设置",
+    backToWorkspace: "工作区设置",
+    view: "显示",
     folders: "本地文件夹",
     providers: "供应方",
     providerCrumb: "供应方 · {{vendor}}",

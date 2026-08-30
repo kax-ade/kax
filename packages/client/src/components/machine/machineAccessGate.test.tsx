@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
-import { MachineSettingsModal } from "./MachineSettingsModal.js";
+import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
 
 /**
  * **Three answers, not two: writable, refused, and "we do not know".**
@@ -109,7 +109,9 @@ function mount(where: "local" | "relay", seed?: (store: ReturnType<typeof create
   const controller = stubController();
   render(
     <AppProvider value={{ store, controller }}>
-      <MachineSettingsModal open machineId="m-1" machineName="Studio" initialSection="folders" onClose={vi.fn()} />
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "folders", nonce: 1 }}
+      />
     </AppProvider>,
   );
   return controller;

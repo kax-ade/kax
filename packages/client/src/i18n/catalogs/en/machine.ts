@@ -1,15 +1,38 @@
 /**
- * Per-machine settings: the gear on a machine row in the chat list.
+ * Per-machine settings: the page a machine's name in the chat list opens.
  *
  * Its own namespace rather than a group under `session` or `project`, because it is scoped to a
- * *machine* and neither of those is -- and because the modal grows a second section (Models, design
- * 2026-08-21 §3.4) whose strings have no home in either.
+ * *machine* and neither of those is -- and because the page grows sections (Providers, design
+ * 2026-08-21 §3.4; View, design 2026-08-30) whose strings have no home in either.
  */
 export const machine = {
   settings: {
+    /**
+     * The dialog's title, kept for the app-level surfaces that still name the *kind* of thing
+     * without naming one -- see {@link pageTitle} for the page's own heading.
+     */
     title: "Machine settings",
+    /**
+     * The page header, which names the box. The dialog could get away with {@link title} because
+     * its rail carried the machine's name; the page header replaced that heading, and a settings
+     * page that never says which of six machines you are changing is the defect that motivated the
+     * rail's version in the first place.
+     */
+    pageTitle: "Machine settings — {{machine}}",
     navAria: "machine settings sections",
     closeAria: "close machine settings",
+    /**
+     * The way back for the one caller that arrives from another page (workspace settings >
+     * Machines). Names the destination rather than saying "Back", because a reader who took three
+     * clicks to get here cannot be assumed to remember which of them this undoes.
+     */
+    backToWorkspace: "Workspace settings",
+    /**
+     * The machine's own session-list order and horizon, which the row's `...` used to carry.
+     * Named for what it changes -- what you see of this machine -- rather than "Chat list", which
+     * would be naming another surface from inside this one.
+     */
+    view: "View",
     folders: "Local folders",
     /**
      * Renamed from "Models", because the page is no longer only a model list: a provider is *how a

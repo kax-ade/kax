@@ -377,10 +377,17 @@ async function mediaQueriesFor(config: Record<string, unknown>, className: strin
  * would land in the same place, a `className` string that looks right in every unit test and every
  * screenshot taken on a mouse.
  *
- * What it guards is the touch half of the machine row's `⋯` (`MachineRowMenuButton`): that button is
- * `opacity-0` and revealed by `group-hover`, which never fires on a touch device, so this media
- * query is the only thing standing between "revealed on hover" and "permanently invisible and
- * permanently tappable". Nothing a component test or a desktop screenshot can see.
+ * It was added for the touch half of the machine row's `⋯`, which is gone (design 2026-08-30) --
+ * that row's settings are reached from the machine's name now, which needs no reveal. **Nothing in
+ * the tree uses the variant today**, and it is kept rather than deleted because the pattern it
+ * serves has not gone anywhere: the chat row's own `...` is `opacity-0` behind `group-hover`, which
+ * never fires on a touch device, so it is permanently invisible and permanently tappable there for
+ * exactly the reason #529 described on the machine row.
+ *
+ * So this is a guard on a capability rather than on a caller, and it is worth its three cases for
+ * the same reason it always was: Tailwind 3 treats an unregistered `any-pointer-coarse:` prefix as a
+ * class it does not recognise and emits no rule, so the failure mode is a `className` that looks
+ * right in every unit test and every screenshot taken on a mouse.
  */
 describe("the any-pointer-coarse variant compiles to a real media query", () => {
   it("wraps its utility in (any-pointer: coarse)", async () => {

@@ -24,10 +24,15 @@ import { requestSearch } from "../search/intent.js";
 import {
   toggleWorkspacePage,
   useWorkspacePage,
-  type WorkspacePageId,
+  type PlainWorkspacePageId,
 } from "./workspacePages/route.js";
 
-const ROWS: { id: WorkspacePageId; icon: LucideIcon; label: MessageKey }[] = [
+/**
+ * `PlainWorkspacePageId`, so this list cannot grow a row for the machine page: that one needs a
+ * machine, and the nav is a list of destinations that are reached by name alone. A machine's
+ * settings are reached from the machine.
+ */
+const ROWS: { id: PlainWorkspacePageId; icon: LucideIcon; label: MessageKey }[] = [
   { id: "search", icon: Search, label: "workspace.nav.search" },
   { id: "settings", icon: Settings, label: "workspace.nav.settings" },
   { id: "members", icon: Users, label: "workspace.nav.members" },

@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useChatListModel } from "./use-chat-list.js";
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
 import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
-import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
+import { openMachineSettings } from "./workspacePages/route.js";
 import { ProjectSettingsModal } from "./project/ProjectSettingsModal.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
@@ -81,10 +81,10 @@ export function ProjectSwitcher() {
   const [pending, setPending] = useState<{ id: number; target: AddProjectTarget } | undefined>();
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
-  // Held here rather than in `ProjectActions`, which renders *inside* the menu content: Radix
-  // unmounts that content the moment an item is selected, so state owned there is destroyed in
-  // the same tick it is set and the dialog never appears. Same for the two above.
-  const [permissionsMachine, setPermissionsMachine] = useState<string | undefined>();
+  // The two above are held here rather than in the menu content, which Radix unmounts the moment an
+  // item is selected -- state owned there is destroyed in the same tick it is set and the dialog
+  // never appears. `ProjectActions` no longer needs the same treatment: machine settings is a
+  // workspace page, and its route outlives every React tree.
   const openings = useRef(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
@@ -214,7 +214,7 @@ export function ProjectSwitcher() {
                 ) : null}
               </DropdownMenuItem>
             ))}
-            {active ? <ProjectActions entry={active} onPermissions={setPermissionsMachine} /> : null}
+            {active ? <ProjectActions entry={active} /> : null}
             <DropdownMenuSeparator />
             {/* Immediately above `Workspace settings…`, and the pair is deliberate: they are the same
                 kind of item at two scopes, narrower first. Offered whenever there is a project to
@@ -287,15 +287,6 @@ export function ProjectSwitcher() {
       */}
       {projectSettingsOpen && active ? (
         <ProjectSettingsModal open entry={active} onClose={() => setProjectSettingsOpen(false)} />
-      ) : null}
-      {permissionsMachine ? (
-        <MachineSettingsModal
-          open
-          machineId={permissionsMachine}
-          machineName={machines.get(permissionsMachine)?.name ?? permissionsMachine}
-          initialSection="permissions"
-          onClose={() => setPermissionsMachine(undefined)}
-        />
       ) : null}
     </div>
   );

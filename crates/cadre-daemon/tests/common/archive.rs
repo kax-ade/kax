@@ -250,6 +250,13 @@ pub struct TestArchiveEnv {
     client: Arc<dyn ArchiveClientLike>,
     owner: Option<String>,
     workspace: Option<String>,
+    /// Every machine id this environment was asked to resolve a tenancy for.
+    ///
+    /// Recorded because the *answer* is stubbed here but the **question** is the interesting part:
+    /// these two resolvers are where a session's `machineId` stops being a label and starts
+    /// selecting an owner, a workspace and an upload route. What gets asked about is therefore
+    /// worth asserting on its own.
+    asked: Mutex<Vec<String>>,
 }
 
 impl TestArchiveEnv {
@@ -259,7 +266,15 @@ impl TestArchiveEnv {
             client,
             owner: Some("u-owner".to_string()),
             workspace: Some("w-1".to_string()),
+            asked: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The machine ids passed to [`ArchiveEnvironment::owner_user_id_for`] and
+    /// [`ArchiveEnvironment::workspace_id_for`], in order.
+    #[must_use]
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
     }
 
     /// An environment that cannot name the workspace these archives belong to — the branch that
@@ -270,7 +285,12 @@ impl TestArchiveEnv {
     /// blanked the owner would be asserting about a branch a spawn cannot reach.
     #[must_use]
     pub fn without_workspace(client: Arc<dyn ArchiveClientLike>) -> Arc<Self> {
-        Arc::new(Self { client, owner: Some("u-owner".to_string()), workspace: None })
+        Arc::new(Self {
+            client,
+            owner: Some("u-owner".to_string()),
+            workspace: None,
+            asked: Mutex::new(Vec::new()),
+        })
     }
 }
 
@@ -282,17 +302,19 @@ impl ArchiveEnvironment for TestArchiveEnv {
 
     async fn owner_user_id_for(
         &self,
-        _machine_id: &str,
+        machine_id: &str,
         _binding_id: Option<&str>,
     ) -> Option<String> {
+        self.asked.lock().unwrap().push(machine_id.to_string());
         self.owner.clone()
     }
 
     async fn workspace_id_for(
         &self,
-        _machine_id: &str,
+        machine_id: &str,
         _binding_id: Option<&str>,
     ) -> Option<String> {
+        self.asked.lock().unwrap().push(machine_id.to_string());
         self.workspace.clone()
     }
 }
