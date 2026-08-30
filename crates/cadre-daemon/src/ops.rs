@@ -626,6 +626,27 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Enforce the live-tailer cap **on a timer**, not only when a new mirror is opened.
+    ///
+    /// `evict_live_mirrors` is reached from one place: materialising a *new* mirror. So the cap is
+    /// checked when the set grows and never again — and the set does not only grow by opening. A
+    /// reader closing a pane makes a mirror evictable without materialising anything, so nothing
+    /// re-runs the check, and the tailer goes on polling its file four times a second for as long
+    /// as the daemon lives.
+    ///
+    /// Measured on this machine, a daemon up for two and a quarter hours against a 485-conversation
+    /// corpus had burned **1,160 CPU-seconds** — about 14% of a core, sustained — where the same
+    /// binary started fresh against the same corpus burned 3.8s in five minutes. 90 threads against
+    /// 52, 174 MB against 39. That is the shape of tailers nobody is watching, accumulating.
+    ///
+    /// This does not claim to be the whole of the reported "a mirror stops updating and reopening
+    /// does not help": that reproduces only on a daemon left running, and this is the accumulation
+    /// most clearly visible in it. What it does claim is that a cap enforced only on growth is not
+    /// a cap.
+    pub async fn sweep_live_mirrors(&self) {
+        self.evict_live_mirrors().await;
+    }
+
     /// Free live tailers until one more fits under the cap. Only mirrors with zero attached
     /// connections are candidates; if every one is attached the cap is exceeded rather than
     /// enforced, because concurrency there is user-driven.
@@ -633,6 +654,10 @@ impl SessionManager {
         loop {
             let victim = self.inner.with_state(|state| {
                 if state.live_mirrors.len() < state.deps.max_live_mirrors {
+                    // Under the cap again, so the next breach is news. Latched `true` forever, the
+                    // warning described the first breach of a daemon's life and stayed silent
+                    // through every one after it — including the one somebody is debugging.
+                    state.live_mirror_cap_warned = false;
                     return None;
                 }
                 let mut oldest: Option<(String, u64)> = None;
