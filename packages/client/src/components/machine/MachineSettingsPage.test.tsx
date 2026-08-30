@@ -659,6 +659,62 @@ describe("MachineSettingsPage - providers", () => {
     expect((controller.readMachineProviders as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
   });
 
+  /*
+    A `vendor` on a route that is not asking for Providers is ignored.
+
+    The route can carry one alongside any section -- `{ section: "folders", vendor: "gemini" }` is a
+    legal object, because `vendor` is optional rather than tied to the section by the type. Adopting
+    it there would park a selection nobody can see, which surfaces later as the rail landing on
+    Gemini the first time it is clicked into Providers.
+
+    Nothing constructs such a route today. This is here so that the doc comment saying `vendor` is
+    meaningless outside Providers is enforced rather than merely asserted, and it fails if the
+    adoption is written as a bare `if (route.vendor !== undefined)`.
+  */
+  it("ignores a vendor named on a route that did not ask for Providers", async () => {
+    const store = seed();
+    const controller = withProviders();
+
+    /*
+      Opened on folders, carrying a vendor the section has no use for. The route type allows it --
+      `vendor` is optional rather than tied to the section -- so this is a legal object nothing
+      currently builds.
+    */
+    const { rerender } = render(
+      <AppProvider value={{ store, controller }}>
+        <MachineSettingsPage
+          route={{
+            page: "machine", machineId: "m-1", machineName: "Studio",
+            section: "folders", vendor: "gemini", nonce: 1,
+          }}
+        />
+      </AppProvider>,
+    );
+    expect(await screen.findByText("The folders you work in on Studio.")).toBeTruthy();
+
+    /*
+      Then a second caller asks for Providers **without naming an agent**, which means "wherever I
+      was". Where it was is Claude, the default, because the first route's `gemini` was for a section
+      that does not have agents -- it must never have been adopted.
+
+      This is the assertion that distinguishes the two implementations. A bare
+      `if (route.vendor !== undefined)` parks `gemini` on the first render, and this second route,
+      naming no vendor, leaves it there: the rail opens on Gemini having been asked for neither.
+    */
+    rerender(
+      <AppProvider value={{ store, controller }}>
+        <MachineSettingsPage
+          route={{
+            page: "machine", machineId: "m-1", machineName: "Studio",
+            section: "providers", nonce: 2,
+          }}
+        />
+      </AppProvider>,
+    );
+    expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeTruthy();
+    expect(screen.queryByLabelText("how Gemini sessions authenticate")).toBeNull();
+  });
+
   it("offers every agent the same three ways to authenticate, in the order file / OAuth / CADRE", async () => {
     renderProviders(seed(), withProviders());
     const claudeModes = await screen.findByLabelText("how Claude sessions authenticate");

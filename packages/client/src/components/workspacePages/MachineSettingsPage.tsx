@@ -91,15 +91,25 @@ export function MachineSettingsPage({
    * each time, which is the regression a nested rail invites. Fenced by "asks the machine once,
    * however many agent pages are visited".
    */
-  const [vendor, setVendor] = useState<Vendor>(route.vendor ?? "claude");
+  const [vendor, setVendor] = useState<Vendor>(route.section === "providers" ? route.vendor ?? "claude" : "claude");
   /** The last open request this component has adopted. See the note on re-seeding above. */
   const [seen, setSeen] = useState(route.nonce);
   if (seen !== route.nonce) {
     setSeen(route.nonce);
     setSection(route.section);
-    // Only when the caller named one: a caller that opens Providers without saying which agent is
-    // asking for "wherever I was", and jumping back to Claude would undo a rail click.
-    if (route.vendor !== undefined) setVendor(route.vendor);
+    /*
+      Only when the caller named one **and asked for Providers**.
+
+      The first half is because a caller that opens Providers without saying which agent is asking
+      for "wherever I was", and jumping back to Claude would undo a rail click.
+
+      The second half is because `vendor` is the Providers group's own position, and the route can
+      carry one alongside any section -- `{ section: "folders", vendor: "gemini" }` is a legal
+      object. Adopting it there would park a hidden selection that only appears later, when the rail
+      is clicked into Providers and lands somewhere the caller never asked to be. Nothing does that
+      today; this is what stops it being a latent trap rather than a documented one.
+    */
+    if (route.section === "providers" && route.vendor !== undefined) setVendor(route.vendor);
   }
 
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];

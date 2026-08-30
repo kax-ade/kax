@@ -111,7 +111,21 @@ function emit(): void {
  *
  * A fresh object every time, never a mutated one: `useSyncExternalStore` compares snapshots by
  * identity, so an in-place edit would leave every subscriber rendering the previous page.
+ *
+ * **Overloaded so that only Settings can be given an anchor.** A single `(id, anchor?)` signature
+ * accepts `openWorkspacePage("search", "machines")`, which the body then silently discards -- and
+ * silently discarding an argument is how a caller comes to believe it did something. The route union
+ * already says only `settings` carries an anchor; these two lines are it saying the same thing at
+ * the door rather than only in the store.
+ *
+ * The second overload takes the **whole** union rather than the two pages that are not Settings,
+ * which looks redundant beside the first and is not: `toggleWorkspacePage` forwards an id it only
+ * knows as a `PlainWorkspacePageId`, and against `"settings" | Exclude<…, "settings">` neither
+ * overload matches a union argument. Anchorless-anything plus anchored-Settings covers every real
+ * call and still rejects an anchor on the other two, which is the whole of what this is for.
  */
+export function openWorkspacePage(id: "settings", anchor?: WorkspaceSettingsAnchor): void;
+export function openWorkspacePage(id: PlainWorkspacePageId): void;
 export function openWorkspacePage(id: PlainWorkspacePageId, anchor?: WorkspaceSettingsAnchor): void {
   nonce += 1;
   route =
