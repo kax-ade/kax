@@ -1852,10 +1852,7 @@ impl SessionManager {
     ) {
         let record = cadre_daemon_support::mirror_entry::MirrorEntryRecord {
             path: path.to_string(),
-            vendor: serde_json::to_value(vendor)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_default(),
+            vendor: cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
             session_id: located.map(|(session_id, _, _)| session_id.to_string()),
             resume_id: located.map(|(_, resume_id, _)| resume_id.to_string()),
             cwd: located.map(|(_, _, cwd)| cwd.to_string()),

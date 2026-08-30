@@ -93,35 +93,28 @@ impl MirrorManager<Tail> for ManagerMirrors {
     fn cached_entry(
         &self,
         path: &std::path::Path,
+        vendor: Vendor,
         size: u64,
         modified_ms: i64,
     ) -> Option<CachedLocate> {
-        // The vendor comes from the *source* that owns the path rather than from the stored row, and
-        // that asymmetry is deliberate. Discovery has already matched this path to a source before it
-        // asks — the roots are disjoint, so exactly one owns it — and taking the vendor from a row
-        // written by an older build would let a re-rooted or reconfigured source hand a Claude
-        // transcript to the Codex normalizer. The column is kept for readers of the table, not for
-        // this decision.
-        let vendor = if path.starts_with(claude_projects_root()) {
-            Vendor::Claude
-        } else if path.starts_with(codex_sessions_root()) {
-            Vendor::Codex
-        } else {
-            // A path under neither root: nothing this composition root configured. Reported as a
-            // miss rather than guessed at, which costs a read and cannot mis-normalize a transcript.
-            return None;
-        };
-        self.0.mirror_entry_cached(&path.display().to_string(), size, modified_ms).map(|located| {
-            match located {
-                Some((session_id, resume_id, cwd)) => CachedLocate::Located(MirrorLocation {
-                    vendor,
-                    session_id,
-                    resume_id,
-                    cwd,
-                }),
+        // The caller's vendor is passed *down* as part of the question rather than read back off the
+        // row. Discovery has already matched this path to a source — the roots are disjoint, so
+        // exactly one owns it — and a row written under one vendor and replayed under another would
+        // hand a transcript's identity to the wrong normalizer. `MirrorEntrySet::fresh` refuses the
+        // mismatch, so the answer is a miss and the file is read again.
+        self.0
+            .mirror_entry_cached(
+                &path.display().to_string(),
+                cadre_daemon_support::mirror_entry::vendor_key(vendor),
+                size,
+                modified_ms,
+            )
+            .map(|located| match located {
+                Some((session_id, resume_id, cwd)) => {
+                    CachedLocate::Located(MirrorLocation { vendor, session_id, resume_id, cwd })
+                }
                 None => CachedLocate::Refused,
-            }
-        })
+            })
     }
 
     async fn remember_entry(

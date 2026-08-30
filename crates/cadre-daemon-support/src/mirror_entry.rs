@@ -38,6 +38,21 @@
 //! that retires a deleted one. `mirror_title` cannot be keyed this way and says so: it is looked up
 //! while a summary is built, when the path is no longer in hand.
 
+/// The stored spelling of a vendor.
+///
+/// One function, and it lives beside the column rather than at either call site: the row is written
+/// by the daemon and matched by the composition root, in two different crates, and two spellings
+/// would not fail — they would simply never match, turning every lookup into a miss and the cache
+/// into an expensive no-op that still looked like it was working.
+#[must_use]
+pub fn vendor_key(vendor: cadre_protocol::generated::Vendor) -> &'static str {
+    match vendor {
+        cadre_protocol::generated::Vendor::Claude => "claude",
+        cadre_protocol::generated::Vendor::Codex => "codex",
+        cadre_protocol::generated::Vendor::Gemini => "gemini",
+    }
+}
+
 /// One transcript's `locate` result, and the file state it was read at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirrorEntryRecord {
@@ -205,9 +220,24 @@ impl MirrorEntrySet {
     /// row by forgetting to ask. Contrast [`crate::mirror_title::MirrorTitleSet::title`], which
     /// deliberately answers whatever it has: a stale title is still a better name than the folder,
     /// whereas a stale session id is simply wrong.
+    ///
+    /// `vendor` is part of the question, not a field the caller reads back off the answer. The roots
+    /// are disjoint and fixed, so a path cannot change hands today — but a row written under one
+    /// vendor and replayed under another would hand a transcript's identity to the wrong normalizer,
+    /// and refusing the row costs one head read where trusting it costs a silently mis-parsed
+    /// session. (Raised by an independent review, which reached the same conclusion from the
+    /// opposite direction: the column was stored and never checked.)
     #[must_use]
-    pub fn fresh(&self, path: &str, size: u64, modified_ms: i64) -> Option<&MirrorEntryRecord> {
-        self.entries.get(path).filter(|record| record.matches(size, modified_ms))
+    pub fn fresh(
+        &self,
+        path: &str,
+        vendor: &str,
+        size: u64,
+        modified_ms: i64,
+    ) -> Option<&MirrorEntryRecord> {
+        self.entries
+            .get(path)
+            .filter(|record| record.vendor == vendor && record.matches(size, modified_ms))
     }
 
     /// Remember one `locate` result, replacing any earlier one for the same path.
@@ -273,16 +303,16 @@ mod tests {
         let mut set = MirrorEntrySet::with_cap(8);
         set.insert(record("/t/a.jsonl", "2026-08-30T00:00:00.000Z"));
 
-        assert!(set.fresh("/t/a.jsonl", 100, 1_700_000_000_000).is_some());
+        assert!(set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_000).is_some());
         assert!(
-            set.fresh("/t/a.jsonl", 101, 1_700_000_000_000).is_none(),
+            set.fresh("/t/a.jsonl", "claude", 101, 1_700_000_000_000).is_none(),
             "it grew, so the row no longer describes it"
         );
         assert!(
-            set.fresh("/t/a.jsonl", 100, 1_700_000_000_001).is_none(),
+            set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_001).is_none(),
             "it was rewritten at the same length"
         );
-        assert!(set.fresh("/t/other.jsonl", 100, 1_700_000_000_000).is_none());
+        assert!(set.fresh("/t/other.jsonl", "claude", 100, 1_700_000_000_000).is_none());
     }
 
     /// **A refusal is a remembered answer, not a missing one.**
@@ -300,7 +330,7 @@ mod tests {
             ..record("/t/subagent.jsonl", "2026-08-30T00:00:00.000Z")
         });
 
-        let found = set.fresh("/t/subagent.jsonl", 100, 1_700_000_000_000).expect("a row");
+        let found = set.fresh("/t/subagent.jsonl", "claude", 100, 1_700_000_000_000).expect("a row");
         assert_eq!(found.session_id, None, "the refusal itself is what was stored");
     }
 
@@ -312,8 +342,8 @@ mod tests {
         set.insert(record("/t/new.jsonl", "2026-08-30T00:00:02.000Z"));
 
         assert_eq!(set.len(), 2);
-        assert!(set.fresh("/t/old.jsonl", 100, 1_700_000_000_000).is_none());
-        assert!(set.fresh("/t/new.jsonl", 100, 1_700_000_000_000).is_some());
+        assert!(set.fresh("/t/old.jsonl", "claude", 100, 1_700_000_000_000).is_none());
+        assert!(set.fresh("/t/new.jsonl", "claude", 100, 1_700_000_000_000).is_some());
     }
 
     /// Re-reading the same path **replaces** its row rather than pushing another in, so a file being
@@ -332,8 +362,8 @@ mod tests {
         }
 
         assert_eq!(set.len(), 2);
-        assert!(set.fresh("/t/b.jsonl", 100, 1_700_000_000_000).is_some(), "the neighbour survived");
-        assert!(set.fresh("/t/a.jsonl", 209, 1_700_000_000_000).is_some(), "at its latest length");
+        assert!(set.fresh("/t/b.jsonl", "claude", 100, 1_700_000_000_000).is_some(), "the neighbour survived");
+        assert!(set.fresh("/t/a.jsonl", "claude", 209, 1_700_000_000_000).is_some(), "at its latest length");
     }
 
     #[test]
@@ -344,8 +374,8 @@ mod tests {
         let set = MirrorEntrySet::from_records(records, 3);
 
         assert_eq!(set.len(), 3);
-        assert!(set.fresh("/t/0.jsonl", 100, 1_700_000_000_000).is_none());
-        assert!(set.fresh("/t/4.jsonl", 100, 1_700_000_000_000).is_some(), "the newest survived");
+        assert!(set.fresh("/t/0.jsonl", "claude", 100, 1_700_000_000_000).is_none());
+        assert!(set.fresh("/t/4.jsonl", "claude", 100, 1_700_000_000_000).is_some(), "the newest survived");
     }
 
     #[test]
@@ -354,5 +384,24 @@ mod tests {
         set.insert(record("/t/a.jsonl", "2026-08-30T00:00:00.000Z"));
         set.forget(&["/t/nope.jsonl".to_string(), "/t/a.jsonl".to_string()]);
         assert!(set.is_empty());
+    }
+    /// **A row written under one vendor is not replayed under another.**
+    ///
+    /// Not reachable while the vendor roots are disjoint and fixed, which they are — so this is a
+    /// fence rather than a fix. What it fences is the shape of the mistake: the column was stored
+    /// from the first draft and nothing compared it, so a future build that re-roots a source, or
+    /// adds a third vendor over a shared tree, would hand one vendor's transcript identity to
+    /// another's normalizer and produce a silently mis-parsed session rather than an error.
+    /// (Raised by an independent review.)
+    #[test]
+    fn a_row_is_not_reused_for_a_different_vendor() {
+        let mut set = MirrorEntrySet::with_cap(8);
+        set.insert(record("/t/a.jsonl", "2026-08-30T00:00:00.000Z"));
+
+        assert!(set.fresh("/t/a.jsonl", "claude", 100, 1_700_000_000_000).is_some());
+        assert!(
+            set.fresh("/t/a.jsonl", "codex", 100, 1_700_000_000_000).is_none(),
+            "the same file, asked about as a different vendor, is a miss and costs a read"
+        );
     }
 }

@@ -408,7 +408,13 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// **Defaulted to `None`**, meaning "never read", which is the honest answer for an embedder
     /// with no store and keeps every in-memory test manager valid. The cost of not implementing it
     /// is the cold walk that predates the table.
-    fn cached_entry(&self, _path: &Path, _size: u64, _modified_ms: i64) -> Option<CachedLocate> {
+    fn cached_entry(
+        &self,
+        _path: &Path,
+        _vendor: Vendor,
+        _size: u64,
+        _modified_ms: i64,
+    ) -> Option<CachedLocate> {
         None
     }
     /// Remember what `locate` said about this file — `None` for a refusal, which is an answer and
@@ -944,7 +950,12 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 let remembered = self
                     .opts
                     .manager
-                    .cached_entry(&path, info.size, info.modified_ms)
+                    .cached_entry(
+                        &path,
+                        self.opts.sources[index].vendor,
+                        info.size,
+                        info.modified_ms,
+                    )
                     .is_some();
                 if !remembered {
                     if spent >= budget {
@@ -1266,7 +1277,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // is, and it is the majority one — roughly 1,500 of 2,507 files on the corpus measured are
         // subagent transcripts and non-interactive rollouts — so `Refused` short-circuits to the same
         // memo the uncached path writes below, rather than falling through to a read.
-        let cached = self.opts.manager.cached_entry(path, size, modified_ms);
+        let cached = self.opts.manager.cached_entry(path, source.vendor, size, modified_ms);
         let loc = match cached {
             Some(CachedLocate::Refused) => {
                 self.state

@@ -98,20 +98,33 @@ impl MirrorManager<TestTail> for RecordingManager {
         self.liveness_refreshes.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn cached_entry(&self, path: &Path, size: u64, modified_ms: i64) -> Option<CachedLocate> {
-        self.entries.lock().unwrap().fresh(&path.display().to_string(), size, modified_ms).map(
-            |record| match (&record.session_id, &record.resume_id, &record.cwd) {
+    fn cached_entry(
+        &self,
+        path: &Path,
+        vendor: Vendor,
+        size: u64,
+        modified_ms: i64,
+    ) -> Option<CachedLocate> {
+        self.entries
+            .lock()
+            .unwrap()
+            .fresh(
+                &path.display().to_string(),
+                crate::mirror_entry::vendor_key(vendor),
+                size,
+                modified_ms,
+            )
+            .map(|record| match (&record.session_id, &record.resume_id, &record.cwd) {
                 (Some(session_id), Some(resume_id), Some(cwd)) => {
                     CachedLocate::Located(MirrorLocation {
-                        vendor: if record.vendor == "codex" { Vendor::Codex } else { Vendor::Claude },
+                        vendor,
                         session_id: session_id.clone(),
                         resume_id: resume_id.clone(),
                         cwd: cwd.clone(),
                     })
                 }
                 _ => CachedLocate::Refused,
-            },
-        )
+            })
     }
 
     async fn remember_entry(
@@ -127,7 +140,7 @@ impl MirrorManager<TestTail> for RecordingManager {
         // observed through `cached_paths` instead.
         self.entries.lock().unwrap().insert(crate::mirror_entry::MirrorEntryRecord {
             path: path.display().to_string(),
-            vendor: if vendor == Vendor::Codex { "codex".into() } else { "claude".into() },
+            vendor: crate::mirror_entry::vendor_key(vendor).to_string(),
             session_id: located.map(|l| l.session_id.clone()),
             resume_id: located.map(|l| l.resume_id.clone()),
             cwd: located.map(|l| l.cwd.clone()),

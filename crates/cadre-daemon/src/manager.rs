@@ -931,11 +931,12 @@ impl SessionManager {
     pub fn mirror_entry_cached(
         &self,
         path: &str,
+        vendor: &str,
         size: u64,
         modified_ms: i64,
     ) -> Option<Option<(String, String, String)>> {
         self.inner.with_state(|state| {
-            state.mirror_entries.fresh(path, size, modified_ms).and_then(|record| {
+            state.mirror_entries.fresh(path, vendor, size, modified_ms).and_then(|record| {
                 // All three or none. A located row is written with every field and a refusal with
                 // none, so a row carrying *some* of them was written by something this code does not
                 // understand — a hand-edited database, or a future column set. Reported as a cache
