@@ -116,6 +116,35 @@ TLS via `certbot --nginx -d cadre.tc-imba.com`, which is how the other four name
 box are issued and renewed. This is what replaces the wrong-name `affine` certificate
 currently being served.
 
+### 3b. CORS at the vhost — a deliberate deviation
+
+Added after the first deploy, when the desktop app could not reach the origin and reported
+"Couldn't reach cadre.tc-imba.com."
+
+The services emit no `Access-Control-*` headers **by design**: the architecture's premise
+is that a client sees a single origin. That holds for the browser sign-in pages, which are
+served from this same name. It does not hold for the desktop app, which fetches from its
+webview — origin `http://localhost:3000` under `tauri dev`, `tauri.localhost` once
+packaged — so every relay request is cross-origin and the webview refuses it before it
+reaches Go. `probeRelay` surfaces that as `unreachable`, naming neither CORS nor the proxy.
+
+Measured, not assumed: a request carrying `Origin:` came back with no `Access-Control-*`
+header of any kind, and none of the three real `SignInDialog` callers passes a `fetchImpl`,
+so this is the plain webview `fetch` in packaged builds too.
+
+The vhost now carries an **allow-list** — not `*`, which is incompatible with
+`Allow-Credentials`, and not echo-any-origin, which would let any page the user visits make
+credentialed requests to this relay. A companion map keeps `Allow-Credentials` from being
+emitted beside a refused origin; inert, but it reads like acceptance in a header dump.
+
+This is a deployment-level patch for what may be a product-level gap. If the packaged app
+genuinely cannot reach any cross-origin relay, the fix belongs in the client (a
+daemon-proxied fetch) or in the services, not in one deployment's proxy. Worth confirming
+against a real packaged build before treating the allow-list as the answer.
+
+The vhost is version-controlled at `deploy/nginx/cadre.tc-imba.com.conf` for the same
+reason: a config that exists only on the server is a config nobody reviews.
+
 ### 4. Windows Firewall
 
 Inbound allow, TCP 8799, scoped to the ZeroTier interface.
