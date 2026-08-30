@@ -124,23 +124,33 @@ jobs:
           # monotonic by construction. The feed is public, so this needs no credentials; a fetch
           # that fails (no release yet, or GitHub down) must not block the first release, so the
           # check is skipped rather than failed when the manifest cannot be read.
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            feed="https://github.com/${RELEASES_REPO}/releases/download/${RELEASE_TAG}/latest.json"
-            live=$(curl -fsSL --max-time 30 "$feed" 2>/dev/null | node -e "
-              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
-                try { process.stdout.write(String(JSON.parse(s).version || '')); } catch { process.stdout.write(''); }
-              });" || true)
-            if [ -n "$live" ]; then
-              greater=$(node -e "
-                const [a,b]=process.argv.slice(1).map(v=>v.split('.').map(Number));
-                for (let i=0;i<3;i++) { if (a[i]!==b[i]) { console.log(a[i]>b[i]?'yes':'no'); process.exit(0); } }
-                console.log('no');" "$version" "$live")
-              if [ "$greater" != "yes" ]; then
+          # Checked for **every** publish, not just tags. A nightly is monotonic by construction
+          # only while `run_number` is - and that counter is scoped to the workflow's file path, so
+          # renaming or recreating `release.yml` restarts it at 1. Nightlies would then emit
+          # `0.1.1` against a live `0.1.42` and **every client would silently stop updating**: the
+          # updater offers nothing older, so there is no error anywhere, just a feed that quietly
+          # stops working. This turns that into a failed run.
+          feed="https://github.com/${RELEASES_REPO}/releases/download/${RELEASE_TAG}/latest.json"
+          # A fetch that fails - no release yet, or GitHub down - must not block a release, so an
+          # unreadable manifest skips the check rather than failing it.
+          live=$(curl -fsSL --max-time 30 "$feed" 2>/dev/null | node -e "
+            let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+              try { process.stdout.write(String(JSON.parse(s).version || '')); } catch { process.stdout.write(''); }
+            });" || true)
+          if [ -z "$live" ]; then
+            echo "no readable manifest at $feed yet; skipping the ordering check" >> "$GITHUB_STEP_SUMMARY"
+          else
+            greater=$(node -e "
+              const [a,b]=process.argv.slice(1).map(v=>v.split('.').map(Number));
+              for (let i=0;i<3;i++) { if (a[i]!==b[i]) { console.log(a[i]>b[i]?'yes':'no'); process.exit(0); } }
+              console.log('no');" "$version" "$live")
+            if [ "$greater" != "yes" ]; then
+              if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
                 echo "::error::this tag publishes $version but the feed already advertises $live, which is newer or equal. Every client would ignore the release. Bump tauri.conf.json past $live - nightlies share this channel and have moved it on." >&2
-                exit 1
+              else
+                echo "::error::this nightly would publish $version but the feed already advertises $live. run_number has gone backwards, which happens when release.yml is renamed or recreated - the counter is scoped to the workflow file path. Publishing would silently stop every client updating. Raise the minor in tauri.conf.json so the patch space starts fresh above $live." >&2
               fi
-            else
-              echo "no readable manifest at $feed yet; skipping the ordering check" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
             fi
           fi
 
@@ -232,6 +242,33 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # **Before anything is built**, because three different consumers read the version off disk
+      # and the bundler's `--config` override reaches only one of them:
+      #
+      #   * `vite.config.ts` reads `tauri.conf.json` to define the webview's `BUILD_VERSION`;
+      #   * `crates/Cargo.toml` becomes `env!("CARGO_PKG_VERSION")`, which a daemon reports as
+      #     `daemon.info.cadreVersion`.
+      #
+      # A nightly built with the override alone shipped an app calling itself `0.1.5` while the
+      # webview and the daemon both still said `0.1.0`. `daemonVersionSkew` compares those two,
+      # found them equal, and rendered nothing - so the "your engine is out of date" banner never
+      # appeared and the daemon stayed stale forever. That banner is the *entire* mechanism by which
+      # the daemon half of an update ever gets applied.
+      #
+      # `cargo update -w --offline` is not optional: changing the workspace version invalidates
+      # `Cargo.lock`, and the build below passes `--locked`, which then fails with
+      # "cannot update the lock file ... because --locked was passed". `-w` touches only workspace
+      # members and `--offline` forbids reaching the network, so no external dependency can move.
+      - name: Stamp the version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node packages/client/scripts/stamp-version.mjs --version "$VERSION"
+          node packages/client/scripts/stamp-version.mjs --version "$VERSION" --check
+          (cd crates && cargo update -w --offline)
+
       # The client's **dependencies**, not the whole workspace. `beforeBuildCommand` rebuilds the
       # client bundle itself, and it cannot resolve `@cadre/protocol` and friends until their `dist`
       # exists - but nothing here needs `@cadre/api`, which is Go.
@@ -276,7 +313,8 @@ jobs:
           node -e '
             const fs = require("fs");
             fs.writeFileSync(process.argv[1], JSON.stringify({
-              version: process.env.VERSION,
+              // No `version` here: it is stamped into tauri.conf.json above, where vite and cargo
+              // can see it too. Overriding it here as well would be a second source of truth.
               bundle: { createUpdaterArtifacts: true },
               plugins: { updater: {
                 pubkey: process.env.CADRE_UPDATE_PUBKEY,
