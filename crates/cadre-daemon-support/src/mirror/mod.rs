@@ -139,6 +139,32 @@
 //! The eight without one are Codex rollouts whose first human turn is past the read budget or which
 //! have none; **no Claude conversation on this machine falls back to the folder**.
 //!
+//! ## What remembering `locate` buys (`crate::mirror_entry`)
+//!
+//! Same rig, two consecutive real `cadre up` runs over the same state directory, 2026-08-30. The
+//! left column is the first boot after the table was introduced, so nothing is remembered yet; the
+//! right is the very next boot.
+//!
+//! | | cold (nothing remembered) | warm |
+//! | --- | --- | --- |
+//! | awaited boot sweep | 1,233 ms, adopted 64, **deferred 2,386** | **134 ms, adopted 4, deferred 0** |
+//! | the hydrate sweep behind it | **51,718 ms** for the other 2,387 | not needed |
+//! | `derive_titles` | n=191 | **n=7** |
+//! | rows written | 2,425 | — |
+//!
+//! Of those 2,425 remembered answers, **1,940 are refusals** — subagent transcripts and
+//! non-interactive rollouts — against 485 locations. That ratio is the argument for storing a
+//! refusal at all: four fifths of the reads this removes were files that were never going to be
+//! adopted, re-opened and re-refused on every boot since the daemon existed.
+//!
+//! `deferred 0` is the part that shows on screen. `initial_adopt` rations *reads*, so once an answer
+//! is remembered it is not charged for — and the awaited pass therefore lists the whole roster
+//! rather than the newest 64 of it, with `mirror_title` naming every row as it arrives.
+//!
+//! The four adoptions and seven titles on the warm boot are not cache misses in the interesting
+//! sense: they are transcripts that genuinely changed between the two runs, which on a machine with
+//! live agents on it is the expected floor rather than an error term.
+//!
 //! ## The sweep itself
 //!
 //! `examples/mirror_footprint.rs`, release build (its locator is a simplified first-line read, so it
