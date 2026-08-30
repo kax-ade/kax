@@ -181,6 +181,28 @@ test("the machine header's two controls are each a 24px target, and they do not 
       headerBox.y + headerBox.height + EPSILON,
     );
   }
+
+  /*
+    The machine's **name** is a control too (design 2026-08-30) and is deliberately **not** in the
+    loop above, because `MIN_TARGET` is a floor on both dimensions and the name has no business
+    having a minimum *width*: it is as wide as the machine is called, and padding it to 24px would
+    push a short name into the spacer that holds the row's two ends apart.
+
+    Its height is another matter, and is the half that decides whether a finger lands on it. So the
+    claim here is the one that applies: tall enough to hit, actually hit-testable at its centre
+    rather than covered by the row's own `contextmenu` surface, and not overlapping the fold beside
+    it -- which is the mis-hit this whole file exists to catch, and the likeliest one to reappear
+    since the two are adjacent and the name is the elastic one.
+  */
+  const nameControl = header.locator("button[aria-label^='settings for ']");
+  await expect(nameControl, "the machine name is a button").toHaveCount(1);
+  const nameBox = await hitBox(nameControl);
+  expect(nameBox.height, `name target is ${nameBox.width}x${nameBox.height}`).toBeGreaterThanOrEqual(MIN_TARGET);
+  expect(
+    await hits(nameControl, { x: nameBox.x + nameBox.width / 2, y: nameBox.y + nameBox.height / 2 }),
+    "a click at the centre of the machine name reaches the name",
+  ).toBe(true);
+  expect(overlaps(nameBox, boxes.fold!), `name ${JSON.stringify(nameBox)} overlaps the fold`).toBe(false);
 });
 
 test("the row's action menu is a 24px target and stays in its corner", async ({ page }) => {

@@ -29,12 +29,18 @@ import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
-import { closeWorkspacePage, useWorkspaceRoute, type WorkspacePageId } from "./route.js";
+import {
+  closeWorkspacePage,
+  useWorkspaceRoute,
+  type PlainWorkspacePageId,
+  type WorkspaceRoute,
+} from "./route.js";
+import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 
-const TITLES: Record<WorkspacePageId, MessageKey> = {
+const TITLES: Record<PlainWorkspacePageId, MessageKey> = {
   search: "workspace.page.searchTitle",
   settings: "workspace.page.settingsTitle",
   members: "workspace.page.membersTitle",
@@ -107,7 +113,7 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   }, [route]);
 
   if (!route) return null;
-  const title = t(TITLES[route.page]);
+  const title = titleOf(route, t);
 
   return (
     <div
@@ -141,7 +147,31 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
         {route.page === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
+        {/*
+          Keyed on the machine and *only* the machine. Opening a second machine's settings must not
+          inherit the first's rail position, so the id remounts. The section and the vendor must not,
+          because `ProvidersSection` fires `machine.providers.read` on mount and the rail moves
+          between three agent pages inside one group -- keying on either would ask the machine again
+          on every rail click, which is the regression its "asks the machine once" test fences.
+        */}
+        {route.page === "machine" ? (
+          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
+        ) : null}
       </div>
     </div>
   );
+}
+
+/**
+ * What the header calls the open page.
+ *
+ * A function rather than one more entry in {@link TITLES}, because the machine page is the first
+ * title that has to interpolate: three fixed strings and one sentence naming a machine do not fit in
+ * a `Record` of message keys, and giving the machine page a fixed title would take the machine's
+ * name off the only chrome that is always visible while its sections scroll.
+ */
+function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
+  return route.page === "machine"
+    ? t("machine.settings.pageTitle", { machine: route.machineName })
+    : t(TITLES[route.page]);
 }

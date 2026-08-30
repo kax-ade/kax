@@ -10,7 +10,7 @@ import {
   COMPOSER_SEND,
   COMPOSER_TOOLBAR,
 } from "../composer-chrome.js";
-import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
+import { openMachineSettings } from "../workspacePages/route.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
 import { useChatListModel } from "../use-chat-list.js";
@@ -142,7 +142,6 @@ export function DraftPanel({ machineId }: { machineId: string }) {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const errorId = useId();
   const reasonId = useId();
   const overflowId = useId();
@@ -528,7 +527,31 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                 }
                 onPatch={(patch) => setDraft(machineId, patch)}
                 onPickFolder={pickFolder}
-                onAddFolder={() => setSettingsOpen(true)}
+                /*
+                  `Add folder…` goes to machine settings, not to a picker of its own (§3.4, §3.6).
+
+                  That section is the one place that lists, adds and removes this machine's folders,
+                  and it already carries the browse button, the discovered-folder offers and the
+                  claim check. Opening a second picker here would be a second way to do the one thing
+                  the design deliberately gave one home -- and the reader arriving from an empty menu
+                  is exactly the reader who benefits from seeing what is already registered.
+
+                  Chosen afterwards rather than here: adding a folder does not select it. The menu
+                  repopulates from the store, so the choice is one more click in the place the reader
+                  is already looking.
+
+                  A page now rather than a modal over this composer, which costs the draft its screen
+                  while the folder is registered. Accepted: the draft is store-backed and the pane is
+                  never unmounted, so it is where it was on the way back -- and a modal that covered
+                  the composer was not showing it either.
+                */
+                onAddFolder={() =>
+                  openMachineSettings({
+                    machineId,
+                    machineName: machine?.name ?? host?.name ?? machineId,
+                    section: "folders",
+                  })
+                }
               />
             ) : null}
             <span className="flex-1" />
@@ -595,26 +618,6 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         />
       </div>
 
-      {/*
-        `Add folder…` goes to machine settings, not to a picker of its own (§3.4, §3.6).
-
-        That section is the one place that lists, adds and removes this machine's folders, and it
-        already carries the browse button, the discovered-folder offers and the claim check. Opening a
-        second picker here would be a second way to do the one thing the design deliberately gave one
-        home -- and the reader arriving from an empty menu is exactly the reader who benefits from
-        seeing what is already registered.
-
-        Chosen afterwards rather than here: adding a folder does not select it. The menu repopulates
-        from the store, so the choice is one more click in the place the reader is already looking.
-      */}
-      {settingsOpen ? (
-        <MachineSettingsModal
-          open
-          machineId={machineId}
-          machineName={machine?.name ?? host?.name ?? machineId}
-          onClose={() => setSettingsOpen(false)}
-        />
-      ) : null}
     </div>
   );
 }

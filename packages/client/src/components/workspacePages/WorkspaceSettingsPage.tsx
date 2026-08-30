@@ -107,7 +107,7 @@ export function WorkspaceSettingsPage({
             ) : null}
             {id === "invite" ? <InviteSection workspace={workspace} canManage={canManage} /> : null}
             {id === "connection" ? <ConnectionSection /> : null}
-            {id === "machines" ? <MachinesSection fetchImpl={fetchImpl} /> : null}
+            {id === "machines" ? <MachinesSection /> : null}
           </section>
         ))}
       </div>

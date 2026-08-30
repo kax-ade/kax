@@ -8,6 +8,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
+import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 import type { Platform } from "../platform/types.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
 import { ChatList } from "./ChatList.js";
@@ -282,18 +283,34 @@ describe("permissions", () => {
     expect(screen.getByLabelText("permissions for Laptop")).toBeDefined();
   });
 
-  // Selecting an item unmounts the menu content, so a dialog (or the state that decides to show
-  // one) owned inside the menu would be destroyed in the same tick and the action would silently
-  // do nothing. The dialog is a sibling of the menu, and this is what proves it.
-  it("actually opens machine settings for the machine chosen, after the menu closes", async () => {
+  /*
+    Selecting an item unmounts the menu content, so a dialog -- or the state that decided to show one
+    -- owned inside the menu was destroyed in the same tick and the action silently did nothing. That
+    used to be answered by putting the state on the switcher, a sibling that outlives the menu.
+
+    Machine settings is a workspace page now, so the answer is stronger: the request is a
+    module-level route that no React tree owns, and the item writes it directly. Asserted on the
+    route rather than on a rendered dialog, because nothing in *this* tree renders the page --
+    `WorkspacePageHost` does, one level up in `AppShell`, and standing it up here would be testing
+    the page from the switcher's suite.
+
+    The machine chosen is `Laptop`, not the first in the list: an item that ignored its own machine
+    and opened whichever one sorted first is the defect this names.
+  */
+  it("asks for machine settings for the machine chosen, after the menu closes", async () => {
     const user = userEvent.setup();
+    resetWorkspacePage();
     renderSwitcher(relayStore());
 
     await user.click(screen.getByLabelText("active workspace"));
     await user.click(screen.getByLabelText("permissions for Laptop"));
 
     expect(screen.queryByLabelText("permissions for Laptop")).toBeNull();
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    expect(getWorkspaceRoute()).toMatchObject({
+      page: "machine",
+      machineName: "Laptop",
+      section: "permissions",
+    });
   });
 
   // §4.2.2: permissions are a relay concept. In a local context there is no server and no

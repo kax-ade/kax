@@ -1,9 +1,6 @@
-import { forwardRef, useState } from "react";
-import { ArrowDownWideNarrow, CalendarRange, MoreHorizontal, Settings } from "lucide-react";
+import { ArrowDownWideNarrow, CalendarRange, Settings } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
-import { FOCUS_RING } from "./ui/focus.js";
-import { HIT_TARGET_24 } from "./ui/hit-target.js";
-import { MachineSettingsModal } from "./machine/MachineSettingsModal.js";
+import { openMachineSettings } from "./workspacePages/route.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import {
   DropdownMenu,
@@ -24,29 +21,28 @@ export interface MenuAnchor {
 }
 
 /**
- * Everything a machine can do that its row does not already show: on **right-click**, and from a
- * `⋯` that stays out of the way until it is wanted ({@link MachineRowMenuButton}).
+ * Everything a machine can do that its row does not already show, on **right-click**.
  *
- * # Why right-click is the fast path, and not the only one
+ * # An accelerator, not the only route
  *
  * These items were a gear and two `Select`s on a second line, then a `...` on the row itself. The
  * `...` bought the one-line row, and it cost the row's last trailing slot -- which is the slot the
  * `+` needs, because a chat can only start on a machine and the row is the only surface that names
  * one (design 2026-08-28). So the four things a reader *reads* stay on the row (dot, name, count,
- * permission), the one thing they *do* often is the `+`, and the rest moves to where every desktop
- * reader already looks for the rest: right-click.
+ * permission), the one thing they *do* often is the `+`, and the rest moved here.
  *
- * For one release that was the *whole* answer, and it was too narrow. The button is back as a
- * hover-and-focus-revealed control (design 2026-08-30) because right-click alone left the menu
- * unreachable on touch and unannounced to a screen reader -- see {@link MachineRowMenuButton} for
- * the three findings and how one button closes all of them. It costs no width at rest, so the
- * argument above survives intact.
+ * For one release right-click was the *whole* answer and that was too narrow: it left ordering,
+ * horizon and settings unreachable on touch and unannounced to a screen reader, so a hover-revealed
+ * `...` came back to carry them (#529). Both of those are true and neither needs a glyph on the row.
+ * The machine's **name** is a button now (design 2026-08-30), it opens
+ * `MachineSettingsPage`, and that page carries all three -- the two view controls as its View
+ * section. So the `...` is gone again and this menu is what it always read as: the fast path for a
+ * reader who already has a pointer on the row.
  *
- * Keyboard readers get both routes. The menu opens from the `contextmenu` event, which browsers
- * also fire for the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd> -- and because {@link MachineSection}
- * listens on the whole header row, the event bubbles there from whichever control inside it has
- * focus. Tab reaches the `⋯` itself, which reveals on focus. There is no state reachable only by
- * mouse.
+ * Keyboard readers keep it. The menu opens from the `contextmenu` event, which browsers also fire
+ * for the <kbd>Menu</kbd> key and <kbd>Shift+F10</kbd> -- and because {@link MachineSection} listens
+ * on the whole header row, the event bubbles there from whichever control inside it has focus, which
+ * is now guaranteed to include the name. There is no state reachable only by mouse.
  *
  * # Anchored at the cursor, via a zero-size trigger
  *
@@ -55,8 +51,7 @@ export interface MenuAnchor {
  * trigger is a 0x0 fixed-position `<span>` placed where the click landed. It is `aria-hidden` and
  * non-interactive: nothing can reach it, it exists only to be measured. The alternative -- anchoring
  * to the row -- would open the menu in the same place wherever you clicked, which reads as a
- * dropdown that has lost its button. The `⋯` opens it at *its own* corner for the same reason, so a
- * button-opened menu hangs off the button rather than off the last place a pointer happened to be.
+ * dropdown that has lost its button.
  *
  * Because that trigger is unreachable, closing has to be told where focus goes: Radix would hand it
  * back to the anchor, which is `aria-hidden` and `pointer-events-none`, so a reader who pressed
@@ -106,15 +101,6 @@ export function MachineRowMenu({
   returnFocus?: () => void;
 }) {
   const t = useT();
-  /*
-    The modal's open state lives here rather than on the item that opens it.
-
-    Selecting an item unmounts the menu's content and everything React rendered inside it, so a
-    `useState` held in there would be destroyed in the same tick the modal was asked for and the
-    action would silently do nothing. This component is the menu's *owner*, outside the portal, so
-    it survives the menu closing. `ProjectActions` states the same rule for the same reason.
-  */
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
     <>
@@ -177,22 +163,27 @@ export function MachineRowMenu({
               groups would act on an empty list. This is the gate the second line carried, kept
               rather than dropped because a menu of dead controls is worse than a short one. */}
           {sessionCount > 0 ? <MachineViewControls machineId={machineId} name={name} /> : null}
+          {/*
+            Kept beside the name's own route into the page rather than replaced by it. It costs one
+            item, and a reader who opened this menu looking for settings should not have to close it
+            and find a different target -- the menu is where these three things have lived for two
+            releases.
+
+            No local open state any more, and that is the point of the page: `openMachineSettings`
+            writes to a module-level route, so selecting the item can unmount this entire subtree in
+            the same tick without losing the request. The `useState` that used to hold a modal open
+            had to live out here, outside the portal, precisely because it could not.
+          */}
           <DropdownMenuItem
             aria-label={t("session.chatList.machineSettingsAria", { machine: name })}
             title={t("session.chatList.machineSettingsTitle")}
-            onSelect={() => setSettingsOpen(true)}
+            onSelect={() => openMachineSettings({ machineId, machineName: name, section: "folders" })}
           >
             <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="text-sm">{t("session.chatList.machineSettingsTitle")}</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {/* Mounted only while open, and outside the menu for the reason above. `MachineSettingsModal`
-          is per machine rather than a singleton, so a mounted-always version would hold one modal
-          and one `LocalFoldersSection` subscription for every machine in the list. */}
-      {settingsOpen ? (
-        <MachineSettingsModal open machineId={machineId} machineName={name} onClose={() => setSettingsOpen(false)} />
-      ) : null}
     </>
   );
 }
@@ -303,64 +294,3 @@ function MachineViewGroup({
     </DropdownMenuRadioGroup>
   );
 }
-
-/**
- * The `⋯` that opens {@link MachineRowMenu} without a right-click.
- *
- * # Why it came back
- *
- * The row shed its `...` to make room for the `+` (design 2026-08-28), leaving `contextmenu` as the
- * only way in. That was defensible for a mouse and wrong for everyone else, in three ways a review
- * caught together: a touch device has no right-click and no reliable long-press `contextmenu`, so
- * ordering, horizon and settings were **unreachable**; nothing on the row carried `aria-haspopup`,
- * so a screen reader was never told a menu existed to press <kbd>Menu</kbd> for; and the only
- * element with menu semantics was the `aria-hidden` anchor, which announces nothing by design.
- *
- * A real button answers all three at once. Right-click still works and is still the fast path.
- *
- * # Why it costs no width at rest
- *
- * `opacity-0` until the row is hovered, this control is focused, or the menu it owns is open -- the
- * same idiom the chat row's `...` already uses one level down, which is also the answer to "why does
- * the machine row behave differently from its own children". Opacity rather than conditional
- * rendering keeps the slot reserved, so nothing on the row moves when it appears, and keeps the
- * button in the accessibility tree and the tab order while invisible: the announcement is the point.
- *
- * `any-pointer-coarse:opacity-100` is the touch half. `group-hover` never fires there, so without it the
- * button would be permanently invisible and permanently tappable -- reachable only by readers who
- * already knew. See the variant's note in `tailwind.config.js`.
- */
-export const MachineRowMenuButton = forwardRef<
-  HTMLButtonElement,
-  {
-    name: string;
-    /** Whether the menu is up, for `aria-expanded` and for staying lit while it is. */
-    open: boolean;
-    /** Open at this button. The caller positions the menu, for the reason {@link MenuAnchor} gives. */
-    onOpen: () => void;
-  }
->(function MachineRowMenuButton({ name, open, onOpen }, ref) {
-  const t = useT();
-
-  return (
-    <button
-      ref={ref}
-      type="button"
-      /*
-        `aria-haspopup` and `aria-expanded` by hand rather than by being Radix's trigger. The trigger
-        slot is spent on the 0x0 anchor -- the menu has to open at the pointer for a right-click, and
-        Radix positions against its trigger -- so this button drives the same controlled state from
-        the outside and states its own semantics. The two never disagree, because `open` is that one
-        piece of state rather than a second copy of it.
-      */
-      aria-haspopup="menu"
-      aria-expanded={open}
-      aria-label={t("session.chatList.machineMenuAria", { machine: name })}
-      title={t("session.chatList.machineMenuTitle")}
-      className={`shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100 any-pointer-coarse:opacity-100 ${open ? "bg-accent text-foreground opacity-100" : ""} ${HIT_TARGET_24} ${FOCUS_RING}`}
-      onClick={onOpen}
-    >
-      <MoreHorizontal className="h-3 w-3" aria-hidden />
-    </button>
-  );
-});

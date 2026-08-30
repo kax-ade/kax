@@ -37,6 +37,23 @@ function mount({ strict = false }: { strict?: boolean } = {}) {
 }
 
 describe("WorkspacePageHost", () => {
+  /*
+    An anchor is a Settings-only argument, enforced by the overloads on `openWorkspacePage` rather
+    than only by the route union it writes into.
+
+    A **type**-level fence, because there is no runtime behaviour to observe: the body already
+    discards a stray anchor, so a test that called it and asserted the route would pass whether or
+    not the signature accepted the call. `@ts-expect-error` fails the typecheck if the error it
+    names ever stops occurring, which is exactly the regression -- a signature loosened back to
+    `(id, anchor?)` -- that nothing else here would catch.
+  */
+  it("takes an anchor only for Settings", () => {
+    openWorkspacePage("settings", "machines");
+    // @ts-expect-error -- Search has nothing to scroll to, so it must not accept an anchor.
+    openWorkspacePage("search", "machines");
+    resetWorkspacePage();
+  });
+
   it("renders nothing at all until a page is asked for", () => {
     mount();
     expect(screen.queryByText("members body")).toBeNull();

@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -33,7 +33,8 @@ import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
-import { MachineSettingsModal } from "../components/machine/MachineSettingsModal.js";
+import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
+import type { MachineSettingsRoute, MachineSettingsSection } from "../components/workspacePages/route.js";
 import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
@@ -2886,7 +2887,25 @@ function settingsFolderEntry(): ProjectEntry {
 }
 
 /**
- * The machine the two machine-settings shots configure: one registered folder, and a session running
+ * The route every machine-settings shot renders, differing only in where the rail is standing.
+ *
+ * `nonce: 1` because nothing in a still image re-opens a page: the field exists so that asking for
+ * the *same* anchor twice is honoured twice, and a screenshot asks once. A helper rather than a
+ * literal per scenario so that a new field on the route is added in one place instead of seventeen.
+ */
+function machineSettingsRoute(section: MachineSettingsSection, vendor?: Vendor): MachineSettingsRoute {
+  return {
+    page: "machine",
+    machineId: "machine-studio",
+    machineName: "Studio Workstation",
+    section,
+    ...(vendor === undefined ? {} : { vendor }),
+    nonce: 1,
+  };
+}
+
+/**
+ * The machine the machine-settings shots configure: one registered folder, and a session running
  * in one nobody has claimed.
  *
  * The unclaimed folder is not decoration -- it is the whole reason the Discovered list exists, and a
@@ -7530,11 +7549,51 @@ export const SCENARIOS: Scenario[] = [
   /*
     Machine settings, one shot per section.
 
-    Two rather than one because the rail is the point: the sections answer different questions about
-    the same machine, and a single screenshot could only ever show the page that happened to be open.
-    Both render the modal directly, like the workspace-settings shots above and for the same reason -
-    the gear that opens it lives on a chat-list row, which is a different scenario's subject.
+    Several rather than one because the rail is the point: the sections answer different questions
+    about the same machine, and a single screenshot could only ever show the page that happened to be
+    open. They render {@link MachineSettingsPage} directly, like the workspace-settings shots above
+    and for the same reason - the machine name that opens it lives on a chat-list row, which is a
+    different scenario's subject.
+
+    Directly means *without* `WorkspacePageHost`, so these shots have no title bar and no close
+    button. That is the same trade the workspace-settings shots make: the frame is one component
+    photographed by every page in the app, and reproducing it here would only put the same header
+    over seventeen more images.
   */
+  {
+    /*
+      The one machine-settings scenario that is the **whole app**, because the claim it exists for
+      spans two components that the others deliberately isolate: the machine's name on a chat-list
+      row asks for a route, and `WorkspacePageHost` -- mounted in `AppShell`, one level above
+      everything a sidebar scenario renders -- is what turns that into a page.
+
+      A component shot cannot make that claim from either end. `sidebarFrame()` has no host, so the
+      click would set a route nothing paints; the shots below render the page with a route handed to
+      them, so they never exercise a click at all. Driven by `e2e/machine-settings-view.spec.ts`.
+    */
+    id: "machine-settings-from-row",
+    title: "Machine Settings — reached from the row",
+    description:
+      "The full shell, so the machine name on a chat-list row can be pressed and the page it opens "
+      + "can be seen -- the seam the isolated shots below step over from both sides.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
+      seedMachineAccessIcons(store);
+      return renderApp(store, controller);
+    },
+  },
+  {
+    id: "machine-settings-view",
+    title: "Machine Settings — view",
+    description:
+      "The order and horizon that used to be the row's `...` menu, as the section that keeps them "
+      + "reachable without one.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("view")} />);
+    },
+  },
   {
     id: "machine-settings-folders",
     title: "Machine Settings — local folders",
@@ -7542,7 +7601,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
   {
@@ -7580,7 +7639,7 @@ export const SCENARIOS: Scenario[] = [
           }));
         }
       }
-      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
   {
@@ -7608,7 +7667,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
+        <MachineSettingsPage route={machineSettingsRoute("providers")} />,
       );
     },
   },
@@ -7634,14 +7693,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="claude"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
     },
   },
@@ -7676,14 +7728,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="claude"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
     },
   },
@@ -7709,14 +7754,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="codex"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "codex")} />,
       );
     },
   },
@@ -7742,14 +7780,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="claude"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
     },
   },
@@ -7804,14 +7835,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="claude"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
     },
   },
@@ -7836,14 +7860,7 @@ export const SCENARIOS: Scenario[] = [
           }),
         },
         // Opens on Codex's page, which is the only one with a profile on it.
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="codex"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "codex")} />,
       );
     },
   },
@@ -7890,7 +7907,7 @@ export const SCENARIOS: Scenario[] = [
       // that used to be indistinguishable from `write` here, because every control was live and only
       // the daemon's refusal told you otherwise.
       store.getState().setMachineAccess(new Map([["machine-studio", "read"]]));
-      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
   {
@@ -7914,7 +7931,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="providers" onClose={() => {}} />,
+        <MachineSettingsPage route={machineSettingsRoute("providers")} />,
       );
     },
   },
@@ -7931,7 +7948,7 @@ export const SCENARIOS: Scenario[] = [
       activateServer(store);
       seedMachineSettings(store);
       store.getState().setMachineAccessFailed(RELAY_USER.serverId);
-      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
   {
@@ -7945,7 +7962,7 @@ export const SCENARIOS: Scenario[] = [
       activateServer(store);
       seedMachineSettings(store);
       store.getState().setMachineAccessPending(RELAY_USER.serverId);
-      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
   {
@@ -7961,7 +7978,7 @@ export const SCENARIOS: Scenario[] = [
       // hatch is a rule rather than an accident of nothing ever writing one here.
       seedMachineSettings(store);
       store.getState().setMachineAccessFailed();
-      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
   {
@@ -7988,14 +8005,7 @@ export const SCENARIOS: Scenario[] = [
             modelDefaults: MACHINE_MODEL_DEFAULTS,
           }),
         },
-        <MachineSettingsModal
-          open
-          machineId="machine-studio"
-          machineName="Studio Workstation"
-          initialSection="providers"
-          initialVendor="gemini"
-          onClose={() => {}}
-        />,
+        <MachineSettingsPage route={machineSettingsRoute("providers", "gemini")} />,
       );
     },
   },

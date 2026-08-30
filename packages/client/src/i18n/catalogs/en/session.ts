@@ -216,14 +216,12 @@ export const session = {
      * right-click menu has no trigger to label, and its 0x0 anchor is `aria-hidden`, so this is the
      * only thing that says which machine the answers inside it are about.
      *
-     * `machineMenuTitle` ("More actions") is back with the trigger (design 2026-08-30). The menu
-     * kept its own `aria-label` when the button returned rather than deferring to it: the button is
-     * one of two ways in, and a right-click menu still has to say which machine it belongs to.
-     * Sharing `machineMenuAria` between the two is deliberate -- the button *is* "more actions for
-     * Studio", and giving it a second phrasing would put two names on one affordance.
+     * `machineMenuTitle` ("More actions") has gone again with the trigger it came back for: the
+     * `...` is off the row for good (design 2026-08-30) and the machine's *name* opens its settings
+     * page instead. A tooltip is a property of a hovered control, and there is no longer a control
+     * to hover -- this one label, on the menu, is what is left.
      */
     machineMenuAria: "more actions for {{machine}}",
-    machineMenuTitle: "More actions",
     /**
      * The two submenus inside it, and the sentence when the horizon empties the list.
      *
@@ -257,9 +255,15 @@ export const session = {
     windowEmpty1m: "No sessions in the last month",
     windowShowAll: "Show all",
     /**
-     * `machineSettingsAria` is now the accessible name of a *menu item* rather than of the gear it
-     * replaced. Kept verbatim: it reads correctly either way, and it is what the machine-settings
-     * suites already look the modal up by.
+     * `machineSettingsAria` names two things now: the menu item, and **the machine's name on the
+     * row**, which is the button that opens the settings page (design 2026-08-30). Kept verbatim
+     * through both moves -- it was the gear's name, then the item's, and "settings for Studio" is a
+     * true description of all three.
+     *
+     * Sharing it between the row and the item is deliberate for the reason the `...` shared its own
+     * label: they are one action offered twice, and two phrasings would read as two actions. The
+     * row's *visible* text is the machine's name, so the accessible name is the only place the row
+     * says what pressing it does.
      */
     machineSettingsAria: "settings for {{machine}}",
     machineSettingsTitle: "Machine settings",
