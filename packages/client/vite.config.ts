@@ -309,6 +309,16 @@ export default defineConfig(({ mode, command }) => {
       // `probeRelay` accepts cleartext to loopback and nowhere else (src/relay/version.ts), so
       // http here is not a hole. Deliberately not a fallback for builds: a release that offered a
       // button pointing at a port on the user's own machine would be worse than offering nothing.
+      //
+      // To point `pnpm dev` at a real deployment instead -- to exercise TLS, a reverse proxy, or
+      // the enrolment flow across two machines -- set the variable, which wins in every mode
+      // (asserted by officialRelay.test.ts, "is whatever the build environment names"):
+      //
+      //   CADRE_OFFICIAL_RELAY_URL=https://cadre.tc-imba.com pnpm --filter @cadre/client dev
+      //
+      // That is an override and not the default on purpose. The dev gateway is *local*; routing
+      // dev sign-in through a public origin trades a free request for a round trip, and stops
+      // `pnpm dev` working without a network.
       CADRE_OFFICIAL_RELAY_URL: JSON.stringify(
         process.env.CADRE_OFFICIAL_RELAY_URL ?? (isDevServer ? `http://localhost:${DEV_PORT}` : ""),
       ),

@@ -136,7 +136,13 @@ jobs:
           # `https://` explicitly: `probeRelay` refuses cleartext to anything but loopback, so a
           # bare host would be normalised to https anyway and a literal `http://` would be refused
           # outright. Spelling it out keeps the address on screen equal to the one contacted.
-          CADRE_OFFICIAL_RELAY_URL: https://cadre.alayalab.ai
+          #
+          # Was `https://cadre.alayalab.ai` until 2026-08-30, which had **no A record** -
+          # so every installer built while that value stood shipped the exact failure the
+          # option exists to prevent, only louder: a prominent first-run button that
+          # resolves to nothing. Verify this name resolves before changing it again; no
+          # test can, because a test that made a DNS query would fail offline and in CI.
+          CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
       # No `/D=`: the default `currentUser` location is what a teammate double-clicking this gets,
