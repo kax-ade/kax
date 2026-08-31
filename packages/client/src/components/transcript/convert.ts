@@ -622,13 +622,35 @@ function dataMessage(id: string, type: `data-${string}`, data: unknown): ThreadM
  */
 function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, string> {
   const ends = new Map<number, string>();
+  /** The prompt whose round is open, and the newest in-band stamp seen since it. */
   let open: number | undefined;
-  events.forEach((event, index) => {
-    if (event.seq === OUT_OF_BAND_SEQ) return;
-    if (event.event.kind === "user_message") open = index;
-    if (open === undefined) return;
-    ends.set(open, event.ts);
-  });
+  let last: string | undefined;
+  /*
+    **One `Map` write per round, not per event**, and a plain loop rather than `forEach`.
+
+    The first version stamped the open round on every single event, overwriting the same key
+    thousands of times to leave the last one behind — correct, and four times the writes on a
+    transcript of `[prompt, call, result, text]` turns. `convert.perf.test.ts` measured it: the cost
+    of 8k events against 2k rose from ~3.6x to ~5.0x, which on the shared CI runner (where the whole
+    convert is ~26ms and the ratio ceiling is 12) was the difference between passing and not.
+
+    Carrying the stamp in a local and flushing it when the round closes is the same answer with the
+    writes removed.
+  */
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!;
+    // No position in the conversation, so it can neither open a round nor close one. See below.
+    if (event.seq === OUT_OF_BAND_SEQ) continue;
+    if (event.event.kind === "user_message") {
+      if (open !== undefined && last !== undefined) ends.set(open, last);
+      open = index;
+      last = event.ts;
+      continue;
+    }
+    if (open !== undefined) last = event.ts;
+  }
+  // The round still open at the end of the transcript, which for a live session is the one running.
+  if (open !== undefined && last !== undefined) ends.set(open, last);
   return ends;
 }
 
