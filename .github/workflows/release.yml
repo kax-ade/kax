@@ -353,8 +353,17 @@ jobs:
           # one thing the publish step writes.
           CADRE_UPDATE_FEED_URL: https://github.com/${{ env.RELEASES_REPO }}/releases/download/latest/latest.json
           CADRE_UPDATE_PUBKEY: ${{ secrets.CADRE_UPDATE_PUBKEY }}
-          # The relay this distribution offers at sign-in, matching `installer.yml`.
-          CADRE_OFFICIAL_RELAY_URL: https://cadre.alayalab.ai
+          # The relay this distribution offers at sign-in, matching `installer.yml` - and that
+          # "matching" is load-bearing rather than decorative, which is how this line came to be
+          # wrong. `installer.yml` moved to `cadre.tc-imba.com` in the commit before this one
+          # because **`cadre.alayalab.ai` has no A record**: public DNS returns NXDOMAIN for it
+          # (re-checked against 8.8.8.8 on 2026-08-31, while `cadre.tc-imba.com` answers
+          # 47.115.33.32). This file was left behind, so every nightly kept baking the dead host
+          # into the artifact users actually install - a prominent first-run sign-in button that
+          # resolves to nothing, which is the exact failure the option exists to prevent. The
+          # packaging check and the real release must name one host or the check proves nothing
+          # about the release.
+          CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
       # `if-no-files-found: error` on both, because the two halves are equally load-bearing: an
       # installer with no `.sig` is unusable to the updater, and a `.sig` with no installer is a
