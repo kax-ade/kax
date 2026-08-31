@@ -3,6 +3,7 @@ import { Trans } from "react-i18next";
 import { useAltcha, type AltchaDeps } from "../../altcha/useAltcha.js";
 import { login, register } from "../../relay/accounts.js";
 import { isInsecureRelayUrl } from "../../relay/version.js";
+import { hostOf } from "./useRelayProbe.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -250,6 +251,23 @@ export function CredentialsStep({
         </p>
       ) : null}
 
+      {/*
+        * Which relay this password is going to, said on the screen that collects it.
+        *
+        * It used to be said by the step before this one -- the chooser named the official relay
+        * next to its radio, and the custom option had the address the user had just typed sitting
+        * in a box. Neither survives: the official relay is reached without a screen of its own,
+        * and a custom one's address was two screens ago. So the one place the origin is still
+        * visible has to be here, which is also the only screen where it matters -- see
+        * relay/version.ts on the origin that receives the credentials.
+        *
+        * Host and not the whole URL: the host is the part that identifies who is being trusted,
+        * and the scheme has its own sentence above when it is the problem.
+        */}
+      <p className="text-sm text-muted-foreground">
+        {t("signin.credentialsStep.relayLine", { host: hostOf(relayUrl) })}
+      </p>
+
       <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("signin.credentialsStep.tabsAria")}>
         <TabButton selected={mode === "signin"} onClick={() => setMode("signin")}>
           {t("signin.credentialsStep.signInTab")}
@@ -298,6 +316,10 @@ export function CredentialsStep({
             type="email"
             aria-label={t("signin.credentialsStep.emailAria")}
             aria-required
+            /* The first thing to do on this screen, and now the first screen of the dialog on the
+               official path: without it Radix's own fallback puts initial focus on whatever is
+               tabbable, which is the small footer line at the bottom. */
+            autoFocus
             autoComplete="username"
             value={email}
             onChange={(event) => setEmail(event.target.value)}

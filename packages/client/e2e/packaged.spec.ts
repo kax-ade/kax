@@ -718,8 +718,18 @@ test("the sign-in panel hands its verification URL to a real browser", async () 
     // By attribute: Radix's menu is modal, so the trigger goes `aria-hidden` once it is open.
     await page.locator('button[aria-label="servers"]').click();
     await page.getByRole("menuitem", { name: "join a server" }).click();
-    const dialog = page.getByRole("dialog", { name: "Join a server" });
+    /*
+     * Not matched by title any more, because the title now depends on the build.
+     *
+     * `installer.yml` sets `CADRE_OFFICIAL_RELAY_URL`, so the dialog this opens goes straight to
+     * that relay's sign-in form ("Sign in") and the address box is one line further down. A
+     * packaged build made without the variable has no official relay and opens on the box itself
+     * ("Join a server"), which is why the hop below is conditional rather than assumed.
+     */
+    const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
+    const useCustom = dialog.getByRole("button", { name: "Use a custom relay" });
+    if (await useCustom.isVisible().catch(() => false)) await useCustom.click();
     await dialog.getByLabel("invite link or address").fill(relayUrl);
     await dialog.getByRole("button", { name: "Continue" }).click();
 
