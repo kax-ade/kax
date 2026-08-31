@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parseServerInvite } from "../../relay/invite.js";
 import { probeRelay, type RelayProbe } from "../../relay/version.js";
 import { BUILD_VERSION } from "../../platform/buildVersion.js";
@@ -66,6 +66,28 @@ export function useRelayProbe({
     attempt.current += 1;
     setInsecure(null);
   }
+
+  /*
+   * Leaving the screen disowns its probe, and this is not merely tidiness.
+   *
+   * `onResolved` is the caller's parent's `setStep`, which outlives this component -- so a probe
+   * that answers after the user has walked away is a probe that still moves the dialog. The
+   * sequence a review found: the official relay is being contacted, the user follows the footer
+   * line to the address box, the official probe then lands and replaces the box they are typing
+   * in with the official relay's password form. The other direction is worse -- an in-flight
+   * `continueInsecure` would restore a cleartext relay the user had just navigated away from,
+   * which is a consent decision being reinstated without them.
+   *
+   * The generation counter already had the vocabulary for this; it was only ever bumped by
+   * *edits*, and an unmount is the same event ("nobody is asking this question any more").
+   *
+   * **Only the ref, and no `setState`.** A cleanup that also cleared `insecure` would be a write
+   * to a component that is going away.
+   *
+   * Note what this does *not* do: it does not cancel the request. It drops the answer, which is
+   * the part that can act.
+   */
+  useEffect(() => () => { attempt.current += 1; }, []);
 
   async function check(target: string): Promise<void> {
     const id = (attempt.current += 1);

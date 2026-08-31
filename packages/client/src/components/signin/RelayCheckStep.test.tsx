@@ -139,10 +139,15 @@ describe("RelayCheckStep", () => {
    *
    * The assertion is that the chain *starts and finishes*, because failing, this looks like the
    * official relay hanging: "Contacting official.test..." forever, no error, nothing to press.
+   *
+   * Deliberately no request count. The rehearsal disowns its own probe and the second effect
+   * starts another, so development pays for two -- as it does for every effect in the app. What
+   * must not happen is *none*, which is what a `useRef` "already probed" guard produced here,
+   * because the ref survives the replay and the cleanup that invalidated the first probe.
    */
   it("still probes after StrictMode has rehearsed the unmount", async () => {
     const onResolved = vi.fn();
-    const { fetch, calls } = stubFetch({ "https://official.test/version": CADRE });
+    const { fetch } = stubFetch({ "https://official.test/version": CADRE });
 
     render(
       <React.StrictMode>
@@ -151,6 +156,36 @@ describe("RelayCheckStep", () => {
     );
 
     await waitFor(() => expect(onResolved).toHaveBeenCalledWith("https://official.test"));
-    expect(calls.filter((url) => url.endsWith("/version"))).toHaveLength(1);
+  });
+
+  /*
+   * The answer to a question nobody is asking any more.
+   *
+   * `onResolved` belongs to the parent and outlives this screen, so a probe that lands after the
+   * user has left it still moves the dialog. Asserted here as well as at the dialog level,
+   * because this is the component whose lifetime is the guard.
+   */
+  it("drops an answer that arrives after it has been unmounted", async () => {
+    const onResolved = vi.fn();
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const impl = (async (input: RequestInfo | URL) => {
+      await held;
+      return {
+        ok: true,
+        status: 200,
+        url: String(input),
+        json: async () => CADRE,
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const view = render(
+      <RelayCheckStep relayUrl="https://official.test" fetchImpl={impl} onResolved={onResolved} />,
+    );
+    view.unmount();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onResolved).not.toHaveBeenCalled();
   });
 });

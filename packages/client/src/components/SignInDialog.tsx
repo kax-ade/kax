@@ -11,7 +11,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js
 import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
 import { RelayStep } from "./signin/RelayStep.js";
 import { RelayCheckStep } from "./signin/RelayCheckStep.js";
-import { hostOf } from "./signin/useRelayProbe.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
 
 /**
@@ -39,8 +38,15 @@ import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
 type Step =
   /** Probing a relay nobody typed: the official one on open, or `initialRelayUrl`. */
   | { kind: "probe"; relayUrl: string }
-  /** The detour: type your own address. Also the *first* screen in a build with no official relay. */
-  | { kind: "custom-relay" }
+  /**
+   * The detour: type your own address. Also the *first* screen in a build with no official relay.
+   *
+   * `prefill` is the address already in play, when there is one — the relay handed in as
+   * `initialRelayUrl`, or the one the previous screen was working on. Arriving here from a relay
+   * that would not answer and finding an *empty* box would make the footer line a way to lose
+   * the address rather than a way to correct it.
+   */
+  | { kind: "custom-relay"; prefill?: string }
   | { kind: "credentials"; relayUrl: string }
   | { kind: "enrolling" }
   | { kind: "show-code"; server: JoinedServer; recoveryCode: string }
@@ -130,7 +136,7 @@ export function SignInDialog({
   function firstStep(): Step {
     if (initialRelayUrl) return { kind: "probe", relayUrl: initialRelayUrl };
     if (official) return { kind: "probe", relayUrl: officialUrl };
-    return { kind: "custom-relay" };
+    return { kind: "custom-relay", prefill: initialRelayUrl };
   }
   const knownServers = useSessionState((s) => s.servers);
   const addServer = useSessionState((s) => s.addServer);
@@ -287,7 +293,7 @@ export function SignInDialog({
         {step.kind === "custom-relay" ? (
           <RelayStep
             fetchImpl={fetchImpl}
-            initialUrl={initialRelayUrl}
+            initialUrl={step.prefill}
             onResolved={(relayUrl) => setStep({ kind: "credentials", relayUrl })}
           />
         ) : null}
@@ -343,7 +349,7 @@ export function SignInDialog({
           step={step}
           official={official}
           officialUrl={officialUrl}
-          onUseCustom={() => setStep({ kind: "custom-relay" })}
+          onUseCustom={(prefill) => setStep({ kind: "custom-relay", prefill })}
           onUseOfficial={() => setStep({ kind: "probe", relayUrl: officialUrl })}
         />
       </DialogContent>
@@ -358,16 +364,26 @@ export function SignInDialog({
  * about the step machine, and because one implementation means one style: this is a small muted
  * line under the form, not a second button competing with it.
  *
- * Derived from the step rather than carried in it. Two things follow from that. Being on the
- * official relay is a property of the address, so a custom relay that happens to *be* the
- * official host correctly offers the way out rather than the way in. And a build with no
- * official relay has nothing to link to, so it shows nothing at all — an empty footer, not a
- * link to `""`.
+ * Derived from the step rather than carried in it, so there is one rule rather than a flag that
+ * can be set wrongly:
+ *
+ * | where you are | the line |
+ * |---|---|
+ * | the address box | "Sign in with the official relay", if the build has one — otherwise nothing |
+ * | the official relay | "Use a custom relay" |
+ * | any other relay | "Sign in with the official relay", or "Use a custom relay" if there is none |
+ *
+ * The last row is the one a review had to find. It used to be suppressed outright in a build with
+ * no official relay, which stranded exactly one state: a self-hosted build re-authenticating a
+ * persisted relay (`initialRelayUrl`) that has since stopped answering. The probe screen's only
+ * control is "Try again", so with no line there was no way to reach the box and *correct the
+ * address* — the dialog had to be closed and the entry point found again. Hence also the
+ * `prefill`: the way out carries the address rather than discarding it.
  *
  * It stops at `enrolling`. From there on the relay has committed state — a registered device,
  * and on a first sign-in a provisioned recovery — so a link offering a different relay would be
  * offering to walk away from material only this machine holds. `failed` has "Start again" of its
- * own, which goes back to the front door.
+ * own, which returns to the relay that failed.
  */
 function RelaySwitchFooter({
   step,
@@ -379,32 +395,78 @@ function RelaySwitchFooter({
   step: Step;
   official: boolean;
   officialUrl: string;
-  onUseCustom: () => void;
+  /** Carries the address the box should open with, when leaving a relay that has one. */
+  onUseCustom: (prefill?: string) => void;
   onUseOfficial: () => void;
 }) {
   const t = useT();
   if (step.kind !== "probe" && step.kind !== "credentials" && step.kind !== "custom-relay") {
     return null;
   }
-  if (!official) return null;
+  // Already there, and with nowhere else to go: a build with no official relay has no second
+  // destination to offer from the box itself.
+  if (step.kind === "custom-relay") {
+    return official ? <Line onClick={onUseOfficial} label={t("signin.dialog.useOfficialRelay")} /> : null;
+  }
 
-  // Compared by host, so the probe's own normalisation cannot make the official relay look like
-  // somebody else's: it hands back `${protocol}//${host}` and may have followed an upgrade, so
-  // neither the trailing slash nor the scheme of the baked-in constant survives to be matched.
+  /*
+   * Whether this *is* the official relay, by origin and not by host.
+   *
+   * Host alone was wrong, and a review was right about why: it makes `http://official-host` and
+   * `https://official-host` the same relay, so someone who typed the official host over
+   * cleartext and clicked through the warning would be told they were on the official relay and
+   * offered no way back to the encrypted one. They are different origins and the difference is
+   * the entire point of the warning they just dismissed.
+   *
+   * The one collapse that stays is the redirect `probeRelay` itself permits — http upgraded to
+   * https on the same host (see the `landed`/`upgraded` check in relay/version.ts). A build that
+   * baked an `http://` official URL would otherwise never match the `https://` origin the probe
+   * hands back. Directional, deliberately: an https official relay is never matched by an http
+   * step, which is the case above.
+   */
+  const here = relayOrigin(step.relayUrl);
+  const officialOrigin = relayOrigin(officialUrl);
   const onOfficial =
-    step.kind !== "custom-relay" && hostOf(step.relayUrl) === hostOf(officialUrl);
+    official &&
+    (here === officialOrigin || here === officialOrigin.replace(/^http:/, "https:"));
 
+  // On the official relay, out. On anything else, back to the official relay -- unless there is
+  // none, in which case the way to the box is the only escape there is, and it takes the address
+  // with it.
+  if (onOfficial) return <Line onClick={() => onUseCustom()} label={t("signin.dialog.useCustomRelay")} />;
+  if (official) return <Line onClick={onUseOfficial} label={t("signin.dialog.useOfficialRelay")} />;
+  return <Line onClick={() => onUseCustom(step.relayUrl)} label={t("signin.dialog.useCustomRelay")} />;
+}
+
+/** The line itself, so the three branches above cannot disagree about how it looks. */
+function Line({ onClick, label }: { onClick: () => void; label: string }) {
   return (
     <p className="pt-1 text-center text-xs text-muted-foreground">
       <button
         type="button"
         className="rounded underline underline-offset-4 hover:text-foreground focus-visible:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:2px]"
-        onClick={onOfficial ? onUseCustom : onUseOfficial}
+        onClick={onClick}
       >
-        {onOfficial ? t("signin.dialog.useCustomRelay") : t("signin.dialog.useOfficialRelay")}
+        {label}
       </button>
     </p>
   );
+}
+
+/**
+ * `${protocol}//${host}`, which is what `probeRelay` hands back and so what a step holds.
+ *
+ * Its own helper rather than `hostOf`: the scheme is load-bearing here (see `onOfficial`), and a
+ * raw address that has not been through the probe -- `officialUrl` straight from the define --
+ * may be a bare host, which `new URL` refuses.
+ */
+function relayOrigin(raw: string): string {
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return raw.trim();
+  }
 }
 
 /**

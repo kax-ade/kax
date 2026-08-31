@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useRelayProbe, hostOf } from "./useRelayProbe.js";
 import { InsecureRelayNotice } from "./InsecureRelayNotice.js";
 import { useT } from "../../i18n/index.js";
@@ -39,33 +39,44 @@ export function RelayCheckStep({
   });
 
   /*
-   * One automatic probe per address, and the ref is what makes it one.
+   * One automatic probe per address, and the dependency list is what makes it one.
    *
-   * StrictMode mounts every component twice in development -- effect, cleanup, effect -- so a
-   * bare `useEffect` fires two probes of the same origin, and `useRelayProbe`'s generation
-   * counter then disowns the *first*, which is the one whose answer arrives. That is not a
-   * correctness problem here (the second answers too) but it is two requests and two chances to
-   * flicker, and on a slow relay the visible one is the later.
+   * A `useRef` "have I probed this yet" guard was the first version of this, and it was the
+   * wrong instrument -- because `useRelayProbe` now disowns its probe on unmount, and StrictMode
+   * runs effect, cleanup, effect against **one** component instance with its refs intact. So the
+   * rehearsal's cleanup invalidated the only probe the ref would ever allow, and the second
+   * effect returned early: no probe, no error, "Contacting official.test..." for ever. That is
+   * the same silent shape as `SignInDialog`'s `live` ref, which shipped inverted for exactly
+   * this reason, so it gets a StrictMode case of its own in the tests.
    *
-   * Keyed on the URL rather than a bare boolean so that a parent switching relays under this
-   * component still probes the new one. Nothing does that today -- `SignInDialog` remounts by
-   * step -- and a guard that silently stops probing the moment somebody reuses the component is
-   * exactly the kind of thing that reads as a network failure.
+   * `[relayUrl]` alone is enough for the real requirement -- a re-render does not re-probe, and
+   * a genuinely different address does. In development it costs a second request that is then
+   * dropped, which is what StrictMode costs every effect in the app.
+   *
+   * `check` is deliberately absent. It is recreated every render, so listing it would re-probe
+   * on each one; the closure captured at mount holds `fetchImpl` and `onResolved`, and both are
+   * stable for the lifetime of a step (the parent's `onResolved` only calls `setStep`). What it
+   * also captures is `t`, so an error raised across a language change is phrased in the old one
+   * until the retry -- accepted, and cheaper than keeping every dependency in a ref.
    */
-  const probed = useRef<string | null>(null);
   useEffect(() => {
-    if (probed.current === relayUrl) return;
-    probed.current = relayUrl;
     void check(relayUrl);
-    // `check` is deliberately absent from the deps: it is recreated every render, because it
-    // closes over the probe's own state, so depending on it would re-probe on every render.
-    // The ref is the guard, and it is a stronger one than a dep list would be.
   }, [relayUrl]);
 
   const host = hostOf(relayUrl);
 
   return (
     <div className="grid gap-4">
+      {/*
+        * Announced, not focused, and the difference is deliberate.
+        *
+        * `InsecureRelayNotice` carries `role="alert"`, so a screen reader is told about it
+        * whether or not focus moves. Moving focus onto "Continue anyway" would put a stray Enter
+        * or Space one keystroke away from granting cleartext consent -- and this control exists
+        * precisely because continuing should take a deliberate second click. A review suggested
+        * focusing it; that is the one place in this dialog where the convenient thing is the
+        * wrong thing.
+        */}
       {insecure ? (
         <InsecureRelayNotice
           host={insecure.host}

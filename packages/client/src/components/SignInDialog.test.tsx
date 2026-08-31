@@ -181,7 +181,44 @@ describe("SignInDialog relay choice", () => {
     expect(screen.queryByText("This connection is not encrypted")).toBeNull();
   });
 
-  it("offers nothing at all in a build with no official relay", async () => {
+  /*
+   * A probe that answers after the user has moved on, which a review found and which nothing
+   * here would have caught.
+   *
+   * `onResolved` is this component's `setStep`, and it outlives the screen that called it -- so
+   * the official probe landing late replaces the address box the user is typing in with the
+   * official relay's password form. The other direction is the one that matters more: an
+   * in-flight cleartext consent would reinstate a relay they had just navigated away from.
+   */
+  it("ignores a probe that lands after the footer changed relay", async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const slowOfficial = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.host === "official.test") await held;
+      return {
+        ok: url.pathname === "/version",
+        status: url.pathname === "/version" ? 200 : 404,
+        url: url.toString(),
+        json: async () => ({ product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
+        text: async () => "{}",
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    renderDialog({ officialRelayUrl: OFFICIAL, fetchImpl: slowOfficial });
+
+    // Still contacting the official relay: the footer is on screen from the first frame.
+    fireEvent.click(await screen.findByRole("button", { name: "Use a custom relay" }));
+    expect(screen.getByLabelText("invite link or address")).toBeDefined();
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Still the box. Without the unmount disown this is the official relay's password form.
+    expect(screen.getByLabelText("invite link or address")).toBeDefined();
+    expect(screen.queryByLabelText("email")).toBeNull();
+  });
+
+  it("offers nothing at all from the box in a build with no official relay", async () => {
     // Every self-hosted fork, and every release until a distribution sets the variable. There is
     // no official screen, so the address box is the front door rather than a detour from it --
     // and a footer line here would be a link to `""`.
@@ -190,6 +227,64 @@ describe("SignInDialog relay choice", () => {
     expect(screen.getByLabelText("invite link or address")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Sign in with the official relay" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
+  });
+
+  /*
+   * The one state the footer's `!official` suppression used to strand, found by review.
+   *
+   * A self-hosted build re-authenticating a persisted relay that has stopped answering opens on
+   * the probe, whose only control is "Try again" -- and with no official relay there was no line
+   * either, so there was no way to reach the box and *correct the address*. The dialog had to be
+   * closed and the entry point found again.
+   */
+  it("still offers the box when a handed-in relay dies and there is no official relay", async () => {
+    const dead = (async (input: RequestInfo | URL) => {
+      throw new Error(`nothing is listening on ${String(input)}`);
+    }) as unknown as typeof fetch;
+    renderDialog({ officialRelayUrl: "", initialRelayUrl: "https://old.test", fetchImpl: dead });
+
+    await screen.findByRole("button", { name: "Try again" });
+    fireEvent.click(screen.getByRole("button", { name: "Use a custom relay" }));
+
+    // And the address comes with it: a way out that emptied the box would be a way to lose the
+    // address rather than a way to fix it.
+    expect(screen.getByLabelText<HTMLInputElement>("invite link or address").value).toBe(
+      "https://old.test",
+    );
+  });
+
+  /*
+   * Which relay counts as "the official one", by origin rather than by host.
+   *
+   * Comparing hosts made `http://official.test` and `https://official.test` the same relay, so a
+   * user who typed the official host over cleartext and clicked through the warning was told
+   * they were already on the official relay -- and offered no way back to the encrypted one. The
+   * difference between those two origins is the entire subject of the warning they dismissed.
+   */
+  it("does not mistake a cleartext lookalike for the official relay", async () => {
+    const anything = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      return {
+        ok: url.pathname === "/version",
+        status: url.pathname === "/version" ? 200 : 404,
+        url: url.toString(),
+        json: async () => ({ product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
+        text: async () => "{}",
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    renderDialog({ officialRelayUrl: OFFICIAL, fetchImpl: anything });
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Use a custom relay" }));
+    fireEvent.change(screen.getByLabelText("invite link or address"), {
+      target: { value: "http://official.test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue anyway" }));
+
+    await waitFor(() => expect(screen.getByText("Signing in to official.test")).toBeDefined());
+    // The way back to https, still offered.
+    expect(screen.getByRole("button", { name: "Sign in with the official relay" })).toBeDefined();
   });
 
   /*
@@ -231,15 +326,36 @@ describe("SignInDialog relay choice", () => {
   });
 
   it("withdraws the line once enrolment has started", async () => {
-    // From `enrolling` on, the relay holds a registered device and, on a first sign-in, a
-    // provisioned recovery. Offering a different relay under that would be offering to abandon
-    // material only this machine has.
-    renderDialog({ officialRelayUrl: OFFICIAL });
+    /*
+     * From `enrolling` on, the relay holds a registered device and, on a first sign-in, a
+     * provisioned recovery. Offering a different relay under that would be offering to abandon
+     * material only this machine has.
+     *
+     * Held *inside* enrolment rather than asserted after it, which is a review's correction: the
+     * first version waited for the recovery code and then looked, so it would have passed with
+     * the line visible throughout the enrolling state and gone only at `show-code`. That state is
+     * a network round trip long, which is exactly long enough to click something.
+     */
+    let release: (() => void) | undefined;
+    renderDialog({
+      officialRelayUrl: OFFICIAL,
+      enrolmentDeps: enrolmentDeps({
+        registerDevice: vi.fn(async () => {
+          await new Promise<void>((resolve) => { release = resolve; });
+          return { deviceId: "d1", publicKey: KEYS.publicKey };
+        }),
+      }),
+    });
     await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
     fireEvent.change(screen.getByLabelText("email"), { target: { value: "ada@example.com" } });
     fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
+    // Mid-enrolment, with the device registration still in flight.
+    await screen.findByText("Setting up this device...");
+    expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
+
+    release?.();
     await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
   });
