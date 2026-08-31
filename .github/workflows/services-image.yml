@@ -24,11 +24,12 @@ name: Service images
 #     "the machine plane needs a key-grant reader" while every unit test passed - the suites build
 #     the machine plane directly and take the fixture path. Only booting the real binary against a
 #     real database finds that.
-#   - **The JWKS hand-off works.** `cadre-relay` verifies tokens against a file named by
-#     CADRE_API_JWKS_FILE and `cadre-api` publishes that document over HTTP; nothing in either
-#     binary carries it across. Compose does it with a one-shot `jwks-init` container, and this job
-#     performs the same fetch, because a relay with no key set refuses every token in a way no
-#     route test can see.
+#   - **The JWKS hand-off works.** `cadre-api` publishes its key set over HTTP and `cadre-relay`
+#     fetches it from CADRE_API_JWKS_URL at boot, refusing to start if it cannot. This job boots
+#     the relay the way the deployment does -- against the URL, not a file -- because a relay with
+#     no key set refuses every token in a way no route test can see, and because the document
+#     cadre-api *publishes* being the document cadre-relay *accepts* is what catches a
+#     signing-key format change before a deploy rather than after.
 #
 # ## When it runs, and why not on every PR
 #
@@ -92,8 +93,9 @@ jobs:
     #
     # MinIO is deliberately absent: archive storage is optional in both services (all of
     # S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET, or none of them), so leaving it out is a
-    # supported deployment rather than a gap. It also keeps this job clear of #25 - compose pins
-    # `minio/minio` and `minio/mc` at an all-zeros timestamp and neither tag exists.
+    # supported deployment rather than a gap. It also keeps this job clear of #25, the pinned-tag
+    # problem - which is now one pin rather than two, since compose provisions its bucket from the
+    # `minio` service itself instead of a second `minio/mc` container.
     services:
       postgres:
         image: postgres:17-alpine
@@ -351,39 +353,35 @@ jobs:
           jq -e '.checks.postgres == "up" and .checks.orgbus == "up"' "$RUNNER_TEMP/api-health.json" \
             || { echo "::error::/health reported $(cat "$RUNNER_TEMP/api-health.json")"; docker logs cadre-api; exit 1; }
 
-      # The hand-off compose performs with the `jwks-init` container. Doing it here rather than
-      # baking a key set into the repo is the point: it proves the document cadre-api *publishes*
-      # is the document cadre-relay *accepts*, which is the only way a signing-key format change
-      # gets caught before a deploy.
+      # Asserts the *shape* of what cadre-api publishes. The relay fetches the document itself in
+      # the next step, so this is **not the hand-off any more** - it is the check that turns "the
+      # relay refused to boot" into a message naming which side is wrong.
       #
-      # This is the sharpest of the `/tmp` paths #322 names, because the directory is bind-mounted
-      # into `cadre-relay` below rather than merely read by a step. A shared `/tmp/jwks` is a
-      # directory two runs write and one long-lived container reads: run B overwriting
-      # `jwks.json` while run A's relay holds the mount hands A's relay B's key set, and a relay
-      # verifying tokens against another run's API fails as though the signing code were broken.
-      # `$RUNNER_TEMP` is per job, so the mount cannot be shared with anything.
+      # No `mkdir`, no `chmod`, no bind mount. All three existed to hand a *file* to a container
+      # running as `USER cadre`, and the file is what this change removes: `jwks-init` is gone from
+      # compose, and the relay reads `CADRE_API_JWKS_URL` below.
       #
-      # The two `chmod`s are the permission defect compose already paid for — `cadre-relay` runs
-      # as `USER cadre`, and `jwks-init` copies the document with `chmod 0644` because the relay
-      # otherwise died on "Permission denied". A bind mount exposes the subtree, so only these two
-      # modes matter inside the container, not the runner's own directory chain above them.
-      - name: Fetch the JWKS the way jwks-init does
+      # `$RUNNER_TEMP`, not `/tmp`, even though nothing mounts this any more. The reason it stopped
+      # being `/tmp` (#322) was that `$RUNNER_TEMP` is per job while `/tmp` is per *machine* on the
+      # persistent fleet - which is still true of a file only a step reads, and is enforced by
+      # `scripts/check-workflow-shared-state.mjs`. The mount is what went away, not the rule.
+      - name: Check the published JWKS
         run: |
-          mkdir -p "$RUNNER_TEMP/jwks"
-          chmod 0755 "$RUNNER_TEMP/jwks"
-          curl -sS --max-time 10 -o "$RUNNER_TEMP/jwks/jwks.json" http://127.0.0.1:8788/.well-known/jwks.json
-          chmod 0644 "$RUNNER_TEMP/jwks/jwks.json"
-          jq -e '.keys[0].kty == "OKP" and .keys[0].alg == "EdDSA"' "$RUNNER_TEMP/jwks/jwks.json" \
-            || { echo "::error::cadre-api published $(cat "$RUNNER_TEMP/jwks/jwks.json")"; exit 1; }
+          curl -sS --max-time 10 -o "$RUNNER_TEMP/jwks.json" http://127.0.0.1:8788/.well-known/jwks.json
+          jq -e '.keys[0].kty == "OKP" and .keys[0].alg == "EdDSA"' "$RUNNER_TEMP/jwks.json" \
+            || { echo "::error::cadre-api published $(cat "$RUNNER_TEMP/jwks.json")"; exit 1; }
 
+      # CADRE_API_JWKS_URL, matching deploy/docker-compose.yml: the relay fetches its own key set
+      # and fails to boot if it cannot, so this step doubles as the hand-off test. http:// is
+      # accepted because 127.0.0.1 is loopback -- internal/relay/config.go refuses plaintext for
+      # any routable host, since the JWKS endpoint decides which signatures the relay believes.
       - name: Boot cadre-relay
         run: |
           docker run -d --name cadre-relay --network host \
-            -v "$RUNNER_TEMP/jwks:/jwks:ro" \
             -e CADRE_RELAY_ADDR=":8790" \
             -e CADRE_API_ISSUER=cadre-api \
             -e CADRE_API_DB_SCHEMA=api \
-            -e CADRE_API_JWKS_FILE=/jwks/jwks.json \
+            -e CADRE_API_JWKS_URL=http://127.0.0.1:8788/.well-known/jwks.json \
             -e DATABASE_URL="$DATABASE_URL" \
             -e CADRE_RELAY_REDIS_URL="$CADRE_RELAY_REDIS_URL" \
             "$RELAY_IMAGE"

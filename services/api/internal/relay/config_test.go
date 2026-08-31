@@ -409,3 +409,161 @@ func TestTheArchiveSweepDurationsAreValidatedEvenWhileItIsOff(t *testing.T) {
 		}
 	}
 }
+
+// --- CADRE_API_JWKS_URL ---------------------------------------------------------------------
+//
+// The URL mode exists so the relay fetches its own key set instead of reading one a one-shot
+// container copied into a shared volume. The rules below are the TypeScript relay's, ported: it
+// had URL mode and no file mode, and every refusal here is one it already made.
+
+func TestLoadConfigAcceptsAJWKSURLInsteadOfAFile(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSURL:     "https://relay.example.com/.well-known/jwks.json",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.JWKSURL != "https://relay.example.com/.well-known/jwks.json" {
+		t.Errorf("JWKSURL = %q, want the configured endpoint", cfg.JWKSURL)
+	}
+	if len(cfg.JWKS.Keys) != 0 {
+		t.Errorf("JWKS = %+v, want it empty in URL mode", cfg.JWKS)
+	}
+}
+
+// Two sources of verification keys is two answers to "which keys does this relay trust", and
+// silently preferring one is how a stale file keeps a retired key alive after a rotation.
+func TestLoadConfigRefusesBothAJWKSFileAndURL(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSFile:    writeJWKS(t, oneKey),
+		EnvJWKSURL:     "https://relay.example.com/.well-known/jwks.json",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "both set") {
+		t.Fatalf("LoadConfig error = %v, want a refusal naming both key sources", err)
+	}
+}
+
+// The JWKS endpoint is the trust anchor for every token this relay accepts. Fetched over
+// plaintext, anyone on the path substitutes their own signing key and mints whatever principal
+// they like, and no other check in the service would notice.
+func TestLoadConfigRefusesAPlaintextJWKSURL(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSURL:     "http://relay.example.com/.well-known/jwks.json",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("LoadConfig error = %v, want plaintext refused", err)
+	}
+}
+
+// http is allowed exactly where there is no path to be on, which is what makes the compose
+// stack's `http://cadre-api:8788` workable in dev without weakening the rule in production.
+func TestLoadConfigAllowsPlaintextJWKSURLOnLoopback(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"localhost", "127.0.0.1", "[::1]"} {
+		if _, err := LoadConfig(envMap(map[string]string{
+			EnvIssuer:      "cadre-api",
+			EnvJWKSURL:     "http://" + host + ":8788/.well-known/jwks.json",
+			EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		})); err != nil {
+			t.Errorf("LoadConfig with a loopback JWKS URL (%s): %v", host, err)
+		}
+	}
+}
+
+// The string deploy/docker-compose.yml actually sets. Pinned because omitting it is the defect
+// this test was added for: the first rule allowed plaintext for loopback only, so the relay
+// refused `http://cadre-api:8788` and restart-looped on its own configuration while every unit
+// test passed.
+func TestLoadConfigAllowsPlaintextJWKSURLWhenTheDeploymentSaysSo(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:             "cadre-api",
+		EnvJWKSURL:            "http://cadre-api:8788/.well-known/jwks.json",
+		EnvAllowPlaintextJWKS: "true",
+		EnvDatabaseURL:        "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err != nil {
+		t.Fatalf("LoadConfig with the compose stack's own JWKS URL: %v", err)
+	}
+	if !cfg.PlaintextJWKS {
+		t.Errorf("PlaintextJWKS = false, want it recorded so the startup line can say so")
+	}
+}
+
+// The opt-in is the *only* thing that permits it. This replaced a rule that inferred privacy from
+// the hostname -- plaintext allowed for any single-label name, on the theory that public DNS
+// cannot resolve one. An independent review broke it and measurement agreed: `[fe80::1%25eth0]`
+// parses to a host with no dot that `net.ParseIP` rejects, so a link-local address sailed
+// through the check meant to exclude exactly that.
+func TestLoadConfigRefusesPlaintextWithoutTheOptIn(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"cadre-api:8788", "relay.example.com", "10.0.0.5", "[fe80::1%25eth0]"} {
+		_, err := LoadConfig(envMap(map[string]string{
+			EnvIssuer:      "cadre-api",
+			EnvJWKSURL:     "http://" + host + "/.well-known/jwks.json",
+			EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		}))
+		if err == nil || !strings.Contains(err.Error(), "https") {
+			t.Errorf("LoadConfig with http://%s = %v, want plaintext refused", host, err)
+		}
+	}
+}
+
+// The opt-in must not become a way to reach anything: https is still required to be a real URL,
+// and credentials are still refused, with or without it.
+func TestLoadConfigOptInDoesNotWaiveTheOtherJWKSRules(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:             "cadre-api",
+		EnvJWKSURL:            "http://user:secret@cadre-api:8788/.well-known/jwks.json",
+		EnvAllowPlaintextJWKS: "true",
+		EnvDatabaseURL:        "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("LoadConfig error = %v, want credentials still refused under the opt-in", err)
+	}
+}
+
+// A JWKS is public by definition, so credentials in the URL buy nothing -- and the URL is
+// written to the startup log line, so they would be leaked for no gain.
+func TestLoadConfigRefusesCredentialsInTheJWKSURL(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSURL:     "https://user:secret@relay.example.com/.well-known/jwks.json",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("LoadConfig error = %v, want credentials refused", err)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("the refusal quotes the credential it is refusing: %v", err)
+	}
+}
+
+// url.Parse quotes its whole input back, so passing its error through leaks whatever the URL
+// carried. Measured against Go's parser: a control character in
+// `https://user:hunter2@host/` produces an error containing `hunter2`.
+func TestLoadConfigDoesNotEchoAnUnparseableJWKSURL(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSURL:     "https://user:hunter2@example.com/.well-known/jwks.json",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}))
+	if err == nil {
+		t.Fatalf("an unparseable JWKS URL was accepted")
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("the refusal reproduced the credential from the URL: %v", err)
+	}
+}
