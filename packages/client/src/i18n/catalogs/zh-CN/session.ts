@@ -290,7 +290,6 @@ export const session = {
     toolOk: "已完成",
     toolFailed: "已失败",
     toolRunning: "执行中",
-    toolMoreLines: "… 还有 {{count}} 行",
     agentSpeaker: "代理",
     unnamedSpeaker: "某人",
     you: "你",

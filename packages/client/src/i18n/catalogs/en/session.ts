@@ -584,12 +584,6 @@ export const session = {
     toolOk: "succeeded",
     toolFailed: "failed",
     toolRunning: "running",
-    /**
-     * The rest of a tool result, as a count of the lines held back. Claude Code says
-     * `… +37 lines (ctrl+o to expand)`; here the line *is* the control, so it says how many and
-     * stops.
-     */
-    toolMoreLines: "… +{{count}} lines",
     agentSpeaker: "Agent",
     unnamedSpeaker: "A person",
     you: "You",

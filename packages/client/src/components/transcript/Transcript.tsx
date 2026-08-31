@@ -38,8 +38,12 @@ import {
   COMPOSER_TOOLBAR,
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
-import { ASSISTANT_PART_COMPONENTS, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
+import { AssistantPart, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
+import { RoundBlock, useRoundState } from "./Round.js";
+import { RoundNav } from "./RoundNav.js";
+import { planAgentRun, splitRounds, type Round, type RoundMessageLike } from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
+import { ToolRun } from "./ToolRun.js";
 import { ViewerProvider } from "./viewer.js";
 
 /**
@@ -472,13 +476,94 @@ export function TranscriptRuntimeProvider({
  */
 function AssistantMessage() {
   const tr = useT();
+  const id = useAuiState(selectMessageId);
+  const content = useAuiState(selectMessageContent);
+  const { expanded, tailMessageId } = useRoundState();
+  const { sessionId } = useContext(WindowContext);
+
+  /*
+    The round's answer is decided across the whole round, so a message is told whether it owns the
+    tail rather than working it out. `tailMessageId === undefined` means the round ended on work and
+    nothing owns one - see `tailOwner`.
+  */
+  const slots = useMemo(
+    () => planAgentRun(content, tailMessageId !== undefined && id === tailMessageId),
+    [content, id, tailMessageId],
+  );
+
   return (
-    <MessagePrimitive.Root className="mt-4 flex w-full flex-col items-start gap-1.5">
+    <MessagePrimitive.Root className="mt-2 flex w-full flex-col items-start gap-1.5">
       <SpeakerName name={tr(AGENT_SPEAKER_KEY)} />
-      <MessagePrimitive.Parts components={ASSISTANT_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
+      {slots.map((slot) => {
+        // `intermediate` is the only visibility a fold hides: `always` is an outcome and `tail` is
+        // the answer. See `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
+        if (slot.kind === "tool-run") {
+          if (!expanded) return null;
+          const first = content[slot.indices[0] ?? 0];
+          return (
+            <ToolRun
+              key={`run-${slot.indices[0] ?? 0}`}
+              toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
+              sessionId={sessionId}
+              tools={slot.tools}
+              count={slot.indices.length}
+              failed={slot.indices.some((index) => erroredCall(content[index]))}
+            >
+              {slot.indices.map((index) => (
+                <AssistantPart key={index} part={content[index]} />
+              ))}
+            </ToolRun>
+          );
+        }
+        if (slot.visibility === "intermediate" && !expanded) return null;
+        return <AssistantPart key={slot.index} part={content[slot.index]} />;
+      })}
     </MessagePrimitive.Root>
   );
 }
+
+/** Structural readers for the raw parts, matching the ones in `rounds.ts`. */
+type RawCall = { toolCallId?: unknown; isError?: unknown };
+
+function toolCallIdOf(part: unknown): string | undefined {
+  const id = (part as RawCall | undefined)?.toolCallId;
+  return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+function erroredCall(part: unknown): boolean {
+  return (part as RawCall | undefined)?.isError === true;
+}
+
+const selectMessageId = (state: { message: { id?: string } }): string => state.message.id ?? "";
+
+/**
+ * The message's parts.
+ *
+ * The one selector here that returns an object rather than a primitive, and it is safe for the
+ * reason the primitive rule exists: `useAuiState` settles with `Object.is`, and this array's identity
+ * changes exactly when the message's content does — which is when this message must re-render anyway.
+ * The runtime holds one array per message and replaces it on change; it does not rebuild it per read.
+ */
+const selectMessageContent = (state: { message: { content?: readonly unknown[] } }): readonly unknown[] =>
+  state.message.content ?? EMPTY_PARTS;
+
+/** So a message with no parts yields a stable identity rather than a fresh `[]` every read. */
+const EMPTY_PARTS: readonly unknown[] = [];
+
+/**
+ * Every message the runtime holds — which is the **window**, not the conversation.
+ *
+ * `TranscriptRuntimeProvider` hands the runtime a slice (see point 3 at the top of this file), so
+ * this is exactly the set `unstable_useThreadMessageIds` enumerates and exactly what the rounds are
+ * computed over. A round that straddles the top of the window is therefore reported as starting
+ * where the window does; that is the same partial view the seam bar already tells the reader about.
+ *
+ * Returns the array itself, which the primitive rule above `selectAuthorId` would normally forbid.
+ * Safe for the same reason `selectMessageContent` is: the runtime replaces this array when the thread
+ * changes and hands back the same one when it has not, so `Object.is` settles.
+ */
+const selectThreadMessages = (state: { thread: { messages: readonly unknown[] } }): readonly unknown[] =>
+  state.thread.messages;
 
 /**
  * What the agent's turns are called when the transcript has to name a speaker.
@@ -732,7 +817,7 @@ interface Anchor {
  * for all of it" is a different case from "the agent emitted a token", and only the second one is
  * per-token.
  */
-function WindowedMessages() {
+function WindowedMessages({ rounds, runningKey }: { rounds: readonly Round[]; runningKey: string | undefined }) {
   const ids = unstable_useThreadMessageIds();
   const { start, sessionId, atBottom, extend, reachedStart } = useContext(WindowContext);
   const marker = useRef<HTMLDivElement>(null);
@@ -998,8 +1083,36 @@ function WindowedMessages() {
         {...(ids[0] !== undefined ? { [HEAD_ATTR]: ids[0] } : {})}
         {...(start > 0 ? { "data-holding-back": String(start) } : {})}
       />
-      {ids.map((messageId) => (
-        <ThreadPrimitive.Unstable_MessageById key={messageId} messageId={messageId} components={MESSAGE_COMPONENTS} />
+      {/*
+        Grouped into rounds, and the wrappers stay **direct children of the viewport** — which is
+        load-bearing rather than incidental. `scroll-anchor.ts` picks its anchor by walking
+        `marker.nextElementSibling` among the viewport's children, and the `ResizeObserver` above
+        prunes by `child.parentNode === viewport`; a single column `<div>` around the lot would
+        silently disable both. A round is a coarser anchor than a message and still a correct one: it
+        is a box below the insertion point, so its own height cannot move its own top edge.
+      */}
+      {rounds.map((round) => (
+        <RoundBlock
+          key={round.key}
+          round={round}
+          sessionId={sessionId}
+          running={round.key === runningKey}
+          prompt={
+            round.promptId === undefined ? null : (
+              <ThreadPrimitive.Unstable_MessageById
+                messageId={round.promptId}
+                components={MESSAGE_COMPONENTS}
+              />
+            )
+          }
+          reply={round.agentMessageIds.map((messageId) => (
+            <ThreadPrimitive.Unstable_MessageById
+              key={messageId}
+              messageId={messageId}
+              components={MESSAGE_COMPONENTS}
+            />
+          ))}
+        />
       ))}
     </>
   );
@@ -1133,8 +1246,21 @@ export function TranscriptThread({
   activity,
   seam,
   pending = false,
+  running = false,
 }: {
   activity?: ReactNode;
+  /**
+   * The agent is working on the newest round right now.
+   *
+   * A prop rather than something derived here, because the transcript cannot know: liveness comes
+   * off the session's `state_update` stream, which `SessionPanel` already reads for the activity
+   * line (`sessionActivity`). Passing it in is also what keeps this component usable for an
+   * **archive** — `ReadOnlyTranscript` passes nothing, so every round there is finished, which is
+   * true.
+   *
+   * It applies to at most the last round: see `runningKey` below.
+   */
+  running?: boolean;
   /**
    * Present when the oldest event held opens mid-conversation. See {@link TranscriptSeamState}; the
    * bar itself only renders once the window has nothing left to hold back.
@@ -1149,8 +1275,32 @@ export function TranscriptThread({
   pending?: boolean;
 } = {}) {
   const tr = useT();
+  const messages = useAuiState(selectThreadMessages);
+  const rounds = useMemo(() => splitRounds(messages as readonly RoundMessageLike[]), [messages]);
+  /*
+    **At most the last round**, and only while the session says it is working.
+
+    A round earlier in the transcript cannot be running by construction - it is closed by the prompt
+    that follows it - so this is not a heuristic.
+
+    A **headless** round is included, deliberately. It cannot be folded by a header (it has none), but
+    it can certainly be *running*: that is exactly a mirror opening mid-reply while the agent is still
+    working, and excluding it would leave the one case where the reader most wants the work on screen
+    with its tool runs closed.
+  */
+  const last = rounds.at(-1);
+  const runningKey = running ? last?.key : undefined;
+  /*
+    The rail resolves the scroll box out of this, rather than taking a ref on the viewport itself:
+    `ThreadPrimitive.Viewport` is the library's element and whether it forwards a ref is not our
+    contract to rely on. `VIEWPORT_ATTR` already exists for exactly this kind of lookup and is what
+    the window's own effects climb to.
+  */
+  const frame = useRef<HTMLDivElement>(null);
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+      <div ref={frame} className="flex min-h-0 flex-1">
+      <RoundNav rounds={rounds} runningKey={runningKey} frameRef={frame} />
       {/*
         `role="log"`, because that is what this is: an append-only record whose newest entry is at
         the end. assistant-ui's `Viewport` renders a bare `div` with no role at all, so the region
@@ -1183,7 +1333,19 @@ export function TranscriptThread({
          *
          * With anchoring off, the same run holds at 120 mounted, 3,841 nodes, and 0px from the end.
          */
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm [overflow-anchor:none]"
+        /*
+          **`px-[max(1rem,5%)]` is the margin of requirement 1, and it is padding on the scroll box
+          rather than a wrapper for a reason `scroll-anchor.ts` records**: the marker has to stay a
+          direct child of this element, so a column `<div>` here would disable both scroll restore and
+          stay-at-the-end. Padding costs nothing and cannot.
+
+          Percentage padding resolves against the element's own containing block — the *pane*, not the
+          window — so the margin scales with the pane at every width with no container query (the
+          project has none) and no `ResizeObserver`. `max()` keeps the 1rem this had when the pane is
+          too narrow to spare 5%. Together with `MEASURE` dropping its own inset, that makes every
+          message exactly `panel − 2 × margin`, which is requirement 2.
+        */
+        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-[max(1rem,5%)] py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.
@@ -1193,10 +1355,11 @@ export function TranscriptThread({
           the reader sits at the newest message, which is the one moment they are not reading history.
         */}
         <TranscriptSeamAtStart seam={seam} />
-        <WindowedMessages />
+        <WindowedMessages rounds={rounds} runningKey={runningKey} />
         {pending ? <TranscriptPending /> : null}
         {activity}
       </ThreadPrimitive.Viewport>
+      </div>
       <TranscriptAnnouncer />
     </ThreadPrimitive.Root>
   );

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
+// The library's own conversion, run over our converter's output, so the part shapes these rules are
+// tested against are the ones a renderer actually receives. See the last block in this file.
+import { unstable_convertExternalMessages as convertExternalMessages } from "@assistant-ui/react";
+import type { SessionEventMsg } from "@cadre/protocol";
 
-import { DATA_PART } from "./convert.js";
-import { planAgentRun, splitRounds, tailOwner, type RoundMessageLike } from "./rounds.js";
+import { DATA_PART, eventsToMessages, type ConverterMessage } from "./convert.js";
+import { dataPartName, planAgentRun, splitRounds, tailOwner, type RoundMessageLike } from "./rounds.js";
 
 const text = (body: string) => ({ type: "text", text: body });
 const tool = (toolName: string, isError?: boolean) => ({ type: "tool-call", toolName, ...(isError === undefined ? {} : { isError }) });
@@ -239,5 +243,123 @@ describe("planAgentRun", () => {
 
   it("returns nothing for a message with no parts", () => {
     expect(planAgentRun([], true)).toEqual([]);
+  });
+});
+
+describe("dataPartName", () => {
+  it("reads the converter's spelling", () => {
+    expect(dataPartName({ type: "data-cadre-error", data: {} })).toBe("cadre-error");
+  });
+
+  it("reads the library's spelling, which is what a renderer receives", () => {
+    expect(dataPartName({ type: "data", name: "cadre-error", data: {} })).toBe("cadre-error");
+  });
+
+  it("is undefined for a part that is not a data part", () => {
+    expect(dataPartName({ type: "text", text: "x" })).toBeUndefined();
+    expect(dataPartName({ type: "tool-call", toolName: "Bash" })).toBeUndefined();
+    expect(dataPartName({ type: "data" })).toBeUndefined();
+    expect(dataPartName(undefined)).toBeUndefined();
+  });
+});
+
+/**
+ * The same rules again, against the shapes the **library** produces rather than the ones our
+ * converter emits.
+ *
+ * This block exists because of a defect it would have caught. `fromThreadMessageLike` rewrites
+ * `{ type: "data-cadre-error" }` to `{ type: "data", name: "cadre-error" }`, and the first version of
+ * `ALWAYS_VISIBLE` compared against the converter's spelling — so every test above passed while an
+ * `error` part was folded away with the work it exists to outlive, and a `data-*` part rendered as
+ * nothing at all. Feeding the tests the same objects the renderer gets is the only way that class of
+ * mistake is visible from a test.
+ */
+describe("rounds over library-normalized messages", () => {
+  const SESSION = "s-1";
+
+  function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown, ts = "2026-08-31T10:00:00.000Z"): SessionEventMsg {
+    return { type: "session.event", sessionId: SESSION, seq, ts, event: { kind, data } };
+  }
+
+  function threadOf(events: readonly SessionEventMsg[]): RoundMessageLike[] {
+    return convertExternalMessages<ConverterMessage>(
+      eventsToMessages(events, SESSION),
+      (m) => m,
+      false,
+      {},
+    ) as unknown as RoundMessageLike[];
+  }
+
+  it("folds a whole agent run into one message, which is what the design rests on", () => {
+    const thread = threadOf([
+      evt(1, "user_message", { text: "go" }),
+      evt(2, "tool_call", { id: "t1", name: "Bash", input: { command: "ls" } }),
+      evt(3, "assistant_text", { text: "done" }),
+    ]);
+    expect(thread.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("keeps an error visible in a round the library normalized", () => {
+    const thread = threadOf([
+      evt(1, "user_message", { text: "go" }),
+      evt(2, "tool_call", { id: "t1", name: "Bash", input: {} }),
+      evt(3, "error", { message: "boom" }),
+      evt(4, "assistant_text", { text: "sorry" }),
+    ]);
+    const rounds = splitRounds(thread);
+    const agent = thread.find((m) => m.role === "assistant");
+    const plan = planAgentRun(agent?.content ?? [], true);
+    expect(plan.some((slot) => slot.kind === "part" && slot.visibility === "always")).toBe(true);
+    expect(rounds[0]?.failed).toBe(true);
+  });
+
+  it("marks a round failed from a normalized errored tool call", () => {
+    const rounds = splitRounds(
+      threadOf([
+        evt(1, "user_message", { text: "go" }),
+        evt(2, "tool_call", { id: "t1", name: "Bash", input: {} }),
+        evt(3, "tool_result", { id: "t1", output: "no", isError: true }),
+      ]),
+    );
+    expect(rounds[0]?.failed).toBe(true);
+    expect(rounds[0]?.toolCalls).toBe(1);
+  });
+
+  it("groups a normalized run of consecutive tool calls", () => {
+    const thread = threadOf([
+      evt(1, "user_message", { text: "go" }),
+      evt(2, "tool_call", { id: "t1", name: "Bash", input: {} }),
+      evt(3, "tool_call", { id: "t2", name: "Edit", input: {} }),
+      evt(4, "assistant_text", { text: "done" }),
+    ]);
+    const agent = thread.find((m) => m.role === "assistant");
+    expect(planAgentRun(agent?.content ?? [], true)).toEqual([
+      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Edit"] },
+      { kind: "part", index: 2, visibility: "tail" },
+    ]);
+  });
+
+  it("reads the round span off a normalized prompt", () => {
+    const rounds = splitRounds(
+      threadOf([
+        evt(1, "user_message", { text: "go" }, "2026-08-31T10:00:00.000Z"),
+        evt(2, "assistant_text", { text: "done" }, "2026-08-31T10:04:12.000Z"),
+      ]),
+    );
+    expect(rounds[0]?.startedAt).toBe("2026-08-31T10:00:00.000Z");
+    expect(rounds[0]?.endedAt).toBe("2026-08-31T10:04:12.000Z");
+  });
+
+  it("does not treat reasoning as an always-visible aside", () => {
+    // `thinking` is work. It was the part most likely to be mis-classified, because it is the one
+    // `data-*` type that carries a lot of text and so looks like speech.
+    const thread = threadOf([
+      evt(1, "user_message", { text: "go" }),
+      evt(2, "status", { phase: "thinking", detail: "weighing it up" }),
+      evt(3, "assistant_text", { text: "done" }),
+    ]);
+    const agent = thread.find((m) => m.role === "assistant");
+    const plan = planAgentRun(agent?.content ?? [], true);
+    expect(plan[0]).toEqual({ kind: "part", index: 0, visibility: "intermediate" });
   });
 });

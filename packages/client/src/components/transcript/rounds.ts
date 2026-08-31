@@ -64,6 +64,13 @@ export interface Round {
   readonly messageIds: readonly string[];
   /** The agent messages, in order. Empty for a prompt nothing has answered yet. */
   readonly agentMessageIds: readonly string[];
+  /**
+   * The message holding the round's answer, or `undefined` when the round ended on work.
+   *
+   * Computed here rather than in the renderer because {@link tailOwner}'s scan is over the whole
+   * round, and a message cannot see its siblings.
+   */
+  readonly tailMessageId: string | undefined;
   /** How many tool calls the round made, for the summary row. */
   readonly toolCalls: number;
   /** An errored tool call, or an `error` part, anywhere in the round. */
@@ -140,13 +147,52 @@ export type RunSlot =
  * A time divider is here for a different reason: it reports no work at all. It orients the reader in
  * time, and a reader scrolling a folded transcript needs that more, not less.
  */
-const ALWAYS_VISIBLE: ReadonlySet<string> = new Set<string>([
-  DATA_PART.error,
-  DATA_PART.permissionRequest,
-  DATA_PART.approvalResolved,
-  DATA_PART.permissionWithdrawn,
-  DATA_PART.timeDivider,
-]);
+/** The `data-` prefix the converter emits, which the library moves into a `name` field. */
+const DATA_PREFIX = "data-";
+
+/**
+ * Declared **above** {@link ALWAYS_VISIBLE} rather than beside its siblings, and it has to be: that
+ * set's initializer calls this at module scope, so a declaration after it is a temporal dead zone
+ * and the module throws on import.
+ */
+function strippedName(type: string): string {
+  return type.startsWith(DATA_PREFIX) ? type.slice(DATA_PREFIX.length) : type;
+}
+
+const ALWAYS_VISIBLE: ReadonlySet<string> = new Set<string>(
+  [
+    DATA_PART.error,
+    DATA_PART.permissionRequest,
+    DATA_PART.approvalResolved,
+    DATA_PART.permissionWithdrawn,
+    DATA_PART.timeDivider,
+  ].map(strippedName),
+);
+
+/**
+ * Which `data-*` part this is, by the name the *library* uses — or `undefined` for a part that is not
+ * one.
+ *
+ * **Two shapes, and mixing them up was a real defect rather than a hypothetical.** The converter emits
+ * `{ type: "data-cadre-error", data }`; `fromThreadMessageLike` rewrites that to
+ * `{ type: "data", name: "cadre-error", data }`, which is what a renderer actually receives. A check
+ * written against the converter's spelling therefore matched in a unit test fed converter output and
+ * matched **nothing at runtime** — an `error` part folded away with the work it was supposed to
+ * outlive, silently.
+ *
+ * Both are accepted rather than only the normalized one, because `splitRounds` is called on both:
+ * `Transcript.tsx` passes the runtime's messages, and the tests below pass the converter's. Refusing
+ * one would just move the trap.
+ */
+export function dataPartName(part: unknown): string | undefined {
+  const type = partTypeOf(part);
+  if (type === undefined) return undefined;
+  if (type === "data") {
+    const name = (part as { name?: unknown }).name;
+    return typeof name === "string" ? name : undefined;
+  }
+  return type.startsWith(DATA_PREFIX) ? type.slice(DATA_PREFIX.length) : undefined;
+}
 
 /**
  * Turn one agent message's parts into slots: group the tool runs, name the tail, mark the rest.
@@ -249,7 +295,8 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
         toolCalls += 1;
         if (isErroredToolCall(part)) failed = true;
       }
-      if (partTypeOf(part) === DATA_PART.error) failed = true;
+      // By the library's name, not the converter's: see {@link dataPartName}.
+      if (dataPartName(part) === strippedName(DATA_PART.error)) failed = true;
       if (slot.visibility === "intermediate") hasIntermediate = true;
     }
   }
@@ -264,6 +311,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     prompt: firstLine(promptTextOf(prompt)),
     messageIds: messages.map((message) => message.id ?? ""),
     agentMessageIds: agents.map((message) => message.id ?? ""),
+    tailMessageId: tail,
     toolCalls,
     failed,
     startedAt: span?.startedAt,
@@ -302,8 +350,8 @@ function toolNameOf(part: unknown): string | undefined {
 }
 
 function alwaysVisible(part: unknown): boolean {
-  const type = partTypeOf(part);
-  return type !== undefined && ALWAYS_VISIBLE.has(type);
+  const name = dataPartName(part);
+  return name !== undefined && ALWAYS_VISIBLE.has(name);
 }
 
 function isText(part: unknown): boolean {

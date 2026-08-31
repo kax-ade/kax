@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { previewLines, resultText, toolHeadline, PREVIEW_LINES } from "./tool-line.js";
+import { outputLines, resultText, toolHeadline } from "./tool-line.js";
 
 describe("toolHeadline", () => {
   it("names the command a Bash call runs, not just the program", () => {
@@ -93,34 +93,33 @@ describe("resultText", () => {
   });
 });
 
-describe("previewLines", () => {
-  it("shows the first three lines and counts the rest", () => {
+describe("outputLines", () => {
+  it("returns every line, because a closed call now shows none of them", () => {
+    // The three-line preview is gone with requirement 7: closed is the header alone, open is
+    // everything. So there is no limit left to test and no held-back count to report.
     const text = ["one", "two", "three", "four", "five"].join("\n");
-    expect(previewLines(text)).toEqual({ shown: ["one", "two", "three"], hidden: 2 });
+    expect(outputLines(text)).toEqual(["one", "two", "three", "four", "five"]);
   });
 
-  it("hides nothing when the output already fits", () => {
-    expect(previewLines("one\ntwo")).toEqual({ shown: ["one", "two"], hidden: 0 });
+  it("does not turn a trailing newline into an empty row", () => {
+    // Tool output almost always ends in one, and keeping it would put a blank line under every
+    // single result.
+    expect(outputLines("one\ntwo\nthree\n")).toEqual(["one", "two", "three"]);
   });
 
-  it("does not count a trailing newline as a fourth line", () => {
-    // Tool output almost always ends in one, and counting it would put "… +1 lines" under every
-    // three-line result with nothing behind it.
-    expect(previewLines("one\ntwo\nthree\n")).toEqual({
-      shown: ["one", "two", "three"],
-      hidden: 0,
-    });
+  it("drops several trailing newlines, not just one", () => {
+    expect(outputLines("one\n\n\n")).toEqual(["one"]);
+  });
+
+  it("keeps a blank line in the middle, which is part of the output", () => {
+    expect(outputLines("one\n\ntwo")).toEqual(["one", "", "two"]);
   });
 
   it("survives CRLF, which is what a Windows tool writes", () => {
-    expect(previewLines("one\r\ntwo\r\n")).toEqual({ shown: ["one", "two"], hidden: 0 });
+    expect(outputLines("one\r\ntwo\r\n")).toEqual(["one", "two"]);
   });
 
   it("is empty for empty output", () => {
-    expect(previewLines("")).toEqual({ shown: [], hidden: 0 });
-  });
-
-  it("counts three as the default preview, so the component and the tests agree", () => {
-    expect(PREVIEW_LINES).toBe(3);
+    expect(outputLines("")).toEqual([]);
   });
 });

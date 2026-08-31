@@ -16,9 +16,6 @@
  * would force one of those two to be wrong.
  */
 
-/** Lines of output shown before the reader expands. Claude Code shows three; so does this. */
-export const PREVIEW_LINES = 3;
-
 /**
  * Ceiling on a header's argument — **for the arguments whose *end* is the part worth keeping.**
  *
@@ -129,18 +126,22 @@ export function resultText(output: unknown): string {
 }
 
 /**
- * The first `limit` lines, and how many were held back.
+ * A tool result as the rows to draw under the header.
  *
- * The trailing newline nearly every tool writes is dropped before counting: keeping it would put
- * `… +1 lines` under every result that exactly fits, promising a line that is empty.
+ * **This used to be `previewLines`, taking a limit and reporting how many it held back.** Both halves
+ * of that are gone with the three-line preview: a closed call now draws no output at all
+ * (requirement 7), so there is no partial view for a `… +N lines` control to complete, and the only
+ * caller wants every line. A "preview" that never previews anything is worse than no abstraction —
+ * the next reader has to work out that the limit is unreachable.
+ *
+ * What survives is the part that was always doing real work, and both pieces are load-bearing:
+ *
+ * - **`\r\n` as well as `\n`.** A Windows tool's output arrives with its carriage returns intact, and
+ *   a stray `\r` at the end of every line paints as a stray glyph in a monospace block.
+ * - **The trailing newline is dropped.** Nearly every tool writes one, and keeping it would put an
+ *   empty row under every single result.
  */
-export function previewLines(
-  text: string,
-  limit: number = PREVIEW_LINES,
-): { shown: string[]; hidden: number } {
-  if (text.length === 0) return { shown: [], hidden: 0 };
-  // `\r\n` as well as `\n`: a Windows tool's output reaches here with its carriage returns intact,
-  // and a stray `\r` at the end of every line paints as a stray glyph in a monospace block.
-  const lines = text.replace(/\r\n/gu, "\n").replace(/\n+$/u, "").split("\n");
-  return { shown: lines.slice(0, limit), hidden: Math.max(0, lines.length - limit) };
+export function outputLines(text: string): string[] {
+  if (text.length === 0) return [];
+  return text.replace(/\r\n/gu, "\n").replace(/\n+$/u, "").split("\n");
 }
