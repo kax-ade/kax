@@ -630,7 +630,14 @@ export function TranscriptToolCall({
         <button
           type="button"
           aria-expanded={open}
-          aria-controls={bodyId}
+          /*
+            **Only while the body exists**, for the reason `ToolRun` records: the body is now
+            unmounted when closed, and `aria-controls` naming an absent id is a dangling reference.
+            `aria-expanded` alone is complete for a closed disclosure. This was correct until the
+            change that stopped rendering the body, which is exactly the kind of regression a diff
+            hides — the attribute did not move, its referent did.
+          */
+          {...(open ? { "aria-controls": bodyId } : {})}
           className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
           onClick={() => setOpen((was) => !was)}
         >

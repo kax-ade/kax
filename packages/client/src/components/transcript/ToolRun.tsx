@@ -72,7 +72,17 @@ export function ToolRun({
 
   const named = tools.slice(0, NAMED_TOOLS).join(", ");
   const label = tools.length > NAMED_TOOLS ? `${named}, ${tr("session.round.toolRunMore")}` : named;
-  /* A run of one draws no header, so there is nothing to fold and its body is always on screen. */
+  /*
+    A run of one draws no header, so there is nothing to fold and its body is always on screen.
+
+    **Why the 1 → 2 transition cannot close the body under the reader**, which is the whole point of
+    the wrapper existing at one call: a run only *grows* while its round is running, and a running
+    round's default expansion is `running` — so `expanded` is already `true` by the time `grouped`
+    flips and `open` stops being forced. A finished round never gains a call, and a reader cannot have
+    stored a collapse for a singleton because a singleton has no control to collapse with. Stated
+    rather than defended, because a second review pass read the expression as a remount hazard and the
+    reasoning is not visible in it.
+  */
   const grouped = count > 1;
   const open = !grouped || expanded;
 
@@ -87,7 +97,15 @@ export function ToolRun({
         <button
           type="button"
           aria-expanded={expanded}
-          aria-controls={bodyId}
+          /*
+            **Only while the body exists.** It is unmounted when closed (see below), and
+            `aria-controls` naming an id that is not in the document is a dangling reference — some
+            screen readers announce a relationship the reader cannot follow, others drop the control's
+            semantics entirely. `aria-expanded` alone is complete and correct for a closed disclosure.
+            Introduced by the change that stopped rendering the body at all, and caught by a second
+            review pass rather than by a test.
+          */
+          {...(open ? { "aria-controls": bodyId } : {})}
           onClick={toggle}
           className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
         >
