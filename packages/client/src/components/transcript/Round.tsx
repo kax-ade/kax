@@ -195,8 +195,15 @@ function RoundHeader({
   return (
     /*
       Sticky, with a background: a transparent sticky row would have the transcript scrolling
-      *through* its text. `-mx` pulls the fill out past the message column so the strip reads as a
-      band rather than as a floating pill, while the text stays on the column's measure.
+      *through* its text.
+
+      **No negative inline margin.** This carried `-mx-1` to bleed the fill past the message column so
+      the strip read as a band rather than as a floating pill, and it cost 4px of horizontal overflow
+      on **every** round — caught by `scenarios.spec.ts`'s "nothing runs off the side of its own box".
+      The obvious repair, `overflow-x-hidden` on the round, is the one thing that must not happen
+      here: `overflow: hidden` on an ancestor makes it the scroll container and turns `sticky` back
+      into `static`, silently. So the band is the column's width, which is the width every other row
+      in the transcript has anyway.
 
       **`-top-2`, not `top-0`, and the two rem it makes up for are the viewport's `py-2`.** `sticky`
       pins to the scroll container's *padding* box, so `top-0` parked the band 8px below the pane's
@@ -217,7 +224,7 @@ function RoundHeader({
         That cost a debugging round trip.
       */
       data-round-header
-      className="sticky -top-2 z-10 -mx-1 mb-1 mt-3 bg-background/95 pt-2 backdrop-blur-sm"
+      className="sticky -top-2 z-10 mb-1 mt-3 bg-background/95 pt-2 backdrop-blur-sm"
     >
       {round.hasIntermediate ? (
         <button

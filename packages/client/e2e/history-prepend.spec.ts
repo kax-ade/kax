@@ -307,8 +307,14 @@ test("a page landing beside a reflow moves the reader only by what went above th
 
   // The probe is the last message: below the reader, so an over-correction pulls it up under them,
   // and the box the reflow's `padding-bottom` lands on, where it cannot move the probe's own top.
+  /*
+    Descendants, not `:scope >`. Messages sit inside a round wrapper now, so the direct-child form
+    matched nothing and this threw before it could assert anything. The *claim* is untouched: the
+    probe still has to be the last message, still sits below the reader, and its own top edge is
+    still unmoved by a `padding-bottom` applied to an ancestor.
+  */
   const probeId = await viewport.evaluate((el) => {
-    const messages = el.querySelectorAll<HTMLElement>(":scope > [data-message-id]");
+    const messages = el.querySelectorAll<HTMLElement>("[data-message-id]");
     return messages[messages.length - 1]!.dataset.messageId!;
   });
   const probeTop = async () => viewport.evaluate(

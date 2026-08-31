@@ -18,6 +18,52 @@ function bubbleOf(text: Locator): Locator {
 }
 
 /**
+ * The **message column**: the transcript's box with its margin taken off.
+ *
+ * Every "is this turn on the right" claim below used to measure against the scroll box's border box
+ * and allow a 24px slack, which was the old `px-4` plus a little. The round work made the margin
+ * `padding-inline: max(1rem,5%)` — deliberately larger, and deliberately a *function of the pane* —
+ * so a fixed slack against the border box now fails for the feature rather than for a defect.
+ *
+ * Reading the padding instead keeps the assertions saying what they always said, and makes them
+ * independent of what the margin happens to be: a turn is right-aligned when it ends at the column's
+ * right edge, whatever that edge is.
+ */
+async function columnOf(viewport: Locator): Promise<{ left: number; right: number; width: number }> {
+  const outer = await viewport.boundingBox();
+  const padding = await viewport.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { left: Number.parseFloat(style.paddingLeft), right: Number.parseFloat(style.paddingRight) };
+  });
+  const left = outer!.x + padding.left;
+  const right = outer!.x + outer!.width - padding.right;
+  return { left, right, width: right - left };
+}
+
+/** Slack for a border, a rounded corner and sub-pixel layout — not for a margin. */
+const EDGE_SLACK = 6;
+
+/**
+ * Open every finished round's work, and every folded run of tool calls inside it.
+ *
+ * A finished round folds its tool calls away and a run of consecutive calls is one row until it is
+ * opened, so a test about **what a tool call looks like** has to get past both first. Without this
+ * those tests fail with "element(s) not found", which reads as a broken renderer rather than as a
+ * default they were written before.
+ *
+ * Driven by clicking the real controls, so a fold that stopped being openable fails these tests
+ * rather than quietly leaving them measuring nothing.
+ */
+async function openTheWork(page: Page): Promise<void> {
+  for (const header of await page.locator("[data-round-header] button[aria-expanded='false']").all()) {
+    await header.click();
+  }
+  for (const run of await page.locator("[data-tool-run] > button[aria-expanded='false']").all()) {
+    await run.click();
+  }
+}
+
+/**
  * The connection state and its endpoint, reached through the one accessible name they carry.
  *
  * Scoped rather than asserted page-wide: "the page contains `ws://127.0.0.1:7878` somewhere" is a
@@ -285,10 +331,10 @@ test("a mirror typed at this machine puts the reader's turns on the right", asyn
   await gotoScenario(page, "mirror-local-turns");
   const viewport = page.getByLabel("transcript");
   const turn = bubbleOf(viewport.getByText("Fix it and add the regression."));
-  const [turnBox, viewportBox] = await Promise.all([turn.boundingBox(), viewport.boundingBox()]);
+  const [turnBox, column] = await Promise.all([turn.boundingBox(), columnOf(viewport)]);
 
-  expect(viewportBox!.x + viewportBox!.width - (turnBox!.x + turnBox!.width)).toBeLessThan(24);
-  expect(turnBox!.x).toBeGreaterThan(viewportBox!.x + viewportBox!.width / 2);
+  expect(column.right - (turnBox!.x + turnBox!.width)).toBeLessThan(EDGE_SLACK);
+  expect(turnBox!.x).toBeGreaterThan(column.left + column.width / 2);
   // No label: the side already says whose it is, and there is no name to show anyway.
   await expect(viewport.getByText("human", { exact: true })).toHaveCount(0);
 });
@@ -297,9 +343,9 @@ test("a mirror from another machine leaves those turns on the left", async ({ pa
   await gotoScenario(page, "mirror-remote-turns");
   const viewport = page.getByLabel("transcript");
   const turn = bubbleOf(viewport.getByText("Fix it and add the regression."));
-  const [turnBox, viewportBox] = await Promise.all([turn.boundingBox(), viewport.boundingBox()]);
+  const [turnBox, column] = await Promise.all([turn.boundingBox(), columnOf(viewport)]);
 
-  expect(turnBox!.x - viewportBox!.x).toBeLessThan(24);
+  expect(turnBox!.x - column.left).toBeLessThan(EDGE_SLACK);
   await expect(viewport.getByText("human", { exact: true })).toHaveCount(0);
 });
 
@@ -434,10 +480,18 @@ test("the transcript's measure survives the webfont swap", async ({ page }) => {
       that is exactly why it is still the right precondition: it is the evidence the typographic
       ground moved at all, which is what stops this passing vacuously.
     */
-    // `32px`, not `2rem`: this reads the *computed* style, which has already resolved the gutter
-    // against the root font size. That it resolves at all is part of the claim — a `rem` is settled
-    // before first paint, which is precisely what a `ch` was not.
-    expect(new Set(loaded.caps)).toEqual(new Set(["calc(100% - 32px)"]));
+    /*
+      `100%`, and the gutter it replaced moved rather than vanished. `MEASURE` used to carry
+      `calc(100% - 2rem)` — the margin *and* the cap in one place — and the round work put the margin
+      on the scroll box as `padding-inline: max(1rem,5%)`, leaving the cap to say only "no wider than
+      the column". Keeping both would have inset the column twice.
+
+      Still the right thing to pin, and for a slightly stronger version of the original reason: a
+      `max-w-[...]` Tailwind stopped emitting computes to `none`, which would compare equal across
+      the swap and pass this test with the measure gone. `100%` is also font-independent by
+      construction rather than by arithmetic, which is what the `ch` it replaced was not.
+    */
+    expect(new Set(loaded.caps)).toEqual(new Set(["100%"]));
   } finally {
     // Idempotent, and unconditional: a failure above would otherwise leave the route holding a
     // font request while Playwright's own failure screenshot waits on `document.fonts.ready`, and
@@ -707,28 +761,26 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   const theirs = bubbleOf(viewport.getByText("That matches what I saw on the laptop yesterday."));
   const agent = bubbleOf(viewport.getByText(/Moving the acknowledgement/));
 
-  const [mineBox, theirsBox, agentBox, viewportBox] = await Promise.all([
+  const [mineBox, theirsBox, agentBox, column] = await Promise.all([
     mine.boundingBox(),
     theirs.boundingBox(),
     agent.boundingBox(),
-    viewport.boundingBox(),
+    columnOf(viewport),
   ]);
 
   // Edges, not the midpoint: "starts past the centre" is only true of a bubble narrower than half
   // the pane, so it would stop meaning anything the moment someone types a long message.
-  const centre = viewportBox!.x + viewportBox!.width / 2;
-  const left = viewportBox!.x;
-  const right = viewportBox!.x + viewportBox!.width;
+  const { left, right } = column;
   // Right-aligned: the reader's bubble ends at the right gutter and starts to the right of both
   // left-aligned ones.
-  expect(right - (mineBox!.x + mineBox!.width)).toBeLessThan(24);
+  expect(right - (mineBox!.x + mineBox!.width)).toBeLessThan(EDGE_SLACK);
   expect(mineBox!.x).toBeGreaterThan(theirsBox!.x);
   // Left-aligned: the other human and the agent share one gutter.
-  expect(theirsBox!.x - left).toBeLessThan(24);
+  expect(theirsBox!.x - left).toBeLessThan(EDGE_SLACK);
   expect(agentBox!.x).toBeCloseTo(theirsBox!.x, 0);
   // ...and nothing spans the pane, or "sides" would mean nothing. Every bubble, not just one.
   for (const box of [mineBox!, theirsBox!, agentBox!]) {
-    expect(box.width).toBeLessThan(viewportBox!.width * 0.85);
+    expect(box.width).toBeLessThan(column.width * 0.9);
   }
 
   // The other human is named *on screen*; the reader is not, because the side already says so.
@@ -737,21 +789,26 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   await expect(viewport.locator("[data-turn-speaker]:not(.sr-only)")).toHaveText(["Bea"]);
 
   /*
-    Same side as the agent, different bubble - and now the *fill* is the only thing saying so.
+    Same side as the agent, different bubble — and what says so has **changed sides**.
 
-    This used to read the border colour, because the two left-hand bubbles were `bg-background` and
-    `bg-muted` and the runtime themes collapse muted/accent/card onto one surface value, leaving the
-    outline to carry it. There are no outlines any more (`components/transcript/parts.tsx`): the
-    other human is a 25% `primary` tint, the agent a neutral `accent` wash, the reader's own turn a
-    solid `primary`. So all three fills must differ from each other, which is a stronger claim than
-    the pair of outline comparisons it replaces - and it fails, rather than passing on a border, if
-    two of the three ever collapse onto one colour again.
+    The history is worth keeping because it is three designs deep. This first read the *border*
+    colour, because the two left-hand bubbles were `bg-background` and `bg-muted` and the runtime
+    themes collapse muted/accent/card onto one surface value, leaving the outline to carry it. The
+    outlines went, and it became a claim about three distinct *fills* — the other human a 25%
+    `primary` tint, the agent a neutral `accent` wash, the reader's own turn solid `primary` —
+    composited onto the pane, because two of the three were translucent and `rgba(a, 0.08)` and
+    `rgba(b, 0.25)` are different strings however close their pixels land.
 
-    Distinct *declarations* are not enough, though: two of the three are translucent, so what a
-    reader sees is each one composited onto the pane, and `rgba(a, 0.08)` and `rgba(b, 0.25)` are
-    different strings however close their pixels land. This composites them and holds each pair
-    apart by a channel, which is what caught the first attempt at these fills - a 15% tint that
-    separated from the agent's wash by as little as 11/255 in Warm Refined.
+    The round work removed the agent's fill entirely (requirement 3): an agent reply is most of what
+    a conversation *is*, so filling it drew a box round "the content" and left the short human turns
+    competing with it. So the claim is now sharper rather than weaker, and it is two claims:
+
+    - the two **humans** still have distinct fills, held apart composited, for exactly the reason
+      above — that comparison caught a 15% tint separating from its neighbour by 11/255 in Warm
+      Refined, and nothing about it has stopped being true;
+    - the **agent** has *no* fill, which is the thing that now distinguishes it. Asserted rather than
+      merely not-asserted: a bubble creeping back onto the agent's side is precisely the regression
+      this design is a decision against, and it would otherwise be invisible here.
   */
   const paintOf = (locator: typeof mine) =>
     locator.evaluate((el) => {
@@ -770,26 +827,28 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
       };
     });
   const [minePaint, theirsPaint, agentPaint] = await Promise.all([paintOf(mine), paintOf(theirs), paintOf(agent)]);
-  const declared = [minePaint.declared, theirsPaint.declared, agentPaint.declared];
-  expect(new Set(declared).size, declared.join(" / ")).toBe(3);
-  // None of them may be transparent either: a dropped `color-mix()` reads as a distinct value here
+  const declared = [minePaint.declared, theirsPaint.declared];
+  expect(new Set(declared).size, declared.join(" / ")).toBe(2);
+  // Neither human's may be transparent: a dropped `color-mix()` reads as a distinct value here
   // (`rgba(0, 0, 0, 0)`) and would sail through the comparison above.
   for (const fill of declared) expect(fill).not.toBe("rgba(0, 0, 0, 0)");
+  // The agent's *is* transparent, and that is the design rather than a dropped rule.
+  expect(agentPaint.declared).toBe("rgba(0, 0, 0, 0)");
   // 20 of 255 in the widest channel: below the 21 the weakest built-in pair measures, above the 18
   // the rejected 15% tint reached, so it fails on a regression towards each other without pinning
-  // the exact strengths. Every pair, because "three different" is satisfied by two near-identical
-  // ones and a third far away.
-  const pairs = [["mine", minePaint], ["theirs", theirsPaint], ["agent", agentPaint]] as const;
-  for (let i = 0; i < pairs.length; i++) {
-    for (let j = i + 1; j < pairs.length; j++) {
-      const [aName, a] = pairs[i]!;
-      const [bName, b] = pairs[j]!;
-      const delta = Math.max(...a.composited.map((v, k) => Math.abs(v - b.composited[k]!)));
-      expect(delta, `${aName} rgb(${a.composited}) vs ${bName} rgb(${b.composited})`).toBeGreaterThanOrEqual(20);
-    }
-  }
+  // the exact strengths.
+  const humanDelta = Math.max(
+    ...minePaint.composited.map((v, k) => Math.abs(v - theirsPaint.composited[k]!)),
+  );
+  expect(
+    humanDelta,
+    `mine rgb(${minePaint.composited}) vs theirs rgb(${theirsPaint.composited})`,
+  ).toBeGreaterThanOrEqual(20);
 
-  // Tool machinery stays monospace on the agent's side rather than becoming speech.
+  // Tool machinery stays monospace on the agent's side rather than becoming speech. Behind the
+  // round's fold now, so it has to be opened before it can be measured.
+  await openTheWork(page);
+  const centre = left + column.width / 2;
   const tool = page.locator('[data-tool-call="Read"]').first();
   await expect(tool).toBeVisible();
   const toolBox = (await tool.boundingBox())!;
@@ -1195,21 +1254,32 @@ test("protocol skew warns and offers Restart while keeping the connection", asyn
 
 test("tool-calls scenario exposes tool inputs and results", async ({ page }) => {
   await gotoScenario(page, "tool-calls");
+  // The round has finished, so its calls are folded away. This test is about what a call *shows*,
+  // not about the fold — `transcript-rounds.spec.ts` owns that — so open the work first.
+  await openTheWork(page);
 
   // The header names the file without being asked, which is the point of the rewrite: the path
   // used to be reachable only by opening a JSON payload.
   const read = page.locator('[data-tool-call="Read"]').first();
   await expect(read).toContainText("packages/client/src/components/TranscriptView.tsx");
-  // Three lines of the result, and the rest behind a count rather than behind a disclosure.
-  await expect(read).toContainText("currently routes every event through lineFor");
 
-  // Expanding adds the call's whole input, which the header only summarises.
+  /*
+    **Closed is the header alone now** — requirement 7 of the round work. This used to assert three
+    lines of the result on screen and the rest behind a `… +N lines` count; both are gone, because a
+    round that greps and edits its way through a refactor makes twenty calls and three rows each is
+    sixty rows of machinery between two sentences.
+
+    So the claim moves rather than weakens: neither the result nor the input is on screen before the
+    click, and both are after it. Asserting the *absence* first is what stops this passing whether or
+    not expanding does anything.
+  */
+  await expect(read).not.toContainText("currently routes every event through lineFor");
   await expect(read).not.toContainText("file_path");
   await read.getByRole("button").first().click();
   await expect(read).toContainText("file_path");
+  await expect(read).toContainText("currently routes every event through lineFor");
 
   const summarize = page.locator('[data-tool-call="Summarize"]').first();
-  await expect(summarize).toContainText("+8 lines");
   await summarize.getByRole("button").first().click();
   await expect(summarize).toContainText('"complete": true');
 });

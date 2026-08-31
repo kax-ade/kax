@@ -209,7 +209,9 @@ export function dataPartName(part: unknown): string | undefined {
  * the call it followed; two groups is the truthful shape.
  */
 export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): readonly RunSlot[] {
-  const tailIndex = ownsTail ? (tailIndexOf(parts) ?? -1) : -1;
+  // Where the answer starts, not which part it is: it can be several paragraphs. `-1` means the
+  // round ended on work and has no answer, which no index can equal.
+  const tailStart = ownsTail ? (tailIndexOf(parts) ?? -1) : -1;
   const slots: RunSlot[] = [];
   let index = 0;
   while (index < parts.length) {
@@ -232,7 +234,9 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): read
       index,
       visibility: alwaysVisible(parts[index])
         ? "always"
-        : index === tailIndex
+        // Every text part from the run's start onwards. The `isText` guard is belt and braces: by
+        // `tailIndexOf`'s construction nothing in that range is anything else.
+        : tailStart >= 0 && index >= tailStart && isText(parts[index])
           ? "tail"
           : "intermediate",
     });
@@ -359,22 +363,39 @@ function isText(part: unknown): boolean {
 }
 
 /**
- * Which part is the round's answer, as three distinct answers rather than two.
+ * Where the round's answer **starts**, as three distinct answers rather than two.
  *
- * - an **index** — the trailing text part; this message ends on speech;
+ * - an **index** — the first part of the trailing run of speech; this message ends on speech;
  * - **`-1`** — this message ends on *work*, so the round has no answer to show;
  * - **`undefined`** — nothing here decides, because every part is an always-visible aside.
  *
  * The third case is what lets {@link tailOwner} keep looking. A `data-*` message landing after the
  * agent's last paragraph (a time divider, a permission notice) must not answer "the round ended on
  * something that is not text" and erase an answer that is right there above it.
+ *
+ * # Why it is a **run** and not the last part
+ *
+ * This returned a single index first, and that was wrong in a way only a realistic fixture showed.
+ * Claude emits one `assistant_text` per block, so a three-paragraph answer arrives as three events —
+ * the `markdown-transcript` scenario is exactly that shape — and they merge into one message as three
+ * consecutive text parts. Keeping only the last one showed the closing sentence and folded the
+ * headings, the code block, the table and the quote away with the *tool calls*, which is not what
+ * "only display the last agent message" asks for: from a reader's side the agent's reply **is** one
+ * message, and the split into parts is an artefact of streaming.
+ *
+ * So the answer is every text part at the end, uninterrupted by work. A tool call between two
+ * paragraphs still cuts the run — everything before that call is work, and the paragraph that
+ * introduced it belongs with the work it introduced.
  */
 function tailIndexOf(parts: readonly unknown[]): number | undefined {
+  let end: number | undefined;
   for (let i = parts.length - 1; i >= 0; i -= 1) {
     if (alwaysVisible(parts[i])) continue;
-    return isText(parts[i]) ? i : -1;
+    if (!isText(parts[i])) return end === undefined ? -1 : end;
+    end = i;
+    // Keep walking: the run may be several paragraphs long.
   }
-  return undefined;
+  return end;
 }
 
 /**

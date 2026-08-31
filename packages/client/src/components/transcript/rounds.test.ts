@@ -146,10 +146,46 @@ describe("tailOwner", () => {
 });
 
 describe("planAgentRun", () => {
-  it("makes the last text part the tail and everything before it intermediate", () => {
+  it("makes the trailing text the tail and everything before it intermediate", () => {
     expect(planAgentRun([text("thinking out loud"), tool("Bash"), text("the answer")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
       { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "part", index: 2, visibility: "tail" },
+    ]);
+  });
+
+  it("keeps every paragraph of a multi-part answer, not just the last one", () => {
+    /*
+      The defect a realistic fixture caught. Claude emits one `assistant_text` per block, so a
+      three-paragraph reply arrives as three events and merges into three consecutive text parts.
+      Keeping only the last showed the closing sentence and folded the headings, the code block and
+      the table away with the *tool calls* - which is not what "show the last agent message" asks
+      for. From a reader's side the reply is one message; the split is an artefact of streaming.
+    */
+    expect(planAgentRun([tool("Bash"), text("first"), text("second"), text("third")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "part", index: 1, visibility: "tail" },
+      { kind: "part", index: 2, visibility: "tail" },
+      { kind: "part", index: 3, visibility: "tail" },
+    ]);
+  });
+
+  it("cuts the run at a tool call, so a paragraph that introduced work stays with it", () => {
+    // "Let me check the tests" belongs with the tests, not with the answer that came after them.
+    expect(planAgentRun([text("preamble"), tool("Bash"), text("answer a"), text("answer b")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "part", index: 2, visibility: "tail" },
+      { kind: "part", index: 3, visibility: "tail" },
+    ]);
+  });
+
+  it("lets an always-visible aside sit inside the answer without cutting it", () => {
+    // A time divider between two paragraphs is furniture, not work: it must not turn the paragraph
+    // above it into intermediate output.
+    expect(planAgentRun([text("first"), data(DATA_PART.timeDivider), text("second")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "tail" },
+      { kind: "part", index: 1, visibility: "always" },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
   });
