@@ -89,6 +89,29 @@ describe("the release uploads what each platform actually installs from", () => 
     expect(manifest.platforms["darwin-aarch64"].url).not.toMatch(/\.dmg$/);
   });
 
+  it("keeps every version and prunes only the alias", () => {
+    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
+
+    // Both releases are written. `v$version` is the archive; `$RELEASE_TAG` is the alias whose URL
+    // is compiled into shipped clients.
+    expect(workflow).toMatch(/publish_to "v\$version"/);
+    expect(workflow).toMatch(/publish_to "\$RELEASE_TAG"/);
+
+    // **The archive must never be pruned** — keeping its assets is the entire point of having it.
+    // Asserted as "no delete-asset names anything but the alias" rather than by counting, so a
+    // second prune loop added later cannot slip past.
+    const deletions = workflow.match(/gh release delete-asset \S+/g) ?? [];
+    expect(deletions.length).toBeGreaterThan(0);
+    for (const deletion of deletions) {
+      expect(deletion).toMatch(/delete-asset "\$RELEASE_TAG"/);
+    }
+
+    // Each manifest describes its own release. If the archive carried the alias's base URL, every
+    // archived manifest would silently start describing whatever shipped last.
+    expect(workflow).toMatch(/--base-url "\$base\/v\$VERSION"/);
+    expect(workflow).toMatch(/--base-url "\$base\/\$\{RELEASE_TAG\}"/);
+  });
+
   it("offers the .AppImage itself as the Linux update, signed in place", () => {
     // Linux reuses one file for both roles, so the trap here is the reverse of the macOS one: the
     // `.sig` sits in the same directory and ends in a superset of the installer's name. A pattern

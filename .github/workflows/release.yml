@@ -71,9 +71,10 @@ env:
   # updater can fetch without credentials, while this repository stays private. Changing this to an
   # object store later needs no client change: the manifest is a plain static file either way.
   RELEASES_REPO: AlayaCapybara/gear-cadre-releases
-  # One rolling tag, replaced on every release, rather than one tag per version. The feed URL below
-  # is compiled into clients that have already shipped, so it has to stay constant while versions
-  # move - which a per-version tag would not. See the publish step for what this costs.
+  # The **alias** tag, not the only one. Every publish writes two releases: `v<version>`, which is
+  # kept forever, and this rolling one, which mirrors the newest. The alias exists because the feed
+  # URL is compiled into clients that have already shipped and therefore has to stay constant while
+  # versions move - which a per-version tag alone cannot do. See the publish step.
   RELEASE_TAG: latest
 
 jobs:
@@ -567,23 +568,49 @@ jobs:
           done
           find artifacts -type f | sort
 
-      - name: Compose latest.json
+      # **Two manifests, because there are two releases and each must describe itself.**
+      #
+      # The rolling `latest` release needs URLs under `/download/latest/`, which is what shipped
+      # clients poll and must never move. The archival `v<version>` release needs URLs under its own
+      # tag - if it carried the rolling ones, every archived manifest would silently start
+      # describing whatever was published *last* rather than what sits beside it, which is the exact
+      # property an archive exists to not have.
+      #
+      # `update-manifest.mjs` always writes `<dir>/latest.json`, so this runs it twice and stashes
+      # each result. The rolling one is restored last because the upload step reads it from there.
+      - name: Compose the manifests
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          base="https://github.com/${RELEASES_REPO}/releases/download/${RELEASE_TAG}"
-          node packages/client/scripts/update-manifest.mjs --version "$VERSION" --base-url "$base" --dir artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+          base="https://github.com/${RELEASES_REPO}/releases/download"
 
-      # One rolling release under the `latest` tag, replaced each time, rather than a tag per
-      # version. Every published URL is then constant - the feed shipped clients poll is
-      # `.../releases/download/latest/latest.json`, already compiled into builds that are out there,
-      # so it must not move when a version does.
+          node packages/client/scripts/update-manifest.mjs \
+            --version "$VERSION" --base-url "$base/v$VERSION" --dir artifacts > /dev/null
+          cp artifacts/latest.json "$RUNNER_TEMP"/latest.versioned.json
+
+          node packages/client/scripts/update-manifest.mjs \
+            --version "$VERSION" --base-url "$base/${RELEASE_TAG}" --dir artifacts \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # **Two releases per publish, and they are not redundant.**
       #
-      # The cost, stated because it is real: no download history. Replacing a release removes the
-      # previous installers, so nobody can fetch an older build and there is nothing to roll back
-      # to. Acceptable while the updater only moves forward; revisit alongside rollback.
+      #   * `v<version>` is the archive. It is created once, never pruned and never replaced, so
+      #     every build that ever shipped stays downloadable and there is something to roll back
+      #     *to*. This is what the previous single-rolling-release design could not offer: replacing
+      #     one release deletes its assets, so the history was one build deep.
+      #   * `latest` is an alias, and it exists because **shipped clients have a URL compiled into
+      #     them**. `CADRE_UPDATE_FEED_URL` is baked in at build time and points at
+      #     `/releases/download/latest/latest.json`, so that path must keep resolving to the newest
+      #     build forever. A tag that moved would break it; a tag per version cannot serve it.
+      #
+      # The archive is written first and the alias last. A client polling mid-publish then either
+      # sees the previous release in full or the new one in full - never a manifest naming assets
+      # that are still uploading.
+      #
+      # Nightlies take a version each (`0.1.<run_number>`), so releases accumulate at roughly one a
+      # day. That is the intended trade: cheap on GitHub, and the alternative is having no history.
       - name: Publish
         shell: bash
         env:
@@ -593,30 +620,47 @@ jobs:
           version="${{ needs.version.outputs.version }}"
           notes="CADRE ${version}. Unsigned by Apple/Microsoft; see the source repository's docs/install.md."
 
-          if gh release view "$RELEASE_TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
-            # Retitled every time: the tag is constant, so without this the page would go on
-            # advertising whatever version was published first.
-            gh release edit "$RELEASE_TAG" --repo "$RELEASES_REPO" --title "CADRE $version" --notes "$notes"
-          else
-            gh release create "$RELEASE_TAG" --repo "$RELEASES_REPO" --title "CADRE $version" --notes "$notes"
-          fi
-
-          # Artifacts first, manifest last, and never the other way round: until `latest.json` names
-          # them a client polling mid-publish simply sees the old release, whereas publishing the
-          # manifest first would point every client at URLs that 404.
-          # `-print0` / `-0`: see the normalisation step above. The names no longer contain spaces,
-          # but a path list split on whitespace is the kind of bug that comes back the moment
-          # somebody renames the product, so it is delimited properly rather than left to luck.
+          # `-print0` / `-0` throughout: `productName` has a space in it, and while the
+          # normalisation step above has already removed those, a path list split on whitespace is
+          # the kind of bug that comes back the moment somebody renames the product.
           find artifacts -type f ! -name latest.json -print0 | sort -z > "$RUNNER_TEMP"/uploads.nul
           if [ ! -s "$RUNNER_TEMP"/uploads.nul ]; then
             echo "::error::no artifacts to publish" >&2
             exit 1
           fi
-          xargs -0 -a "$RUNNER_TEMP"/uploads.nul gh release upload "$RELEASE_TAG" --repo "$RELEASES_REPO" --clobber
 
-          # Prune what an earlier release left behind. Installer filenames carry the version, so
-          # without this the rolling release accumulates every build ever published and offers stale
-          # downloads beside the current one.
+          # No `--target`: it would have to name a commitish **in the releases repository**, and the
+          # SHA that produced this build lives in the source repository instead. So the tag lands on
+          # that repo's default branch HEAD, which is meaningless but harmless - it holds no source,
+          # and the tag is only ever a label for a set of assets.
+          #
+          # `edit` after `create` rather than instead of it: the title has to be reasserted on every
+          # publish for the alias, whose tag never changes, and asserting it unconditionally means
+          # the two paths cannot drift.
+          publish_to() {
+            local tag="$1" title="$2" manifest="$3"
+            if gh release view "$tag" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+              gh release edit "$tag" --repo "$RELEASES_REPO" --title "$title" --notes "$notes"
+            else
+              gh release create "$tag" --repo "$RELEASES_REPO" --title "$title" --notes "$notes"
+            fi
+            xargs -0 -a "$RUNNER_TEMP"/uploads.nul \
+              gh release upload "$tag" --repo "$RELEASES_REPO" --clobber
+            gh release upload "$tag" --repo "$RELEASES_REPO" --clobber "$manifest"
+          }
+
+          # --- the archive -------------------------------------------------------------------
+          # Re-running the same version overwrites its own assets (--clobber) rather than failing,
+          # which is what makes a re-dispatch of a failed publish safe.
+          publish_to "v$version" "CADRE $version" "$RUNNER_TEMP"/latest.versioned.json
+
+          # --- the alias ---------------------------------------------------------------------
+          publish_to "$RELEASE_TAG" "CADRE $version (latest)" artifacts/latest.json
+
+          # Prune what an earlier release left behind - **on the alias only**. Installer filenames
+          # carry the version, so without this the alias accumulates every build ever published and
+          # offers stale downloads beside the current one. The archive is deliberately not pruned:
+          # keeping its assets is its entire purpose.
           xargs -0 -a "$RUNNER_TEMP"/uploads.nul -n1 basename > "$RUNNER_TEMP"/keep.txt
           echo latest.json >> "$RUNNER_TEMP"/keep.txt
           gh release view "$RELEASE_TAG" --repo "$RELEASES_REPO" --json assets --jq '.assets[].name' > "$RUNNER_TEMP"/have.txt
@@ -627,5 +671,16 @@ jobs:
             fi
           done < "$RUNNER_TEMP"/have.txt
 
-          gh release upload "$RELEASE_TAG" --repo "$RELEASES_REPO" --clobber artifacts/latest.json
-          echo "published CADRE $version to https://github.com/${RELEASES_REPO}/releases/tag/${RELEASE_TAG}" >> "$GITHUB_STEP_SUMMARY"
+          # **`v<version>` is marked GitHub's "Latest", not the alias.** Those are different things
+          # sharing a word: `/releases/download/latest/` is the tag literally named `latest`, while
+          # `/releases/latest` is GitHub's redirect to whichever release carries this flag. Pointing
+          # the flag at the real version means the repo's front page and that redirect both name a
+          # build someone can reason about, while the alias keeps serving the compiled-in feed.
+          gh release edit "v$version" --repo "$RELEASES_REPO" --latest
+          gh release edit "$RELEASE_TAG" --repo "$RELEASES_REPO" --latest=false
+
+          {
+            echo "published CADRE $version"
+            echo "- archive: https://github.com/${RELEASES_REPO}/releases/tag/v${version}"
+            echo "- alias:   https://github.com/${RELEASES_REPO}/releases/tag/${RELEASE_TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
