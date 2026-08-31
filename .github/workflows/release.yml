@@ -292,11 +292,23 @@ jobs:
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
+          # Three groups, and the third is the one that is easy to get wrong.
+          #
+          #   1. a toolchain and the things `checkout`/`pnpm`/`cargo` need;
+          #   2. Tauri's own documented Linux prerequisites (webkit, ssl, rsvg, xdo, appindicator);
+          #   3. **binaries the AppImage bundler and `linuxdeploy-plugin-gtk` shell out to.** These
+          #      are not linked against and so appear in no `-dev` package's dependencies, which is
+          #      why a build that compiles perfectly still dies at bundling. `xdg-utils` is the one
+          #      that bit (`xdg-open binary not found`); `libglib2.0-bin` carries
+          #      `glib-compile-schemas`, `libgdk-pixbuf2.0-dev` carries `gdk-pixbuf-query-loaders`,
+          #      and `librsvg2-common` is the pixbuf SVG loader without which the app's own icon
+          #      cannot be rasterised.
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl file git pkg-config \
             desktop-file-utils patchelf xz-utils \
             libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev libxdo-dev \
-            libayatana-appindicator3-dev
+            libayatana-appindicator3-dev \
+            xdg-utils libglib2.0-bin libgdk-pixbuf2.0-dev librsvg2-common
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --default-toolchain none --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
