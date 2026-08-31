@@ -181,6 +181,22 @@ const REGISTRY = {
       "test drives. The test is `#[ignore]`d and panics rather than skips when it is unset, so " +
       "cargo reports it as ignored rather than as passing.",
   },
+  CADRE_CORPUS: {
+    kind: "ignored-by-default",
+    why:
+      "The root of Claude transcripts `cadre-adapter`'s `corpus_thread_replay` walks, replacing the " +
+      "`~/.claude/projects` it defaults to. The whole test is `#[ignore]`d because CI has no such " +
+      "directory, so cargo reports it as not run rather than as passing — and the variable is an " +
+      "override for where to look, never the thing that decides whether it looks.",
+  },
+  CADRE_TRANSCRIPT: {
+    kind: "ignored-by-default",
+    why:
+      "The `.jsonl` `cadre-adapter`'s `live_transcript_probe` tails to report what the real " +
+      "`ClaudeTailAdapter` makes of it. A diagnostic rather than an assertion, `#[ignore]`d and " +
+      "named as needing this in its own `#[ignore]` reason, so an unset variable is a visible " +
+      "non-run.",
+  },
   ANTHROPIC_AUTH_TOKEN: {
     kind: "ignored-by-default",
     why:
