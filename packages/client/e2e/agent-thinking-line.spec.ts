@@ -204,9 +204,18 @@ test.describe("the agent activity line", () => {
    *   that arrives later, which is the harder half.
    */
   test("sits inside the transcript, under the turn that started it", async ({ page }) => {
-    // Short on purpose: at the default height this transcript does not fill the box, so the
-    // visible-band assertion below would hold because nothing could be out of view.
-    await page.setViewportSize({ width: 900, height: 420 });
+    /*
+      Short on purpose: at the default height this transcript does not fill the box, so the
+      visible-band assertion below would hold because nothing could be out of view.
+
+      **Re-calibrated from 420, and the precondition below is what caught it.** The markdown
+      typographic theme (`9ccd4356`) tightened the transcript enough that it no longer overflowed 420
+      px, so `scrollHeight - clientHeight` was 0 and the case failed on its own precondition rather
+      than on its claim — which is the precondition doing exactly its job. A height, not a `toPass`
+      loop: the number is a property of this fixture and should be re-derived when the fixture
+      changes, not searched for at runtime.
+    */
+    await page.setViewportSize({ width: 900, height: 320 });
     await gotoScenario(page, "session-agent-thinking");
 
     const strip = page.locator('[data-transcript-viewport] [data-testid="agent-activity"]');

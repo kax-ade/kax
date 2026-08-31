@@ -48,10 +48,23 @@ test.describe("the transcript's end", () => {
     await expect.poll(distanceFromEnd).toBeLessThan(2);
 
     const grew = await viewport.evaluate((el) => el.scrollHeight);
-    // A rule in `<head>`, so nothing inside the transcript mutates. `!important` because the
-    // bubbles' own `leading-relaxed` is a utility class and would otherwise win on specificity.
+    /*
+      A rule in `<head>`, so nothing inside the transcript mutates. `!important` because the turn's
+      own `leading-relaxed` is a utility class and would otherwise win on specificity.
+
+      **It has to reach the paragraph, not the turn.** This targeted `[data-turn="assistant"]` alone,
+      and the markdown typographic theme (`9ccd4356`) gave `p` an explicit `line-height` — so the
+      rule set 42px on a container whose only child kept its own 24px and the content did not grow at
+      all. Measured: the turn's box stayed at 135.98px and `scrollHeight` at 260 across the swap, so
+      the case failed on the precondition below rather than on its claim.
+
+      That precondition is the reason this was a five-minute diagnosis instead of a silent hole: a
+      test whose way of growing the content has stopped working must say so, not pass.
+    */
     await page.addStyleTag({
-      content: '[data-transcript-viewport] [data-turn="assistant"] { line-height: 3 !important; }',
+      content:
+        '[data-transcript-viewport] [data-turn="assistant"],'
+        + '[data-transcript-viewport] [data-turn="assistant"] p { line-height: 3 !important; }',
     });
     // Asserted rather than assumed: a rule that failed to match would leave this case passing for
     // the reason the bug does not apply, which is the one way it must not be allowed to be green.
