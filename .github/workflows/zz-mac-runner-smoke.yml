@@ -10,8 +10,11 @@ name: mac runner smoke
 # **DMG** as well as the `.app`. That is the step most likely to fail on a build box: Tauri's DMG
 # bundler drives Finder through AppleScript, so it needs a real GUI login session. Proving it here
 # is what tells us whether the runner may be a LaunchDaemon or must stay a per-user LaunchAgent.
+# `push:` scoped to this branch rather than `workflow_dispatch:`, because a dispatchable workflow
+# has to exist on the default branch first - and the whole point is to verify before merging.
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/mac-self-hosted-runner]
 
 jobs:
   smoke:
