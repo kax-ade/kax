@@ -538,29 +538,21 @@ test("relay controls name the working path instead of offering a dead join form"
 });
 
 /**
- * The first step of sign-in offers a relay this build actually carries.
+ * Sign-in goes to a relay this build actually carries, without being asked which.
  *
  * In a real browser rather than jsdom because the value under test is a Vite `define`, and vitest
  * resolves the config in its own mode -- the constant it sees is never the one the dev server
  * bakes in. `officialRelay.test.ts` pins the define per mode; this pins what the define turns into
- * on screen. Both exist because the regression was invisible: the option is *hidden* when the URL
- * is empty, so a define reaching nothing looked like a design decision rather than a missing one.
+ * on screen. Both exist because the regression is invisible: an empty define means the dialog
+ * opens on the *address box* instead, which looks like a design decision rather than a missing
+ * value.
  */
-test("the relay step offers the dev relay this build was served with", async ({ page }) => {
+test("sign-in contacts the dev relay this build was served with", async ({ page }) => {
   await gotoScenario(page, "signin-relay-step-dev-default");
 
-  // Renamed with the model: the official relay is "the public server" to a reader, and this radio
-  // is the same control the pre-server-model test reached by its old label.
-  const official = page.getByLabel("join the public server");
-  // The regression is the *absence* of this control, and these two assertions catch it whatever
-  // URL the build carries: an empty define hides the radio rather than showing it blank.
-  await expect(official).toBeVisible();
-  // Preselected: a first-run user reaches a working relay by pressing Continue, which is the
-  // whole point of naming one.
-  await expect(official).toBeChecked();
   /*
-   * The address is on screen, not just implied by the label -- and it is the address *this*
-   * server was started with.
+   * The relay being contacted, named on screen. The scenario holds the probe open so this line
+   * stays put; answered, it would be replaced by the password form within one request.
    *
    * Derived rather than hardcoded because the env var is the supported override: a distribution
    * that sets CADRE_OFFICIAL_RELAY_URL and then runs the suite would otherwise fail this test for
@@ -569,10 +561,19 @@ test("the relay step offers the dev relay this build was served with", async ({ 
    *
    * Port 3000 even though the scenarios server listens on 3100, and that is not a bug: the define
    * is baked from `server.port`, so it names the origin `pnpm dev` serves, which is the origin a
-   * developer signs in against. Nothing signs in here -- these scenarios stub fetch.
+   * developer signs in against. Nothing signs in here -- this scenario's fetch never answers.
+   *
+   * Matched as a host because that is what the sentence carries: the whole URL would assert the
+   * catalog's wording as much as the define.
    */
-  const expected = process.env.CADRE_OFFICIAL_RELAY_URL || "http://localhost:3000";
-  await expect(page.getByText(expected, { exact: true })).toBeVisible();
+  const url = new URL(process.env.CADRE_OFFICIAL_RELAY_URL || "http://localhost:3000");
+  await expect(page.getByRole("status")).toContainText(url.host);
+  // The regression this replaces an assertion about a radio with: with an empty define there is
+  // no official screen at all, so the dialog would open on the box instead.
+  await expect(page.getByLabel("invite link or address")).toHaveCount(0);
+  // And the way out to a relay of one's own is on screen from the first frame, not only once the
+  // probe has finished -- a probe that never answers must not be a dead end either.
+  await expect(page.getByRole("button", { name: "Use a custom relay" })).toBeVisible();
 });
 
 test("relay controls name the rail's join when no server is joined", async ({ page }) => {

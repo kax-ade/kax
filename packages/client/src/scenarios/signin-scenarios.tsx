@@ -36,7 +36,13 @@ export function routedFetch(routes: Record<string, { status?: number; body?: unk
   }) as unknown as typeof fetch;
 }
 
-const CADRE_VERSION = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+/** Exported so registry.tsx can stub the same probe answer without a second copy of it. */
+export const CADRE_VERSION = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+
+/** A `fetch` that never answers, holding a probe mid-flight for the camera. */
+function heldFetch(): typeof fetch {
+  return (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+}
 
 const CHALLENGE: AltchaChallenge = {
   algorithm: "SHA-256",
@@ -85,29 +91,82 @@ const SERVER: JoinedServer = {
 };
 
 export const signInScenarioNodes: Record<string, ReactNode> = {
-  "signin-relay-step": (
-    <RelayStep
-      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+  /*
+   * The screen the dialog now *opens* on, and the one nearly every real user meets first: the
+   * official relay's own password form, with the way out to a custom relay as one small line
+   * under it.
+   *
+   * The dialog rather than a step, because the footer line is the dialog's and because the point
+   * of the shot is that no chooser stands in front of this. `officialRelayUrl` is pinned: a
+   * development build has none, so without it this is the self-hosted screen below instead.
+   */
+  "signin-official-login": (
+    <SignInDialog
       officialRelayUrl="https://relay.cadre.dev"
-      onResolved={() => {}}
+      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+      onClose={() => {}}
+      onSignedIn={() => {}}
+      onPersist={() => {}}
     />
-  ),
-  "signin-relay-step-self-hosted": (
-    <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} officialRelayUrl="" onResolved={() => {}} />
   ),
 
   /*
-   * The only relay-step scenario that passes no `officialRelayUrl`, and the only one that is
-   * therefore about this *build* rather than about a hypothetical one.
+   * The official relay not answering, which is the state the auto-probe has to be able to fail
+   * into. It is not a dead end: the sentence names the host, `Try again` re-probes, and the
+   * footer still offers a relay of one's own -- three things a spinner alone would not.
+   */
+  "signin-official-unreachable": (
+    <SignInDialog
+      officialRelayUrl="https://relay.cadre.dev"
+      fetchImpl={routedFetch({})}
+      onClose={() => {}}
+      onSignedIn={() => {}}
+      onPersist={() => {}}
+    />
+  ),
+
+  /*
+   * The detour, as it is actually reached: the footer line clicked, so the address box arrives
+   * with the way *back* to the official relay under it.
+   */
+  "signin-custom-relay": (
+    <AutoClickText text="Use a custom relay">
+      <SignInDialog
+        officialRelayUrl="https://relay.cadre.dev"
+        fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+        onClose={() => {}}
+        onSignedIn={() => {}}
+        onPersist={() => {}}
+      />
+    </AutoClickText>
+  ),
+
+  /* The address screen on its own, which is also the *first* screen of a self-hosted build. */
+  "signin-relay-step": (
+    <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} onResolved={() => {}} />
+  ),
+
+  /*
+   * The only sign-in scenario that passes no `officialRelayUrl`, and therefore the only one that
+   * is about this *build* rather than about a hypothetical one.
    *
-   * The two above pin the prop, which makes them stable screenshots and makes them blind to the
-   * define behind it: with `CADRE_OFFICIAL_RELAY_URL` reaching nothing, the state a developer
-   * actually met -- one radio and an empty box -- was the only state with no coverage at all.
-   * Under the scenarios server (`vite --port 3100`, mode development) this renders the dev
-   * fallback, so it fails if that fallback stops arriving.
+   * Everything above pins the prop, which makes them stable screenshots and makes them blind to
+   * the define behind it: with `CADRE_OFFICIAL_RELAY_URL` reaching nothing, the state a
+   * developer actually meets had no coverage at all. Under the scenarios server (`vite`, mode
+   * development) this renders the dev fallback, so it fails if that fallback stops arriving.
+   *
+   * The probe is held open rather than answered, which is what makes the address visible: on the
+   * happy path the define is spent in one `GET /version` and then the password form is all there
+   * is to see. Holding it is not a contrivance -- it is the state of a first run against a relay
+   * that is not up, which in dev is most of them.
    */
   "signin-relay-step-dev-default": (
-    <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} onResolved={() => {}} />
+    <SignInDialog
+      fetchImpl={heldFetch()}
+      onClose={() => {}}
+      onSignedIn={() => {}}
+      onPersist={() => {}}
+    />
   ),
 
   "signin-relay-not-cadre": (
@@ -278,6 +337,42 @@ function AutoFill({ values, children }: { values: Record<string, string>; childr
   );
 }
 
+/**
+ * Clicks a button by its text after mount, for a screen that is reached rather than posed.
+ *
+ * Polls rather than firing once, because the control it is after can arrive a render or two
+ * late -- the footer link exists from first paint, but a shot of a screen *behind* a probe would
+ * be a shot of whatever the probe had done by then. It gives up after a second so a scenario
+ * whose label has been reworded fails as a missing screen rather than spinning forever.
+ *
+ * Searches the whole document rather than its own subtree, because the thing it is clicking is
+ * inside a dialog and Radix portals that to `document.body`: scoping to `node` would find
+ * nothing at all, silently, and photograph the unclicked screen.
+ */
+function AutoClickText({ text, children }: { text: string; children: ReactNode }) {
+  return (
+    <div
+      ref={(node) => {
+        if (!node) return;
+        const deadline = Date.now() + 1000;
+        const tick = (): void => {
+          const target = [...document.querySelectorAll("button")].find(
+            (button) => button.textContent?.trim() === text,
+          );
+          if (target) {
+            target.click();
+            return;
+          }
+          if (Date.now() < deadline) setTimeout(tick, 16);
+        };
+        setTimeout(tick, 0);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** Clicks the one submit button after mount, so the screenshot is of the result. */
 function AutoSubmit({ children }: { children: ReactNode }) {
   return (
@@ -295,8 +390,10 @@ function AutoSubmit({ children }: { children: ReactNode }) {
 export { SignInDialog, WorkspaceDialog };
 /** Titles and blurbs for the sign-in scenarios, kept beside the registry that renders them. */
 export const signInScenarioTitles: Record<string, string> = {
-  "signin-relay-step": "Sign in 1 - which relay",
-  "signin-relay-step-self-hosted": "Sign in 1 - no official relay in this build",
+  "signin-official-login": "Sign in 1 - the official relay, straight away",
+  "signin-official-unreachable": "Sign in 1 - the official relay did not answer",
+  "signin-custom-relay": "Sign in 1b - a relay of your own",
+  "signin-relay-step": "Sign in 1b - the address box on its own",
   "signin-relay-step-dev-default": "Sign in 1 - the official relay this build actually carries",
   "signin-relay-not-cadre": "Sign in 1 - not a CADRE relay",
   "signin-relay-unreachable": "Sign in 1 - unreachable",
@@ -315,10 +412,15 @@ export const signInScenarioTitles: Record<string, string> = {
 };
 
 export const signInScenarioDescriptions: Record<string, string> = {
-  "signin-relay-step": "Official relay or a typed URL; the probe runs before any password is asked for.",
-  "signin-relay-step-self-hosted": "CADRE_OFFICIAL_RELAY_URL unset: the option is hidden, not shown pointing at nothing.",
+  "signin-official-login":
+    "No chooser: the password form for the relay this build carries, and one line out to your own.",
+  "signin-official-unreachable":
+    "The auto-probe failing. Named host, a retry, and the custom-relay line still there.",
+  "signin-custom-relay":
+    "The footer line followed: an address to type, and the way back to the official relay.",
+  "signin-relay-step": "The same box without the dialog around it - a self-hosted build's front door.",
   "signin-relay-step-dev-default":
-    "No prop, so this is the build-time define: a dev server offers its own proxied origin.",
+    "No prop, so this is the build-time define: a dev server probes its own proxied origin.",
   "signin-relay-not-cadre": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
   "signin-relay-unreachable": "Nothing answered. The remedy is the address or the network, not the app.",
   "signin-relay-insecure":

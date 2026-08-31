@@ -41,7 +41,7 @@ describe("RelayStep over http", () => {
   it("warns instead of refusing, and does not resolve on the first click", async () => {
     const onResolved = vi.fn();
     const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="" onResolved={onResolved} />);
+    render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://relay.test");
 
@@ -56,7 +56,7 @@ describe("RelayStep over http", () => {
   it("joins on the second click, and hands on the cleartext origin unchanged", async () => {
     const onResolved = vi.fn();
     const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="" onResolved={onResolved} />);
+    render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://relay.test");
     fireEvent.click(await screen.findByRole("button", { name: "Continue anyway" }));
@@ -74,7 +74,7 @@ describe("RelayStep over http", () => {
   it("still rejects a cleartext origin that is not a relay, after the user says yes", async () => {
     const onResolved = vi.fn();
     const { fetch } = stubFetch({ "http://impostor.test/version": { hello: "world" } });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="" onResolved={onResolved} />);
+    render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://impostor.test");
     fireEvent.click(await screen.findByRole("button", { name: "Continue anyway" }));
@@ -105,7 +105,7 @@ describe("RelayStep over http", () => {
         json: async () => CADRE,
       } as unknown as Response;
     }) as unknown as typeof fetch;
-    render(<RelayStep fetchImpl={impl} officialRelayUrl="" onResolved={onResolved} />);
+    render(<RelayStep fetchImpl={impl} onResolved={onResolved} />);
 
     typeAndContinue("http://old.test");
     fireEvent.change(screen.getByLabelText("invite link or address"), {
@@ -118,24 +118,17 @@ describe("RelayStep over http", () => {
     expect(onResolved).not.toHaveBeenCalled();
   });
 
-  it("drops a standing warning when the public server is selected instead", async () => {
-    const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="https://relay.cadre.dev" onResolved={vi.fn()} />);
-
-    // This is the only case with both options on screen, so it is the only one that has to
-    // select the custom one first -- the others render with no public server to compete.
-    fireEvent.click(screen.getByLabelText("enter an invite link or address"));
-    typeAndContinue("http://relay.test");
-    await screen.findByText("This connection is not encrypted");
-
-    fireEvent.click(screen.getByLabelText("join the public server"));
-
-    expect(screen.queryByRole("button", { name: "Continue anyway" })).toBeNull();
-  });
-
+  /*
+   * The radio-group sibling of this case moved to SignInDialog.test.tsx.
+   *
+   * There used to be a case here for a standing warning being dropped when the *official* radio
+   * was selected instead. There is no radio now -- the official relay is the dialog's first
+   * screen and this one is the detour reached from its footer -- so the same rule ("consent is
+   * about the address on screen") is asserted one level up, where changing relay now happens.
+   */
   it("drops a standing warning when the address is edited", async () => {
     const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="" onResolved={vi.fn()} />);
+    render(<RelayStep fetchImpl={fetch} onResolved={vi.fn()} />);
 
     typeAndContinue("http://relay.test");
     await screen.findByText("This connection is not encrypted");
@@ -152,7 +145,7 @@ describe("RelayStep over http", () => {
   it("says nothing at all about an https relay", async () => {
     const onResolved = vi.fn();
     const { fetch } = stubFetch({ "https://relay.test/version": CADRE });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="" onResolved={onResolved} />);
+    render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("https://relay.test");
 
@@ -164,7 +157,7 @@ describe("RelayStep over http", () => {
   it("does not warn about loopback", async () => {
     const onResolved = vi.fn();
     const { fetch } = stubFetch({ "http://localhost:7878/version": CADRE });
-    render(<RelayStep fetchImpl={fetch} officialRelayUrl="" onResolved={onResolved} />);
+    render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://localhost:7878");
 
