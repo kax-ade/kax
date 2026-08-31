@@ -258,6 +258,29 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * duplicate.
    */
   title: z.string().min(1).optional(),
+  /**
+   * The daemon has **not yet decided** what this conversation is about.
+   *
+   * `title` alone cannot say this, and the difference is the whole reason this field exists.
+   * `undefined` there covers two states a reader must not confuse: a title that has not been derived
+   * *yet*, and a transcript that was read and turned out to have nothing to derive from. The first is
+   * a moment; the second is permanent.
+   *
+   * A client that wants to avoid showing a row named after its folder — which is what
+   * `name` falls back to, and which flashes for as long as the derivation takes — should hide the row
+   * while this is `true` and show it however it is named once this is gone. **Hiding on
+   * `title === undefined` instead would hide the untitleable rows for ever**, which is the failure
+   * mode this field is shaped to prevent: every conversation that starts `true` is guaranteed to stop
+   * being `true`, whether or not a title was found.
+   *
+   * Only ever set on a conversation *discovery* found. A conversation CADRE spawned is named by the
+   * person who spawned it, so there is no derivation to wait for and no flash to avoid.
+   *
+   * `undefined` rather than `false` when settled, so the field costs nothing on the wire for the
+   * overwhelming majority of rows and an older daemon that never sets it reads as "nothing pending" —
+   * which is exactly how it behaved.
+   */
+  titlePending: z.boolean().optional(),
   projectId: ProjectId.optional(),
   worktreeId: WorktreeId.optional(),
   status: SessionStatus,

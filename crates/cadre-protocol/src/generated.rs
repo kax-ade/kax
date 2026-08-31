@@ -658,6 +658,8 @@ pub enum ClientCommand {
     DaemonShutdownCmd(DaemonShutdownCmd),
     /// `type`: `machine.models.read`
     MachineModelsReadCmd(MachineModelsReadCmd),
+    /// `type`: `machine.models.refresh`
+    MachineModelsRefreshCmd(MachineModelsRefreshCmd),
     /// `type`: `machine.models.write`
     MachineModelsWriteCmd(MachineModelsWriteCmd),
     /// `type`: `machine.providers.read`
@@ -790,6 +792,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.models.read") => serde_json::from_value(value)
                 .map(Self::MachineModelsReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.models.refresh") => serde_json::from_value(value)
+                .map(Self::MachineModelsRefreshCmd)
                 .map_err(D::Error::custom),
             Some("machine.models.write") => serde_json::from_value(value)
                 .map(Self::MachineModelsWriteCmd)
@@ -2636,6 +2641,25 @@ pub struct MachineModelsReadCmd {
 impl MachineModelsReadCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.models.read";
+}
+
+/// `#/$defs/MachineModelsRefreshCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModelsRefreshCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor: Option<Vendor>,
+}
+
+impl MachineModelsRefreshCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.models.refresh";
 }
 
 /// `#/$defs/MachineModelsResult`
@@ -5734,6 +5758,8 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub title: Option<String>,
+    #[serde(rename = "titlePending", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title_pending: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub tracked: Option<bool>,
     pub vendor: Vendor,

@@ -44,12 +44,6 @@ async function openConnectionPage(page: Page): Promise<Locator> {
   return connectionBar(page);
 }
 
-async function expandDetails(details: Locator): Promise<void> {
-  if ((await details.getAttribute("open")) === null) {
-    await details.locator("summary").click();
-  }
-}
-
 test("permission prompt exposes allow and deny actions", async ({ page }) => {
   await gotoScenario(page, "permission-prompt");
   await expect(page.getByRole("button", { name: "Allow" })).toBeVisible();
@@ -429,7 +423,21 @@ test("the transcript's measure survives the webfont swap", async ({ page }) => {
     // Tailwind stopped emitting would compute to `none` in both states and compare equal.
     expect(after).toBeCloseTo(before, 0);
     expect(loaded.caps).toEqual(fallback.caps);
-    expect(new Set(loaded.caps)).toEqual(new Set(["min(588px, 80%)"]));
+    /*
+      The measure is the **pane** now — `calc(100% - 2rem)` — rather than 75 characters resolved to
+      588px, so it is immune to the font swap by construction instead of by arithmetic done
+      carefully in one typographic context. The claim above is unchanged and this is still worth
+      pinning for the reason it always was: a `max-w-[...]` Tailwind stopped emitting would compute
+      to `none` in both states and compare equal, so "it did not move" needs a value beside it.
+
+      The `75ch` probe above stays as well. It no longer has anything to do with the measure, and
+      that is exactly why it is still the right precondition: it is the evidence the typographic
+      ground moved at all, which is what stops this passing vacuously.
+    */
+    // `32px`, not `2rem`: this reads the *computed* style, which has already resolved the gutter
+    // against the root font size. That it resolves at all is part of the claim — a `rem` is settled
+    // before first paint, which is precisely what a `ch` was not.
+    expect(new Set(loaded.caps)).toEqual(new Set(["calc(100% - 32px)"]));
   } finally {
     // Idempotent, and unconditional: a failure above would otherwise leave the route holding a
     // font request while Playwright's own failure screenshot waits on `document.fonts.ready`, and
@@ -782,7 +790,7 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   }
 
   // Tool machinery stays monospace on the agent's side rather than becoming speech.
-  const tool = page.locator("details").filter({ hasText: "Read" }).first();
+  const tool = page.locator('[data-tool-call="Read"]').first();
   await expect(tool).toBeVisible();
   const toolBox = (await tool.boundingBox())!;
   expect(toolBox.x).toBeLessThan(centre);
@@ -856,16 +864,37 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
         // `sr-only` is a 1px box that clips its text on purpose - that is what makes it invisible -
         // so it overflows by construction and says nothing about layout.
         .filter((node) => !node.classList.contains("sr-only"))
+        /*
+          And so does a row that ends in an ellipsis. A collapsed tool preview is one row per line
+          by design - three lines, whatever length they are - so `scrollWidth > clientWidth` is the
+          feature rather than the defect there, exactly as it is for `sr-only`.
+
+          Filtered on the *declaration* rather than on a class name: `text-overflow: ellipsis` is
+          the box saying "I cut on purpose", which is the property this check wants to exempt, and
+          it cannot drift the way a class list can. Everything without it is still held to the rule
+          - which is the case this test was written for, a part that lost `break-words` when the
+          viewport stopped supplying it and pushed an 80-character path past the edge.
+        */
+        .filter((node) => getComputedStyle(node).textOverflow !== "ellipsis")
         .filter((node) => node.scrollWidth > node.clientWidth + 1)
         .map((node) => `${node.tagName}.${node.className}`),
     );
   expect(await overflowing()).toEqual([]);
-  // Again narrow, where the 80% cap takes over from the 75ch one.
+  // Again narrow, which is where the gutter is worth the least and therefore worth checking.
   await page.setViewportSize({ width: 520, height: 800 });
   expect(await overflowing()).toEqual([]);
   const narrowBox = (await viewport.boundingBox())!;
   const narrowAgent = (await agent.boundingBox())!;
-  expect(narrowAgent.width).toBeLessThanOrEqual(narrowBox.width * 0.85);
+  /*
+    A gutter survives, stated in pixels rather than as a fraction.
+
+    This was `<= 85%` of the pane, from the measure's old `80%` arm. The measure is the pane less a
+    fixed `2rem` now, so at 520px a bubble is legitimately ~88% of it and a proportional bound says
+    nothing about what the gutter is *for*: leaving an edge the eye can tell "mine" from "theirs"
+    by. That is a distance, so it is asserted as one - and a fixed gutter is exactly the thing a
+    percentage would stop pinning as the pane grows.
+  */
+  expect(narrowBox.width - narrowAgent.width).toBeGreaterThanOrEqual(24);
 });
 
 test("local boot is usable with no server joined and no login gate", async ({ page }) => {
@@ -1167,17 +1196,22 @@ test("protocol skew warns and offers Restart while keeping the connection", asyn
 test("tool-calls scenario exposes tool inputs and results", async ({ page }) => {
   await gotoScenario(page, "tool-calls");
 
-  const readDetails = page.locator("details").filter({ hasText: "Read" }).first();
-  await expandDetails(readDetails);
-  await expect(readDetails.locator("pre").filter({ hasText: "packages/client/src/components/TranscriptView.tsx" })).toBeVisible();
+  // The header names the file without being asked, which is the point of the rewrite: the path
+  // used to be reachable only by opening a JSON payload.
+  const read = page.locator('[data-tool-call="Read"]').first();
+  await expect(read).toContainText("packages/client/src/components/TranscriptView.tsx");
+  // Three lines of the result, and the rest behind a count rather than behind a disclosure.
+  await expect(read).toContainText("currently routes every event through lineFor");
 
-  const resultDetails = page.locator("details").filter({ hasText: "tool-read-transcript" }).first();
-  await expandDetails(resultDetails);
-  await expect(resultDetails.locator("pre").filter({ hasText: "currently routes every event through lineFor" })).toBeVisible();
+  // Expanding adds the call's whole input, which the header only summarises.
+  await expect(read).not.toContainText("file_path");
+  await read.getByRole("button").first().click();
+  await expect(read).toContainText("file_path");
 
-  const objectResultDetails = page.locator("details").filter({ hasText: "tool-summary" }).first();
-  await expandDetails(objectResultDetails);
-  await expect(objectResultDetails.locator("pre").filter({ hasText: '"complete": true' })).toBeVisible();
+  const summarize = page.locator('[data-tool-call="Summarize"]').first();
+  await expect(summarize).toContainText("+8 lines");
+  await summarize.getByRole("button").first().click();
+  await expect(summarize).toContainText('"complete": true');
 });
 
 /**

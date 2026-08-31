@@ -219,6 +219,13 @@ pub const DEFAULT_RESCAN: Duration = Duration::from_secs(15);
 pub const FALLBACK_RESCAN: Duration = Duration::from_secs(2);
 /// Debounce for watcher wakeups: an agent writing a transcript fires many events.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// Consecutive sweeps that must find a tailer frozen beside a growing file before it is rebuilt.
+///
+/// Two, so the alarm spans a full sweep interval either side of a single observation. One would
+/// fire on a tailer that happened to be mid-read of a large append when the sweep stat'ed the file;
+/// three would leave a genuinely stalled mirror silent for the better part of a minute, and the
+/// whole complaint is that it was silent indefinitely.
+pub const STALL_STRIKES: u8 = 2;
 /// Transcripts [`MirrorDiscovery::start`] adopts before returning, newest first.
 ///
 /// **Not a bound on what is reachable.** The rest is hydrated by a task started immediately
@@ -371,7 +378,12 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// Record what a conversation is about. **Not silent, unlike [`Self::mark_modified`]**: a title
     /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
     /// name on every screen until something else happens to it.
-    fn mark_title(&self, session_id: &str, title: &str);
+    ///
+    /// `None` is "the derivation ran and there was nothing to find", which has to be reported for
+    /// the same reason a title does: a client hiding rows until the daemon has decided will hide
+    /// them for ever otherwise. It is the answer for a transcript with neither a vendor title nor a
+    /// human turn inside the read budget.
+    fn mark_title(&self, session_id: &str, title: Option<&str>);
     /// Remember this title across restarts, at the size it was derived from.
     ///
     /// Separate from [`Self::mark_title`] because that one is synchronous — it mutates the summary
@@ -448,6 +460,22 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
     async fn refresh_liveness(&self);
+    /// How far this session's tailer has read, or `None` when it has none.
+    ///
+    /// Half of the stall watchdog — see [`MirrorDiscovery::visit`]. Discovery knows the file's
+    /// size; only the manager knows how much of it a tailer has consumed.
+    ///
+    /// **Defaulted to `None`, which disables the watchdog** rather than arming it. `None` reads as
+    /// "there is no tailer to judge", and that is the honest answer for an embedder that does not
+    /// implement this — arming a repair loop against an unimplemented accessor would restart every
+    /// mirror on the machine, forever.
+    fn tail_offset(&self, _session_id: &str) -> Option<u64> {
+        None
+    }
+    /// Rebuild this session's tailer in place, preserving its offset and replay ring.
+    ///
+    /// The repair half. Defaulted to doing nothing, for the same reason as above.
+    async fn remirror(&self, _session_id: &str) {}
 }
 
 /// The knobs. Exactly the shape design D7 proposes for `~/.cadre/config.json`'s `mirror` key, so
@@ -598,6 +626,20 @@ struct Tracked {
     /// at all. Keeping the two eras apart is what stops a stat whose mtime somehow trailed its own
     /// size from ending a session the daemon just watched being written.
     seen_growth: bool,
+    /// The tailer's published byte offset as of the previous sweep, and how many consecutive
+    /// sweeps have found it **frozen while the file grew**.
+    ///
+    /// A tailer polls four times a second and reads in megabyte chunks, so across a 15-second
+    /// sweep interval a healthy one is at end-of-file whenever the writer pauses for an instant.
+    /// One that has stopped — for whatever reason, and the reasons are what this cannot see —
+    /// leaves its offset exactly where it was while the transcript goes on growing. That pair is
+    /// the signature, and neither half means anything alone: an idle conversation has a frozen
+    /// offset and a still file, and a busy one has a moving offset and a growing file.
+    ///
+    /// Two strikes rather than one, because a single sweep can land in a genuine gap — a tailer
+    /// mid-read of a large append, or one materialised in the same instant the sweep ran.
+    tail_offset: Option<u64>,
+    stall_strikes: u8,
     status: MirrorStatus,
     /// False once the summary was dropped to stay under `max_listed_mirrors`. The entry stays
     /// tracked so the next sweep does not re-adopt it and thrash the roster.
@@ -809,19 +851,32 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 continue;
             };
             let title = locate.title(&path).await;
-            {
+            let first_attempt = {
                 // Recorded whether or not a title was found. A transcript with neither a vendor title
                 // nor a human turn is a real answer, and re-asking it on every sweep for the life of
                 // the daemon would be the one case that pays the full read budget forever.
                 let mut state = self.state.lock().expect("mirror state");
                 let Some(entry) = state.tracked.get_mut(&path) else { continue };
+                let first = entry.titled_size.is_none();
                 entry.titled_size = Some(size);
+                first
+            };
+            // **Reported either way**, and the `None` call is not a formality: it is what releases a
+            // row the client is holding back until the daemon has decided what to call it. A
+            // transcript with nothing to derive from would otherwise stay hidden for the life of the
+            // daemon — the one conversation nobody could ever see.
+            //
+            // Only on the *first* read, though. A conversation that had nothing to be called still
+            // has nothing to be called every time it grows, and saying so again answers a question
+            // nobody is still asking — the row was released the first time.
+            if title.is_none() && first_attempt {
+                self.opts.manager.mark_title(&session_id, None);
             }
             if let Some(title) = title {
                 // **Always.** The local list is not the publish scope's business — see
                 // [`MirrorDiscoveryOptions::publish_scope`] on the asymmetry — so the person at the
                 // keyboard keeps the real name of every conversation on their machine.
-                self.opts.manager.mark_title(&session_id, &title);
+                self.opts.manager.mark_title(&session_id, Some(&title));
                 // **Persisted for every conversation on the machine, published or not.**
                 //
                 // This reverses issue #485, which gated the write on the publish scope because a
@@ -1215,6 +1270,59 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     .mark_modified(&existing.session_id, &iso_8601(info.modified_ms));
             }
             if info.size > existing.last_size {
+                // **The stall watchdog.** Asked here, in the growth branch, because a frozen offset
+                // only means anything beside a file that is being written — see `Tracked::tail_offset`
+                // for why neither half is a signal on its own.
+                //
+                // This is a repair rather than a diagnosis, and the distinction is deliberate. The
+                // tail path is correct as far as every test in this workspace can reach: a line
+                // appended after an attach arrives, an evicted mirror that is reopened resumes, and
+                // a replay of 1,278 real transcripts through the thread reconstructor drops
+                // nothing. What is *observed* is a daemon that has been up for hours delivering
+                // nothing for a conversation a freshly started one delivers 264 events for. So
+                // rather than guess at the mechanism, this watches the one invariant that must hold
+                // whatever the mechanism is — a tailer on a growing file makes progress — and
+                // rebuilds the tailer when it does not.
+                let stalled = {
+                    let previous_size = existing.last_size;
+                    let offset = self.opts.manager.tail_offset(&existing.session_id);
+                    let mut state = self.state.lock().expect("mirror state");
+                    match (offset, state.tracked.get_mut(path)) {
+                        (Some(offset), Some(entry)) => {
+                            // Behind the size this sweep *already* saw, and not a byte further on
+                            // than last time. Compared against the previous sweep's size rather
+                            // than this one's, so a tailer that is merely mid-append is not accused.
+                            let frozen =
+                                offset < previous_size && entry.tail_offset == Some(offset);
+                            entry.stall_strikes = if frozen {
+                                entry.stall_strikes.saturating_add(1)
+                            } else {
+                                0
+                            };
+                            entry.tail_offset = Some(offset);
+                            entry.stall_strikes >= STALL_STRIKES
+                        }
+                        // No tailer: a deferred mirror is *supposed* to read nothing.
+                        (None, Some(entry)) => {
+                            entry.tail_offset = None;
+                            entry.stall_strikes = 0;
+                            false
+                        }
+                        _ => false,
+                    }
+                };
+                if stalled {
+                    if let Some(entry) = self.state.lock().expect("mirror state").tracked.get_mut(path) {
+                        entry.stall_strikes = 0;
+                        entry.tail_offset = None;
+                    }
+                    eprintln!(
+                        "[daemon] mirror {} stopped reading a transcript that is still growing; \
+                         rebuilding its tailer",
+                        existing.session_id
+                    );
+                    self.opts.manager.remirror(&existing.session_id).await;
+                }
                 {
                     let mut state = self.state.lock().expect("mirror state");
                     if let Some(entry) = state.tracked.get_mut(path) {
@@ -1331,6 +1439,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     modified_ms,
                     created_ms,
                     seen_growth: false,
+                    // Nothing has tailed this yet, so there is no progress to compare against.
+                    tail_offset: None,
+                    stall_strikes: 0,
                     status: MirrorStatus::Running,
                     listed: false,
                     titled_size: None,

@@ -78,7 +78,7 @@ impl MirrorManager<Tail> for ManagerMirrors {
         );
     }
 
-    fn mark_title(&self, session_id: &str, title: &str) {
+    fn mark_title(&self, session_id: &str, title: Option<&str>) {
         self.0.mark_title(session_id, title);
     }
 
@@ -175,6 +175,14 @@ impl MirrorManager<Tail> for ManagerMirrors {
 
     async fn refresh_liveness(&self) {
         self.0.refresh_liveness().await;
+    }
+
+    fn tail_offset(&self, session_id: &str) -> Option<u64> {
+        self.0.mirror_tail_offset(session_id)
+    }
+
+    async fn remirror(&self, session_id: &str) {
+        self.0.remirror(session_id).await;
     }
 }
 
@@ -350,6 +358,394 @@ fn within(root: &str, cwd: &str) -> bool {
 mod tests {
     use super::*;
     use cadre_daemon_support::mirror::MirrorTuning;
+
+    /// Poll a captured event log until `done`, or give up after ten seconds.
+    ///
+    /// The tailer polls at `MirrorTuning::default().poll` (250 ms), so ten seconds is forty
+    /// chances: long enough that a failure is the mirror not delivering rather than the test being
+    /// impatient.
+    async fn wait_until(
+        seen: &Arc<std::sync::Mutex<Vec<String>>>,
+        done: impl Fn(&[String]) -> bool,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if done(&seen.lock().expect("sink")) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// **The mirror keeps mirroring** — a line appended after someone attached reaches them.
+    ///
+    /// This is the assertion the mirror never had. Everything around it was covered: that a
+    /// transcript is discovered, that a tailer materialises on attach, that stopping one ends its
+    /// stream, that a status flips on growth. What no test anywhere asserted is the thing the
+    /// feature *is* — that while Claude keeps writing, the reader keeps seeing it. The one
+    /// existing live-append test (`claude_tail::tests`, #229) deliberately asserts
+    /// `delivered <= APPENDED`, so a mirror that delivered nothing at all satisfied it.
+    ///
+    /// Written through the real tail adapter and the real `session.attach`, because the seam being
+    /// checked is the whole chain: poll loop -> `ClaudeThread` -> normalizer -> pump -> replay ring
+    /// -> broadcast. A fake adapter would prove only that the daemon forwards what it is handed.
+    #[tokio::test]
+    async fn a_line_appended_after_attach_reaches_the_viewer() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("root");
+        let session_id = "11111111-2222-3333-4444-888888888888";
+        let transcript = projects.join(format!("{session_id}.jsonl"));
+        std::fs::write(
+            &transcript,
+            "{\"uuid\":\"u-1\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\
+             \"message\":{\"role\":\"user\",\"content\":\"started outside cadre\"}}\n",
+        )
+        .expect("transcript");
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+        assert!(manager.is_deferred_mirror(session_id), "discovery adopted nothing");
+
+        // Every event this viewer is sent, as JSON — the payload shape is not what is under test,
+        // only whether the appended words arrive at all.
+        //
+        // **Both halves of the wire, because they are different channels.** A `session.attach` is
+        // answered on the connection's own `reply`, while everything a session emits afterwards is
+        // a *broadcast* to the handlers registered with `on_event` — which is what the socket
+        // server subscribes on behalf of each client. Capturing only the `ReplyContext` sees the
+        // replayed ring and nothing live, so a mirror that never emitted another event again would
+        // look identical to one working perfectly.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let broadcasts = Arc::clone(&seen);
+        let _unsubscribe = manager.on_event(move |event| {
+            if let Ok(json) = serde_json::to_string(&event) {
+                broadcasts.lock().expect("sink").push(json);
+            }
+        });
+        let sink = Arc::clone(&seen);
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "c-1".to_string(),
+            identity: Some(cadre_protocol::generated::Viewer {
+                user_id: "u-1".to_string(),
+                name: "Alice".to_string(),
+                avatar: None,
+            }),
+            binding_id: None,
+            reply: Arc::new(move |event| {
+                if let Ok(json) = serde_json::to_string(&event) {
+                    sink.lock().expect("sink").push(json);
+                }
+            }),
+        };
+        manager
+            .handle(
+                cadre_protocol::generated::ClientCommand::SessionAttach(
+                    cadre_protocol::generated::SessionAttach {
+                        r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                        session_id: session_id.to_string(),
+                        from_seq: 0,
+                    },
+                ),
+                &ctx,
+            )
+            .await;
+        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+
+        // **Wait for the backfill first, and that wait is what makes this test about live append.**
+        // Appending immediately races the tailer's first poll: the line lands before the window is
+        // even opened, arrives as part of the backfill, and the test then passes without a single
+        // byte having been tailed. Measured — that is exactly what the first draft of this did.
+        let backfilled = wait_until(&seen, |events| {
+            events.iter().any(|e| e.contains("started outside cadre"))
+        })
+        .await;
+        assert!(backfilled, "the mirror delivered no backfill, so nothing is caught up yet");
+
+        // Claude writes its next turn, exactly as it does while a human watches.
+        const MARKER: &str = "APPENDED-WHILE-WATCHING";
+        {
+            use std::io::Write as _;
+            let mut file =
+                std::fs::OpenOptions::new().append(true).open(&transcript).expect("append");
+            writeln!(
+                file,
+                "{{\"uuid\":\"u-2\",\"parentUuid\":\"u-1\",\"cwd\":\"C:/work\",\
+                 \"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"id\":\"m-1\",\
+                 \"content\":[{{\"type\":\"text\",\"text\":\"{MARKER}\"}}]}}}}"
+            )
+            .expect("append");
+        }
+
+        let arrived = wait_until(&seen, |events| events.iter().any(|e| e.contains(MARKER))).await;
+        let events = seen.lock().expect("sink").clone();
+        assert!(
+            arrived,
+            "the mirror went silent: {} events reached the viewer after attach, none carrying the \
+             appended turn.\n{}",
+            events.len(),
+            events.join("\n")
+        );
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A mirror that was evicted and reopened keeps mirroring.**
+    ///
+    /// The live-tailer cap (`max_live_mirrors`, 8 by default) means a reader with a real corpus is
+    /// evicting constantly: this machine's daemon lists 485 conversations, so any mirror the reader
+    /// scrolls away from is a candidate the moment the ninth is opened. Eviction is supposed to be
+    /// invisible — the tailer stops, its byte offset and replay ring are snapshotted, and the next
+    /// attach resumes from exactly there.
+    ///
+    /// This is the path the sibling test above cannot reach, and it is the one the reported defect
+    /// lives on: "nothing ever appears live, and reopening the session does not help either". A
+    /// first attach works, so a mirror opened on a quiet daemon looks perfect; it is the *second*
+    /// materialisation that has state behind it.
+    ///
+    /// `max_live_mirrors: 1` rather than a corpus of nine, so the eviction is forced by the rule
+    /// rather than by volume and the test stays a few hundred milliseconds.
+    #[tokio::test]
+    async fn a_mirror_that_was_evicted_and_reopened_still_delivers_new_lines() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("root");
+        let watched = "11111111-2222-3333-4444-aaaaaaaaaaaa";
+        let other = "11111111-2222-3333-4444-bbbbbbbbbbbb";
+        let line = |uuid: &str, text: &str| {
+            format!(
+                "{{\"uuid\":\"{uuid}\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\
+                 \"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+            )
+        };
+        let transcript = projects.join(format!("{watched}.jsonl"));
+        std::fs::write(&transcript, line("u-1", "first turn")).expect("transcript");
+        std::fs::write(projects.join(format!("{other}.jsonl")), line("v-1", "another"))
+            .expect("other transcript");
+
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        // One live tailer at a time, so opening the other conversation evicts this one.
+        deps.max_live_mirrors = 1;
+        let manager = SessionManager::new(deps);
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let broadcasts = Arc::clone(&seen);
+        let _unsubscribe = manager.on_event(move |event| {
+            if let Ok(json) = serde_json::to_string(&event) {
+                broadcasts.lock().expect("sink").push(json);
+            }
+        });
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "c-1".to_string(),
+            identity: Some(cadre_protocol::generated::Viewer {
+                user_id: "u-1".to_string(),
+                name: "Alice".to_string(),
+                avatar: None,
+            }),
+            binding_id: None,
+            reply: Arc::new(|_| {}),
+        };
+        let attach = |id: &str| {
+            let id = id.to_string();
+            let manager = manager.clone();
+            let ctx = ctx.clone();
+            async move {
+                manager
+                    .handle(
+                        cadre_protocol::generated::ClientCommand::SessionAttach(
+                            cadre_protocol::generated::SessionAttach {
+                                r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                                session_id: id,
+                                from_seq: 0,
+                            },
+                        ),
+                        &ctx,
+                    )
+                    .await;
+            }
+        };
+        let detach = |id: &str| {
+            let id = id.to_string();
+            let manager = manager.clone();
+            let ctx = ctx.clone();
+            async move {
+                manager
+                    .handle(
+                        cadre_protocol::generated::ClientCommand::SessionDetach(
+                            cadre_protocol::generated::SessionDetach {
+                                r#type: cadre_protocol::generated::SessionDetach::TYPE.to_string(),
+                                session_id: id,
+                            },
+                        ),
+                        &ctx,
+                    )
+                    .await;
+            }
+        };
+
+        // Open it, and wait for the backfill so the tailer is genuinely caught up before anything
+        // is evicted — an eviction that snapshots an offset nothing has read yet proves nothing.
+        attach(watched).await;
+        assert!(
+            wait_until(&seen, |e| e.iter().any(|x| x.contains("first turn"))).await,
+            "the first attach delivered no backfill"
+        );
+
+        // Scroll away, then open another conversation. Only a mirror with no viewers may be
+        // evicted, so the detach is what makes this one a candidate.
+        detach(watched).await;
+        attach(other).await;
+
+        // Come back to it, exactly as a reader does.
+        attach(watched).await;
+
+        const MARKER: &str = "APPENDED-AFTER-REOPEN";
+        {
+            use std::io::Write as _;
+            let mut file =
+                std::fs::OpenOptions::new().append(true).open(&transcript).expect("append");
+            write!(file, "{}", line("u-2", MARKER)).expect("append");
+        }
+
+        let arrived = wait_until(&seen, |e| e.iter().any(|x| x.contains(MARKER))).await;
+        let events = seen.lock().expect("sink").clone();
+        assert!(
+            arrived,
+            "the reopened mirror went silent: {} events, none carrying the line appended after \
+             it was reopened.\n{}",
+            events.len(),
+            events.join("\n")
+        );
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A tailer nobody is watching is reclaimed without waiting for someone to open another one.**
+    ///
+    /// The cap on live tailers was checked in exactly one place — materialising a new mirror — so it
+    /// was enforced when the set *grew* and at no other time. A mirror becomes evictable when its
+    /// last reader closes the pane, and that materialises nothing, so nothing re-ran the check and
+    /// the tailer went on opening and reading its transcript four times a second for the life of the
+    /// daemon.
+    ///
+    /// Measured on this machine, which is why this is a defect rather than untidiness: a daemon up
+    /// for two and a quarter hours against a 485-conversation corpus had spent 1,160 CPU-seconds,
+    /// 90 threads and 174 MB; the same binary started fresh against the same corpus spent 3.8
+    /// seconds, 52 threads and 39 MB in five minutes.
+    #[tokio::test]
+    async fn a_mirror_with_no_readers_is_reclaimed_by_the_sweep() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("root");
+        let session_id = "11111111-2222-3333-4444-cccccccccccc";
+        std::fs::write(
+            projects.join(format!("{session_id}.jsonl")),
+            "{\"uuid\":\"u-1\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\
+             \"message\":{\"role\":\"user\",\"content\":\"resting\"}}\n",
+        )
+        .expect("transcript");
+
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        // Zero headroom: one live tailer is already over the line, so a single viewerless mirror is
+        // the whole of what the sweep has to notice.
+        deps.max_live_mirrors = 1;
+        let manager = SessionManager::new(deps);
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "c-1".to_string(),
+            identity: Some(cadre_protocol::generated::Viewer {
+                user_id: "u-1".to_string(),
+                name: "Alice".to_string(),
+                avatar: None,
+            }),
+            binding_id: None,
+            reply: Arc::new(|_| {}),
+        };
+        manager
+            .handle(
+                cadre_protocol::generated::ClientCommand::SessionAttach(
+                    cadre_protocol::generated::SessionAttach {
+                        r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                        session_id: session_id.to_string(),
+                        from_seq: 0,
+                    },
+                ),
+                &ctx,
+            )
+            .await;
+        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+
+        // A sweep while somebody is reading must leave it alone — the cap is not a reason to stop
+        // tailing a conversation that is on screen.
+        manager.sweep_live_mirrors().await;
+        assert!(
+            !manager.is_deferred_mirror(session_id),
+            "the sweep stopped a tailer that a reader still had open"
+        );
+
+        // The reader closes the pane. Nothing else happens: no other conversation is opened, which
+        // is precisely the case the old cap could not see.
+        manager
+            .handle(
+                cadre_protocol::generated::ClientCommand::SessionDetach(
+                    cadre_protocol::generated::SessionDetach {
+                        r#type: cadre_protocol::generated::SessionDetach::TYPE.to_string(),
+                        session_id: session_id.to_string(),
+                    },
+                ),
+                &ctx,
+            )
+            .await;
+        manager.sweep_live_mirrors().await;
+        assert!(
+            manager.is_deferred_mirror(session_id),
+            "the tailer is still running for a conversation nobody is watching"
+        );
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn a_discovered_transcript_reaches_the_manager_as_a_deferred_mirror() {

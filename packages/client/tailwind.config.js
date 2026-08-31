@@ -122,9 +122,47 @@ export default {
       borderRadius: { lg: "var(--radius-lg)", md: "var(--radius)", sm: "var(--radius-sm)" },
       fontFamily: { display: "var(--font-display)", sans: "var(--font-body)", mono: "var(--font-mono)" },
       height: { control: "var(--control-h)" },
+      /*
+        `@tailwindcss/typography`, driven by **this app's tokens rather than by `prose-invert`.**
+
+        The plugin ships a light palette and a `prose-invert` modifier for dark, which is a two-mode
+        model. CADRE has runtime themes: `theme/resolve.ts` writes the custom properties below at
+        run time and there are six built-in theme/mode pairs, so a component that picked one of two
+        prose palettes would be right in two of them. Every `--tw-prose-*` is therefore pointed at
+        the token that already carries the answer, and the plugin follows the theme for free —
+        including a theme nobody has written yet.
+
+        `pre` is deliberately transparent. Prose paints fenced code on its own near-black, which is
+        a *third* surface on top of the two the app has, and it would be the wrong one on a filled
+        chat bubble. `Markdown.tsx` keeps supplying `codeSurface`, which already knows which of the
+        two surfaces the fence is sitting on.
+      */
+      typography: {
+        DEFAULT: {
+          css: {
+            "--tw-prose-body": "var(--foreground)",
+            "--tw-prose-headings": "var(--foreground)",
+            "--tw-prose-lead": "var(--muted-foreground)",
+            "--tw-prose-links": "var(--primary)",
+            "--tw-prose-bold": "var(--foreground)",
+            "--tw-prose-counters": "var(--muted-foreground)",
+            "--tw-prose-bullets": "var(--border)",
+            "--tw-prose-hr": "var(--border)",
+            "--tw-prose-quotes": "var(--muted-foreground)",
+            "--tw-prose-quote-borders": "var(--border)",
+            "--tw-prose-captions": "var(--muted-foreground)",
+            "--tw-prose-code": "var(--foreground)",
+            "--tw-prose-pre-code": "var(--foreground)",
+            "--tw-prose-pre-bg": "transparent",
+            "--tw-prose-th-borders": "var(--border)",
+            "--tw-prose-td-borders": "var(--border)",
+          },
+        },
+      },
     },
   },
   plugins: [
+    require("@tailwindcss/typography"),
     require("tailwindcss-animate"),
     /*
       `any-pointer-coarse:` -- Tailwind 4 ships this variant, Tailwind 3 does not, and a row action

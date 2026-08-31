@@ -393,11 +393,29 @@ export function applyMachineSessionView(
 ): SessionSummary[] {
   const span = machineSessionWindowSpan(view.window);
   const since = span === undefined ? undefined : now - span;
-  const visible = since === undefined
-    ? sessions.slice()
-    : sessions.filter((session) =>
-      session.sessionId === keepSessionId
-      || time(lastActivityAt(session, transcripts, liveEventAt)) >= since);
+  const visible = sessions.filter((session) => {
+    if (session.sessionId === keepSessionId) return true;
+    /*
+      **Held back until the daemon has decided what to call it.**
+
+      A discovered conversation is listed before its title is derived — deriving one costs a
+      transcript read, and the roster deliberately does not wait on those — so `name` falls back to
+      the folder in the meantime. On a machine with hundreds of conversations that shows as a column
+      of identical folder names that rename themselves a second later, which is what the reader
+      reported: "there is a flash that the title is dir name".
+
+      Hiding on `titlePending` and **not** on a missing `title` is the whole point of the flag. A
+      transcript with neither a vendor title nor a human turn in it has no title and never will, and
+      hiding on absence would hide those rows for ever. `titlePending` is guaranteed to clear
+      whether or not anything was found — see `SessionManager::mark_title`.
+
+      `keepSessionId` wins above, for the reason it already did: a conversation you have open
+      vanishing from the sidebar reads as a bug however correct the filter was.
+    */
+    if (session.titlePending === true) return false;
+    if (since === undefined) return true;
+    return time(lastActivityAt(session, transcripts, liveEventAt)) >= since;
+  });
 
   return visible.sort((a, b) => {
     /*

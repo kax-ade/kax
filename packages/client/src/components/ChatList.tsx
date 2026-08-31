@@ -301,6 +301,16 @@ function MachineSessions({
   const sessions = applyMachineSessionView(
     host.sessions, { sort, window }, transcripts, liveEventAt, now, activeSessionId,
   );
+  /*
+    Rows the daemon has not yet named, which `applyMachineSessionView` is holding back so that none
+    of them appears as its folder and renames itself a moment later.
+
+    Needed here because the horizon's own empty state below would otherwise explain their absence
+    wrongly: "no sessions in the last 7 days", beside a button offering to widen a window that is
+    not what hid them. A machine whose conversations are merely being read is a machine that is
+    busy, not one that is empty.
+  */
+  const naming = host.sessions.some((session) => session.titlePending === true);
 
   return (
     <>
@@ -340,7 +350,23 @@ function MachineSessions({
         at where the fix lives, because the control that caused this is four pixels above it and
         pointing at it would be worse than doing it.
       */}
-      {sessions.length === 0 && host.sessions.length > 0 && window !== "all" ? (
+      {/*
+        Being read, not empty. Ahead of the horizon's message below and outranking it, because a row
+        held back for naming is hidden by *this* and not by the window — offering to widen the
+        window would be an explanation that is simply untrue, attached to a button that would not
+        help. Says nothing once anything is on screen: a machine listing nine conversations while a
+        tenth is read does not need a note about the tenth.
+      */}
+      {sessions.length === 0 && naming ? (
+        <li
+          role="status"
+          className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground"
+        >
+          <span aria-hidden className="animate-pulse motion-reduce:animate-none">{"✻"}</span>
+          <span className="min-w-0 truncate">{t("session.chatList.naming")}</span>
+        </li>
+      ) : null}
+      {sessions.length === 0 && !naming && host.sessions.length > 0 && window !== "all" ? (
         <li className="flex items-center gap-1.5 px-2 py-1.5 pl-9 text-[11px] text-muted-foreground">
           <span className="min-w-0 truncate">
             {t(window === "7d" ? "session.chatList.windowEmpty7d" : "session.chatList.windowEmpty1m")}

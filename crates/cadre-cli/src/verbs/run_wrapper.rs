@@ -1006,6 +1006,7 @@ mod tests {
                 // A session this wrapper just spawned has said nothing yet, so there is nothing to
                 // derive a title from.
                 title: None,
+        title_pending: None,
                 endpoint: None,
                 last_seq: -1,
                 machine_id: "cli".to_string(),

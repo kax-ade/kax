@@ -1471,6 +1471,58 @@ describe("applyMachineSessionView", () => {
   const lastWeek = session("s-last-week", { startedAt: at(9), modifiedAt: at(9) });
   const spring = session("s-spring", { startedAt: at(70), modifiedAt: at(70) });
 
+  /**
+   * The folder-name flash, removed by not drawing the row at all until it has a name.
+   *
+   * A discovered conversation is listed before its title is derived, so `name` is the folder for a
+   * moment — and on a machine with hundreds of them that is a column of identical folder names that
+   * rename themselves a second later.
+   */
+  it("holds back a row the daemon has not yet named", () => {
+    const pending = session("s-pending", {
+      startedAt: at(0),
+      modifiedAt: at(0),
+      titlePending: true,
+    });
+    expect(ids(applyMachineSessionView([today, pending], view({ window: "all" }), noTranscripts, undefined, NOW)))
+      .toEqual(["s-today"]);
+  });
+
+  /**
+   * The half that decides whether hiding is safe at all.
+   *
+   * A transcript with neither a vendor title nor a human turn has no title and never will, and the
+   * daemon says so by clearing `titlePending` while leaving `title` unset. Hiding on a missing
+   * `title` instead would hide exactly those rows for ever.
+   */
+  it("shows a row the daemon decided has no title, rather than hiding it for ever", () => {
+    const nameless = session("s-nameless", { startedAt: at(0), modifiedAt: at(0) });
+    expect(nameless.title).toBeUndefined();
+    expect(ids(applyMachineSessionView([nameless], view({ window: "all" }), noTranscripts, undefined, NOW)))
+      .toEqual(["s-nameless"]);
+  });
+
+  /**
+   * A conversation you have open must not vanish, which is the rule the window filter already
+   * follows — and it has to outrank this one too, or opening an untitled conversation closes the
+   * row you opened it from.
+   */
+  it("keeps the open conversation even while it is unnamed", () => {
+    const pending = session("s-pending", {
+      startedAt: at(0),
+      modifiedAt: at(0),
+      titlePending: true,
+    });
+    expect(ids(applyMachineSessionView(
+      [pending],
+      view({ window: "all" }),
+      noTranscripts,
+      undefined,
+      NOW,
+      "s-pending",
+    ))).toEqual(["s-pending"]);
+  });
+
   it("drops everything outside the window and keeps everything inside it", () => {
     expect(ids(applyMachineSessionView([today, lastWeek, spring], view(), noTranscripts, undefined, NOW)))
       .toEqual(["s-today"]);

@@ -323,6 +323,20 @@ pub(crate) struct State {
     pub mirror_resume_ids: HashMap<String, String>,
 
     pub session_bindings: HashMap<String, String>,
+    /// What a resting conversation has been *asked* to come back as, until something wakes it.
+    ///
+    /// A conversation nothing is running still has a model picker beside the composer, because the
+    /// composer's own note promises that sending will start the agent again — and a process that is
+    /// about to be started can be started under any model. Choosing one therefore has to be
+    /// recordable without starting anything: a picker that launched a vendor process on selection
+    /// would be a control whose cost nobody agreed to, and one that did nothing at all is the
+    /// defect this map exists to fix.
+    ///
+    /// Consumed by [`crate::SessionManager::awaken`], which is the only place it can be honoured —
+    /// there is no agent to tell until one exists. Not durable: a daemon restart forgets it, which
+    /// is the same tier of promise as `deferred_mirrors`' offsets and for the same reason (the
+    /// binding the conversation actually resumes under is recorded when it resumes).
+    pub pending_rebind: HashMap<String, cadre_protocol::generated::RebindTarget>,
     pub origins: HashMap<String, Origin>,
     /// Conversations awakened or taken over in place, keyed by vendor-native id. Never cleared,
     /// because the transcript outlives the session.
@@ -533,6 +547,7 @@ impl State {
             live_mirror_cap_warned: false,
             mirror_resume_ids: HashMap::new(),
             session_bindings: HashMap::new(),
+            pending_rebind: HashMap::new(),
             origins: HashMap::new(),
             taken_over: HashSet::new(),
             claimed_native_ids: HashSet::new(),
@@ -911,6 +926,13 @@ impl State {
                     summary.name = title;
                 }
             }
+        }
+        // Whatever the chain above settled on, it settled: a remembered title or a name a person
+        // typed is an answer, and a row carrying one has nothing left to wait for. This is what
+        // makes the pending state a *first boot* cost rather than a permanent one — a daemon that
+        // has seen a transcript before names it synchronously, here, and the row is never hidden.
+        if summary.title.is_some() || record.and_then(|record| record.name.as_deref()).is_some() {
+            summary.title_pending = None;
         }
         // **And the other direction: this session still exists.** Issue #369 — nothing deletes a row
         // whose session is gone, so the cap is the table's only pressure, and ordering it by age of
@@ -2063,6 +2085,15 @@ pub(crate) fn discovered_summary(
         // **Not knowable here**, for the reason above: nothing at registration time has read the
         // transcript. `SessionManager::mark_title` fills it in.
         title: None,
+        // ...and this says so out loud, which the `None` above cannot.
+        //
+        // A client that hid every row with no `title` would hide, for ever, the conversations whose
+        // transcript holds nothing to derive one from — a real and permanent answer, not a pending
+        // one. So the undecided state is named rather than inferred: set here for every discovered
+        // conversation, cleared by [`State::apply_session_meta`] when a stored title or a person's
+        // name already answers, and otherwise by `SessionManager::mark_title` when the derivation
+        // finishes — **whether or not it found anything**. Every row that starts pending stops.
+        title_pending: Some(true),
         // **No `mode`.** A conversation nothing of CADRE's is executing has no binding, so there is
         // no mode to report — which is what `mirror` was pretending to be.
         mode: None,
@@ -2113,6 +2144,10 @@ pub(crate) fn spawned_summary(
         // Discovery never reaches a spawned session either — its transcript is claimed — so unlike a
         // mirror this stays `None` until the session is rediscovered after a restart.
         title: None,
+        // **Never pending.** A conversation CADRE started is named by whoever started it, so there
+        // is no derivation to wait on and no folder-name flash to hide. Only a *discovered* row
+        // waits, which is why `discovered_summary` sets this and this one does not.
+        title_pending: None,
         mode: Some(mode),
         model,
         endpoint: None,

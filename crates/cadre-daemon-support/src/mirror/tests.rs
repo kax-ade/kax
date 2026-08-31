@@ -30,6 +30,10 @@ struct RecordingManager {
     /// because the freshness rule under test lives *in* the set — a double with its own comparison
     /// would be asserting the double.
     entries: Mutex<crate::mirror_entry::MirrorEntrySet>,
+    /// What a session's tailer claims to have read, when the test is playing one. `None` — the
+    /// default — is "this mirror has no tailer", which is what a deferred one really answers and
+    /// what leaves the stall watchdog disarmed for every test that is not about it.
+    offsets: Mutex<HashMap<String, u64>>,
 }
 
 /// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
@@ -74,8 +78,14 @@ impl MirrorManager<TestTail> for RecordingManager {
         self.push(format!("{status}:{session_id}"));
     }
 
-    fn mark_title(&self, session_id: &str, title: &str) {
-        self.push(format!("title:{session_id}:{title}"));
+    /// Recorded distinctly for the two answers, because they are two answers. `untitled:` is the
+    /// derivation having *run* and found nothing — the call that releases a row a client is holding
+    /// back, and therefore the one a test asserting that behaviour has to be able to see.
+    fn mark_title(&self, session_id: &str, title: Option<&str>) {
+        match title {
+            Some(title) => self.push(format!("title:{session_id}:{title}")),
+            None => self.push(format!("untitled:{session_id}")),
+        }
     }
 
     /// Recorded separately from `mark_title`, because #485 made them two different decisions: the
@@ -156,6 +166,14 @@ impl MirrorManager<TestTail> for RecordingManager {
 
     async fn forget_entries(&self, paths: &[String]) {
         self.entries.lock().unwrap().forget(paths);
+    }
+
+    fn tail_offset(&self, session_id: &str) -> Option<u64> {
+        self.offsets.lock().unwrap().get(session_id).copied()
+    }
+
+    async fn remirror(&self, session_id: &str) {
+        self.push(format!("remirrored:{session_id}"));
     }
 }
 
@@ -824,6 +842,154 @@ async fn more_transcripts_than_the_old_listed_cap_are_all_listed() {
     );
 }
 
+/// **new** — a transcript with nothing to derive a title from still reports a verdict.
+///
+/// A client hides a discovered row until the daemon has decided what to call it, so that the row
+/// never appears named after its folder and then renamed under the reader's eye. That hiding is only
+/// safe if every row is decided: a transcript with neither a vendor title nor a human turn has no
+/// title and never will, and if the daemon simply said nothing the row would stay hidden for the
+/// life of the daemon — the one conversation nobody could ever see.
+///
+/// Reported **once**, on the first read. It still has nothing to be called each time it grows, and
+/// saying so again answers a question nobody is still asking.
+#[tokio::test]
+async fn reports_a_verdict_for_a_transcript_with_no_title_to_derive() {
+    let root = TempDir::new("cadre-disc");
+    // `write_transcript` writes a record with no `title` field, which is what `TestLocator::title`
+    // reads — so this transcript is genuinely underivable rather than merely unread.
+    let path = write_transcript(&root, "nameless-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    f.discovery.derive_titles().await;
+
+    assert!(
+        f.manager.calls().contains(&"untitled:nameless-1".to_string()),
+        "the derivation found nothing and said nothing, so the row waits for ever: {:?}",
+        f.manager.calls()
+    );
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("title:nameless-1")),
+        "a title was invented for a transcript that has none: {:?}",
+        f.manager.calls()
+    );
+
+    // It grows, is re-read, and still has nothing to be called. The verdict is not repeated.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"nameless-1"}"#);
+    f.discovery.scan_once().await;
+    f.discovery.derive_titles().await;
+    assert_eq!(
+        f.manager.calls().iter().filter(|c| c.as_str() == "untitled:nameless-1").count(),
+        1,
+        "the verdict was repeated on growth: {:?}",
+        f.manager.calls()
+    );
+}
+
+/// **new** — a tailer that has stopped reading a transcript that is still being written is rebuilt.
+///
+/// The reported defect: a mirror stops showing new output, and reopening the session does not help
+/// either. Reopening cannot help, because `session.attach` materialises a tailer only for a mirror
+/// that is *deferred* — one that is already live is left exactly as it is, working or not.
+///
+/// Every mechanism that could explain the stall was tested and none reproduced it: a line appended
+/// after an attach arrives, an evicted mirror that is reopened resumes, a replay of 1,278 real
+/// transcripts through the thread reconstructor drops nothing, and a freshly started daemon
+/// delivers 264 events for the conversation an hours-old one delivers 2 for. So this watches the
+/// invariant instead of the mechanism: a tailer on a file that is growing must make progress. Two
+/// consecutive sweeps that find its offset frozen beside a larger file rebuild it.
+#[tokio::test]
+async fn rebuilds_a_tailer_that_stopped_reading_a_growing_transcript() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "stalled-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered_ids(), vec!["stalled-1".to_string()]);
+
+    // A tailer exists and claims to have read the opening line, and never moves again.
+    f.manager.offsets.lock().unwrap().insert("stalled-1".to_string(), 10);
+
+    // The first growth is the one that learns the offset; there is nothing to compare it against
+    // yet, so it cannot be a strike.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    f.discovery.scan_once().await;
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        "rebuilt on the first observation, with no previous offset to call it frozen against"
+    );
+
+    // Strike one.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    f.discovery.scan_once().await;
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        "rebuilt on one strike; a single sweep can land mid-read of a large append"
+    );
+
+    // Strike two.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"stalled-1"}"#);
+    f.discovery.scan_once().await;
+    assert!(
+        f.manager.calls().contains(&"remirrored:stalled-1".to_string()),
+        "the tailer was left stopped on a transcript that grew three times: {:?}",
+        f.manager.calls()
+    );
+}
+
+/// **new** — the other half, and the one that decides whether the watchdog is safe to arm.
+///
+/// A rebuild is cheap but not free, and a watchdog that fires on a *healthy* tailer would restart
+/// every mirror on the machine every fifteen seconds. Neither half of the signature means anything
+/// alone: an idle conversation has a frozen offset beside a still file, and a busy one has a moving
+/// offset beside a growing file. Only frozen-beside-growing is a stall.
+#[tokio::test]
+async fn leaves_a_tailer_that_is_keeping_up_alone() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "healthy-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    for round in 0..4 {
+        append(&path, r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#);
+        // Reading along with the file, as a tailer that is working does.
+        let read_to = std::fs::metadata(&path).unwrap().len();
+        f.manager.offsets.lock().unwrap().insert("healthy-1".to_string(), read_to);
+        f.discovery.scan_once().await;
+        assert!(
+            !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+            "round {round}: rebuilt a tailer that was keeping up: {:?}",
+            f.manager.calls()
+        );
+    }
+
+    // And a mirror with no tailer at all is not a stalled one: a deferred mirror reads nothing by
+    // design, which is the state most mirrors on a real machine are in.
+    f.manager.offsets.lock().unwrap().remove("healthy-1");
+    for _ in 0..3 {
+        append(&path, r#"{"type":"user","cwd":"/x","sessionId":"healthy-1"}"#);
+        f.discovery.scan_once().await;
+    }
+    assert!(
+        !f.manager.calls().iter().any(|c| c.starts_with("remirrored:")),
+        "rebuilt a mirror that has no tailer to rebuild: {:?}",
+        f.manager.calls()
+    );
+}
+
 /// The roster's answer to "when was this last worked on". `startedAt` is only when this daemon
 /// first saw the file, which for a session a human has been in for hours is off by hours.
 #[tokio::test]
@@ -1083,11 +1249,14 @@ async fn flips_an_ended_mirror_back_to_running_when_its_file_grows_again() {
     *clock.lock().unwrap() = 2500;
     f.discovery.scan_once().await; // growth -> running
 
+    // `untitled:` alongside `modified:`: this fixture's transcript has no title to derive, so the
+    // derivation reports that once. It is a fact about the *name*, and this test is about the
+    // status flips — the same reason `modified:` was already filtered out.
     let statuses: Vec<String> = f
         .manager
         .calls()
         .into_iter()
-        .filter(|call| !call.starts_with("modified:"))
+        .filter(|call| !call.starts_with("modified:") && !call.starts_with("untitled:"))
         .collect();
     assert_eq!(
         statuses,
@@ -1538,11 +1707,12 @@ async fn re_lists_a_mirror_that_was_dropped_for_the_cap_and_became_active_again(
     append(&a, r#"{"type":"user","cwd":"/x","sessionId":"aaa-1"}"#);
     f.discovery.scan_once().await; // aaa-1 grew, so it takes the slot back
 
+    // As above: these fixtures have no derivable title, and this test is about listing.
     let lifecycle: Vec<String> = f
         .manager
         .calls()
         .into_iter()
-        .filter(|call| !call.starts_with("modified:"))
+        .filter(|call| !call.starts_with("modified:") && !call.starts_with("untitled:"))
         .collect();
     assert_eq!(
         lifecycle,
