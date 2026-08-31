@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
@@ -75,7 +75,6 @@ function renderDialog(props: Partial<Parameters<typeof SignInDialog>[0]> = {}) {
 }
 
 async function signIn(): Promise<void> {
-  const { fireEvent } = await import("@testing-library/react");
   fireEvent.change(screen.getByLabelText("invite link or address"), { target: { value: "https://relay.test" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
@@ -83,6 +82,130 @@ async function signIn(): Promise<void> {
   fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse" } });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 }
+
+/**
+ * Which relay, and how little the common path has to say about it.
+ *
+ * The chooser these cases replace was two radios and a `Continue`, in front of everybody, with
+ * the official relay preselected — a screen whose only content was a decision already made. So
+ * the official relay is now the dialog's first screen and a relay of your own is one small line
+ * at the foot of it, and what follows pins the parts of that which are easy to get wrong: no
+ * chooser in front of the common case, no dead end when the official relay is down, no way to
+ * be signing in to one relay behind a warning about another, and nothing at all offered once
+ * enrolment has committed state on the relay.
+ *
+ * Every case passes `officialRelayUrl`, because `CADRE_OFFICIAL_RELAY_URL` is a Vite define and
+ * vitest does not apply it: without the prop this suite would only ever exercise the
+ * self-hosted build, which is exactly the path that is *not* changing.
+ */
+const OFFICIAL = "https://official.test";
+
+describe("SignInDialog relay choice", () => {
+  it("opens on the official relay's own sign-in, with no chooser in front of it", async () => {
+    renderDialog({ officialRelayUrl: OFFICIAL });
+
+    // The password form, reached without a click: the probe runs on mount.
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    expect(screen.queryByLabelText("invite link or address")).toBeNull();
+  });
+
+  it("goes straight to the password form for a relay it was handed", async () => {
+    // `RelayAuthRequired` passes a relay already in the store. Asking for a `Continue` click on
+    // an address the user never typed was the old behaviour, and there was nothing to decide.
+    renderDialog({ initialRelayUrl: "https://known.test", officialRelayUrl: OFFICIAL });
+
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    expect(screen.queryByLabelText("invite link or address")).toBeNull();
+    // Not the official relay, so the footer offers that rather than offering a custom one twice.
+    expect(screen.getByRole("button", { name: "Sign in with the official relay" })).toBeDefined();
+  });
+
+  it("leads to an address box and back again", async () => {
+    renderDialog({ officialRelayUrl: OFFICIAL });
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Use a custom relay" }));
+    expect(screen.getByLabelText("invite link or address")).toBeDefined();
+
+    // The way back, which is the half a one-way link would have missed: someone who followed the
+    // line by accident has to be able to undo it without closing the dialog.
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with the official relay" }));
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+  });
+
+  it("still offers the official relay from a custom relay's password form", async () => {
+    renderDialog({ officialRelayUrl: OFFICIAL });
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Use a custom relay" }));
+
+    fireEvent.change(screen.getByLabelText("invite link or address"), {
+      target: { value: "https://relay.test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    expect(screen.getByRole("button", { name: "Sign in with the official relay" })).toBeDefined();
+  });
+
+  /*
+   * The rule the old radio group held: consent is about the address on screen.
+   *
+   * It used to be possible to raise the cleartext warning for `http://relay.test` and then select
+   * the official radio, leaving a live "Continue anyway" for a host the form no longer showed.
+   * The radios are gone, so the same mistake now has to be impossible through the footer.
+   */
+  it("cannot leave a cleartext warning standing over a different relay", async () => {
+    const cleartext = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      return {
+        ok: url.pathname === "/version",
+        status: url.pathname === "/version" ? 200 : 404,
+        url: url.toString(),
+        json: async () => ({ product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
+        text: async () => "{}",
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    renderDialog({ officialRelayUrl: OFFICIAL, fetchImpl: cleartext });
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Use a custom relay" }));
+    fireEvent.change(screen.getByLabelText("invite link or address"), {
+      target: { value: "http://relay.test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByText("This connection is not encrypted");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with the official relay" }));
+
+    expect(screen.queryByRole("button", { name: "Continue anyway" })).toBeNull();
+    expect(screen.queryByText("This connection is not encrypted")).toBeNull();
+  });
+
+  it("offers nothing at all in a build with no official relay", async () => {
+    // Every self-hosted fork, and every release until a distribution sets the variable. There is
+    // no official screen, so the address box is the front door rather than a detour from it --
+    // and a footer line here would be a link to `""`.
+    renderDialog({ officialRelayUrl: "" });
+
+    expect(screen.getByLabelText("invite link or address")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sign in with the official relay" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
+  });
+
+  it("withdraws the line once enrolment has started", async () => {
+    // From `enrolling` on, the relay holds a registered device and, on a first sign-in, a
+    // provisioned recovery. Offering a different relay under that would be offering to abandon
+    // material only this machine has.
+    renderDialog({ officialRelayUrl: OFFICIAL });
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    fireEvent.change(screen.getByLabelText("email"), { target: { value: "ada@example.com" } });
+    fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
+  });
+});
 
 describe("SignInDialog", () => {
   it("saves the server before showing the one-time recovery code", async () => {

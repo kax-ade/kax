@@ -20,11 +20,16 @@ test("a virtual server can be joined from the corner, and the rail fills", async
 
   await page.getByRole("button", { name: "servers" }).click();
   await page.getByRole("menuitem", { name: "join a server" }).click();
-  await expect(page.getByRole("heading", { name: "Join a server" })).toBeVisible();
 
-  await page.getByLabel("join the public server").check();
-  await page.getByRole("button", { name: "Continue" }).click();
-
+  /*
+   * Straight onto the password form, with no chooser and no `Continue` in between.
+   *
+   * This walk used to check a radio and press a button first. The dev server defines an official
+   * relay (`http://localhost:3000` — see CADRE_OFFICIAL_RELAY_URL in vite.config.ts, and note the
+   * fake relay below is what answers it), so the dialog probes it on open and lands here itself.
+   * That the tab is visible at all is the assertion: it means the auto-probe ran and passed.
+   */
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Create account" })).toBeVisible();
   await page.getByRole("tab", { name: "Create account" }).click();
   await page.getByLabel("email").fill("ada@example.com");

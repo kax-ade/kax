@@ -5,10 +5,13 @@ import { useSessionState } from "../react/context.js";
 import { enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { JoinedServer } from "../store/context.js";
+import { OFFICIAL_RELAY_URL, hasOfficialRelay } from "../platform/officialRelay.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
 import { RelayStep } from "./signin/RelayStep.js";
+import { RelayCheckStep } from "./signin/RelayCheckStep.js";
+import { hostOf } from "./signin/useRelayProbe.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
 
 /**
@@ -20,9 +23,24 @@ import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
  *
  * The steps are a small state machine rather than a wizard component, because the last two
  * steps are conditional on what the relay says about recovery — most sign-ins never see them.
+ *
+ * # Which relay, and when it is asked
+ *
+ * It used to be asked first, of everybody: a chooser with the official relay preselected and a
+ * `Continue` button that probed it. That put a screen in front of the common path whose only
+ * content was a decision already made, and in a build with no official relay it was a fieldset
+ * with one radio in it. So the order is now by how often each is wanted — the official relay's
+ * password form on open, and a small line at the foot of the dialog leading to
+ * {@link RelayStep} for anyone who has their own.
+ *
+ * `probe` is the screen that replaces the chooser's `Continue`, not a screen that skips it: see
+ * {@link RelayCheckStep} for why the probe stays even for an address the build itself carries.
  */
 type Step =
-  | { kind: "relay" }
+  /** Probing a relay nobody typed: the official one on open, or `initialRelayUrl`. */
+  | { kind: "probe"; relayUrl: string }
+  /** The detour: type your own address. Also the *first* screen in a build with no official relay. */
+  | { kind: "custom-relay" }
   | { kind: "credentials"; relayUrl: string }
   | { kind: "enrolling" }
   | { kind: "show-code"; server: JoinedServer; recoveryCode: string }
@@ -52,18 +70,62 @@ export function SignInDialog({
   fetchImpl?: typeof fetch;
   altchaDeps?: AltchaDeps;
   enrolmentDeps?: EnrolmentDeps;
-  /** Pre-fills step one. Used when re-authenticating a relay that is already known. */
+  /**
+   * A relay that is already known, so there is nothing to ask.
+   *
+   * Used when re-authenticating a persisted membership whose credentials stopped working (see
+   * `RelayAuthRequired`). It used to prefill the chooser's address box, which asked for a
+   * `Continue` click on an address the user had never typed; it now goes straight to the probe.
+   */
   initialRelayUrl?: string;
   /**
-   * Handed straight to {@link RelayStep} — see the note on its own prop. Only scenarios and tests
-   * pass it, and it is threaded through here rather than only there so that the *dialog* the corner
-   * actually opens can be photographed offering the public server: a development build has no
-   * official relay, so the state nearly every real user meets first is otherwise invisible.
+   * Overrides the build-time official relay.
+   *
+   * Only scenarios and tests pass it, and it exists because without it the *primary* path of
+   * this dialog is unphotographable and untestable: `CADRE_OFFICIAL_RELAY_URL` is empty in a
+   * development build and under vitest, so the screen nearly every real user meets first — the
+   * official relay's own sign-in form — would never appear in a screenshot or a case.
+   *
+   * `""` is meaningful and not the same as omitting it: it pins the *self-hosted* build, where
+   * there is no official relay to offer and the address box is the front door.
    */
   officialRelayUrl?: string;
 }) {
   const t = useT();
-  const [step, setStep] = useState<Step>({ kind: "relay" });
+  /*
+   * The build's official relay, or the prop standing in for it.
+   *
+   * `official` is not `officialUrl !== ""` because the prop has three states and the constant
+   * has two: omitted means "ask the build", and `""` passed deliberately means "this build has
+   * none". Collapsing them would make a scenario unable to pose the self-hosted case.
+   */
+  const officialUrl = officialRelayUrl ?? OFFICIAL_RELAY_URL;
+  const official = officialRelayUrl !== undefined ? officialUrl.trim() !== "" : hasOfficialRelay();
+
+  /*
+   * Read as a lazy initialiser, so it is evaluated once: a prop changing under a dialog that is
+   * already open must not walk the user back to a screen they have moved past.
+   */
+  const [step, setStep] = useState<Step>(firstStep);
+
+  /**
+   * Where the dialog opens, in the order of how often each is wanted — and where "Start again"
+   * goes back to.
+   *
+   * A relay handed in wins over the official one: re-authenticating `relay.example.com` must not
+   * offer to sign into the public server instead. The third case is every self-hosted fork and
+   * every build until a distribution sets `CADRE_OFFICIAL_RELAY_URL` — with no official relay
+   * there is no official screen, so the address box *is* the front door rather than a detour
+   * from it.
+   *
+   * A function declaration rather than a constant so the `useState` above can reach it: the two
+   * callers must not be able to disagree about what the front door is.
+   */
+  function firstStep(): Step {
+    if (initialRelayUrl) return { kind: "probe", relayUrl: initialRelayUrl };
+    if (official) return { kind: "probe", relayUrl: officialUrl };
+    return { kind: "custom-relay" };
+  }
   const knownServers = useSessionState((s) => s.servers);
   const addServer = useSessionState((s) => s.addServer);
   const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
@@ -204,11 +266,18 @@ export function SignInDialog({
           <DialogTitle>{t(TITLE_KEYS[step.kind])}</DialogTitle>
         </DialogHeader>
 
-        {step.kind === "relay" ? (
+        {step.kind === "probe" ? (
+          <RelayCheckStep
+            relayUrl={step.relayUrl}
+            fetchImpl={fetchImpl}
+            onResolved={(relayUrl) => setStep({ kind: "credentials", relayUrl })}
+          />
+        ) : null}
+
+        {step.kind === "custom-relay" ? (
           <RelayStep
             fetchImpl={fetchImpl}
             initialUrl={initialRelayUrl}
-            officialRelayUrl={officialRelayUrl}
             onResolved={(relayUrl) => setStep({ kind: "credentials", relayUrl })}
           />
         ) : null}
@@ -253,14 +322,78 @@ export function SignInDialog({
             <button
               type="button"
               className="text-sm underline underline-offset-4"
-              onClick={() => setStep({ kind: "relay" })}
+              onClick={() => setStep(firstStep())}
             >
               {t("signin.dialog.startAgain")}
             </button>
           </div>
         ) : null}
+
+        <RelaySwitchFooter
+          step={step}
+          official={official}
+          officialUrl={officialUrl}
+          onUseCustom={() => setStep({ kind: "custom-relay" })}
+          onUseOfficial={() => setStep({ kind: "probe", relayUrl: officialUrl })}
+        />
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * The one line at the foot of the dialog that changes which relay you are signing in to.
+ *
+ * Rendered by the dialog rather than by the steps, because *which* link belongs here is a fact
+ * about the step machine, and because one implementation means one style: this is a small muted
+ * line under the form, not a second button competing with it.
+ *
+ * Derived from the step rather than carried in it. Two things follow from that. Being on the
+ * official relay is a property of the address, so a custom relay that happens to *be* the
+ * official host correctly offers the way out rather than the way in. And a build with no
+ * official relay has nothing to link to, so it shows nothing at all — an empty footer, not a
+ * link to `""`.
+ *
+ * It stops at `enrolling`. From there on the relay has committed state — a registered device,
+ * and on a first sign-in a provisioned recovery — so a link offering a different relay would be
+ * offering to walk away from material only this machine holds. `failed` has "Start again" of its
+ * own, which goes back to the front door.
+ */
+function RelaySwitchFooter({
+  step,
+  official,
+  officialUrl,
+  onUseCustom,
+  onUseOfficial,
+}: {
+  step: Step;
+  official: boolean;
+  officialUrl: string;
+  onUseCustom: () => void;
+  onUseOfficial: () => void;
+}) {
+  const t = useT();
+  if (step.kind !== "probe" && step.kind !== "credentials" && step.kind !== "custom-relay") {
+    return null;
+  }
+  if (!official) return null;
+
+  // Compared by host, so the probe's own normalisation cannot make the official relay look like
+  // somebody else's: it hands back `${protocol}//${host}` and may have followed an upgrade, so
+  // neither the trailing slash nor the scheme of the baked-in constant survives to be matched.
+  const onOfficial =
+    step.kind !== "custom-relay" && hostOf(step.relayUrl) === hostOf(officialUrl);
+
+  return (
+    <p className="pt-1 text-center text-xs text-muted-foreground">
+      <button
+        type="button"
+        className="underline underline-offset-4 hover:text-foreground"
+        onClick={onOfficial ? onUseCustom : onUseOfficial}
+      >
+        {onOfficial ? t("signin.dialog.useCustomRelay") : t("signin.dialog.useOfficialRelay")}
+      </button>
+    </p>
   );
 }
 
@@ -272,7 +405,11 @@ export function SignInDialog({
  * change like everything else on screen.
  */
 const TITLE_KEYS = {
-  relay: "signin.dialog.titleRelay",
+  // The probe is on the way to the password form and titled as such, deliberately: on the
+  // official path it is the first thing the dialog shows, and a title of its own would flicker
+  // to "Sign in" a moment later for no reader's benefit.
+  probe: "signin.dialog.titleCredentials",
+  "custom-relay": "signin.dialog.titleRelay",
   credentials: "signin.dialog.titleCredentials",
   enrolling: "signin.dialog.titleEnrolling",
   "show-code": "signin.dialog.titleShowCode",

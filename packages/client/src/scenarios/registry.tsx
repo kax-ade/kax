@@ -43,7 +43,13 @@ import { MembersPage } from "../components/workspacePages/MembersPage.js";
 import { WorkspaceSettingsPage } from "../components/workspacePages/WorkspaceSettingsPage.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
-import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
+import {
+  signInScenarioNodes,
+  signInScenarioTitles,
+  signInScenarioDescriptions,
+  routedFetch,
+  CADRE_VERSION,
+} from "./signin-scenarios.js";
 import { installVirtualRelay } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
@@ -4732,11 +4738,17 @@ function noServersScenario(mode: "light" | "dark"): ReactElement {
 
 /**
  * Step one of joining, as the dialog the corner opens rather than as the step in isolation
- * (`signin-relay-step` covers that): the title the user reads is "Join a server", and the two ways
- * in are the public server or a pasted invite link.
+ * (`signin-official-login` covers that): what the user reads is "Sign in", and what they are
+ * signing in to has already been decided for them — one line at the foot of the dialog is the
+ * whole of the choice they used to be handed up front.
  *
  * `officialRelayUrl` is passed because this build has none - see the note on the prop. Without it
- * the public-server option, which is the one nearly every real user takes, is missing from the shot.
+ * this shot would be the self-hosted screen, which is not the one nearly every real user meets.
+ *
+ * `fetchImpl` is passed for a reason that is new with the auto-probe: the dialog now contacts the
+ * relay on open, and `relay.cadre.dev` is a real hostname. Left to the real `fetch` this
+ * screenshot would be a picture of whatever the network did — the login form on a good day, "we
+ * couldn't reach it" on a bad one, and nothing deterministic either way.
  */
 function joinServerScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode });
@@ -4745,6 +4757,7 @@ function joinServerScenario(mode: "light" | "dark"): ReactElement {
     controller,
     <SignInDialog
       officialRelayUrl="https://relay.cadre.dev"
+      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
       onClose={() => {}}
       onSignedIn={() => {}}
     />,

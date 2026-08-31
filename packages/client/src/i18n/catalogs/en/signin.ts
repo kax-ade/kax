@@ -16,15 +16,18 @@ export const signin = {
     titleFailed: "Something went wrong",
     enrolling: "Setting up this device...",
     startAgain: "Start again",
+    /** The footer line out of the official relay, and the one back to it. See `RelaySwitchFooter`. */
+    useCustomRelay: "Use a custom relay",
+    useOfficialRelay: "Sign in with the official relay",
   },
 
   relayStep: {
-    legend: "Which server",
-    officialAria: "join the public server",
-    officialLabel: "Join the public server",
-    customAria: "enter an invite link or address",
-    customLabel: "Paste an invite link or address",
+    customLabel: "Relay address",
     urlAria: "invite link or address",
+    /** Names the host, because this screen is the one the user did not ask for: a bare
+     * "Checking..." over no context reads as the app being slow. */
+    checkingRelay: "Contacting {{host}}...",
+    retryCta: "Try again",
     /** `cadre://join?relay=` is the scheme this app registers, and `relay.example.com` is the
      * reserved example domain: neither is translatable, only the "or" between them is. */
     urlPlaceholder: "cadre://join?relay=... or relay.example.com",

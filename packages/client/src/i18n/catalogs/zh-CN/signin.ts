@@ -10,15 +10,15 @@ export const signin = {
     titleFailed: "出错了",
     enrolling: "正在设置此设备……",
     startAgain: "重新开始",
+    useCustomRelay: "使用自定义中继",
+    useOfficialRelay: "使用官方中继登录",
   },
 
   relayStep: {
-    legend: "选择服务器",
-    officialAria: "加入公共服务器",
-    officialLabel: "加入公共服务器",
-    customAria: "输入邀请链接或地址",
-    customLabel: "粘贴邀请链接或地址",
+    customLabel: "中继地址",
     urlAria: "邀请链接或地址",
+    checkingRelay: "正在连接 {{host}}……",
+    retryCta: "重试",
     urlPlaceholder: "cadre://join?relay=... 或 relay.example.com",
     insecureTitle: "此连接未加密",
     insecureBody:
