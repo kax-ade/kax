@@ -20,13 +20,22 @@
 export const PREVIEW_LINES = 3;
 
 /**
- * Ceiling on a header's argument.
+ * Ceiling on a header's argument — **for the arguments whose *end* is the part worth keeping.**
  *
- * Longer than `activity.ts`'s 40 because this line has the row to itself rather than sharing it
- * with a verb, a clock and an interrupt, and short enough that a header still reads as one line at
- * the transcript's measure.
+ * A `head` argument is not clipped here at all. The header row is `truncate`d while the block is
+ * closed, and CSS cuts the same end this would: so clipping in JavaScript as well only throws away
+ * letters the pane had room for. A fixed 60 was a hard ceiling on a `Bash(...)` line however wide
+ * the pane got, which is what the reader noticed. Now the pane decides, and a wider pane shows more
+ * of the command.
+ *
+ * A `tail` argument still needs this, because CSS can only cut the end and the end of a path is its
+ * filename — the one part that must survive. So the head is dropped here, and what is left is short
+ * enough that the ellipsis is rarely reached again from the other side.
+ *
+ * Generous rather than tight for the same reason as above: it exists to protect the filename, not
+ * to bound the line, and the line is bounded by the pane.
  */
-const HEADLINE_LIMIT = 60;
+const HEADLINE_LIMIT = 96;
 
 /** Which end of the argument matters when it does not fit. */
 type Keep = "head" | "tail";
@@ -95,7 +104,9 @@ export function toolHeadline(toolName: string, input: unknown): string | undefin
     if (typeof value !== "string" && typeof value !== "number") continue;
     const text = String(value).replace(/\s+/gu, " ").trim();
     if (text.length === 0) continue;
-    return clip(text, HEADLINE_LIMIT, spec.keep);
+    // Whole, for a `head` argument: the row truncates in CSS and cuts the same end, so the pane is
+    // a better judge of how much fits than any constant here. See `HEADLINE_LIMIT`.
+    return spec.keep === "head" ? text : clip(text, HEADLINE_LIMIT, "tail");
   }
   return undefined;
 }

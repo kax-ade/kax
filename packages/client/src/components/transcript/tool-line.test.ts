@@ -32,18 +32,27 @@ describe("toolHeadline", () => {
   });
 
   it("keeps the tail of an over-long path, because the filename is the informative end", () => {
-    const path = `packages/client/src/${"nested/".repeat(20)}Component.tsx`;
+    // CSS can only cut the *end* of a line, and the end of a path is the one part that has to
+    // survive — so this is the clip that still happens here.
+    const path = `packages/client/src/${"nested/".repeat(30)}Component.tsx`;
     const headline = toolHeadline("Read", { file_path: path });
     expect(headline).toMatch(/Component\.tsx$/u);
-    expect(headline!.length).toBeLessThanOrEqual(61);
+    expect(headline!.length).toBeLessThanOrEqual(97);
     expect(headline!.startsWith("…")).toBe(true);
   });
 
-  it("keeps the head of an over-long command, because the program is the informative end", () => {
-    const command = `pnpm exec vitest run ${"--reporter=verbose ".repeat(20)}`;
-    const headline = toolHeadline("Bash", { command });
-    expect(headline!.startsWith("pnpm exec vitest run")).toBe(true);
-    expect(headline!.endsWith("…")).toBe(true);
+  /**
+   * The opposite case, and it is **not** clipped here.
+   *
+   * The header row truncates in CSS while the block is closed, and CSS cuts the same end a `head`
+   * clip would — so doing it twice only throws away letters the pane had room for. A constant here
+   * was a hard ceiling on a `Bash(...)` line however wide the pane got, which is what the reader
+   * noticed. The pane decides now.
+   */
+  it("hands over a whole command, and lets the pane decide how much of it fits", () => {
+    const command = `pnpm exec vitest run ${"--reporter=verbose ".repeat(20)}`.trim();
+    expect(toolHeadline("Bash", { command })).toBe(command);
+    expect(toolHeadline("Bash", { command })).not.toMatch(/…$/u);
   });
 
   it("has nothing to add for a tool it does not know", () => {
@@ -59,8 +68,11 @@ describe("toolHeadline", () => {
   });
 
   it("does not split a surrogate pair when it clips", () => {
-    const headline = toolHeadline("Bash", { command: `echo ${"🙂".repeat(80)}` });
-    expect(headline).not.toMatch(/[\uD800-\uDFFF]$/u);
+    // On the path side, which is where a clip still happens. Model output carries emoji as a matter
+    // of routine, and `slice` at a fixed index can leave a lone surrogate that paints as `�`.
+    const headline = toolHeadline("Read", { file_path: `${"🙂".repeat(80)}/x.ts` });
+    expect(headline).not.toMatch(/^[\uD800-\uDFFF]/u);
+    expect(headline).toMatch(/x\.ts$/u);
   });
 });
 
