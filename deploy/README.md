@@ -1,10 +1,12 @@
 # CADRE self-host stack
 
-Seven services and a one-shot: `caddy` (TLS termination and the path split),
+Seven services: `caddy` (TLS termination and the path split),
 `cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
 `cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
 `web` (the browser sign-in pages), `postgres`, `redis`, `minio` (archive object store),
-and `coturn` (active in Phase 4). `jwks-init` runs once at boot and exits.
+and `coturn` (active in Phase 4). **No one-shots** -- there were two, `jwks-init` and
+`minio-bucket-init`, and both were deployment glue standing in for something a service
+should do itself. See "The JWKS hand-off" below and the `minio` service's entrypoint.
 
 Both services are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
 socket.io, Prisma -- served all of this until 2026-08-16 and is deleted; where this
@@ -77,16 +79,54 @@ are embedded in the binary (`services/api/migrations`), so a container can never
 whose DDL it does not carry. `cadre-relay` does **not** migrate -- two containers racing
 `goose up` on one database is lock contention with no upside.
 
-**The JWKS hand-off.** `cadre-relay` verifies tokens against a file named by
-`CADRE_API_JWKS_FILE`, and `cadre-api` publishes that document at
-`/.well-known/jwks.json`; nothing in either binary carries it across. The `jwks-init`
-one-shot does: it waits for `cadre-api` to be healthy, fetches the key set into a shared
-volume, and exits, and `cadre-relay` is gated on it having succeeded. **Rotating
-`CADRE_API_SIGNING_KEY` therefore needs it to run again:**
+**The JWKS hand-off.** `cadre-api` publishes its key set at `/.well-known/jwks.json` and
+`cadre-relay` verifies against it, fetching it itself from `CADRE_API_JWKS_URL`. The fetch
+is bounded (3s timeout, 64 KiB ceiling), cached for 300s to match the `cache-control`
+`cadre-api` serves, and refreshed when a token names a `kid` the relay does not hold --
+which is what a rotation looks like from the relay's side -- with a 30s cooldown so forged
+`kid`s cannot become one outbound request per token. `internal/auth/remote_keys.go` carries
+the reasoning for each bound.
+
+**So rotating `CADRE_API_SIGNING_KEY` needs only `cadre-api` recreated:**
 
 ```sh
-docker compose up -d --force-recreate jwks-init cadre-relay
+docker compose up -d --force-recreate cadre-api
 ```
+
+The relay picks the new key up within the cooldown, with nothing of its own restarted.
+Verified on 2026-08-16 by rotating the dev stack's key: a token signed by the new key went
+`401` -> `200` at the relay while its container id and `StartedAt` were unchanged, and a
+token signed by the retired key went `200` -> `401`.
+
+This replaced a `jwks-init` one-shot that copied the document into a volume both containers
+mounted, which made a key change a `--force-recreate` of two services. The one-shot was
+standing in for a capability the binary was missing: a service that verifies tokens against
+another service's keys should be able to notice that those keys changed, and deployment glue
+never could.
+
+`CADRE_API_JWKS_FILE` still exists and still names a document on disk. Set exactly one of
+the two -- the relay refuses both at startup, because two sources are two answers to "which
+keys does this relay trust", and preferring one silently is how a stale file keeps a retired
+key verifying. The file mode is what the Rust integration tests under `crates/` use, since
+they have a document and no endpoint.
+
+**`CADRE_API_JWKS_URL` must be `https://`**, with two exceptions: a loopback host, or
+anywhere at all when `CADRE_API_JWKS_ALLOW_PLAINTEXT=true`. The compose stack sets that flag,
+and the reason it is a flag rather than something the relay works out for itself is worth
+knowing before you copy the line. The first version inferred it -- plaintext allowed for any
+single-label hostname, on the theory that public DNS cannot resolve `cadre-api` -- and an
+independent review took it apart: a DNS search suffix expands a single-label name onto a real
+network, and `http://[fe80::1%25eth0]/` parses as a dotless non-IP host, so a link-local
+address passed the very check meant to exclude it. Whether a link is private is a fact about
+the deployment, not about the string, so the deployment states it. Do not set it where
+`cadre-api` is reached over a network anyone else is on: over plaintext, substituting that
+document substitutes the signing key for every token the relay accepts. The relay's startup
+line prints `PLAINTEXT` when it is on.
+
+Redirects from the JWKS endpoint are **refused** rather than followed, for the same reason:
+only the configured URL is validated, so an approved `https://` endpoint answering `302` to
+`http://elsewhere/` would otherwise move the trust anchor somewhere the configuration never
+approved.
 
 ## TLS
 
@@ -279,12 +319,15 @@ host over a fresh database built from the goose baseline:
   `CMD ["sh", "-c", ...]`, so `sh` was PID 1, the shell forwarded nothing, and node was
   SIGKILLed when the timeout expired -- a successful `docker stop` proved the shell had
   exited and nothing about the server having finished a write.
-- **Two defects in this wiring were found by measuring rather than reasoning**, and both
-  are recorded where they were fixed: busybox `wget` honours the `HTTP_PROXY` Docker
-  Desktop injects and ignores its `NO_PROXY`, so every healthcheck came back `502` against
-  a healthy service until they passed `--proxy=off`; and a fresh named volume is owned by
-  root, so the unprivileged `jwks-init` container could not write the file the whole stack
-  waits on.
+- **Defects in this wiring were found by measuring rather than reasoning**, and each is
+  recorded where it was fixed. All are the same root cause, which is worth stating once:
+  **Docker Desktop injects `HTTP_PROXY` into every container**, and three different things
+  have now been caught honouring it. busybox `wget` ignores its `NO_PROXY`, so every
+  healthcheck came back `502` against a healthy service until they passed `--proxy=off`;
+  Caddy's Go transport dialled its own compose-network upstreams through the host's proxy
+  until it was given `NO_PROXY`; and `cadre-relay`'s JWKS fetch did the same, restart-looping
+  on `the key set endpoint answered 502` until it got the same two lines. A fresh named
+  volume being root-owned also broke the `jwks-init` one-shot, which no longer exists.
 
 **Not verified, and not claimable from here:**
 
@@ -830,8 +873,9 @@ bind mount needed.
 - **Faster still for a tight loop: skip Docker.** Run the binaries on the host against
   this stack's Postgres (`127.0.0.1:15433`) and Redis. `go run ./cmd/cadre-api` needs
   `DATABASE_URL`, `CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER` and `CADRE_API_SIGNING_KEY`;
-  `go run ./cmd/cadre-relay` needs the same DSN plus `CADRE_API_JWKS_FILE`, which
-  `curl -s localhost:8788/.well-known/jwks.json > jwks.json` produces.
+  `go run ./cmd/cadre-relay` needs the same DSN plus
+  `CADRE_API_JWKS_URL=http://localhost:8788/.well-known/jwks.json` — no file to produce,
+  and nothing to re-run when the signing key changes.
 - The project is pinned to `name: cadre-dev`. Without it the project name defaults
   to the directory name (`deploy`) and collides with any other stack living in a
   `deploy/` directory — compose will recreate that stack's containers as its own.
@@ -841,10 +885,28 @@ bind mount needed.
   behind a `proxy` profile and does not start unless you ask for it, and `TRUST_PROXY` is
   `false` in dev to match: with the ports published, anything that can reach them could
   otherwise set its own `X-Forwarded-For`.
-- **The browser pages need the `proxy` profile.** They are same-origin fetch against the
-  two services, so reaching them on their own port would put the API on a different origin
-  and every request would be a CORS failure. The `web` service is therefore in the same
-  profile as caddy. Use the desktop app against the loopback ports instead.
+- **Every client needs the `proxy` profile — not just the browser pages.** This bullet used
+  to end "use the desktop app against the loopback ports instead", and that does not work.
+  Clients hold a **single** `relayUrl` and build both services' paths from it: `/auth/*`,
+  `/enroll/machine`, `/users` and `/workspaces` are `cadre-api`'s, while `/machines/*`,
+  `/ice-servers` and `/relay/v1` are `cadre-relay`'s (see
+  `packages/transport/src/relay-client.ts`, which fetches `${relayUrl}/auth/challenge` and
+  `${relayUrl}/ice-servers`). There is no second URL to configure — in the desktop app the
+  relay URL *is* the account context id, and in the CLI a machine binding is keyed by
+  `sha256(relayUrl|machineId)`.
+
+  So each loopback port serves exactly half of what a client asks for. Measured against a
+  running dev stack: `:8788/machines` and `:8788/ice-servers` both `404`, and
+  `:8790/auth/challenge` and `:8790/workspaces` both `404`. The one origin that serves both
+  halves is caddy's path split, which is why anything client-shaped needs:
+
+  ```sh
+  CADRE_RELAY_DOMAIN=localhost docker compose --env-file .env \
+    -f docker-compose.yml -f docker-compose.dev.yml --profile proxy up -d
+  ```
+
+  The bare loopback ports remain the right tool for curling one service, which is what they
+  are used for throughout this document.
 
 ### Migrations
 

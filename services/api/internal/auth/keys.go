@@ -8,6 +8,18 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/tokens"
 )
 
+// KeySource is what a Verifier reads on the request path: a `kid` in, a public key out.
+//
+// **Sealed** -- its one method is unexported, so the only implementations that can exist are the
+// two in this package: KeySet, which resolves in process, and RemoteKeySet, which fetches from
+// cadre-api and refreshes. That is not gatekeeping for its own sake; it is the same rule
+// `lookup` itself follows. An exported method handing out a public key would let a caller verify
+// a signature without any of the claim rules in verify.go, which is the shape of every "we
+// checked the signature" vulnerability. Widening this interface widens that hole.
+type KeySource interface {
+	lookup(kid string) (ed25519.PublicKey, bool)
+}
+
 // KeySet is the verification key material, indexed by `kid`.
 //
 // Built from the JWKS this service publishes, which is the point: what `cadre-api` serves at

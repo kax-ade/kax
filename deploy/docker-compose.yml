@@ -127,47 +127,12 @@ services:
       retries: 3
       start_period: 60s
 
-  # The one piece of wiring the split needs that neither binary provides.
-  #
-  # cadre-relay verifies tokens against a JWKS **file** named by CADRE_API_JWKS_FILE, and
-  # cadre-api publishes that document at /.well-known/jwks.json. Nothing carries it from
-  # one to the other, so this does: a one-shot container that fetches the key set into a
-  # volume both services see, gated on cadre-api being healthy, with cadre-relay gated on
-  # it having succeeded.
-  #
-  # It reuses the cadre-api image rather than pulling a curl image, so the stack needs no
-  # extra base image.
-  #
-  # Consequence worth knowing: rotating the signing key needs this to run again and
-  # cadre-relay to restart. `docker compose up -d --force-recreate jwks-init cadre-relay`.
-  jwks-init:
-    build: { context: .., dockerfile: deploy/cadre-api.Dockerfile }
-    # Root, unlike every other container here, and measured rather than assumed: a fresh
-    # named volume is created owned by root:root, so the image's unprivileged `cadre` user
-    # got `wget: can't open '/jwks/jwks.json': Permission denied` and the whole stack
-    # stalled on a dependency that had "succeeded" at nothing. This container performs one
-    # unauthenticated GET of a public document and exits; cadre-relay reads the result
-    # read-only, as itself.
-    user: "0:0"
-    # `--proxy=off` for the reason cadre-api's healthcheck gives: Docker Desktop injects
-    # HTTP_PROXY into every container, busybox wget honours it, and `cadre-api` is a name
-    # that exists only on this compose network - so the fetch would be dialled through an
-    # external proxy and answer 502.
-    #
-    # `chmod` because the file inherits root's umask and cadre-relay reads it as uid 10001.
-    entrypoint: ["sh", "-c", "wget -q --proxy=off -O /jwks/jwks.json http://cadre-api:8788/.well-known/jwks.json && chmod 0644 /jwks/jwks.json"]
-    volumes: ["jwks:/jwks"]
-    depends_on:
-      cadre-api: { condition: service_healthy }
-    restart: "no"
-
   # -----------------------------------------------------------------------------------
   # cadre-relay: the /relay/v1 WebSocket ingress, the machine plane, the archive control
   # plane, and the archive GC sweep.
   cadre-relay:
     build: { context: .., dockerfile: deploy/cadre-relay.Dockerfile }
     expose: ["8790"]
-    volumes: ["jwks:/jwks:ro"]
     environment:
       CADRE_RELAY_ADDR: ":8790"
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
@@ -175,7 +140,49 @@ services:
       # Pinned to cadre-api's, from the same variable, so a staging key set can never
       # verify against a production issuer by omission.
       CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
-      CADRE_API_JWKS_FILE: /jwks/jwks.json
+      # The key set this relay verifies against, fetched from the service that publishes it.
+      #
+      # This used to be a *file*, filled by a `jwks-init` one-shot that copied the document
+      # into a volume both containers mounted. That is gone, and the reason it is gone is
+      # worth keeping: nothing in either binary carried the key set across, so the gap was
+      # papered over in the deployment - which meant rotating CADRE_API_SIGNING_KEY was a
+      # `docker compose up -d --force-recreate jwks-init cadre-relay` rather than a key
+      # change. cadre-relay now fetches its own keys (internal/auth's RemoteKeySet: 3s
+      # timeout, 30s cooldown, 300s TTL matching the cache-control cadre-api serves, 64 KiB
+      # ceiling) and picks up a rotation within the cooldown, with no container recreated.
+      #
+      CADRE_API_JWKS_URL: http://cadre-api:8788/.well-known/jwks.json
+      # The deployment asserting that this link is private, which is what permits `http://`
+      # to a name that is not loopback. It is true here for a checkable reason: `cadre-api`
+      # resolves only on this compose network, and no service in this file publishes a port
+      # except caddy.
+      #
+      # An explicit variable rather than the relay inferring privacy from the hostname. The
+      # first version of this did infer it - plaintext allowed for any single-label name,
+      # since public DNS cannot resolve one - and it was wrong in both directions: a DNS
+      # search suffix expands a single-label name onto a real network, and
+      # `http://[fe80::1%25eth0]` parses as a dotless non-IP host, so a link-local address
+      # passed the check meant to exclude it. The deployment knows whether its network is
+      # private and the process cannot, so the deployment says so, here, where a reviewer
+      # of this file sees it. **Do not set this where cadre-api is reached over a network
+      # anyone else is on** - the JWKS is the trust anchor, and over plaintext substituting
+      # it substitutes the signing key for every token the relay accepts.
+      CADRE_API_JWKS_ALLOW_PLAINTEXT: "true"
+      # Load-bearing, and measured: without it this relay restart-loops on
+      # `auth: the key set endpoint answered 502`.
+      #
+      # Docker Desktop injects HTTP_PROXY/HTTPS_PROXY into every container when the host
+      # has a system proxy, and Go's default transport honours them - so a fetch of
+      # `cadre-api`, a name that exists only on this compose network, is dialled through an
+      # external proxy that cannot resolve it. This is the third service in this file to
+      # meet the same trap: caddy carries these two lines for its upstreams (also Go), and
+      # both healthchecks pass `--proxy=off` to busybox wget for it.
+      #
+      # NO_PROXY rather than disabling the proxy inside the binary, so a deployment that
+      # genuinely serves cadre-api from a public origin behind an egress proxy still works.
+      # Both spellings because the resolution order is not worth relying on.
+      NO_PROXY: cadre-api,cadre-relay,web
+      no_proxy: cadre-api,cadre-relay,web
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
       CADRE_RELAY_REDIS_URL: redis://redis:6379
@@ -213,26 +220,32 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-      # Waiting on `minio-bucket-init` rather than on `minio` itself, and the difference
-      # is not pedantry (issue #25). The relay validates its bucket exactly once, at
-      # boot - one HeadBucket in packages/relay/src/server.ts - and on failure logs it,
-      # sets `archive = undefined` and serves the rest of its life with archival off.
-      # Waiting only for minio to be *healthy* therefore raced `minio-bucket-init`, which
-      # is what actually creates the bucket: lose that race and the stack comes up
-      # entirely green, with transcript archival silently disabled until somebody
-      # restarts the relay. This edge covers minio too, since bucket-init waits for it.
+      # The key set is fetched at boot and a relay that cannot reach cadre-api refuses to
+      # start, so this is a real ordering constraint rather than a courtesy: without it a
+      # cold start races cadre-api's migrations and the relay restart-loops until they
+      # finish. `service_healthy` and not `service_started`, because cadre-api's health
+      # check is what reports the migrations done.
+      cadre-api: { condition: service_healthy }
+      # This used to be `minio-bucket-init: service_completed_successfully`, defended at
+      # length by a comment about the relay validating its bucket "exactly once, at boot -
+      # one HeadBucket in packages/relay/src/server.ts". That was the TypeScript relay,
+      # which is deleted. The Go relay has no startup bucket probe at all
+      # (internal/relay/archive_s3.go: the HeadBucket helpers' "only callers are the GC
+      # sweep and the startup bucket probe, and neither is in this slice"), so the boot-time
+      # race that edge prevented cannot happen and the one-shot it waited on is gone.
       #
-      # It does not make object storage mandatory: bucket-init exits 0 when no S3_* is
-      # configured, so a deployment that runs without archives still starts. What the
-      # relay hard-depends on is the *bucket being decided*, not the bucket existing.
+      # `service_healthy` rather than `service_started`, though, because a *request*-time
+      # race survives the removal of the boot-time one: compose satisfies `service_started`
+      # the moment the container is created, which is before MinIO listens and possibly
+      # before the entrypoint below has created the bucket. A client archiving in the first
+      # seconds after a cold start would get avoidable failures.
       #
-      # Nor is it a one-time flag that a stale exited container could satisfy for ever:
-      # compose *runs* the dependency again on each `up` and waits for the new exit.
-      # Measured - `docker compose up -d <dependent>` twice, and again after a `stop`,
-      # restarted the one-shot every time (its StartedAt moved). So `docker compose up -d
-      # relay` after `mc mb` was undone re-provisions before the relay looks.
-      minio-bucket-init: { condition: service_completed_successfully }
-      jwks-init: { condition: service_completed_successfully }
+      # The honest cost, since an earlier draft of this comment got it wrong: this puts
+      # MinIO in the relay's startup path even when no S3_* is configured and the relay
+      # will never touch it. An unpullable image tag therefore still delays the relay. A
+      # deployment that genuinely wants no object store should put `minio` behind a compose
+      # profile rather than rely on this edge being soft.
+      minio: { condition: service_healthy }
     restart: unless-stopped
     # Liveness, exactly like cadre-api's above, and deliberately **not** an assertion on
     # the body. `/health` here answers 200 with `status: "degraded"` in several supported
@@ -303,13 +316,24 @@ services:
     restart: unless-stopped
 
   minio:
-    # Pinned to an exact release rather than a floating `latest`, and the pin is checked
-    # by CI rather than trusted (issue #25).
+    # Pinned to an exact release rather than a floating `latest` (issue #25).
+    #
+    # **The pin is NOT checked by CI, despite what this comment used to claim.** It said
+    # ".github/workflows/relay-image.yml now brings this file up on every change under
+    # deploy/, so a dead tag fails in CI in about a minute" - that workflow was deleted in
+    # 0f2581b (the commit that split the stack into two Go services), and no workflow runs
+    # `docker compose` at all today. So the rot this comment was written to prevent is
+    # unguarded again, which is exactly the shape of the original defect: a pinned tag
+    # nothing exercises. `docker compose config` would not close it either - it does not
+    # pull - so closing it needs a job that actually brings the stack up.
     #
     # This line used to read RELEASE.2025-06-01T00-00-00Z - an all-zeros timestamp no
     # MinIO release has ever carried. Nothing caught it because nothing in CI ever ran
-    # this file, and the blast radius was the whole stack rather than archives alone:
-    # `relay` waits on minio, so `docker compose up` could not start the relay at all.
+    # this file. The blast radius was smaller than it looks now, and is smaller still
+    # after this change: `cadre-relay` used to wait on a one-shot that waited on minio, so
+    # an unpullable image stopped the relay from starting at all. That chain is gone - the
+    # relay's edge to minio is start-order only - so a dead tag now costs archives rather
+    # than the stack.
     #
     # The trade that pin lost is worth stating, because the same trade is being taken
     # again here. An exact tag is reproducible - two hosts brought up a month apart run
@@ -323,18 +347,73 @@ services:
     # deploy/, so a dead tag fails in CI in about a minute instead of in someone's first
     # deployment.
     #
-    # `minio/minio` and `minio/mc` version independently and their newest releases carry
-    # different timestamps (verified from a GitHub runner; Docker Hub is not reachable
-    # from the dev machine). One string cannot be correct for both - which is likely how
-    # a placeholder got written into both lines. Bump them separately.
+    # There is only one image to bump now. `minio/mc` used to be pinned beside this one for
+    # the `minio-bucket-init` one-shot, and the two version independently - one string
+    # could not be correct for both, which is likely how a placeholder timestamp got
+    # written into both lines. Provisioning the bucket from this service removed the second
+    # pin along with the second container.
     #
-    # A `-cpuv1` variant of each tag exists for hosts older than x86-64-v2; the default
+    # A `-cpuv1` variant of this tag exists for hosts older than x86-64-v2; the default
     # image requires that instruction set.
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z
-    command: ["server", "/data", "--console-address", ":9001"]
+    # No `command:` - the entrypoint below carries the server arguments, because a command
+    # is what an entrypoint receives as `$@` and this one does not forward it.
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY}
+      # Read by the entrypoint below, and passed as an environment variable rather than
+      # interpolated into the command text: compose splits a string command shell-style,
+      # so a value containing a space or a quote would break the command apart.
+      S3_BUCKET: ${S3_BUCKET}
+    # The bucket is provisioned by the service that owns the data, replacing a `minio/mc`
+    # one-shot that did the same thing from a second container.
+    #
+    # MinIO exposes each top-level directory of its data root as a bucket, so `mkdir` is
+    # the whole provisioning step - which is what made the one-shot removable: it existed
+    # to run `mc mb`, and `mc` was a second image to pull for one directory. Verified
+    # against the running stack: /data/cadre-archives is a directory and the S3 API
+    # answers 403 (credentials required) rather than 404 (no such bucket).
+    #
+    # Running with no object store at all stays supported - hence the guard. An unset
+    # S3_BUCKET provisions nothing and MinIO still serves; the relay refuses a partial
+    # S3_* configuration on its own side, so the two cannot disagree about whether this
+    # deployment has archive storage.
+    #
+    # `exec` so minio is PID 1 and receives SIGTERM directly, for the reason
+    # cadre-api.Dockerfile gives at length: a shell that stays PID 1 forwards nothing, and
+    # a successful `docker stop` then proves only that the shell exited.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        # The name is validated before it reaches mkdir, which `mc mb` did for free and a
+        # shell does not: `S3_BUCKET=../evil` would otherwise make a directory outside the
+        # data root and provision no bucket at all, and a name S3 considers invalid would
+        # produce a directory MinIO never serves.
+        #
+        # `case` rather than `grep`, and that is not style: **this image has no grep**
+        # (nor sed, awk or wget - it ships mkdir, curl, ls and a shell). The first version
+        # used `grep -Eq` and every container died with "grep: command not found" reported
+        # as "S3_BUCKET is not a valid S3 bucket name" - failing closed, but blaming the
+        # wrong thing. Pattern matching in `case` is a shell builtin and needs nothing.
+        #
+        # The patterns are S3's bucket-naming rule: lowercase alphanumeric, dots and
+        # hyphens only, not starting or ending with a dot or hyphen, 3-63 characters. `/`
+        # and `..` fall out of the character class rather than being blocklisted.
+        if [ -n "$$S3_BUCKET" ]; then
+          case "$$S3_BUCKET" in
+            *[!a-z0-9.-]*|.*|-*|*.|*-)
+              echo "S3_BUCKET=$$S3_BUCKET is not a valid S3 bucket name; refusing" >&2
+              exit 1;;
+          esac
+          if [ $${#S3_BUCKET} -lt 3 ] || [ $${#S3_BUCKET} -gt 63 ]; then
+            echo "S3_BUCKET must be 3-63 characters; refusing" >&2
+            exit 1
+          fi
+          mkdir -p "/data/$$S3_BUCKET"
+        fi
+        exec minio server /data --console-address :9001
     ports:
       - "127.0.0.1:9000:9000"   # S3 API
       - "127.0.0.1:9001:9001"   # console (dev only)
@@ -346,48 +425,8 @@ services:
       interval: 10s
       retries: 12
 
-  minio-bucket-init:
-    # A different timestamp from the minio image above on purpose: `mc` has its own
-    # release cadence, so the two are looked up and bumped separately. See the note
-    # there for why both are exact pins.
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
-    depends_on:
-      minio: { condition: service_healthy }
-    # Credentials arrive as environment variables and the script reads them with `$$`
-    # (compose's escape for a literal `$`), rather than being interpolated into the
-    # command text. Compose splits a string command shell-style, so a secret containing
-    # a space or a quote used to break the command apart - `openssl rand -base64` output
-    # is one paste away from that. Exec form plus env vars removes the whole class.
-    environment:
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
-      # No `:-cadre-archives` default, matching the relay: archive storage is all three
-      # variables or none of them, so defaulting the bucket here would provision storage
-      # for a relay that has already refused to use it.
-      S3_BUCKET: ${S3_BUCKET}
-    entrypoint:
-      - sh
-      - -c
-      - |
-        set -e
-        # Running without archive storage is a supported deployment, so this exits 0
-        # rather than failing - which is what lets `relay` depend on this service
-        # completing without making object storage mandatory. See its depends_on.
-        if [ -z "$$S3_ACCESS_KEY_ID" ] || [ -z "$$S3_SECRET_ACCESS_KEY" ] || [ -z "$$S3_BUCKET" ]; then
-          echo "archive storage is not configured (S3_* unset); no bucket to provision"
-          exit 0
-        fi
-        mc alias set local http://minio:9000 "$$S3_ACCESS_KEY_ID" "$$S3_SECRET_ACCESS_KEY"
-        mc mb --ignore-existing "local/$$S3_BUCKET"
-        mc anonymous set none "local/$$S3_BUCKET"
-    restart: "no"
-
 volumes:
   pgdata:
   miniodata:
   caddydata:
   caddyconfig:
-  # The JWKS document jwks-init copies out of cadre-api and cadre-relay verifies against.
-  # A volume rather than a bind mount so it has no representation on the host that could
-  # go stale after a signing-key rotation and be silently reused.
-  jwks:

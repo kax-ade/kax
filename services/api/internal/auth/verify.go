@@ -33,7 +33,12 @@ const maxSafeEpoch int64 = 1<<53 - 1
 type VerifierConfig struct {
 	// Keys is the key set to resolve `kid` against -- in production, the JWKS this service
 	// publishes, so what it serves and what it accepts cannot diverge.
-	Keys *KeySet
+	//
+	// A KeySource rather than a *KeySet, so cadre-relay can pass a RemoteKeySet that refreshes
+	// from cadre-api while cadre-api keeps passing the in-process set it built from its own
+	// signer. Every rule below applies identically to both; the interface decides only *where*
+	// a key comes from, never whether the token carrying it is acceptable.
+	Keys KeySource
 	// Issuer is the pinned `iss`.
 	Issuer string
 	// UserAudience and MachineAudience are §4.1's kind-keyed audiences and must differ; see
@@ -50,7 +55,7 @@ type VerifierConfig struct {
 // Verifier checks bearer tokens. Safe for concurrent use: every field is read-only after
 // construction.
 type Verifier struct {
-	keys            *KeySet
+	keys            KeySource
 	issuer          string
 	userAudience    string
 	machineAudience string
