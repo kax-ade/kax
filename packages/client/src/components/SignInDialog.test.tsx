@@ -192,6 +192,44 @@ describe("SignInDialog relay choice", () => {
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
   });
 
+  /*
+   * "Start again" after a failed enrolment, and which relay it starts again *at*.
+   *
+   * The button predates this change, when the only screen to go back to was the chooser. Sending
+   * the user to the front door now would send somebody who chose their own relay to the official
+   * one, discarding the one decision they had made -- and doing it under a button that says
+   * nothing about changing relay.
+   */
+  it("starts again at the relay that failed, not at the official one", async () => {
+    // Enrolment, not login: a rejected password is CredentialsStep's own message, and the step
+    // this button lives on is only reached once the relay has been talked to successfully.
+    renderDialog({
+      officialRelayUrl: OFFICIAL,
+      enrolmentDeps: enrolmentDeps({
+        registerDevice: vi.fn(async () => {
+          throw new Error("the relay would not register this device");
+        }),
+      }),
+    });
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Use a custom relay" }));
+    fireEvent.change(screen.getByLabelText("invite link or address"), {
+      target: { value: "https://mine.test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
+    fireEvent.change(screen.getByLabelText("email"), { target: { value: "ada@example.com" } });
+    fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Start again" }));
+
+    // Back on `mine.test`: the footer offers the official relay, which it would not do if this had
+    // landed there, and the form names the host it is signing in to.
+    await waitFor(() => expect(screen.getByText("Signing in to mine.test")).toBeDefined());
+    expect(screen.getByRole("button", { name: "Sign in with the official relay" })).toBeDefined();
+  });
+
   it("withdraws the line once enrolment has started", async () => {
     // From `enrolling` on, the relay holds a registered device and, on a first sign-in, a
     // provisioned recovery. Offering a different relay under that would be offering to abandon

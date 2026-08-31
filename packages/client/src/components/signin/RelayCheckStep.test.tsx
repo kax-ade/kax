@@ -1,3 +1,4 @@
+import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { RelayCheckStep } from "./RelayCheckStep.js";
@@ -125,6 +126,31 @@ describe("RelayCheckStep", () => {
       <RelayCheckStep relayUrl="https://official.test" fetchImpl={fetch} onResolved={onResolved} />,
     );
 
+    expect(calls.filter((url) => url.endsWith("/version"))).toHaveLength(1);
+  });
+
+  /*
+   * A once-only guard held in a ref, in a file whose sibling has already shipped that exact bug.
+   *
+   * `SignInDialog`'s `live` ref was inverted by StrictMode's rehearsal -- effect, cleanup, effect
+   * -- and the symptom was silence: a sign-in that returned at its first line, with no error and
+   * no step change. The guard here is the same shape, so it gets the same case. It is not enough
+   * that the probe happen once; it has to happen at all.
+   *
+   * The assertion is that the chain *starts and finishes*, because failing, this looks like the
+   * official relay hanging: "Contacting official.test..." forever, no error, nothing to press.
+   */
+  it("still probes after StrictMode has rehearsed the unmount", async () => {
+    const onResolved = vi.fn();
+    const { fetch, calls } = stubFetch({ "https://official.test/version": CADRE });
+
+    render(
+      <React.StrictMode>
+        <RelayCheckStep relayUrl="https://official.test" fetchImpl={fetch} onResolved={onResolved} />
+      </React.StrictMode>,
+    );
+
+    await waitFor(() => expect(onResolved).toHaveBeenCalledWith("https://official.test"));
     expect(calls.filter((url) => url.endsWith("/version"))).toHaveLength(1);
   });
 });

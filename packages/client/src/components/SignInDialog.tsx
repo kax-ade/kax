@@ -45,7 +45,15 @@ type Step =
   | { kind: "enrolling" }
   | { kind: "show-code"; server: JoinedServer; recoveryCode: string }
   | { kind: "recover"; server: JoinedServer; token: string; status: RecoveryStatusResponse }
-  | { kind: "failed"; detail: string };
+  /**
+   * `relayUrl` so that "Start again" starts again *here*.
+   *
+   * It used to restart at the chooser, which was the only screen there was; restarting at the
+   * front door now would send somebody who typed their own relay, and whose enrolment then
+   * failed, to the official one instead — silently discarding the one decision they had made,
+   * under a button that says nothing about changing relay.
+   */
+  | { kind: "failed"; detail: string; relayUrl: string };
 
 export function SignInDialog({
   onClose,
@@ -109,8 +117,7 @@ export function SignInDialog({
   const [step, setStep] = useState<Step>(firstStep);
 
   /**
-   * Where the dialog opens, in the order of how often each is wanted — and where "Start again"
-   * goes back to.
+   * Where the dialog opens, in the order of how often each is wanted.
    *
    * A relay handed in wins over the official one: re-authenticating `relay.example.com` must not
    * offer to sign into the public server instead. The third case is every self-hosted fork and
@@ -118,8 +125,7 @@ export function SignInDialog({
    * there is no official screen, so the address box *is* the front door rather than a detour
    * from it.
    *
-   * A function declaration rather than a constant so the `useState` above can reach it: the two
-   * callers must not be able to disagree about what the front door is.
+   * A function declaration rather than a constant so the `useState` above can reach it.
    */
   function firstStep(): Step {
     if (initialRelayUrl) return { kind: "probe", relayUrl: initialRelayUrl };
@@ -255,7 +261,11 @@ export function SignInDialog({
       onSignedIn(result.server);
     } catch (err) {
       if (!live.current) return;
-      setStep({ kind: "failed", detail: err instanceof Error ? err.message : String(err) });
+      setStep({
+        kind: "failed",
+        relayUrl,
+        detail: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -322,7 +332,7 @@ export function SignInDialog({
             <button
               type="button"
               className="text-sm underline underline-offset-4"
-              onClick={() => setStep(firstStep())}
+              onClick={() => setStep({ kind: "probe", relayUrl: step.relayUrl })}
             >
               {t("signin.dialog.startAgain")}
             </button>
