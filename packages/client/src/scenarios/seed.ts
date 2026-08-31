@@ -393,6 +393,107 @@ export function transcriptSample(): SeedTranscriptEvent[] {
 }
 
 /**
+ * Three rounds, chosen so every state of the round chrome is in one shot.
+ *
+ * - **A short round.** Prompt, one call, an answer. Its header says how long it took and offers the
+ *   fold; there is barely anything behind it, which is the case that proves a quiet header is not
+ *   noise.
+ * - **A long round with a run of six calls and a failure in it.** This is the shape the whole feature
+ *   exists for: folded it is one line, and its nav dot is `destructive`. Two consecutive runs, split
+ *   by the agent saying something, so the grouping's boundary rule is visible.
+ * - **A round that ends on a tool call.** No trailing text, so it has no answer to show and falls
+ *   back to its summary alone — the case the design chose deliberately over inventing one.
+ *
+ * Real stamps, an hour apart and with minutes inside each round, because the durations *are* the
+ * thing being looked at: `fixedTimestamp(seq)` would make every round read as taking no time.
+ */
+export function roundsTranscriptSample(): SeedTranscriptEvent[] {
+  const at = (minutes: number, seconds = 0): string =>
+    new Date(Date.UTC(2026, 7, 31, 9, minutes, seconds)).toISOString();
+  return [
+    { kind: "status", data: { phase: "session started" }, ts: at(0) },
+
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Where does the sidebar decide its widths?" }, ts: at(1) },
+    { kind: "tool_call", data: { toolCallId: "r1-a", name: "Read", input: { file_path: "packages/client/src/components/AppShell.tsx" } }, ts: at(1, 4) },
+    { kind: "tool_result", data: { toolCallId: "r1-a", output: "export function AppShell() {\n  return (\n    <div className=\"flex\">" }, ts: at(1, 9) },
+    { kind: "assistant_text", data: { text: "In `AppShell`, and the chat list is the only region that scrolls." }, ts: at(1, 12) },
+
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Good. Run the suite against it and fix whatever it finds." }, ts: at(2) },
+    { kind: "tool_call", data: { toolCallId: "r2-a", name: "Bash", input: { command: "pnpm --filter @cadre/client test" } }, ts: at(2, 6) },
+    { kind: "tool_result", data: { toolCallId: "r2-a", output: "Test Files  2 failed | 228 passed\n     Tests  6 failed | 3352 passed" }, ts: at(5, 40) },
+    { kind: "tool_call", data: { toolCallId: "r2-b", name: "Grep", input: { pattern: "75ch", path: "packages/client/src" } }, ts: at(5, 44) },
+    { kind: "tool_result", data: { toolCallId: "r2-b", output: "packages/client/src/components/transcript/parts.tsx:119" }, ts: at(5, 45) },
+    { kind: "tool_call", data: { toolCallId: "r2-c", name: "Edit", input: { file_path: "packages/client/src/components/transcript/parts.tsx" } }, ts: at(5, 51) },
+    { kind: "tool_result", data: { toolCallId: "r2-c", output: "1 replacement" }, ts: at(5, 52) },
+    { kind: "assistant_text", data: { text: "The width fixture pinned `75ch`, which the metrics change made meaningless. Re-running." }, ts: at(5, 55) },
+    { kind: "tool_call", data: { toolCallId: "r2-d", name: "Bash", input: { command: "pnpm --filter @cadre/client test" } }, ts: at(6, 2) },
+    { kind: "tool_result", data: { toolCallId: "r2-d", output: "ENOENT: no such file or directory, open 'vitest.config.ts'", isError: true }, ts: at(6, 4) },
+    { kind: "tool_call", data: { toolCallId: "r2-e", name: "Bash", input: { command: "cd packages/client && pnpm test" } }, ts: at(6, 8) },
+    { kind: "tool_result", data: { toolCallId: "r2-e", output: "Test Files  230 passed\n     Tests  3358 passed" }, ts: at(9, 30) },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "Green — 3,358 passed, nothing failed.\n\nThe fixture was the only thing holding the old "
+          + "measure, so nothing else needed touching. Worth knowing for next time: the suite has to "
+          + "be run from `packages/client`, because the config it wants is not at the repo root.",
+      },
+      ts: at(9, 34),
+    },
+
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Now check the Rust side too." }, ts: at(11) },
+    { kind: "tool_call", data: { toolCallId: "r3-a", name: "Bash", input: { command: "cargo test --workspace --locked" } }, ts: at(11, 3) },
+  ];
+}
+
+/**
+ * One round tall enough to scroll, which is the only way to test a sticky header.
+ *
+ * `position: sticky` on an element that never leaves the viewport is indistinguishable from
+ * `static`, so a fixture that fits on screen cannot fail the assertion it exists for. Six rounds
+ * each carrying several paragraphs is comfortably past a pane's height at every viewport the suite
+ * runs at.
+ *
+ * The paragraphs are long on purpose and dull on purpose: the *height* is the fixture, and prose that
+ * invited reading would make a screenshot of this hard to look at.
+ */
+export function tallRoundsTranscriptSample(): SeedTranscriptEvent[] {
+  const at = (minutes: number, seconds = 0): string =>
+    new Date(Date.UTC(2026, 7, 31, 9, minutes, seconds)).toISOString();
+  const paragraph = (n: number): string =>
+    `Step ${n}. The sidebar is three stacked regions and only the last of them scrolls, which is `
+    + `what makes the chat list the one place a long title has to give way. Each row is a single `
+    + `line: vendor icon, title, relative time, status dot. That holds until the title is long, at `
+    + `which point the title is the cell that yields and the time and the dot stay pinned to the `
+    + `right edge of the row.`;
+  return [
+    { kind: "status", data: { phase: "session started" }, ts: at(0) },
+    ...Array.from({ length: 6 }, (_, i) => [
+      {
+        kind: "user_message" as const,
+        data: { userId: "gui-scenario", name: "You", text: `Explain region ${i + 1}.` },
+        ts: at(i * 5 + 1),
+      },
+      {
+        kind: "tool_call" as const,
+        data: { toolCallId: `t-${i}-a`, name: "Read", input: { file_path: `packages/client/src/region-${i}.tsx` } },
+        ts: at(i * 5 + 1, 6),
+      },
+      {
+        kind: "tool_result" as const,
+        data: { toolCallId: `t-${i}-a`, output: `region ${i} source, ${100 + i} lines` },
+        ts: at(i * 5 + 1, 8),
+      },
+      {
+        kind: "assistant_text" as const,
+        data: { text: `${paragraph(i + 1)}\n\n${paragraph(i + 1)}` },
+        ts: at(i * 5 + 2, 30),
+      },
+    ]).flat(),
+  ];
+}
+
+/**
  * A held @-mention exchange, then the turn that carries it to the agent.
  *
  * The three states worth *looking* at, in one transcript:

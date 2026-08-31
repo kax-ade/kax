@@ -10,7 +10,7 @@ import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
-import { previewLines, resultText, toolHeadline } from "./tool-line.js";
+import { outputLines, resultText, toolHeadline } from "./tool-line.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -29,6 +29,7 @@ import {
   type CadreTranscriptLineData,
   type CadreUnknownData,
 } from "./convert.js";
+import { dataPartName } from "./rounds.js";
 import { PLAN_MARK, planProgress } from "./board.js";
 
 /**
@@ -116,7 +117,18 @@ const DETAIL_THRESHOLD = 200;
  * it replaced. A percentage of the pane has no such trap: it is settled before first paint and does
  * not move when a font arrives.
  */
-const MEASURE = "max-w-[calc(100%-2rem)]";
+/*
+  **The 2rem inset is gone, and the pane's own padding replaced it.** `ThreadPrimitive.Viewport` now
+  carries `padding-inline: max(1rem,5%)`, which is the margin requirement 1 asks for and is measured
+  against the *pane* rather than the window (percentage padding resolves against the containing
+  block). Keeping an inset here as well would take the column in twice — once for the margin and once
+  for a measure that no longer has a job — and requirement 2 wants exactly one: every message,
+  human or agent, bounded by `panel − 2 × margin`.
+
+  Still a `max-` rather than a `w-full`, because that is what lets a human turn keep hugging its
+  content. See `TranscriptUserText`.
+*/
+const MEASURE = "max-w-full";
 
 /**
  * The same measure for a box that is indented under one.
@@ -185,12 +197,23 @@ function Disclosure({ summary, body, open }: { summary: ReactNode; body: string;
  * blocks, lists and headings, and rendering them literally put backticks and hashes on screen -
  * the transcript showed `` `forward.ts` `` rather than a filename.
  *
- * `BUBBLE`'s `whitespace-pre-wrap` still applies to the box; `MarkdownContent` resets it on its
- * own root (see that file) because the newline text nodes between block elements would otherwise
- * paint as blank lines.
+ * **No bubble, which is requirement 3 and a change of what a fill means here.** The agent's `accent`
+ * wash was the largest box in the transcript and the least informative: an agent reply is most of
+ * what a conversation *is*, so filling it drew a border round "the content" and left the human's
+ * turns — the short things you scan for — competing with it. With this gone the only filled thing in
+ * the transcript is a human turn, which is a distinction worth spending a fill on.
+ *
+ * The old wash also had to be translucent to survive both surfaces this renders onto (`--card` in
+ * the buddy layout, `--background` in the workbench). Nothing to composite now: the text simply sits
+ * on whichever surface it is given, which is correct on both by construction.
+ *
+ * `whitespace-pre-wrap` is dropped along with `BUBBLE`, and that is not a loss: `MarkdownContent`
+ * resets it on its own root anyway (see that file), because the newline text nodes between block
+ * elements would otherwise paint as blank lines. The box was setting a property its only child
+ * un-set.
  */
 export const TranscriptText: TextMessagePartComponent = ({ text }) => (
-  <div data-turn="assistant" className={cn(BUBBLE, "rounded-tl-sm bg-accent text-foreground")}>
+  <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
     <MarkdownContent text={text} />
   </div>
 );
@@ -504,14 +527,27 @@ export function TranscriptToolCall({
   const output = resultText(result);
   const args = parseArgs(argsText);
   const input = prettyJson(args);
-  const { shown, hidden } = previewLines(output);
-  // Expanding reveals the call's whole input as well as the rest of its output. The header names
-  // only the argument that identifies the call (`Bash(cargo test)`), which is the right line to
-  // read at a glance and the wrong one to audit an `Edit` from — so the payload is a click away
-  // rather than gone. This is what the old `<details>` block showed on every call, unasked.
+  // Expanding reveals the call's whole input as well as its output. The header names only the
+  // argument that identifies the call (`Bash(cargo test)`), which is the right line to read at a
+  // glance and the wrong one to audit an `Edit` from — so the payload is a click away rather than
+  // gone. This is what the old `<details>` block showed on every call, unasked.
   const hasBody = output.length > 0 || input !== undefined;
 
-  const lines = open ? previewLines(output, Number.POSITIVE_INFINITY).shown : shown;
+  /*
+    **One line closed, everything open — requirement 7.**
+
+    This used to show a three-line preview of the output on every call, with a `… +N lines` control
+    for the rest. The preview was the right idea at the wrong scale: it is three rows of machinery per
+    call, and a round that greps and edits its way through a refactor makes twenty calls. Sixty rows
+    of output between two sentences is what buried the conversation, and it is the same defect the
+    grouping in `ToolRun.tsx` attacks from the other side.
+
+    So a closed call is exactly its header, and the disclosure marker beside it is what says there is
+    more. `outputLines` is what `previewLines` became once nothing wanted a preview.
+
+    `orphan` opts out: it has no header to click, so it is drawn open. See the body below.
+  */
+  const lines = open || orphan ? outputLines(output) : [];
   const headline = toolHeadline(toolName, args);
   const status = running
     ? t("session.transcript.toolRunning")
@@ -540,12 +576,25 @@ export function TranscriptToolCall({
           is cut rather than wrapped while the block is closed. A long path is the ordinary case, and
           wrapping it pushed the result two rows down for no gain. Opened, it wraps with everything
           else, because then the reader wants the whole path. */}
-      <span className={cn("min-w-0 text-foreground", open ? "break-words" : "truncate")}>
+      <span className={cn("min-w-0 flex-1 text-foreground", open ? "break-words" : "truncate")}>
         {toolName}
         {headline === undefined ? null : (
           <span className="text-muted-foreground">{`(${headline})`}</span>
         )}
       </span>
+      {/*
+        The marker is what carries "there is more here" now that a closed call shows no output at
+        all. Without it a call with a kilobyte of result and one with none look identical, and the
+        only way to find out is to click every row.
+
+        `aria-hidden`, because the button already announces `aria-expanded` — a glyph in the
+        accessibility tree would say the same thing a second time, in worse words.
+      */}
+      {hasBody ? (
+        <span aria-hidden className="shrink-0 opacity-60">
+          {open ? "▾" : "▸"}
+        </span>
+      ) : null}
     </>
   );
 
@@ -581,7 +630,14 @@ export function TranscriptToolCall({
         <button
           type="button"
           aria-expanded={open}
-          aria-controls={bodyId}
+          /*
+            **Only while the body exists**, for the reason `ToolRun` records: the body is now
+            unmounted when closed, and `aria-controls` naming an absent id is a dangling reference.
+            `aria-expanded` alone is complete for a closed disclosure. This was correct until the
+            change that stopped rendering the body, which is exactly the kind of regression a diff
+            hides — the attribute did not move, its referent did.
+          */
+          {...(open ? { "aria-controls": bodyId } : {})}
           className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
           onClick={() => setOpen((was) => !was)}
         >
@@ -592,33 +648,30 @@ export function TranscriptToolCall({
         // toggles nothing announces an affordance that is not there.
         <div className="flex w-full items-start gap-1.5">{header}</div>
       )}
-      {hasBody ? (
+      {/*
+        Unmounted rather than emptied when closed, which is what makes the one-line rule pay for
+        itself: a closed call costs one row of DOM instead of a `<div>` holding nothing. It is also
+        why the `… +N lines` control is gone — there is no partial view left for it to complete.
+      */}
+      {/*
+        **An orphan is always open, and that is not an exception for its own sake.** It has no header
+        — there was no `tool_call` event, so drawing one would invent it — which means there is nothing
+        to click. Gating its body on `open` would render a result with no way to reach it: literally an
+        empty row where some stranded output used to be.
+      */}
+      {hasBody && (open || orphan) ? (
         <div id={bodyId} className={cn("mt-0.5", failed ? "text-destructive" : "text-muted-foreground")}>
-          {open && input !== undefined ? <ToolLine corner>{input}</ToolLine> : null}
+          {input !== undefined ? <ToolLine corner>{input}</ToolLine> : null}
           {lines.map((line, index) => (
             <ToolLine
               // Index: these are lines of one immutable string, so position *is* identity and
               // nothing is reordered or inserted between them.
               key={index}
-              corner={index === 0 && !(open && input !== undefined)}
-              // Collapsed, the preview is a *shape*: three lines, one row each. Opened, nothing is
-              // cut — see `ToolLine`.
-              clamp={!open}
+              corner={index === 0 && input === undefined}
             >
               {line}
             </ToolLine>
           ))}
-          {hidden > 0 && !open ? (
-            <ToolLine>
-              <button
-                type="button"
-                className="opacity-70 hover:opacity-100"
-                onClick={() => setOpen(true)}
-              >
-                {t("session.transcript.toolMoreLines", { count: hidden })}
-              </button>
-            </ToolLine>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -1114,12 +1167,91 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
 /** A part type we emit but forgot to register would otherwise render nothing; say so instead. */
 const DataFallback: DataMessagePartComponent = ({ name }) => <Meta mono>{`[${name}]`}</Meta>;
 
-export const ASSISTANT_PART_COMPONENTS = {
-  Text: TranscriptText,
-  tools: { Override: TranscriptToolCall },
-  data: { by_name: DATA_COMPONENTS, Fallback: DataFallback },
-} as const;
+/*
+  ## Rendering a part directly, and why this file owns the switch
 
+  `AssistantMessage` no longer goes through `MessagePrimitive.Parts`: grouping *consecutive* tool
+  calls (requirement 6) is impossible through a slot API that hands each part to a component
+  independently, and folding a round's work away (requirement 5) needs to know a part's position in
+  its message. So the loop moved into the transcript, and the knowledge of *what draws what* stayed
+  here — beside the components, and beside `DATA_COMPONENTS`, which is derived from `DATA_PART`
+  precisely so a new converter part type cannot vanish from the transcript silently.
+
+  What made this safe to do is that none of the components above reads part-level context. They are
+  pure prop functions, or (in `TranscriptUserText`'s case) read **message**-scoped selectors, which
+  are still in scope inside `MessagePrimitive.Root`. Checked before committing to the approach; if a
+  future part component reaches for `useMessagePartText` or a sibling, it will have to be passed what
+  it needs instead.
+
+  The casts below are the price. assistant-ui's part-component props carry streaming status and a
+  runtime handle that no component here touches, and a `satisfies`-shaped object would have to invent
+  both. Cast **at module level** rather than per render: a component identity rebuilt on every render
+  is a different type to React, which would remount every row of the transcript on every commit — and
+  with it every open/closed tool call.
+*/
+const TextPart = TranscriptText as unknown as (props: { text: string }) => ReactNode;
+const ToolCallPart = TranscriptToolCall as unknown as (props: {
+  toolName: string;
+  argsText: string;
+  result?: unknown;
+  isError?: boolean;
+  providerMetadata?: unknown;
+}) => ReactNode;
+type LooseDataComponent = (props: { data: unknown; name: string }) => ReactNode;
+
+/** What `AssistantPart` needs of a part, read structurally like the selectors above. */
+type RawPart = {
+  type?: unknown;
+  text?: unknown;
+  data?: unknown;
+  toolName?: unknown;
+  argsText?: unknown;
+  result?: unknown;
+  isError?: unknown;
+  providerMetadata?: unknown;
+};
+
+/**
+ * Draw one part of a message.
+ *
+ * Returns `null` for a part type nothing here knows — an `image`, a `file`, a `source`, anything a
+ * future library version adds. That is the same outcome `MessagePrimitive.Parts` gave for an
+ * unregistered type and is deliberately *not* the same as the `data-*` case, which gets
+ * {@link DataFallback} instead: a `data-*` part is **ours**, so one with no renderer is a bug in this
+ * file and should say so on screen. A part type we never emit is not.
+ *
+ * The `data-*` name comes from {@link dataPartName} rather than being sliced off `type` here, because
+ * the library rewrites `{ type: "data-cadre-error" }` to `{ type: "data", name: "cadre-error" }` and a
+ * switch that knew only the converter's spelling drew nothing at all. That function is the one place
+ * both shapes are understood.
+ */
+export function AssistantPart({ part }: { part: unknown }): ReactNode {
+  const raw = (part ?? {}) as RawPart;
+  const type = typeof raw.type === "string" ? raw.type : "";
+  if (type === "text") return <TextPart text={typeof raw.text === "string" ? raw.text : ""} />;
+  if (type === "tool-call") {
+    return (
+      <ToolCallPart
+        toolName={typeof raw.toolName === "string" ? raw.toolName : UNKNOWN_TOOL_NAME}
+        argsText={typeof raw.argsText === "string" ? raw.argsText : ""}
+        result={raw.result}
+        {...(typeof raw.isError === "boolean" ? { isError: raw.isError } : {})}
+        providerMetadata={raw.providerMetadata}
+      />
+    );
+  }
+  const name = dataPartName(part);
+  if (name === undefined) return null;
+  const Component = (DATA_COMPONENTS[name] ?? DataFallback) as unknown as LooseDataComponent;
+  return <Component data={raw.data} name={name} />;
+}
+
+/*
+  There is no `ASSISTANT_PART_COMPONENTS` any more. The agent's side goes through
+  {@link AssistantPart} instead, because grouping consecutive tool calls is impossible through a slot
+  map — see the note above that function. The **user** side still uses one: a human turn is a single
+  text part with no grouping to do, and `MessagePrimitive.Parts` is the cheaper way to draw it.
+*/
 export const USER_PART_COMPONENTS = {
   Text: TranscriptUserText,
   data: { by_name: DATA_COMPONENTS, Fallback: DataFallback },

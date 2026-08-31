@@ -261,9 +261,13 @@ test("a window step keeps the reader's place when the reflow lands in the same t
     restore that over-corrects moves it up under them; and it is the last message, so the reflow's
     `padding-bottom` lands on the probe itself, where it cannot move the probe's own top edge and
     therefore cannot flatter the measurement.
+
+    Descendants, not `:scope >`. Messages sit inside a round wrapper now, so the direct-child form
+    matched nothing and this threw before it could assert anything. Both properties above survive the
+    wrapper: the last message is still last, and a `padding-bottom` on its round is still below it.
   */
   const probeId = await viewport.evaluate((el) => {
-    const messages = el.querySelectorAll<HTMLElement>(":scope > [data-message-id]");
+    const messages = el.querySelectorAll<HTMLElement>("[data-message-id]");
     return messages[messages.length - 1]!.dataset.messageId!;
   });
   const probeTop = async () => viewport.evaluate(

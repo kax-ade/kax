@@ -196,3 +196,59 @@ test("the transcript is a log whose turns name their speaker", async ({ page }) 
   expect(speakers.length).toBeGreaterThan(1);
   expect(speakers.every((name) => name.length > 0)).toBe(true);
 });
+
+/**
+ * **No `aria-controls` may name an element that is not in the document.**
+ *
+ * A dangling reference is worse than none: some screen readers announce a relationship the reader
+ * cannot follow, others drop the control's semantics altogether. `aria-expanded` on its own is
+ * complete and correct for a *closed* disclosure, so the attribute belongs only on an open one.
+ *
+ * Page-wide rather than aimed at one component, because the way this arrives is not a typo. Both
+ * instances of it here were introduced by a change that stopped *rendering* a disclosure's body when
+ * closed — the attribute did not move, its referent did, which is precisely the shape a diff hides.
+ * Asserted across every round state so a folded round, an open one and a live one are all covered.
+ */
+/*
+  **One test per scenario, and that is not style.** The round chrome persists a reader's fold choice
+  in `localStorage`, and the scenario harness serves every scenario from one origin — so a single test
+  that walked the three scenarios in a loop left the first one's clicks applied to the third, which
+  arrived with every disclosure already open and nothing left to catch. It passed with the defect
+  fully present. Playwright gives each *test* a fresh context, which is the isolation this needs.
+*/
+for (const scenario of ["session-rounds", "session-rounds-running", "session-round-expanded"]) {
+  test(`no disclosure points at a body that is not there (${scenario})`, async ({ page }) => {
+    const dangling = async (): Promise<string[]> =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>("[aria-controls]")]
+          .flatMap((el) => (el.getAttribute("aria-controls") ?? "").split(/\s+/u).filter(Boolean).map((id) => ({ el, id })))
+          .filter(({ id }) => document.getElementById(id) === null)
+          .map(({ el, id }) => `${el.tagName}[aria-controls="${id}"] "${(el.textContent ?? "").trim().slice(0, 40)}"`),
+      );
+
+    await gotoScenario(page, scenario);
+    expect(await dangling(), `${scenario} as it opens`).toEqual([]);
+
+    /*
+      And again with every fold opened, so the *open* states are covered rather than only the closed
+      ones the defaults happen to produce. Scoped to the transcript's own disclosures: an earlier
+      version clicked every `[aria-expanded="false"]` on the page and took the browser down with it,
+      because that set includes menus and dialog triggers.
+
+      Rounds before runs before calls, because each layer mounts the next.
+    */
+    for (const selector of ["[data-round-header] button", "[data-tool-run] > button", "[data-tool-call] > button"]) {
+      /*
+        Re-queried each time rather than snapshotted with `.all()`. Opening one disclosure re-renders
+        the round and detaches the handles taken before it, and `click()` on a detached locator waits
+        out the whole test timeout instead of failing — which is what the first attempt did.
+      */
+      for (let guard = 0; guard < 30; guard += 1) {
+        const next = page.locator(`${selector}[aria-expanded='false']`).first();
+        if ((await next.count()) === 0) break;
+        await next.click({ timeout: 5_000 });
+      }
+    }
+    expect(await dangling(), `${scenario} fully opened`).toEqual([]);
+  });
+}

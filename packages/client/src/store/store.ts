@@ -37,6 +37,7 @@ import {
   loadMachineSessionViews,
   type MachineSessionView,
 } from "./machineSessionView.js";
+import { loadRoundMemory, rememberRound, type RoundMemory } from "./roundMemory.js";
 import {
   emptySelectionMemory,
   forgetContext,
@@ -244,6 +245,14 @@ export interface SessionState {
    * {@link selectionMemory}.
    */
   collapsedMachines: Record<string, true>;
+  /**
+   * Which rounds of which conversations the reader has opened or folded **by hand**.
+   *
+   * Sparse and capped; see `roundMemory.ts` for why it stores disagreements with the default rather
+   * than states, and why that is what keeps it small. A round's *default* is derived — expanded
+   * while it runs, folded once it has finished — so this record is only consulted to override one.
+   */
+  roundMemory: RoundMemory;
   /**
    * How each machine's session list is ordered and how far back it reaches, by machine id.
    *
@@ -638,6 +647,13 @@ export interface SessionState {
   /** Forget every past query. The list is a record of what the user typed, so it must be erasable. */
   clearRecentSearches(): void;
   setMachineCollapsed(machineId: string, collapsed: boolean): void;
+  /**
+   * Record the reader's expansion choice for one round, or withdraw it with `undefined`.
+   *
+   * `slot` comes from `roundSlot`/`toolRunSlot` in `roundMemory.ts` rather than being built here, so
+   * the two halves of the key are minted in one place.
+   */
+  setRoundExpanded(slot: string, choice: boolean | undefined): void;
   /** Set one machine's session-list order and horizon. See {@link SessionState.machineSessionViews}. */
   setMachineSessionView(machineId: string, view: MachineSessionView): void;
   /**
@@ -710,6 +726,7 @@ interface PersistedSettings {
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
   collapsedMachines: Record<string, true>;
+  roundMemory: RoundMemory;
   machineNames: Record<string, string>;
   machineSessionViews: Record<string, MachineSessionView>;
   lastFolders: Record<string, string>;
@@ -788,6 +805,7 @@ function defaultSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
     collapsedMachines: {},
+    roundMemory: {},
     machineNames: {},
     machineSessionViews: {},
     lastFolders: {},
@@ -1110,6 +1128,7 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
       // here. Both are validated entry by entry and a bad entry costs that entry.
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
       machineSessionViews: loadMachineSessionViews(parsed.machineSessionViews),
       lastFolders: loadLastFolders(parsed.lastFolders),
@@ -1482,6 +1501,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     recentSearches: s.recentSearches,
     selectionMemory: s.selectionMemory,
     collapsedMachines: s.collapsedMachines,
+    roundMemory: s.roundMemory,
     machineNames: s.machineNames,
     machineSessionViews: s.machineSessionViews,
     lastFolders: s.lastFolders,
@@ -1782,6 +1802,7 @@ export function createSessionStore(options: {
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
     collapsedMachines: initial.collapsedMachines,
+    roundMemory: initial.roundMemory,
     machineNames: initial.machineNames,
     machineSessionViews: initial.machineSessionViews,
     lastFolders: initial.lastFolders,
@@ -2345,6 +2366,26 @@ export function createSessionStore(options: {
       if (collapsed) next[machineId] = true;
       else delete next[machineId];
       set({ collapsedMachines: next });
+      saveSettings(currentSettings(get));
+    },
+    /**
+     * Record — or withdraw — the reader's disagreement with a round's default expansion.
+     *
+     * `undefined` withdraws, and it is the interesting caller rather than an afterthought: it is how
+     * a round that ends **clears** a choice the reader made while it was running, which is the rule
+     * the design calls auto-collapse. Storing the default instead would leave the round pinned open
+     * for ever by a click that meant "let me watch this work happen".
+     *
+     * No no-op guard, unlike {@link setMachineCollapsed}: `rememberRound` re-writes an existing slot
+     * to refresh its position in the cap's recency order, so a write that changes no *value* still
+     * changes the record and skipping it would let an actively-used entry be evicted. It compares
+     * the two objects instead, which also covers the case the guard was for.
+     */
+    setRoundExpanded: (slot, choice) => {
+      const current = get().roundMemory;
+      const next = rememberRound(current, slot, choice);
+      if (next === current) return;
+      set({ roundMemory: next });
       saveSettings(currentSettings(get));
     },
     /**

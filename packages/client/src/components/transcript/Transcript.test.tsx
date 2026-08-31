@@ -60,6 +60,21 @@ function allSpeakers(): string[] {
   return [...document.querySelectorAll("[data-turn-speaker]")].map((el) => el.textContent ?? "");
 }
 
+/**
+ * Open every folded run of tool calls, for the tests that count individual calls.
+ *
+ * A run of consecutive calls is one row until it is opened (requirement 6), so a test measuring how
+ * many calls the *window* holds has to get past the fold first. Clicking the run's own button rather
+ * than reaching into its state, so this exercises the same path a reader does — and so a run that
+ * stopped being openable would fail these tests rather than quietly returning zero.
+ */
+function expandEveryToolRun(container: HTMLElement): void {
+  for (const run of container.querySelectorAll<HTMLElement>("[data-tool-run]")) {
+    const toggle = run.querySelector<HTMLButtonElement>(":scope > button");
+    if (toggle?.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  }
+}
+
 /** Only the speakers a sighted reader sees: `SpeakerName` hides the rest with `sr-only`. */
 function visibleSpeakers(): string[] {
   return [...document.querySelectorAll<HTMLElement>("[data-turn-speaker]")]
@@ -654,7 +669,10 @@ describe("transcript rendering", () => {
    * Tailwind's `truncate`: `nowrap` still collapses runs of spaces, which flattened the indentation
    * of every pretty-printed payload.
    */
-  it("keeps a collapsed tool line to one row and lets an expanded one wrap", () => {
+  it("shows a closed tool call as its header alone, and every line once opened", () => {
+    // Requirement 7. This replaces the three-line preview: a round that greps and edits its way
+    // through a refactor makes twenty calls, and three rows of output each is sixty rows of
+    // machinery between two sentences.
     const long = `${"x".repeat(400)}\n${"y".repeat(400)}\n${"z".repeat(400)}\n${"w".repeat(400)}`;
     const { container } = mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
@@ -662,26 +680,30 @@ describe("transcript rendering", () => {
     ]);
     const rows = () => [...container.querySelectorAll('[data-tool-call="Read"] span.min-w-0')];
 
-    const collapsed = rows().filter((el) => el.textContent?.startsWith("x"));
-    expect(collapsed).toHaveLength(1);
-    expect(collapsed[0]!.className).toContain("whitespace-pre");
-    expect(collapsed[0]!.className).not.toContain("whitespace-pre-wrap");
+    // Nothing of the output before the click, and the header still names the call.
+    expect(rows().filter((el) => el.textContent?.startsWith("x"))).toHaveLength(0);
+    expect(screen.getByRole("button", { name: /Read/u })).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: /Read/u }));
-    const expanded = rows().filter((el) => el.textContent?.startsWith("x"));
-    expect(expanded[0]!.className).toContain("whitespace-pre-wrap");
+    // All four lines, not three: the held-back count is gone because nothing is held back.
+    const opened = rows();
+    for (const first of ["x", "y", "z", "w"]) {
+      expect(opened.filter((el) => el.textContent?.startsWith(first))).toHaveLength(1);
+    }
+    // Opened, a long line wraps rather than being cut - the reader asked to see the whole thing.
+    const wrapped = opened.find((el) => el.textContent?.startsWith("x"));
+    expect(wrapped!.className).toContain("whitespace-pre-wrap");
   });
 
-  it("folds a tool result onto its call and expands the payload", () => {
+  it("folds a tool result onto its call and expands both halves together", () => {
     mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "src/App.tsx" } }),
       evt(1, "tool_result", { toolCallId: "t-1", output: { ok: true } }),
     ]);
 
-    // Collapsed, the header names the file and the first lines of the result are already on
-    // screen; the call's *input* is not. Asserted before the click, because otherwise this test
-    // passes whether or not expanding does anything - the result is visible either way.
-    expect(screen.getByText(/"ok": true/)).toBeDefined();
+    // Closed, neither the input nor the result is on screen - the header is the whole row. Asserted
+    // before the click so this cannot pass whether or not expanding does anything.
+    expect(screen.queryByText(/"ok": true/)).toBeNull();
     expect(screen.queryByText(/file_path/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Read/u }));
@@ -690,6 +712,8 @@ describe("transcript rendering", () => {
   });
 
   it("renders an orphaned tool result without inventing a call line", () => {
+    // An orphan has no header to click, so its output is drawn outright: there is no disclosure to
+    // put it behind, and hiding it would leave a row that says nothing at all.
     mount([evt(0, "tool_result", { toolCallId: "t-missing", output: "stranded output" })]);
     expect(screen.getByText("stranded output")).toBeDefined();
     expect(document.querySelector("[data-tool-call]")).toBeNull();
@@ -705,9 +729,15 @@ describe("transcript rendering", () => {
     // `[ok] CADRE refused the call` in red - the word contradicting the colour it was painted in -
     // and leaving colour as the only truthful signal is the one cue a reader who cannot see it
     // does not get. So the word moved into an `sr-only` span rather than being dropped.
-    expect(screen.getByText("CADRE refused the call")).toBeDefined();
+    //
+    // The word is on the **header**, so it is readable without expanding - which matters more now
+    // that the output is not: a reader who cannot see the dot must still learn the call failed from
+    // the one row a closed call draws.
     expect(screen.getByText("failed")).toBeDefined();
     expect(screen.queryByText("succeeded")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Bash/u }));
+    expect(screen.getByText("CADRE refused the call")).toBeDefined();
   });
 });
 
@@ -1132,6 +1162,10 @@ describe("transcript windowing", () => {
     const { container } = mount(events);
 
     expect(container.querySelectorAll("[data-turn-speaker]")).toHaveLength(1);
+    // A run of consecutive calls is now one folded row (requirement 6), and this transcript is
+    // nothing *but* such a run - so the calls have to be opened before they can be counted. The
+    // window bound is what this test is about, and it is unchanged by the fold.
+    expandEveryToolRun(container);
     // 120 live entries: the last 119 `tool_call`s plus the `tool_result`, which folds into a call
     // that is not here and therefore draws nothing of its own.
     expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(119);
@@ -1160,9 +1194,14 @@ describe("transcript windowing", () => {
     // Backed off onto call 119, so the window is that call plus every result - each of which now has
     // the call it folds into. Nothing renders as an orphan and nothing renders empty.
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("119");
+    // One call, not a folded run: `planAgentRun` never groups a single call, because a disclosure
+    // round one line adds a click and hides nothing.
     expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(1);
-    expect(screen.getByText("body 119")).toBeDefined();
     expect(container.querySelector(`[data-tool-call="${UNKNOWN_TOOL_NAME}"]`)).toBeNull();
+    // Its output is behind the header now (requirement 7), so the click is what proves the result
+    // really came with the call it folds into rather than being dropped.
+    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
+    expect(screen.getByText("body 119")).toBeDefined();
   });
 
   /**

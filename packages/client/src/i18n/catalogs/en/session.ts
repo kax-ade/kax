@@ -584,12 +584,6 @@ export const session = {
     toolOk: "succeeded",
     toolFailed: "failed",
     toolRunning: "running",
-    /**
-     * The rest of a tool result, as a count of the lines held back. Claude Code says
-     * `… +37 lines (ctrl+o to expand)`; here the line *is* the control, so it says how many and
-     * stops.
-     */
-    toolMoreLines: "… +{{count}} lines",
     agentSpeaker: "Agent",
     unnamedSpeaker: "A person",
     you: "You",
@@ -713,5 +707,60 @@ export const session = {
     timeToday: "Today",
     timeYesterday: "Yesterday",
     timeOnDay: "{{day}} at {{time}}",
+  },
+  /**
+   * A **round** — a prompt, plus everything the agent did answering it.
+   *
+   * The three `duration*` keys are separate from the two sentences that use them because a locale
+   * needs to be able to change how a span is written without touching how it is introduced, and
+   * because the unit boundaries are pinned by `elapsed.test.ts` against the numbers rather than
+   * against the phrasing. `durationSeconds` takes `count` so a locale that inflects on it can;
+   * the other two take named numbers, since neither has one number to pluralise on.
+   */
+  round: {
+    durationSeconds: "{{count}}s",
+    durationMinutes: "{{minutes}}m {{seconds}}s",
+    durationHours: "{{hours}}h {{minutes}}m",
+    /**
+     * The header of a finished round, and of one still going.
+     *
+     * Past and present tense rather than one neutral phrasing, because the difference is the single
+     * most useful thing the row says: a reader scanning a long transcript is looking for the round
+     * that has not finished.
+     */
+    ranFor: "ran for {{duration}}",
+    runningFor: "running for {{duration}}",
+    toolCalls_one: "{{count}} tool call",
+    toolCalls_other: "{{count}} tool calls",
+    /**
+     * That something in the round, or in the run, came back as a failure.
+     *
+     * **In words, not only in the red.** A folded round showed a red dot and "ran for 7m 34s · 5 tool
+     * calls", which is indistinguishable from a round that succeeded unless you can see the colour —
+     * and folded is exactly the state where the error itself is off screen. Deliberately vague about
+     * *what* failed: the error is one click away and naming it here would put untranslated tool output
+     * on the row.
+     */
+    someFailed: "something failed",
+    /**
+     * The control on the header. It names *the work*, not the row: "expand" would describe the
+     * widget, and what the reader wants to know is what appears if they press it.
+     */
+    showWork: "Show the work",
+    hideWork: "Hide the work",
+    /** The dot rail down the left. One dot per prompt; see `RoundNav.tsx`. */
+    navAria: "prompts in this conversation",
+    jumpTo: "Jump to: {{prompt}}",
+    /** A prompt whose text is empty — an attachment-only turn, or a mirrored transcript's. */
+    jumpToUntitled: "Jump to this prompt",
+    /**
+     * A run of consecutive tool calls, folded into one row.
+     *
+     * `tools` arrives already joined and already capped, because how many names fit on a row is a
+     * layout question and the separator is a locale one — see `ToolRun.tsx`.
+     */
+    toolRun: "Tool use: {{tools}}",
+    /** Appended to `tools` when the run used more kinds of tool than the row has room to name. */
+    toolRunMore: "…",
   },
 };

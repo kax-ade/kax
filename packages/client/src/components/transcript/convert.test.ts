@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 // `useExternalStoreRuntime` runs internally; it is exercised here so the folding claims below are
 // checked against the library rather than assumed. Test-only: `convert.ts` imports types alone.
 import { unstable_convertExternalMessages as convertExternalMessages } from "@assistant-ui/react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,
   TIME_DIVIDER_GAP_MS,
@@ -1505,6 +1505,112 @@ describe("eventsToMessages - the end-of-turn result status", () => {
     expect(firstPart(message)).toEqual({
       type: DATA_PART.status,
       data: { phase: "result", structured: false, reason: "no transcript path" },
+    });
+  });
+});
+
+describe("eventsToMessages - the round span on a prompt", () => {
+  /** The `round` payload a user message carries, or `undefined`. */
+  function roundOf(message: ConverterMessage | AnyMessage | undefined): { startedAt?: string; endedAt?: string } | undefined {
+    return (message as AnyMessage | undefined)?.metadata?.custom?.round;
+  }
+
+  function promptOf(messages: readonly (ConverterMessage | AnyMessage)[]): AnyMessage | undefined {
+    return messages.find((m) => (m as AnyMessage).role === "user") as AnyMessage | undefined;
+  }
+
+  it("stamps a prompt with its own instant and the last instant of its round", () => {
+    const messages = eventsToMessages(
+      [
+        evt(1, "user_message", { text: "run the suite" }, "2026-08-08T10:00:00.000Z"),
+        evt(2, "tool_call", { id: "t1", name: "Bash", input: {} }, "2026-08-08T10:00:05.000Z"),
+        evt(3, "assistant_text", { text: "green" }, "2026-08-08T10:04:12.000Z"),
+      ],
+      SESSION,
+    );
+    expect(roundOf(promptOf(messages))).toEqual({
+      startedAt: "2026-08-08T10:00:00.000Z",
+      endedAt: "2026-08-08T10:04:12.000Z",
+    });
+  });
+
+  it("closes a round at the next prompt rather than running to the end of the transcript", () => {
+    const messages = eventsToMessages(
+      [
+        evt(1, "user_message", { text: "first" }, "2026-08-08T10:00:00.000Z"),
+        evt(2, "assistant_text", { text: "a" }, "2026-08-08T10:00:30.000Z"),
+        evt(3, "user_message", { text: "second" }, "2026-08-08T11:00:00.000Z"),
+        evt(4, "assistant_text", { text: "b" }, "2026-08-08T11:00:10.000Z"),
+      ],
+      SESSION,
+    );
+    const prompts = messages.filter((m) => (m as AnyMessage).role === "user");
+    expect(prompts.map((p) => roundOf(p)?.endedAt)).toEqual([
+      "2026-08-08T10:00:30.000Z",
+      "2026-08-08T11:00:10.000Z",
+    ]);
+  });
+
+  it("ends a round at the prompt itself when nothing has answered it yet", () => {
+    const messages = eventsToMessages(
+      [evt(1, "user_message", { text: "waiting" }, "2026-08-08T10:00:00.000Z")],
+      SESSION,
+    );
+    expect(roundOf(promptOf(messages))).toEqual({
+      startedAt: "2026-08-08T10:00:00.000Z",
+      endedAt: "2026-08-08T10:00:00.000Z",
+    });
+  });
+
+  it("counts events that render nothing, because the round still spent that time", () => {
+    // A dropped `result` status is work the round did; the span is about the round, not the rows.
+    const messages = eventsToMessages(
+      [
+        evt(1, "user_message", { text: "go" }, "2026-08-08T10:00:00.000Z"),
+        evt(2, "status", { phase: "result" }, "2026-08-08T10:09:00.000Z"),
+      ],
+      SESSION,
+    );
+    expect(roundOf(promptOf(messages))?.endedAt).toBe("2026-08-08T10:09:00.000Z");
+  });
+
+  it("ignores an out-of-band event, whose stamp has no position in the conversation", () => {
+    // A per-connection refusal is stamped with the clock at the moment it was refused (`events.ts`),
+    // so letting one close a round would report hours of work that never happened.
+    const refusal: SessionEventMsg = {
+      type: "session.event",
+      sessionId: SESSION,
+      seq: OUT_OF_BAND_SEQ,
+      ts: "2026-08-09T23:00:00.000Z",
+      event: { kind: "error", data: { message: "refused" } },
+    };
+    const messages = eventsToMessages(
+      [
+        evt(1, "user_message", { text: "go" }, "2026-08-08T10:00:00.000Z"),
+        evt(2, "assistant_text", { text: "done" }, "2026-08-08T10:00:20.000Z"),
+        refusal,
+      ],
+      SESSION,
+    );
+    expect(roundOf(promptOf(messages))?.endedAt).toBe("2026-08-08T10:00:20.000Z");
+  });
+
+  it("survives the library's join, because a user message is never merged into another", () => {
+    // The whole reason the span lives on the prompt rather than on the agent's messages: those are
+    // folded into one, and only the first one's metadata comes through.
+    const thread = toThreadMessages(
+      eventsToMessages(
+        [
+          evt(1, "user_message", { text: "go" }, "2026-08-08T10:00:00.000Z"),
+          evt(2, "assistant_text", { text: "a" }, "2026-08-08T10:00:05.000Z"),
+          evt(3, "assistant_text", { text: "b" }, "2026-08-08T10:03:00.000Z"),
+        ],
+        SESSION,
+      ),
+    );
+    expect(roundOf(promptOf(thread))).toEqual({
+      startedAt: "2026-08-08T10:00:00.000Z",
+      endedAt: "2026-08-08T10:03:00.000Z",
     });
   });
 });
