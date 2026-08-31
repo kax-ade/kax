@@ -35,6 +35,7 @@ export const signin = {
   },
 
   credentialsStep: {
+    relayLine: "登录到 {{host}}",
     checkEmailTitle: "请查收邮件",
     checkEmailBody:
       "此中继需要你先确认 <addr>{{email}}</addr> 才能登录。请打开它刚刚发送的链接，然后回到这里。",

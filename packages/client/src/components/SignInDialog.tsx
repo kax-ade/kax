@@ -388,7 +388,7 @@ function RelaySwitchFooter({
     <p className="pt-1 text-center text-xs text-muted-foreground">
       <button
         type="button"
-        className="underline underline-offset-4 hover:text-foreground"
+        className="rounded underline underline-offset-4 hover:text-foreground focus-visible:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:2px]"
         onClick={onOfficial ? onUseCustom : onUseOfficial}
       >
         {onOfficial ? t("signin.dialog.useCustomRelay") : t("signin.dialog.useOfficialRelay")}

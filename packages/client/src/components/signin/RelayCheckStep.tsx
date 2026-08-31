@@ -80,7 +80,9 @@ export function RelayCheckStep({
             {problem}
           </p>
           <div>
-            <Button type="button" disabled={checking} onClick={() => void check(relayUrl)}>
+            {/* Focused when it arrives: it is the only action on the screen, and without it the
+                initial focus Radix handed to the footer line stays there. */}
+            <Button type="button" autoFocus disabled={checking} onClick={() => void check(relayUrl)}>
               {checking ? t("signin.relayStep.checking") : t("signin.relayStep.retryCta")}
             </Button>
           </div>

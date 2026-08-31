@@ -51,6 +51,8 @@ export const signin = {
   },
 
   credentialsStep: {
+    /** The origin this password is about to be sent to. The step that used to name it is gone. */
+    relayLine: "Signing in to {{host}}",
     checkEmailTitle: "Check your email",
     /** `<addr>` is the emphasised address inside the sentence; see `relayStep.insecureBody`. */
     checkEmailBody:
