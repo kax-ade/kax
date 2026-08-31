@@ -330,4 +330,25 @@ export const session = {
     /** No preposition, and the two halves adjacent: "昨天 23:03" is how a date and a time join here. */
     timeOnDay: "{{day}} {{time}}",
   },
+  round: {
+    /** The units are the conventional Chinese ones rather than the Latin letters. */
+    durationSeconds: "{{count}} 秒",
+    durationMinutes: "{{minutes}} 分 {{seconds}} 秒",
+    durationHours: "{{hours}} 小时 {{minutes}} 分",
+    ranFor: "耗时 {{duration}}",
+    runningFor: "已运行 {{duration}}",
+    /**
+     * Chinese selects only `_other`, but both are declared for the reason the catalog records
+     * elsewhere: the `Catalog` type demands the same keys, and a missing `_one` is a typecheck error.
+     */
+    toolCalls_one: "{{count}} 次工具调用",
+    toolCalls_other: "{{count}} 次工具调用",
+    showWork: "展开过程",
+    hideWork: "收起过程",
+    navAria: "本会话中的提问",
+    jumpTo: "跳转到：{{prompt}}",
+    jumpToUntitled: "跳转到这条提问",
+    toolRun: "工具调用：{{tools}}",
+    toolRunMore: "…",
+  },
 };

@@ -714,4 +714,49 @@ export const session = {
     timeYesterday: "Yesterday",
     timeOnDay: "{{day}} at {{time}}",
   },
+  /**
+   * A **round** — a prompt, plus everything the agent did answering it.
+   *
+   * The three `duration*` keys are separate from the two sentences that use them because a locale
+   * needs to be able to change how a span is written without touching how it is introduced, and
+   * because the unit boundaries are pinned by `elapsed.test.ts` against the numbers rather than
+   * against the phrasing. `durationSeconds` takes `count` so a locale that inflects on it can;
+   * the other two take named numbers, since neither has one number to pluralise on.
+   */
+  round: {
+    durationSeconds: "{{count}}s",
+    durationMinutes: "{{minutes}}m {{seconds}}s",
+    durationHours: "{{hours}}h {{minutes}}m",
+    /**
+     * The header of a finished round, and of one still going.
+     *
+     * Past and present tense rather than one neutral phrasing, because the difference is the single
+     * most useful thing the row says: a reader scanning a long transcript is looking for the round
+     * that has not finished.
+     */
+    ranFor: "ran for {{duration}}",
+    runningFor: "running for {{duration}}",
+    toolCalls_one: "{{count}} tool call",
+    toolCalls_other: "{{count}} tool calls",
+    /**
+     * The control on the header. It names *the work*, not the row: "expand" would describe the
+     * widget, and what the reader wants to know is what appears if they press it.
+     */
+    showWork: "Show the work",
+    hideWork: "Hide the work",
+    /** The dot rail down the left. One dot per prompt; see `RoundNav.tsx`. */
+    navAria: "prompts in this conversation",
+    jumpTo: "Jump to: {{prompt}}",
+    /** A prompt whose text is empty — an attachment-only turn, or a mirrored transcript's. */
+    jumpToUntitled: "Jump to this prompt",
+    /**
+     * A run of consecutive tool calls, folded into one row.
+     *
+     * `tools` arrives already joined and already capped, because how many names fit on a row is a
+     * layout question and the separator is a locale one — see `ToolRun.tsx`.
+     */
+    toolRun: "Tool use: {{tools}}",
+    /** Appended to `tools` when the run used more kinds of tool than the row has room to name. */
+    toolRunMore: "…",
+  },
 };
