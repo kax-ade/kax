@@ -25,7 +25,17 @@ import { gotoScenario } from "./_ready.js";
  */
 
 /** Short enough that the scenario's fixture overflows it, so there is somewhere to scroll. */
-const SHORT_VIEWPORT = "[data-transcript-viewport] { max-height: 240px; }";
+/**
+ * A deliberately tiny scroll box, so the scrollback has room to have a *middle*.
+ *
+ * **160, re-derived from 240.** "Keeps the place the reader moved to" parks the reader at 700 and then
+ * asserts they are past both of the listener's thresholds — 600 (`WINDOW_LOOKAHEAD_PX`, or it re-asks)
+ * and 32 from the end (`AT_BOTTOM_PX`, or the tail-follow owns them). That needs more than 732px of
+ * range, and the markdown typographic theme (`9ccd4356`) tightened the transcript to exactly 700 —
+ * so `fromEnd` was 0 and the case failed on its own precondition. Shrinking the box buys the range
+ * back without touching the fixture every other case in this file is calibrated against.
+ */
+const SHORT_VIEWPORT = "[data-transcript-viewport] { max-height: 160px; }";
 
 /** Text that exists only in the held reply, so its arrival dates the prepend and nothing else. */
 const FROM_THE_PAGE = "Where did the chat list regress? (0)";
@@ -307,8 +317,14 @@ test("a page landing beside a reflow moves the reader only by what went above th
 
   // The probe is the last message: below the reader, so an over-correction pulls it up under them,
   // and the box the reflow's `padding-bottom` lands on, where it cannot move the probe's own top.
+  /*
+    Descendants, not `:scope >`. Messages sit inside a round wrapper now, so the direct-child form
+    matched nothing and this threw before it could assert anything. The *claim* is untouched: the
+    probe still has to be the last message, still sits below the reader, and its own top edge is
+    still unmoved by a `padding-bottom` applied to an ancestor.
+  */
   const probeId = await viewport.evaluate((el) => {
-    const messages = el.querySelectorAll<HTMLElement>(":scope > [data-message-id]");
+    const messages = el.querySelectorAll<HTMLElement>("[data-message-id]");
     return messages[messages.length - 1]!.dataset.messageId!;
   });
   const probeTop = async () => viewport.evaluate(

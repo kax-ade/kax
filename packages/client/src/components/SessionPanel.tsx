@@ -1346,6 +1346,12 @@ export function SessionPanel({
         <TranscriptThread
           seam={seam}
           pending={transcriptPending}
+          /*
+            The same activity read the `Stop` button and the Esc accelerator use, which is the point
+            of passing it rather than deriving it inside the transcript: one answer to "is the agent
+            working", so the round header, the nav dot and the interrupt control cannot disagree.
+          */
+          running={turnRunning}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
         {pending?.event.kind === "permission_request" ? (

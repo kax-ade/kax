@@ -114,6 +114,8 @@ import {
   seedSession,
   seedTranscript,
   seedTurn,
+  roundsTranscriptSample,
+  tallRoundsTranscriptSample,
   transcriptSample,
   agentActivityTranscript,
   agentThinkingTranscript,
@@ -1145,6 +1147,53 @@ function ScenarioOpenModeBadge({ sessionId, width }: { sessionId: string; width?
         ? pane
         // A pane narrower than the panel is wide, which is what a split editor hands this surface.
         : <div className="h-full border-x border-border" style={{ width }}>{pane}</div>}
+    </>
+  );
+}
+
+/**
+ * A finished round with its work opened, and the transcript scrolled into the middle of it.
+ *
+ * Two things only this shot can show. **The grouping**: five tool calls become two rows —
+ * `Tool use: Bash, Grep, Edit · 3 calls` and `Tool use: Bash · 2 calls` — split where the agent said
+ * something between the bursts. And **the sticky header**: the pane is scrolled past the round's
+ * prompt, so the header saying how long the round took is still at the top of the pane rather than
+ * gone with it.
+ *
+ * Driven by clicking the real controls and setting a real `scrollTop`, because both are states with
+ * no prop to seed: a `position: sticky` element that is not actually stuck looks identical to one
+ * that is, and a screenshot taken before the scroll would prove nothing.
+ */
+function ScenarioExpandedRound({ sessionId }: { sessionId: string }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      // The failed round's header - the one with work worth looking at. Found by its round mark
+      // rather than by its label, because the label is translated and these fixtures are English.
+      const round = document.querySelectorAll<HTMLElement>("[data-round]")[1];
+      const header = round?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]");
+      if (header?.getAttribute("aria-expanded") === "true" && viewport) {
+        // Far enough to take the round's prompt off the top, which is what leaves the header stuck.
+        viewport.scrollTop = round!.offsetTop + 40;
+        // One more frame, so the scroll is painted before `markReady` photographs it.
+        requestAnimationFrame(() => { if (!cancelled) setReady(true); });
+        return;
+      }
+      header?.click();
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [ready]);
+
+  return (
+    <>
+      {ready ? null : <span data-scenario-loading="the round to open and scroll" hidden />}
+      <SessionPanel sessionId={sessionId} />
     </>
   );
 }
@@ -5693,6 +5742,98 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The round chrome, at rest.** Three rounds, none of them running, so every one is folded to
+     * its answer plus a header saying how long it took. What to look at:
+     *
+     * - the margin down both sides, and the two speakers sharing one column - the agent bare, the
+     *   human's turn still hugging its content on the right;
+     * - the sticky header on each round, and the fact that the second round's six tool calls and its
+     *   failure are one line rather than twenty;
+     * - the dot rail on the left, with the failed round's dot in `destructive`;
+     * - the third round, which ended on a tool call and so shows its summary **alone** - there is no
+     *   answer to show, and inventing one would be the worse lie.
+     */
+    id: "session-rounds",
+    title: "Session - rounds at rest",
+    description:
+      "Three finished rounds. Each folds its work behind one sticky header saying how long it took, "
+      + "so the transcript reads as question and answer; the second round hides six tool calls and a "
+      + "failure, and the third has no answer to show at all.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", roundsTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The same transcript with the newest round **running**, which inverts the default: its work is
+     * expanded, its header counts up rather than reporting a span, and its dot pulses. The earlier
+     * rounds stay folded, so the two states sit side by side in one shot.
+     */
+    id: "session-rounds-running",
+    title: "Session - a round still running",
+    description:
+      "The newest round is live, so its tool calls are on screen and its header says how long it has "
+      + "been going. The finished rounds above it stay folded - the two defaults in one shot.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      /*
+        What makes the last round live: `sessionActivity` scans **backwards** for a `state_update`
+        and gives up the moment it reaches a `user_message`, so the edge has to sit *after* the last
+        prompt. Inserted before the closing `tool_call` rather than appended, so that call is inside
+        the announced turn and the activity line can name what is running - which is also what a real
+        session's ordering looks like.
+
+        One array rather than a second `seedTranscript`: that helper numbers from zero every time, so
+        a second call against one session collides on every seq and the store keeps whichever landed
+        first.
+      */
+      events.splice(events.length - 1, 0, {
+        kind: "state_update",
+        data: { state: "running" },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * Six rounds of several paragraphs each — a transcript **taller than the pane**, which is the
+     * only shape a sticky header can be tested against. See `tallRoundsTranscriptSample`.
+     *
+     * Its own scenario rather than a longer version of `session-rounds`: that shot is about how the
+     * chrome reads, and burying it under six screens of filler prose would cost the thing it is for.
+     */
+    id: "session-rounds-tall",
+    title: "Session - more rounds than fit",
+    description:
+      "Six rounds of several paragraphs each, so the pane actually scrolls. This is the fixture the "
+      + "sticky-header and scroll-spy assertions run against - a header that never leaves the "
+      + "viewport cannot fail the test it exists for.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", tallRoundsTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-round-expanded",
+    title: "Session - a round opened, and the header staying put",
+    description:
+      "The failed round's work opened, with the pane scrolled past its prompt. Five tool calls read "
+      + "as two grouped rows, split where the agent spoke between the bursts - and the header saying "
+      + "how long the round took is still at the top of the pane rather than scrolled away with it.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", roundsTranscriptSample());
+      return renderComponent(store, controller, <ScenarioExpandedRound sessionId={sessionId} />);
     },
   },
   {
