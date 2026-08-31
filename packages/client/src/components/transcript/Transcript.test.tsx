@@ -641,6 +641,37 @@ describe("transcript rendering", () => {
     expect(screen.getByText("Alan")).toBeDefined();
   });
 
+  /**
+   * A preview is a *shape*: three lines, one row each, whatever length they are.
+   *
+   * Wrapping broke that — a single long result line filled six rows, so "three lines" became most
+   * of the pane and the promise the `… +N lines` count makes was false. Opened, the opposite rule
+   * has to apply: the reader asked to see the whole thing, and an ellipsis there would hide exactly
+   * the part they opened it for.
+   *
+   * Asserted on the wrapping declarations because jsdom has no layout — there are no boxes to
+   * measure, so the mechanism is the only thing there is to check. `whitespace-pre` rather than
+   * Tailwind's `truncate`: `nowrap` still collapses runs of spaces, which flattened the indentation
+   * of every pretty-printed payload.
+   */
+  it("keeps a collapsed tool line to one row and lets an expanded one wrap", () => {
+    const long = `${"x".repeat(400)}\n${"y".repeat(400)}\n${"z".repeat(400)}\n${"w".repeat(400)}`;
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(1, "tool_result", { toolCallId: "t-1", output: long }),
+    ]);
+    const rows = () => [...container.querySelectorAll('[data-tool-call="Read"] span.min-w-0')];
+
+    const collapsed = rows().filter((el) => el.textContent?.startsWith("x"));
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]!.className).toContain("whitespace-pre");
+    expect(collapsed[0]!.className).not.toContain("whitespace-pre-wrap");
+
+    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
+    const expanded = rows().filter((el) => el.textContent?.startsWith("x"));
+    expect(expanded[0]!.className).toContain("whitespace-pre-wrap");
+  });
+
   it("folds a tool result onto its call and expands the payload", () => {
     mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "src/App.tsx" } }),

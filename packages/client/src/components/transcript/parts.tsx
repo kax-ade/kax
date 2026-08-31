@@ -94,42 +94,39 @@ function partName(type: `data-${string}`): string {
 const DETAIL_THRESHOLD = 200;
 
 /**
- * The measure a bubble wraps at.
+ * The measure a bubble wraps at: **the pane it is in, less a gutter.**
  *
- * Two limits, whichever is smaller: about 75 characters, so a bubble never runs past a
- * comfortable reading measure in a wide editor pane, and `80%`, so it still leaves the gutter
- * that makes a left/right conversation legible in a narrow one.
+ * This was `min(36.75rem, 80%)` — a fixed reading measure of about 75 characters, capped at 80% of
+ * the pane. That is the right rule for a column of prose and the wrong one here, because a
+ * transcript is mostly *code*: diffs, command lines, stack traces and tool output, none of which
+ * reflows kindly and all of which was being wrapped at 588px inside a pane three times that wide.
+ * The width now follows the pane, which is the better authority — it is the thing the reader sized.
  *
- * **The 75 characters are arithmetic done here, not a `75ch` the browser redoes** (#38). `ch` is
- * not a font-*size* unit, it is a glyph-*metric* one: the advance of "0" in whichever font the
- * element is painting with *at that moment*. Webfonts arrive after first paint, so that font
- * changes underfoot - hold the font files back and the same declaration on the same element
- * measures 525px in the fallback face and 588px once `Hanken Grotesk` lands. Every bubble in the
- * transcript therefore widened by 63px when the fonts settled, and a prompt expanded across that
- * boundary opened wider than the preview it replaced, which is what `windows-latest` reported as
- * 525 collapsed against 588 expanded. Measured, not inferred: the element and its computed font
- * are identical in both states, so nothing about plain text versus markdown is involved.
+ * `2rem` is the gutter, and it is what keeps a left/right conversation legible: a turn running the
+ * full width would leave no edge for the eye to tell "mine" from "theirs" by, which is the job the
+ * old `80%` was doing. Small and fixed rather than proportional, so a wide pane spends its extra
+ * pixels on content instead of on margin.
  *
- * `rem` keeps what made `ch` attractive - the measure still scales with the reader's text size -
- * and drops what made it wrong, because the root font's *size* is settled before first paint
- * while its *metrics* are not. The number is that measure resolved once, in one typographic
- * context: 75 characters of body text is 75 x 7.84px = 588px in the loaded face, i.e. 36.75rem,
- * so a settled transcript is pixel-identical to what it has always been.
+ * **The `ch`-versus-`rem` history this replaces is worth keeping**, because it is why no future
+ * version of this should reach for `ch` again (#38). `ch` is not a font-*size* unit, it is a
+ * glyph-*metric* one: the advance of "0" in whichever font the element is painting with at that
+ * moment. Webfonts arrive after first paint, so the same declaration on the same element measured
+ * 525px in the fallback face and 588px once `Hanken Grotesk` landed — every bubble widened by 63px
+ * when the fonts settled, and a prompt expanded across that boundary opened wider than the preview
+ * it replaced. A percentage of the pane has no such trap: it is settled before first paint and does
+ * not move when a font arrives.
  */
-const MEASURE = "max-w-[min(36.75rem,80%)]";
+const MEASURE = "max-w-[calc(100%-2rem)]";
 
 /**
  * The same measure for a box that is indented under one.
  *
  * The tool block sits `ml-2` in from the agent's bubble, so the plain measure would let it end
- * half a rem *past* the speech it belongs to - machinery outdenting its own turn. Under `75ch`
- * that never showed, but only by accident: the block is monospace at `text-xs`, where 75 zeros
- * happened to be 540px against the bubble's 588, so it stopped 40px short. That coincidence is
- * gone with the metrics, and the indent is what has to come out of the measure instead. Written
- * as one literal rather than composed from `MEASURE`, because Tailwind extracts class names from
- * the source text and never sees an interpolated one.
+ * half a rem *past* the speech it belongs to — machinery outdenting its own turn. The indent has to
+ * come out of the measure. Written as one literal rather than composed from `MEASURE`, because
+ * Tailwind extracts class names from the source text and never sees an interpolated one.
  */
-const INDENTED_MEASURE = "max-w-[calc(min(36.75rem,80%)-0.5rem)]";
+const INDENTED_MEASURE = "max-w-[calc(100%-2.5rem)]";
 
 const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm leading-relaxed`;
 
@@ -539,7 +536,11 @@ export function TranscriptToolCall({
         )}
       />
       <span className="sr-only">{status}</span>
-      <span className="min-w-0 break-words text-foreground">
+      {/* The header is one line by nature — a name and the argument that identifies the call — so it
+          is cut rather than wrapped while the block is closed. A long path is the ordinary case, and
+          wrapping it pushed the result two rows down for no gain. Opened, it wraps with everything
+          else, because then the reader wants the whole path. */}
+      <span className={cn("min-w-0 text-foreground", open ? "break-words" : "truncate")}>
         {toolName}
         {headline === undefined ? null : (
           <span className="text-muted-foreground">{`(${headline})`}</span>
@@ -562,16 +563,18 @@ export function TranscriptToolCall({
       className={cn(
         // Indented, so the measure has the indent taken out of it - see `INDENTED_MEASURE`.
         INDENTED_MEASURE,
-        // `whitespace-pre-wrap break-words` is not decoration: tool output is frequently
-        // multi-line, and the viewport used to supply both. Dropping them here would silently
-        // reflow every short result onto one line.
+        // **Wrapping is decided per line, not here.** This used to carry
+        // `whitespace-pre-wrap break-words`, which every row inherited — so a clamped row could not
+        // be clamped: the `whitespace-pre` it sets lost to the inherited `pre-wrap` on the ancestor.
+        // `ToolLine` owns the choice now, because the choice differs by state: one row per line
+        // when collapsed, everything when open.
         //
         // **No fill, and that is the change.** This was a `bg-accent` card with the payload in a
         // second `bg-muted` block inside it, so a transcript that is mostly tool calls read as a
         // column of nested boxes with the conversation lost between them. Claude Code spends no
         // chrome at all here: a dot, a name, and the output indented under a corner. The indent and
         // the monospace are what say "machinery, not speech" — the border never was.
-        "ml-2 overflow-hidden whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
+        "ml-2 overflow-hidden font-mono text-xs leading-relaxed",
       )}
     >
       {orphan ? null : hasBody ? (
@@ -598,6 +601,9 @@ export function TranscriptToolCall({
               // nothing is reordered or inserted between them.
               key={index}
               corner={index === 0 && !(open && input !== undefined)}
+              // Collapsed, the preview is a *shape*: three lines, one row each. Opened, nothing is
+              // cut — see `ToolLine`.
+              clamp={!open}
             >
               {line}
             </ToolLine>
@@ -633,13 +639,44 @@ export function TranscriptToolCall({
  */
 const CORNER = "└";
 
-function ToolLine({ corner = false, children }: { corner?: boolean; children: ReactNode }) {
+function ToolLine({
+  corner = false,
+  clamp = false,
+  children,
+}: {
+  corner?: boolean;
+  /**
+   * One line of the transcript is one line on screen: overflow is cut with an ellipsis rather than
+   * wrapped.
+   *
+   * **Collapsed only.** A preview is a shape — three lines, however long each one is — and wrapping
+   * broke it: a single long result line filled six rows, so the "three lines" the `… +N lines` count
+   * promises became most of the pane. Expanded, the opposite rule applies and nothing is cut,
+   * because the reader has asked to see the whole thing and an ellipsis would hide the part they
+   * opened it for.
+   *
+   * `whitespace-pre` rather than Tailwind's `truncate`, whose `whitespace-nowrap` **still collapses
+   * runs of spaces** — that flattened the indentation of every pretty-printed payload, and a JSON
+   * block came out flush left. `pre` keeps the spaces and still refuses to wrap. `min-w-0` is what
+   * lets either take effect inside a flex row: without it the span's min-content width wins and it
+   * overflows instead of ellipsing.
+   */
+  clamp?: boolean;
+  children: ReactNode;
+}) {
   return (
     <div className="flex gap-1.5 pl-1">
       <span aria-hidden className="w-3 shrink-0 select-none opacity-60">
         {corner ? CORNER : ""}
       </span>
-      <span className="min-w-0 break-words">{children}</span>
+      <span
+        className={cn(
+          "min-w-0",
+          clamp ? "overflow-hidden text-ellipsis whitespace-pre" : "whitespace-pre-wrap break-words",
+        )}
+      >
+        {children}
+      </span>
     </div>
   );
 }
