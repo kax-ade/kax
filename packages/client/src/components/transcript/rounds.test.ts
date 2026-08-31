@@ -1,0 +1,229 @@
+import { describe, expect, it } from "vitest";
+
+import { DATA_PART } from "./convert.js";
+import { planAgentRun, splitRounds, tailOwner, type RoundMessageLike } from "./rounds.js";
+
+const text = (body: string) => ({ type: "text", text: body });
+const tool = (toolName: string, isError?: boolean) => ({ type: "tool-call", toolName, ...(isError === undefined ? {} : { isError }) });
+const data = (type: string, payload: unknown = {}) => ({ type, data: payload });
+
+function user(id: string, body: string, at?: string): RoundMessageLike {
+  return { id, role: "user", content: [text(body)], metadata: { custom: at === undefined ? {} : { at } } };
+}
+
+function agent(id: string, content: readonly unknown[], at?: string): RoundMessageLike {
+  return { id, role: "assistant", content, metadata: { custom: at === undefined ? {} : { at } } };
+}
+
+describe("splitRounds", () => {
+  it("opens a round at each user message and closes it before the next", () => {
+    const rounds = splitRounds([
+      user("u1", "first"),
+      agent("a1", [tool("Bash"), text("done")]),
+      user("u2", "second"),
+      agent("a2", [text("also done")]),
+    ]);
+    expect(rounds.map((r) => r.messageIds)).toEqual([["u1", "a1"], ["u2", "a2"]]);
+    expect(rounds.map((r) => r.promptId)).toEqual(["u1", "u2"]);
+  });
+
+  it("gives two consecutive user messages a round each", () => {
+    // Two people typing in one session. "Ends before the next user message" says this directly.
+    const rounds = splitRounds([user("u1", "one"), user("u2", "two"), agent("a1", [text("hi")])]);
+    expect(rounds.map((r) => r.messageIds)).toEqual([["u1"], ["u2", "a1"]]);
+  });
+
+  it("puts agent output that precedes any human turn in a round that cannot collapse", () => {
+    // A mirrored transcript can open mid-reply. There is no prompt, so there is nothing this is a
+    // round *of* - collapsing it would hide the top of the conversation behind a summary of nothing.
+    const rounds = splitRounds([agent("a0", [text("...continuing")]), user("u1", "ok"), agent("a1", [text("sure")])]);
+    expect(rounds).toHaveLength(2);
+    expect(rounds[0]?.promptId).toBeUndefined();
+    expect(rounds[0]?.collapsible).toBe(false);
+    expect(rounds[1]?.collapsible).toBe(true);
+  });
+
+  it("keys a round on its prompt, and a headless one on its first message", () => {
+    const rounds = splitRounds([agent("a0", [text("x")]), user("u1", "ok")]);
+    expect(rounds.map((r) => r.key)).toEqual(["a0", "u1"]);
+  });
+
+  it("counts every tool call in the round", () => {
+    const rounds = splitRounds([
+      user("u1", "go"),
+      agent("a1", [tool("Bash"), tool("Read"), text("mid"), tool("Edit")]),
+    ]);
+    expect(rounds[0]?.toolCalls).toBe(3);
+  });
+
+  it("marks a round failed when a tool call errored", () => {
+    const rounds = splitRounds([user("u1", "go"), agent("a1", [tool("Bash", true), text("sorry")])]);
+    expect(rounds[0]?.failed).toBe(true);
+  });
+
+  it("marks a round failed when it carries an error part", () => {
+    const rounds = splitRounds([user("u1", "go"), agent("a1", [data(DATA_PART.error, { message: "boom" })])]);
+    expect(rounds[0]?.failed).toBe(true);
+  });
+
+  it("does not mark a round failed for a tool call that merely has no result yet", () => {
+    // `isError: undefined` is a call in flight, which is the ordinary state of a running round.
+    const rounds = splitRounds([user("u1", "go"), agent("a1", [tool("Bash")])]);
+    expect(rounds[0]?.failed).toBe(false);
+  });
+
+  it("takes the span from the prompt's stamp to the last stamp in the round", () => {
+    const rounds = splitRounds([
+      user("u1", "go", "2026-08-31T10:00:00.000Z"),
+      agent("a1", [tool("Bash")], "2026-08-31T10:00:30.000Z"),
+      agent("a2", [text("done")], "2026-08-31T10:04:12.000Z"),
+    ]);
+    expect(rounds[0]?.startedAt).toBe("2026-08-31T10:00:00.000Z");
+    expect(rounds[0]?.endedAt).toBe("2026-08-31T10:04:12.000Z");
+  });
+
+  it("leaves the span undefined when nothing carries a stamp", () => {
+    const rounds = splitRounds([user("u1", "go"), agent("a1", [text("done")])]);
+    expect(rounds[0]?.startedAt).toBeUndefined();
+    expect(rounds[0]?.endedAt).toBeUndefined();
+  });
+
+  it("takes the prompt's first line, collapsed and capped, for the rail", () => {
+    const rounds = splitRounds([user("u1", "  Review the sidebar layout.  \nAnd the chat list.")]);
+    expect(rounds[0]?.prompt).toBe("Review the sidebar layout.");
+  });
+
+  it("reports no intermediate work for a round that is only an answer", () => {
+    // Nothing to fold away, so the summary row must not appear at all.
+    const rounds = splitRounds([user("u1", "hi"), agent("a1", [text("hello")])]);
+    expect(rounds[0]?.hasIntermediate).toBe(false);
+  });
+
+  it("reports intermediate work when anything precedes the answer", () => {
+    const rounds = splitRounds([user("u1", "hi"), agent("a1", [tool("Bash"), text("hello")])]);
+    expect(rounds[0]?.hasIntermediate).toBe(true);
+  });
+
+  it("returns nothing for an empty thread", () => {
+    expect(splitRounds([])).toEqual([]);
+  });
+});
+
+describe("tailOwner", () => {
+  it("is the message the round's trailing text sits in", () => {
+    expect(tailOwner([agent("a1", [tool("Bash")]), agent("a2", [text("done")])])).toBe("a2");
+  });
+
+  it("is undefined when the round ended on work rather than on speech", () => {
+    // "Let me check the tests" followed by four minutes of cargo is not an answer, in one message
+    // or in two. Showing it as one would dress an unfinished round as a finished one.
+    expect(tailOwner([agent("a1", [text("early")]), agent("a2", [tool("Bash")])])).toBeUndefined();
+    expect(tailOwner([agent("a1", [tool("Bash")])])).toBeUndefined();
+  });
+
+  it("is not decided by a message carrying only always-visible asides", () => {
+    // A time divider landing after the answer must not erase it.
+    expect(tailOwner([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.timeDivider)])])).toBe("a1");
+  });
+});
+
+describe("planAgentRun", () => {
+  it("makes the last text part the tail and everything before it intermediate", () => {
+    expect(planAgentRun([text("thinking out loud"), tool("Bash"), text("the answer")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "part", index: 2, visibility: "tail" },
+    ]);
+  });
+
+  it("leaves a trailing tool call intermediate, so the round shows the summary alone", () => {
+    expect(planAgentRun([text("working"), tool("Bash")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "part", index: 1, visibility: "intermediate" },
+    ]);
+  });
+
+  it("claims no tail when the message does not own it", () => {
+    // An earlier agent message in a round whose last text lives in a later one.
+    expect(planAgentRun([text("early")], false)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+    ]);
+  });
+
+  it("groups a run of consecutive tool calls, naming each tool once in first-use order", () => {
+    expect(planAgentRun([tool("Bash"), tool("Edit"), tool("Bash"), text("done")], true)).toEqual([
+      { kind: "tool-run", indices: [0, 1, 2], tools: ["Bash", "Edit"] },
+      { kind: "part", index: 3, visibility: "tail" },
+    ]);
+  });
+
+  it("does not group a lone tool call", () => {
+    // One call is not a run, and a disclosure wrapped round a single line only adds a click.
+    expect(planAgentRun([tool("Bash"), text("x"), tool("Edit"), text("done")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "part", index: 2, visibility: "intermediate" },
+      { kind: "part", index: 3, visibility: "tail" },
+    ]);
+  });
+
+  it("breaks a run on anything that is not a tool call", () => {
+    expect(planAgentRun([tool("Bash"), tool("Read"), text("note"), tool("Edit"), tool("Write")], false)).toEqual([
+      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"] },
+      { kind: "part", index: 2, visibility: "intermediate" },
+      { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"] },
+    ]);
+  });
+
+  it("keeps an error visible whatever the round is doing", () => {
+    expect(planAgentRun([tool("Bash"), data(DATA_PART.error, { message: "boom" }), text("done")], true)).toEqual([
+      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "part", index: 1, visibility: "always" },
+      { kind: "part", index: 2, visibility: "tail" },
+    ]);
+  });
+
+  it("keeps a permission request and its outcome visible", () => {
+    const plan = planAgentRun(
+      [data(DATA_PART.permissionRequest), data(DATA_PART.approvalResolved), data(DATA_PART.permissionWithdrawn)],
+      false,
+    );
+    expect(plan.every((slot) => slot.kind === "part" && slot.visibility === "always")).toBe(true);
+  });
+
+  it("keeps a time divider visible, because it orients the reader rather than reporting work", () => {
+    expect(planAgentRun([data(DATA_PART.timeDivider, { at: "2026-08-31T10:00:00.000Z" })], false)).toEqual([
+      { kind: "part", index: 0, visibility: "always" },
+    ]);
+  });
+
+  it("treats reasoning, plans and statuses as work to be folded away", () => {
+    const plan = planAgentRun(
+      [data(DATA_PART.thinking), data(DATA_PART.plan), data(DATA_PART.status), text("done")],
+      true,
+    );
+    expect(plan.slice(0, 3).every((slot) => slot.kind === "part" && slot.visibility === "intermediate")).toBe(true);
+  });
+
+  it("keeps every slot in document order, so an always-visible part breaks a run", () => {
+    // Hoisting the error out to keep one group would move it away from the call it followed. Two
+    // groups is the truthful shape: the failure happened *between* the two bursts.
+    expect(planAgentRun([tool("Bash"), tool("Read"), data(DATA_PART.error), tool("Edit"), tool("Write")], false)).toEqual([
+      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"] },
+      { kind: "part", index: 2, visibility: "always" },
+      { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"] },
+    ]);
+  });
+
+  it("reports every distinct name and leaves the capping to the renderer", () => {
+    // The cap is a presentation decision - how many fit on a row - and this module must not make
+    // one, or the renderer cannot tell a three-tool run from a capped six-tool one.
+    expect(
+      planAgentRun([tool("Bash"), tool("Read"), tool("Edit"), tool("Write"), tool("Grep")], false),
+    ).toEqual([{ kind: "tool-run", indices: [0, 1, 2, 3, 4], tools: ["Bash", "Read", "Edit", "Write", "Grep"] }]);
+  });
+
+  it("returns nothing for a message with no parts", () => {
+    expect(planAgentRun([], true)).toEqual([]);
+  });
+});

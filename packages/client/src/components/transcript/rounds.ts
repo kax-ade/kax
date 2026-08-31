@@ -1,0 +1,373 @@
+/**
+ * A **round**: a human turn, plus everything the agent did answering it.
+ *
+ * # Why this module exists at all
+ *
+ * The reader wants two different things from a round depending on whether it is still going. From a
+ * *running* round they want the work — which tool is in flight, what it printed. From a *finished*
+ * one they want the answer, and every tool call in between is scrollback to get past. The transcript
+ * had no concept that could tell those two apart, so it showed the work for ever.
+ *
+ * # Why a round is mostly a *parts* problem
+ *
+ * `joinExternalMessages` merges a contiguous run of agent output into **one** assistant message
+ * (`Transcript.tsx` says so above `AssistantMessage`). So the usual round is two messages —
+ * `[user][assistant]` — and "the agent's intermediate output" is a span of *parts* inside the second
+ * one. {@link splitRounds} therefore does the cheap half (where do rounds begin and end, and what is
+ * true of each), and {@link planAgentRun} does the half that matters: which parts are work and which
+ * one is the answer.
+ *
+ * It is written for **more** than one agent message per round anyway, because nothing in the library
+ * promises the merge: a `data-*` message can land between two runs, and a transcript is re-chunked
+ * after conversion. {@link tailOwner} is what keeps that case correct without the renderer guessing.
+ *
+ * # Pure on purpose
+ *
+ * No React, no clock, no `t`. The rules here are the ones most likely to be got subtly wrong — a
+ * lone tool call grouped as a run, an error folded away with the work, a tail claimed by two
+ * messages — and every one of them is a table-driven test rather than something to notice in a
+ * screenshot.
+ */
+
+import { DATA_PART } from "./convert.js";
+
+/**
+ * What this module needs of a thread message, and nothing more.
+ *
+ * Structural, like the selectors in `parts.tsx`: the runtime's `ThreadMessage` carries a great deal
+ * this does not read, and declaring the whole of it would tie these rules to a library type that
+ * changes for reasons that have nothing to do with rounds.
+ */
+export interface RoundMessageLike {
+  readonly id?: string;
+  readonly role?: string;
+  readonly content?: readonly unknown[];
+  readonly metadata?: { readonly custom?: Record<string, unknown> };
+}
+
+/** One round, and everything about it a renderer or the nav rail has to ask. */
+export interface Round {
+  /**
+   * Stable identity, and the key the reader's expand/collapse choice is remembered under.
+   *
+   * The prompt's id where there is one, because that is the message the round *is*. A headless
+   * round falls back to its first message's id, which is stable for the same reason: assistant-ui
+   * keys on ids the archive's backwards numbering and the live store's insert-only ordering both
+   * hold still (see `scroll-anchor.ts`).
+   */
+  readonly key: string;
+  /** The opening human turn, or `undefined` for agent output that precedes any. */
+  readonly promptId: string | undefined;
+  /** The prompt's first line, collapsed and capped — the rail's tooltip and accessible name. */
+  readonly prompt: string;
+  /** Every message in the round, in order, the prompt included. */
+  readonly messageIds: readonly string[];
+  /** The agent messages, in order. Empty for a prompt nothing has answered yet. */
+  readonly agentMessageIds: readonly string[];
+  /** How many tool calls the round made, for the summary row. */
+  readonly toolCalls: number;
+  /** An errored tool call, or an `error` part, anywhere in the round. */
+  readonly failed: boolean;
+  /** The prompt's stamp; `undefined` when the transcript carries none. */
+  readonly startedAt: string | undefined;
+  /** The last stamp in the round. Equal to `startedAt` for a round nothing has answered. */
+  readonly endedAt: string | undefined;
+  /** Whether anything would be folded away. False for a round that is only an answer. */
+  readonly hasIntermediate: boolean;
+  /**
+   * Whether folding this round away is meaningful.
+   *
+   * False for a **headless** round — agent output before any human turn, which is how a mirrored
+   * transcript opens mid-reply. There is no prompt, so there is nothing this is a round *of*, and a
+   * summary row over it would fold the top of the conversation behind a description of nothing.
+   */
+  readonly collapsible: boolean;
+}
+
+/**
+ * Where the round's answer lives, when it has one.
+ *
+ * **The answer has to be what the round ended on.** A round that said "let me check the tests" and
+ * then spent four minutes in `cargo` did not answer anything: it stopped mid-work, because it was
+ * interrupted or is being read while the last call is still in flight. Showing that sentence as the
+ * answer would dress an unfinished round as a finished one, so a round whose last act was work has
+ * no tail and shows its summary alone.
+ *
+ * Scanned across the whole round rather than per message, which is the scope the question has: the
+ * last text may sit in an earlier message than the last tool call. Messages carrying nothing but
+ * always-visible asides do not decide it either way — see {@link tailIndexOf}.
+ */
+export function tailOwner(agentMessages: readonly RoundMessageLike[]): string | undefined {
+  for (let i = agentMessages.length - 1; i >= 0; i -= 1) {
+    const message = agentMessages[i];
+    if (message === undefined) continue;
+    const decided = tailIndexOf(message.content ?? []);
+    if (decided === undefined) continue;
+    return decided >= 0 ? message.id : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * One thing to draw, and when it is drawn.
+ *
+ * `visibility` rather than a boolean, because there are three answers and not two: a part can be
+ * the round's answer (`tail`, shown even when the round is folded), its work (`intermediate`, folded
+ * with the round), or an outcome that is never folded (`always` — see {@link ALWAYS_VISIBLE}).
+ *
+ * A `tool-run` has no `visibility` field: a run of tool calls is work by definition, and giving it
+ * one would invite a caller to ask whether a group could be the answer.
+ */
+export type RunSlot =
+  | { readonly kind: "part"; readonly index: number; readonly visibility: "always" | "intermediate" | "tail" }
+  | {
+      readonly kind: "tool-run";
+      /** Indices into the message's parts, in order. Always two or more. */
+      readonly indices: readonly number[];
+      /** Every distinct tool name, in first-use order. Capping is the renderer's business. */
+      readonly tools: readonly string[];
+    };
+
+/**
+ * The parts that survive a folded round, because they are **outcomes rather than work**.
+ *
+ * This is a deliberate exception to "a finished round shows only its answer", and the exception is
+ * the point: a summary reading `ran for 4m 12s` over a hidden failure makes the transcript claim
+ * less than it knows, and a permission request is by definition the one thing waiting on the reader.
+ * Its resolution is here too — a request kept without its outcome would read as still outstanding
+ * for the rest of the session.
+ *
+ * A time divider is here for a different reason: it reports no work at all. It orients the reader in
+ * time, and a reader scrolling a folded transcript needs that more, not less.
+ */
+const ALWAYS_VISIBLE: ReadonlySet<string> = new Set<string>([
+  DATA_PART.error,
+  DATA_PART.permissionRequest,
+  DATA_PART.approvalResolved,
+  DATA_PART.permissionWithdrawn,
+  DATA_PART.timeDivider,
+]);
+
+/**
+ * Turn one agent message's parts into slots: group the tool runs, name the tail, mark the rest.
+ *
+ * `ownsTail` comes from {@link tailOwner} and is not something this can decide for itself — the
+ * round's last text may live in a *later* message, and a message that claimed a tail it does not own
+ * would show its own last paragraph as the answer to the prompt.
+ *
+ * **A lone tool call is not a run.** Wrapping one line in a disclosure adds a click and hides
+ * nothing, so grouping starts at two.
+ *
+ * **Slots stay in document order**, which is why an always-visible part *breaks* a run rather than
+ * being hoisted out of it. Hoisting would keep one group at the cost of moving a failure away from
+ * the call it followed; two groups is the truthful shape.
+ */
+export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): readonly RunSlot[] {
+  const tailIndex = ownsTail ? (tailIndexOf(parts) ?? -1) : -1;
+  const slots: RunSlot[] = [];
+  let index = 0;
+  while (index < parts.length) {
+    // A tool call is never the tail, so a run can be gathered without consulting `tailIndex`.
+    if (isToolCall(parts[index])) {
+      const start = index;
+      const tools: string[] = [];
+      while (index < parts.length && isToolCall(parts[index])) {
+        const name = toolNameOf(parts[index]);
+        if (name !== undefined && !tools.includes(name)) tools.push(name);
+        index += 1;
+      }
+      const indices = range(start, index);
+      if (indices.length > 1) slots.push({ kind: "tool-run", indices, tools });
+      else slots.push({ kind: "part", index: start, visibility: "intermediate" });
+      continue;
+    }
+    slots.push({
+      kind: "part",
+      index,
+      visibility: alwaysVisible(parts[index])
+        ? "always"
+        : index === tailIndex
+          ? "tail"
+          : "intermediate",
+    });
+    index += 1;
+  }
+  return slots;
+}
+
+/**
+ * Split a thread into rounds.
+ *
+ * A round opens at a `role: "user"` message and runs to just before the next one. Two consecutive
+ * user messages — two people typing — therefore get a round each, which follows directly from "ends
+ * before the next user message" rather than being a special case.
+ *
+ * Tool results do not confuse this. The converter folds a `tool_result` onto its `tool_call` part
+ * (see `parts.tsx` above `TranscriptToolCall`), so by the time a thread is rendered a `role: "user"`
+ * message is a turn somebody typed.
+ */
+export function splitRounds(messages: readonly RoundMessageLike[]): readonly Round[] {
+  const rounds: Round[] = [];
+  let open: RoundMessageLike[] = [];
+
+  const close = () => {
+    if (open.length === 0) return;
+    rounds.push(roundOf(open));
+    open = [];
+  };
+
+  for (const message of messages) {
+    if (message.role === "user") close();
+    open.push(message);
+  }
+  close();
+  return rounds;
+}
+
+function roundOf(messages: readonly RoundMessageLike[]): Round {
+  const first = messages[0];
+  const prompt = first?.role === "user" ? first : undefined;
+  const agents = messages.filter((message) => message.role !== "user");
+  const promptId = prompt?.id;
+
+  let toolCalls = 0;
+  let failed = false;
+  let hasIntermediate = false;
+  const tail = tailOwner(agents);
+  for (const message of agents) {
+    for (const slot of planAgentRun(message.content ?? [], message.id === tail && tail !== undefined)) {
+      if (slot.kind === "tool-run") {
+        toolCalls += slot.indices.length;
+        hasIntermediate = true;
+        for (const index of slot.indices) {
+          if (isErroredToolCall((message.content ?? [])[index])) failed = true;
+        }
+        continue;
+      }
+      const part = (message.content ?? [])[slot.index];
+      if (isToolCall(part)) {
+        toolCalls += 1;
+        if (isErroredToolCall(part)) failed = true;
+      }
+      if (partTypeOf(part) === DATA_PART.error) failed = true;
+      if (slot.visibility === "intermediate") hasIntermediate = true;
+    }
+  }
+
+  return {
+    key: promptId ?? first?.id ?? "",
+    promptId,
+    prompt: firstLine(promptTextOf(prompt)),
+    messageIds: messages.map((message) => message.id ?? ""),
+    agentMessageIds: agents.map((message) => message.id ?? ""),
+    toolCalls,
+    failed,
+    startedAt: stampOf(first),
+    // The *last* stamp present rather than the last message's: not every message carries one (a
+    // data aside from an older daemon does not), and an absent stamp on the final message must not
+    // erase a span the rest of the round establishes.
+    endedAt: lastStamp(messages),
+    hasIntermediate,
+    collapsible: promptId !== undefined,
+  };
+}
+
+/* ── the small structural readers ──────────────────────────────────────────────────────────── */
+
+type PartLike = { type?: unknown; text?: unknown; toolName?: unknown; isError?: unknown };
+
+function partTypeOf(part: unknown): string | undefined {
+  const type = (part as PartLike | undefined)?.type;
+  return typeof type === "string" ? type : undefined;
+}
+
+function isToolCall(part: unknown): boolean {
+  return partTypeOf(part) === "tool-call";
+}
+
+/**
+ * A call that came back as a failure — **not** one that has no result yet.
+ *
+ * `isError === true` rather than truthiness, because `undefined` is the ordinary state of every call
+ * in flight and a running round would otherwise light up the nav rail red for doing its job.
+ */
+function isErroredToolCall(part: unknown): boolean {
+  return isToolCall(part) && (part as PartLike).isError === true;
+}
+
+function toolNameOf(part: unknown): string | undefined {
+  const name = (part as PartLike | undefined)?.toolName;
+  return typeof name === "string" && name.length > 0 ? name : undefined;
+}
+
+function alwaysVisible(part: unknown): boolean {
+  const type = partTypeOf(part);
+  return type !== undefined && ALWAYS_VISIBLE.has(type);
+}
+
+function isText(part: unknown): boolean {
+  return partTypeOf(part) === "text";
+}
+
+/**
+ * Which part is the round's answer, as three distinct answers rather than two.
+ *
+ * - an **index** — the trailing text part; this message ends on speech;
+ * - **`-1`** — this message ends on *work*, so the round has no answer to show;
+ * - **`undefined`** — nothing here decides, because every part is an always-visible aside.
+ *
+ * The third case is what lets {@link tailOwner} keep looking. A `data-*` message landing after the
+ * agent's last paragraph (a time divider, a permission notice) must not answer "the round ended on
+ * something that is not text" and erase an answer that is right there above it.
+ */
+function tailIndexOf(parts: readonly unknown[]): number | undefined {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    if (alwaysVisible(parts[i])) continue;
+    return isText(parts[i]) ? i : -1;
+  }
+  return undefined;
+}
+
+function stampOf(message: RoundMessageLike | undefined): string | undefined {
+  const at = message?.metadata?.custom?.["at"];
+  return typeof at === "string" && at.length > 0 ? at : undefined;
+}
+
+function lastStamp(messages: readonly RoundMessageLike[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const at = stampOf(messages[i]);
+    if (at !== undefined) return at;
+  }
+  return undefined;
+}
+
+function promptTextOf(prompt: RoundMessageLike | undefined): string {
+  for (const part of prompt?.content ?? []) {
+    if (!isText(part)) continue;
+    const text = (part as PartLike).text;
+    if (typeof text === "string") return text;
+  }
+  return "";
+}
+
+/** How much of a prompt fits on a tooltip. Long enough to recognise a turn, short enough to read. */
+const PROMPT_LINE_LIMIT = 120;
+
+/**
+ * The prompt's first line, for a rail dot's name.
+ *
+ * Sliced in **code points**, so a prompt that opens with an emoji is not cut through a surrogate
+ * pair — the same hazard `previewOf` in `parts.tsx` documents, and the same reason: half a pair
+ * renders as a replacement glyph, which is the one way a preview shows something nobody typed.
+ */
+function firstLine(text: string): string {
+  const line = (text.split("\n").find((candidate) => candidate.trim().length > 0) ?? "").trim();
+  const points = [...line];
+  return points.length <= PROMPT_LINE_LIMIT ? line : `${points.slice(0, PROMPT_LINE_LIMIT).join("")}…`;
+}
+
+function range(from: number, to: number): number[] {
+  const out: number[] = [];
+  for (let i = from; i < to; i += 1) out.push(i);
+  return out;
+}
