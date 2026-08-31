@@ -184,9 +184,10 @@ jobs:
           #
           # **On since 2026-08-31, because the self-hosted Mac this was waiting for now exists**
           # (`kpzhang-mac-01`, an M4 mini, repo-level runner labelled exactly as below). Hosted macOS
-          # was the entire cost of a release - $0.062/min against $0.010 for Windows, and 10x rather
-          # than 2x against included minutes - so this leg spent real money on every nightly and was
-          # disabled for that reason alone, never because it did not work. On the mini it is free.
+          # was the entire billed cost of a release - $0.062/min against $0.010 for Windows, and 10x
+          # rather than 2x against included minutes - so this leg spent real money on every nightly
+          # and was disabled for that reason alone, never because it did not work. On the mini it
+          # costs no runner minutes, which is the only cost this file can do anything about.
           #
           # `macos-13` is **retired** (December 2025), which is history rather than advice now that
           # no leg here names a hosted image: a job naming it is never scheduled, and one sat 84
@@ -201,10 +202,12 @@ jobs:
             rust-target: aarch64-apple-darwin
           # ---------------------------------------------------------------- darwin-x86_64: still off
           #
-          # **No runner carries `[self-hosted, macOS, X64]`**, and a job whose labels nothing matches
-          # is never scheduled - it waits until the run is cancelled rather than failing, which is
-          # what the `macos-13` note above is a record of. So this stays commented until either an
-          # Intel Mac joins the fleet or someone does the work to cross-compile it from the mini.
+          # **No runner carries `[self-hosted, macOS, X64]`**, and a job whose labels match no runner
+          # does not fail - it queues, for GitHub's 24-hour limit, and is only then dropped. That is
+          # the shape of the `macos-13` observation above (84 minutes, no runner, no error), and it
+          # is the reason a leg with no machine behind it is worse than an absent one: it reports
+          # nothing while holding the run open. So this stays commented until either an Intel Mac
+          # joins the fleet or someone does the work to cross-compile it from the mini.
           #
           # Cross-compiling is not simply a matter of the `rust-target` below. Tauri bundles the
           # `cadre` sidecar per architecture, so an x86_64 `.app` needs an x86_64 sidecar, and

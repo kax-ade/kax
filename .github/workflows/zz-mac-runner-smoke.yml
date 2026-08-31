@@ -59,11 +59,34 @@ jobs:
         working-directory: crates
         run: cargo build -p cadre-cli --release --locked
 
+      # With `createUpdaterArtifacts` and the real signing key, because `*.app.tar.gz` + `.sig` is
+      # the artifact the release leg uploads under `if-no-files-found: error` - the `.app` and the
+      # `.dmg` proving out is not the same as that tarball existing. Nothing is published: this
+      # writes the files and lists them.
       - name: Bundle
-        run: pnpm --filter @cadre/client tauri build
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync(process.argv[1], JSON.stringify({
+              bundle: { createUpdaterArtifacts: true },
+              plugins: { updater: {
+                pubkey: process.env.CADRE_UPDATE_PUBKEY,
+                endpoints: ["https://example.invalid/latest.json"],
+              } },
+            }, null, 2));
+          ' "$RUNNER_TEMP/tauri.override.json"
+          pnpm --filter @cadre/client tauri build --config "$RUNNER_TEMP/tauri.override.json"
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CADRE_UPDATE_PUBKEY: ${{ secrets.CADRE_UPDATE_PUBKEY }}
 
       - name: What got bundled
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           find packages/client/src-tauri/target/release/bundle -maxdepth 2 -print
+          echo "--- the globs release.yml actually uploads for this leg"
+          ls -la packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz \
+                 packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
