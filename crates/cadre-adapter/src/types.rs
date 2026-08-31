@@ -447,6 +447,28 @@ pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// Harvest this vendor's model list **now**, starting a process if that is what it takes.
+    ///
+    /// The one method here that is allowed to, and the exception is narrow enough to state as a
+    /// rule: [`Self::models`] and [`Self::harvest_of`] are memo reads because they are answered on
+    /// every roster read, while this runs only when a person asked — a Refresh button, or a machine
+    /// settings page that opened onto a list the vendor's own upgrade had just invalidated.
+    ///
+    /// **It exists because the memo is correct and self-emptying, which leaves a hole.**
+    /// `ModelCatalog` keys on `(vendor, executable, stamp)` and `claude` upgrades itself in place,
+    /// so the entry is *dropped* the moment the binary changes — exactly as intended, since the old
+    /// build's list may name models the new one has retired. What refills it is the next session's
+    /// handshake, and until one runs the machine advertises only the built-in floor. Opening
+    /// settings after an upgrade is precisely when a reader looks, and precisely when nothing has
+    /// run yet.
+    ///
+    /// Returns the outcome it filed, so a caller can report a refusal rather than a silent no-op.
+    /// The default is `Unsupported`: an adapter that harvests nothing cannot be asked to do it
+    /// again, and saying so is more useful than reporting a success that changed nothing.
+    async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        cadre_protocol::generated::ModelHarvestOutcome::Unsupported
+    }
+
     /// The models this adapter's vendor can be started with **on this machine**, as far as any past
     /// session of it has learned.
     ///

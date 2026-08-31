@@ -182,6 +182,82 @@ impl AgentAdapter for ClaudeAdapter {
         self.catalog().harvest_of(Vendor::Claude)
     }
 
+    /// Start a claude, read the list out of its handshake, and stop it again.
+    ///
+    /// **The one place this adapter runs a process for information**, and it is asked for: see
+    /// `AgentAdapter::refresh_models` for why the memo's own correctness leaves a hole that only a
+    /// deliberate harvest can fill.
+    ///
+    /// It is `start()`'s harvest with the session removed from around it. No `SpawnOptions`, no
+    /// pump, no `Events`, no transcript — the handshake is fired by `Session::spawn` before anything
+    /// else and carries `models[]`, so waiting for exactly that and dropping the session is the
+    /// whole procedure. Bounded by the same `MODEL_HARVEST_TIMEOUT` a session's own harvest uses.
+    ///
+    /// The stamp is taken **before** the await, for the reason the detached harvest documents: a
+    /// `claude` that upgrades itself between the spawn and the reply must not have the old build's
+    /// list filed under the new build's identity, where it would read as current for ever.
+    async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        use cadre_protocol::generated::ModelHarvestOutcome;
+        let executable = match &self.executable {
+            Some(path) => path.clone(),
+            None => match resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::StdProcess) {
+                Ok(path) => path,
+                Err(err) => {
+                    let detail = format!("CADRE cannot find claude on this machine: {err}");
+                    self.catalog().record_outcome(
+                        Vendor::Claude,
+                        ModelHarvestOutcome::VendorError,
+                        Some(detail),
+                    );
+                    return ModelHarvestOutcome::VendorError;
+                }
+            },
+        };
+        let catalog = self.catalog();
+        let stamp = catalog.stamp_of(&executable);
+        // `SpawnOptions::default()` is deliberate: a harvest must not inherit a caller's model,
+        // endpoint or mcp servers. What is wanted is what *this binary* offers, and every one of
+        // those either narrows the answer or spends credentials on a question that needs none —
+        // the `initialize` handshake is answered before any of them apply.
+        let options = claude_options(executable.clone(), &SpawnOptions::default());
+        let (session, _events) = match cadre_claude_sdk::Session::spawn(options).await {
+            Ok(started) => started,
+            Err(err) => {
+                let detail = format!("claude could not be started to read its model list: {err}");
+                catalog.record_outcome(Vendor::Claude, ModelHarvestOutcome::VendorError, Some(detail));
+                return ModelHarvestOutcome::VendorError;
+            }
+        };
+        let outcome = match session.initialize_result_within(MODEL_HARVEST_TIMEOUT).await {
+            Some(response) => {
+                catalog.record(
+                    Vendor::Claude,
+                    &executable,
+                    stamp,
+                    crate::models::claude_models_from_initialize(&response),
+                );
+                ModelHarvestOutcome::Ok
+            }
+            None => {
+                catalog.record_outcome(
+                    Vendor::Claude,
+                    ModelHarvestOutcome::TimedOut,
+                    Some(format!(
+                        "claude did not answer control_request/initialize within {}s",
+                        MODEL_HARVEST_TIMEOUT.as_secs()
+                    )),
+                );
+                ModelHarvestOutcome::TimedOut
+            }
+        };
+        // Stopped rather than dropped, and not conditional on the outcome: a claude that never
+        // answered is exactly the one most likely to still be running, and a refresh that leaves a
+        // child behind on every timeout is a process leak on the path a reader is most likely to
+        // retry.
+        let _ = session.close().await;
+        outcome
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,

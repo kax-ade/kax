@@ -378,6 +378,40 @@ export const MachineModelsReadCmd = z.object({
 export type MachineModelsReadCmdMsg = z.infer<typeof MachineModelsReadCmd>;
 
 /**
+ * Ask this machine to harvest its vendors' model lists again, **starting a process to do it**.
+ *
+ * The one command here that is not a memo read, and the exception is deliberate. A model list is
+ * harvested from a session's own handshake and memoised on the vendor executable's size and mtime —
+ * so `claude`, which upgrades itself in place, *correctly* invalidates the entry the moment it
+ * updates. What refills it is the next session, and until one runs the machine advertises only the
+ * built-in floor. Opening machine settings after an upgrade is exactly when a reader looks and
+ * exactly when nothing has run.
+ *
+ * So this exists for the two moments where paying for a process is the right trade: a person
+ * pressing Refresh, and a settings page that opened onto a list the vendor's own upgrade had just
+ * emptied. Everywhere else the rule in `crates/cadre-adapter/src/models.rs` still holds — nothing
+ * probes eagerly, and nothing probes on a critical path.
+ *
+ * Answered with the same `machine.models.result` a read is, so a caller needs no second round trip
+ * and two clients watching one machine converge on the daemon's answer.
+ */
+export const MachineModelsRefreshCmd = z.object({
+  type: z.literal("machine.models.refresh"),
+  /** Which machine to ask. See {@link MachineModelsReadCmd}, whose routing rule this shares. */
+  machineId: MachineId,
+  /**
+   * Which vendor to harvest, or every vendor this daemon has an adapter for when absent.
+   *
+   * Optional because the two callers want different things: a Refresh button beside one vendor's
+   * list names it, while a settings page recovering from an upgrade does not know which vendor went
+   * stale until it has asked.
+   */
+  vendor: Vendor.optional(),
+  requestId: RequestId.optional(),
+});
+export type MachineModelsRefreshCmdMsg = z.infer<typeof MachineModelsRefreshCmd>;
+
+/**
  * Replace the user-added model ids for one vendor in `~/.cadre/config.json`.
  *
  * **A whole-list replace rather than an add/remove pair**, for two reasons. The file is the source
@@ -567,6 +601,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // Additive: a daemon that predates them drops what it cannot parse, and a client that gets no
   // `machine.models.result` learns this machine cannot be configured from here.
   MachineModelsReadCmd,
+  MachineModelsRefreshCmd,
   MachineModelsWriteCmd,
   // Additive for the same reason, and the failure mode is the same: a daemon that predates the
   // Providers page answers nothing, and the client's timeout is what says so.
