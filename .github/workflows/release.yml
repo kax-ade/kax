@@ -218,6 +218,30 @@ jobs:
           # - leg: darwin-x86_64
           #   runner: [self-hosted, macOS, X64, build]
           #   rust-target: x86_64-apple-darwin
+          # ---------------------------------------------------------------- Linux: AppImage, x86_64
+          #
+          # `liu-linux-01` (Manjaro, 28 cores, `liu@10.121.15.100`), a repo-level runner. It carries
+          # **`desktop` rather than `build`**, and that is the whole point of the label: the org's
+          # `fuji-runner-01..03` already answer to `[self-hosted, Linux, X64, build]`, so reusing
+          # that set would let every existing CI job land on an untried box - and let this leg land
+          # on a fuji runner that has no WebKitGTK and cannot bundle anything. Requiring `desktop`
+          # keeps the two fleets from ever seeing each other's work.
+          #
+          # **The AppImage is built where it is, so it inherits that machine's glibc floor.** An
+          # AppImage bundles the app's own libraries but not libc, so it runs on hosts at or above
+          # the glibc it was built against - and Manjaro is currently on 2.43, which is *newer* than
+          # Ubuntu 24.04 (2.39) or Debian 13 (2.41). This is the standard AppImage constraint
+          # (build on the oldest distro you intend to support), and the standard answer is to run
+          # this leg in an old container. That is deliberately not done yet: see the note on the
+          # `.AppImage` glob in the upload step for what the measured floor is and what it costs.
+          #
+          # Nothing here pins `bundle.targets`, so this also builds a `.deb` and an `.rpm` that
+          # nothing uploads. They cost seconds - both bundlers are pure Rust, neither shells out to
+          # `dpkg` or `rpmbuild` - so narrowing the target list would buy less than the config
+          # divergence between this workflow and `installer.yml` would cost.
+          - leg: linux-x86_64
+            runner: [self-hosted, Linux, X64, desktop]
+            rust-target: x86_64-unknown-linux-gnu
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
@@ -388,6 +412,23 @@ jobs:
       # macOS artifact now contains `macos/…` and `dmg/…` rather than the two files at its top
       # level. Nothing downstream cares — `update-manifest.mjs` walks recursively and `gh release
       # upload` flattens to basenames — but it is why the layout changes shape in the publish log.
+      #
+      # **Linux is not the macOS split — it is the Windows one.** Under `createUpdaterArtifacts:
+      # true` the updater *reuses* the shipped bundle wherever that bundle is a single file, so
+      # Linux gets `*.AppImage` plus `*.AppImage.sig` exactly as Windows gets `*-setup.exe` plus
+      # `*-setup.exe.sig`. Only macOS needs a second artifact, because a `.app` is a directory and
+      # cannot be one file. So there is no `.AppImage.tar.gz` here to look for: that is the legacy
+      # `v1Compatible` layout, which this workflow does not ask for.
+      #
+      # **What that AppImage will and will not run on.** It is built on `liu-linux-01` (Manjaro,
+      # glibc 2.43) and an AppImage does not carry libc, so it needs a host at that glibc or newer.
+      # That excludes Ubuntu 24.04 (2.39), Debian 13 (2.41) and Fedora 42 — i.e. most of the
+      # `WebKitGTK 2.38+` floor the README advertises. The fix is not a flag here: it is running
+      # this leg inside an old container (`ubuntu:22.04`, glibc 2.35), which the box can do — it has
+      # Docker and the runner user is in the `docker` group. That is deliberately a follow-up rather
+      # than a precondition: an AppImage that runs on current distros is worth publishing today, and
+      # the container turns this leg from "the machine's toolchain" into "an image we maintain",
+      # which is a bigger change than enabling a bundle target.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.leg }}
@@ -399,6 +440,8 @@ jobs:
             packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz
             packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
             packages/client/src-tauri/target/release/bundle/dmg/*.dmg
+            packages/client/src-tauri/target/release/bundle/appimage/*.AppImage
+            packages/client/src-tauri/target/release/bundle/appimage/*.AppImage.sig
 
   publish:
     name: publish the feed

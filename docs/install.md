@@ -19,14 +19,20 @@ changed: the build now *produces* an installer, and CI builds one on every push 
 and attaches it to the run as an artifact (`gear-cadre-windows-unsigned`). See
 [§5a](#5a-building-an-installer) for building one yourself, and the sizes it comes out at.
 
-Three limits worth knowing before you go looking for it:
+Four limits worth knowing before you go looking for it:
 
-- **Windows and Apple-silicon macOS.** The release publishes a Windows `.exe` and an
-  `aarch64` `.dmg`, each built on a self-hosted machine. **Intel macOS, `.deb` and
-  `.AppImage` are configured (`bundle.targets: "all"`) and have never been built or
-  verified by anyone here** — for Intel that is a missing runner rather than a missing
-  target, and `latest.json` simply lists no platform for it, so those clients are offered
-  nothing rather than something broken.
+- **Windows, Apple-silicon macOS, and x86_64 Linux.** The release publishes a Windows
+  `.exe`, an `aarch64` `.dmg` and an `x86_64` `.AppImage`, each built on a self-hosted
+  machine. Two gaps, both missing runners rather than missing targets: **Intel macOS** and
+  **aarch64 Linux** are simply not built, and `latest.json` lists no platform for either,
+  so those clients are offered nothing rather than something broken. `.deb` and `.rpm` are
+  built (`bundle.targets: "all"`) but not published.
+- **The `.AppImage` needs glibc 2.43 or newer**, which in practice means a rolling distro —
+  Arch, or Fedora 44+. It is built on Manjaro, and an AppImage carries the app's libraries
+  but not libc, so it cannot run below the glibc it was built against. Ubuntu 24.04 (2.39)
+  and Debian 13 (2.41) are **below** that line even though they clear the WebKitGTK floor
+  in the table further down. Building this leg in an `ubuntu:22.04` container would drop
+  the floor to 2.35 and is the intended fix; until then, build from source on those distros.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
 - **Auto-update is built; no release has been cut yet.** `release.yml` produces signed

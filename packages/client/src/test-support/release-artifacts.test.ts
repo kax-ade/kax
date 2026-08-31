@@ -49,6 +49,16 @@ describe("the release uploads what each platform actually installs from", () => 
     expect(workflow).toMatch(/bundle\/nsis\/\*-setup\.exe/);
   });
 
+  it("uploads the .AppImage and the signature that makes it updatable", () => {
+    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
+
+    // Anchored per line, because `*.AppImage` is a prefix of `*.AppImage.sig`: an unanchored pair
+    // of assertions would both pass on the `.sig` glob alone, and the bundle a human downloads
+    // would be the one missing.
+    expect(workflow).toMatch(/bundle\/appimage\/\*\.AppImage$/m);
+    expect(workflow).toMatch(/bundle\/appimage\/\*\.AppImage\.sig$/m);
+  });
+
   it("puts the .app.tar.gz in latest.json even with a .dmg sitting beside it", () => {
     // The layout upload-artifact produces *now*: two bundle directories, so the artifact's root is
     // `bundle/` and neither file is at the top level. Reproduced rather than described, because the
@@ -77,5 +87,30 @@ describe("the release uploads what each platform actually installs from", () => 
     // Stated as its own expectation rather than left implicit in the URL above: this is the
     // assertion that fails if a future edit widens the installer pattern.
     expect(manifest.platforms["darwin-aarch64"].url).not.toMatch(/\.dmg$/);
+  });
+
+  it("offers the .AppImage itself as the Linux update, signed in place", () => {
+    // Linux reuses one file for both roles, so the trap here is the reverse of the macOS one: the
+    // `.sig` sits in the same directory and ends in a superset of the installer's name. A pattern
+    // that is not anchored matches it and produces an entry pointing at a signature.
+    const dir = mkdtempSync(path.join(tmpdir(), "cadre-release-manifest-linux-"));
+    scratch.push(dir);
+
+    const leg = path.join(dir, "linux-x86_64", "appimage");
+    mkdirSync(leg, { recursive: true });
+    writeFileSync(path.join(leg, "Gear.Cadre_0.1.9_amd64.AppImage"), "not a real AppImage");
+    writeFileSync(path.join(leg, "Gear.Cadre_0.1.9_amd64.AppImage.sig"), "dW50cnVzdGVkIGNvbW1lbnQ6\n");
+
+    execFileSync(
+      process.execPath,
+      [MANIFEST_SCRIPT, "--version", "0.1.9", "--base-url", "https://example.invalid/latest", "--dir", dir],
+      { stdio: "pipe" },
+    );
+
+    const manifest = JSON.parse(readFileSync(path.join(dir, "latest.json"), "utf8"));
+    expect(manifest.platforms["linux-x86_64"].url).toBe(
+      "https://example.invalid/latest/Gear.Cadre_0.1.9_amd64.AppImage",
+    );
+    expect(manifest.platforms["linux-x86_64"].signature).toBe("dW50cnVzdGVkIGNvbW1lbnQ6");
   });
 });
