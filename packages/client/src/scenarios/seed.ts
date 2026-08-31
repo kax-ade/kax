@@ -266,12 +266,24 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
       data: {
         userId: "gui-scenario",
         name: "You",
+        /*
+          Long enough to clamp **at the full width of the pane**, which is what the measure is now:
+          a bubble is the pane less a gutter rather than a fixed 75-character column. At 384
+          characters this used to fold into a preview and stopped doing so the moment the measure
+          widened — the case survived, the fixture no longer reached it, and the test that reads
+          "expanded is taller than collapsed" went green-adjacent by measuring two identical boxes.
+          Sized against the 1280px viewport the suite runs at, with room to spare.
+        */
         text:
           "1. we should only show the files related to the current project in the file explorer. "
           + "2. human turns in a mirrored session are mine, so they belong on the right, not on the "
           + "left under a made-up name. 3. a long prompt like this one should collapse to a preview "
           + "with a control to open it, because right now it pushes the answer I am reading off the "
-          + "bottom of the pane every single time.",
+          + "bottom of the pane every single time. 4. the same is true when I come back to a "
+          + "conversation the next morning and scroll up through it: every one of my own turns is a "
+          + "wall of text I have already read, and the thing I am actually looking for is the reply "
+          + "underneath it, so the prompts should be the part that folds away. 5. none of this "
+          + "should change what the agent said, which I do want in full, however long it runs.",
       },
     },
     // Longer than the clamp threshold on purpose: the agent's answer is what the reader is here

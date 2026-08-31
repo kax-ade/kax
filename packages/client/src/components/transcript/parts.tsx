@@ -10,6 +10,7 @@ import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
+import { previewLines, resultText, toolHeadline } from "./tool-line.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -93,42 +94,39 @@ function partName(type: `data-${string}`): string {
 const DETAIL_THRESHOLD = 200;
 
 /**
- * The measure a bubble wraps at.
+ * The measure a bubble wraps at: **the pane it is in, less a gutter.**
  *
- * Two limits, whichever is smaller: about 75 characters, so a bubble never runs past a
- * comfortable reading measure in a wide editor pane, and `80%`, so it still leaves the gutter
- * that makes a left/right conversation legible in a narrow one.
+ * This was `min(36.75rem, 80%)` — a fixed reading measure of about 75 characters, capped at 80% of
+ * the pane. That is the right rule for a column of prose and the wrong one here, because a
+ * transcript is mostly *code*: diffs, command lines, stack traces and tool output, none of which
+ * reflows kindly and all of which was being wrapped at 588px inside a pane three times that wide.
+ * The width now follows the pane, which is the better authority — it is the thing the reader sized.
  *
- * **The 75 characters are arithmetic done here, not a `75ch` the browser redoes** (#38). `ch` is
- * not a font-*size* unit, it is a glyph-*metric* one: the advance of "0" in whichever font the
- * element is painting with *at that moment*. Webfonts arrive after first paint, so that font
- * changes underfoot - hold the font files back and the same declaration on the same element
- * measures 525px in the fallback face and 588px once `Hanken Grotesk` lands. Every bubble in the
- * transcript therefore widened by 63px when the fonts settled, and a prompt expanded across that
- * boundary opened wider than the preview it replaced, which is what `windows-latest` reported as
- * 525 collapsed against 588 expanded. Measured, not inferred: the element and its computed font
- * are identical in both states, so nothing about plain text versus markdown is involved.
+ * `2rem` is the gutter, and it is what keeps a left/right conversation legible: a turn running the
+ * full width would leave no edge for the eye to tell "mine" from "theirs" by, which is the job the
+ * old `80%` was doing. Small and fixed rather than proportional, so a wide pane spends its extra
+ * pixels on content instead of on margin.
  *
- * `rem` keeps what made `ch` attractive - the measure still scales with the reader's text size -
- * and drops what made it wrong, because the root font's *size* is settled before first paint
- * while its *metrics* are not. The number is that measure resolved once, in one typographic
- * context: 75 characters of body text is 75 x 7.84px = 588px in the loaded face, i.e. 36.75rem,
- * so a settled transcript is pixel-identical to what it has always been.
+ * **The `ch`-versus-`rem` history this replaces is worth keeping**, because it is why no future
+ * version of this should reach for `ch` again (#38). `ch` is not a font-*size* unit, it is a
+ * glyph-*metric* one: the advance of "0" in whichever font the element is painting with at that
+ * moment. Webfonts arrive after first paint, so the same declaration on the same element measured
+ * 525px in the fallback face and 588px once `Hanken Grotesk` landed — every bubble widened by 63px
+ * when the fonts settled, and a prompt expanded across that boundary opened wider than the preview
+ * it replaced. A percentage of the pane has no such trap: it is settled before first paint and does
+ * not move when a font arrives.
  */
-const MEASURE = "max-w-[min(36.75rem,80%)]";
+const MEASURE = "max-w-[calc(100%-2rem)]";
 
 /**
  * The same measure for a box that is indented under one.
  *
  * The tool block sits `ml-2` in from the agent's bubble, so the plain measure would let it end
- * half a rem *past* the speech it belongs to - machinery outdenting its own turn. Under `75ch`
- * that never showed, but only by accident: the block is monospace at `text-xs`, where 75 zeros
- * happened to be 540px against the bubble's 588, so it stopped 40px short. That coincidence is
- * gone with the metrics, and the indent is what has to come out of the measure instead. Written
- * as one literal rather than composed from `MEASURE`, because Tailwind extracts class names from
- * the source text and never sees an interpolated one.
+ * half a rem *past* the speech it belongs to — machinery outdenting its own turn. The indent has to
+ * come out of the measure. Written as one literal rather than composed from `MEASURE`, because
+ * Tailwind extracts class names from the source text and never sees an interpolated one.
  */
-const INDENTED_MEASURE = "max-w-[calc(min(36.75rem,80%)-0.5rem)]";
+const INDENTED_MEASURE = "max-w-[calc(100%-2.5rem)]";
 
 const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm leading-relaxed`;
 
@@ -485,68 +483,202 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
  * said.
  */
 export function TranscriptToolCall({
-  toolCallId,
   toolName,
   argsText,
   result,
   isError,
   providerMetadata,
 }: ToolCallMessagePartProps) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  // `aria-expanded` on a button that controls nothing nameable is half a statement — see
+  // `ThinkingPart`, which needs this for the same reason and gets the id the same way.
+  const bodyId = useId();
   // A synthesized call carrying an orphaned result: there was no `tool_call` event, so drawing a
-  // `[tool] unknown` header would invent one.
-  const orphan = providerMetadata?.["cadre"]?.["orphanResult"] === true && toolName === UNKNOWN_TOOL_NAME;
+  // header for it would invent one.
+  const orphan =
+    providerMetadata?.["cadre"]?.["orphanResult"] === true && toolName === UNKNOWN_TOOL_NAME;
+
+  const running = result === undefined;
+  const failed = isError === true;
+  const output = resultText(result);
+  const args = parseArgs(argsText);
+  const input = prettyJson(args);
+  const { shown, hidden } = previewLines(output);
+  // Expanding reveals the call's whole input as well as the rest of its output. The header names
+  // only the argument that identifies the call (`Bash(cargo test)`), which is the right line to
+  // read at a glance and the wrong one to audit an `Edit` from — so the payload is a click away
+  // rather than gone. This is what the old `<details>` block showed on every call, unasked.
+  const hasBody = output.length > 0 || input !== undefined;
+
+  const lines = open ? previewLines(output, Number.POSITIVE_INFINITY).shown : shown;
+  const headline = toolHeadline(toolName, args);
+  const status = running
+    ? t("session.transcript.toolRunning")
+    : failed
+      ? t("session.transcript.toolFailed")
+      : t("session.transcript.toolOk");
+
+  const header = (
+    <>
+      {/* The dot is the status, as Claude Code draws it. It is `aria-hidden` and followed by the
+          same word in text, because colour on its own is exactly the cue a reader who cannot see
+          it does not get — which is why the row it replaced said `[ok]` in words. */}
+      <span
+        aria-hidden
+        className={cn(
+          "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
+          running
+            ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
+            : failed
+              ? "bg-destructive"
+              : "bg-ok",
+        )}
+      />
+      <span className="sr-only">{status}</span>
+      {/* The header is one line by nature — a name and the argument that identifies the call — so it
+          is cut rather than wrapped while the block is closed. A long path is the ordinary case, and
+          wrapping it pushed the result two rows down for no gain. Opened, it wraps with everything
+          else, because then the reader wants the whole path. */}
+      <span className={cn("min-w-0 text-foreground", open ? "break-words" : "truncate")}>
+        {toolName}
+        {headline === undefined ? null : (
+          <span className="text-muted-foreground">{`(${headline})`}</span>
+        )}
+      </span>
+    </>
+  );
 
   return (
     <div
+      // The handle both the unit tests and the e2e specs find a tool block by. It replaces the
+      // `<details>` element they used to locate — that was never a deliberate contract, just the
+      // only stable thing in the markup, so removing the disclosure would otherwise have left them
+      // matching on the tool's *name* in free text and picking up the prose around it.
+      //
+      // Absent on an orphan, which is a result with no call: stamping it `unknown` would put a
+      // handle for "a tool call happened here" on the one case where the whole point is that none
+      // is known to have.
+      data-tool-call={orphan ? undefined : toolName}
       className={cn(
         // Indented, so the measure has the indent taken out of it - see `INDENTED_MEASURE`.
         INDENTED_MEASURE,
-        // `whitespace-pre-wrap break-words` is not decoration: tool output is frequently
-        // multi-line, and the viewport used to supply both. Dropping them here would silently
-        // reflow every short result onto one line.
-        // The same wash as the agent's bubble, for the reason in this file's header: `bg-background`
-        // was one step in from the buddy pane and invisible on the workbench one, and the ring that
-        // used to cover that is gone. Sharing the agent's fill is right rather than merely
-        // convenient - this is the agent's column - and the indent, the monospace and the gap are
-        // what say "machinery, not speech".
-        "ml-2 space-y-1 overflow-hidden whitespace-pre-wrap break-words rounded-md bg-accent px-2 py-1.5 font-mono text-xs leading-relaxed",
+        // **Wrapping is decided per line, not here.** This used to carry
+        // `whitespace-pre-wrap break-words`, which every row inherited — so a clamped row could not
+        // be clamped: the `whitespace-pre` it sets lost to the inherited `pre-wrap` on the ancestor.
+        // `ToolLine` owns the choice now, because the choice differs by state: one row per line
+        // when collapsed, everything when open.
+        //
+        // **No fill, and that is the change.** This was a `bg-accent` card with the payload in a
+        // second `bg-muted` block inside it, so a transcript that is mostly tool calls read as a
+        // column of nested boxes with the conversation lost between them. Claude Code spends no
+        // chrome at all here: a dot, a name, and the output indented under a corner. The indent and
+        // the monospace are what say "machinery, not speech" — the border never was.
+        "ml-2 overflow-hidden font-mono text-xs leading-relaxed",
       )}
     >
-      {orphan ? null : <div className="text-muted-foreground">{callBody(toolName, argsText)}</div>}
-      {result === undefined ? null : (
-        <div className={isError === true ? "text-destructive" : "text-ok"}>{resultBody(toolCallId, result, isError === true)}</div>
+      {orphan ? null : hasBody ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
+          onClick={() => setOpen((was) => !was)}
+        >
+          {header}
+        </button>
+      ) : (
+        // Nothing to open — a call still running, or one whose result was empty. A button that
+        // toggles nothing announces an affordance that is not there.
+        <div className="flex w-full items-start gap-1.5">{header}</div>
       )}
+      {hasBody ? (
+        <div id={bodyId} className={cn("mt-0.5", failed ? "text-destructive" : "text-muted-foreground")}>
+          {open && input !== undefined ? <ToolLine corner>{input}</ToolLine> : null}
+          {lines.map((line, index) => (
+            <ToolLine
+              // Index: these are lines of one immutable string, so position *is* identity and
+              // nothing is reordered or inserted between them.
+              key={index}
+              corner={index === 0 && !(open && input !== undefined)}
+              // Collapsed, the preview is a *shape*: three lines, one row each. Opened, nothing is
+              // cut — see `ToolLine`.
+              clamp={!open}
+            >
+              {line}
+            </ToolLine>
+          ))}
+          {hidden > 0 && !open ? (
+            <ToolLine>
+              <button
+                type="button"
+                className="opacity-70 hover:opacity-100"
+                onClick={() => setOpen(true)}
+              >
+                {t("session.transcript.toolMoreLines", { count: hidden })}
+              </button>
+            </ToolLine>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function callBody(toolName: string, argsText: string): ReactNode {
-  const summary = `[tool] ${toolName}`;
-  const input = prettyJson(parseArgs(argsText));
-  if (!input) return summary;
-  return <Disclosure summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
-}
-
 /**
- * The tag is read off `isError`, not assumed.
+ * One line of a tool's output, indented under the header with Claude Code's corner on the first.
  *
- * It used to be `[ok]` unconditionally, so a failed call rendered `[ok] <the error>` - the label
- * contradicting both the red it was painted in and the text beside it. That also left colour as the
- * *only* honest signal, which is exactly the cue a reader who cannot see it does not get.
+ * The marker sits in its own fixed cell rather than being prepended to the text, so a line that
+ * wraps aligns under itself instead of under the corner — which is the whole reason the corner is
+ * legible as a bracket rather than as a character that happens to be there.
+ *
+ * `└` (U+2514) rather than Claude Code's `⎿` (U+23BF). The terminal it draws in has a font chosen
+ * to cover box-drawing oddities; a browser has whatever the reader's system supplies, and U+23BF is
+ * absent from common UI stacks — it rendered here as a fallback glyph sitting on the baseline
+ * instead of a corner. U+2514 is in every monospace face and says the same thing.
  */
-function resultBody(toolCallId: string, output: unknown, isError: boolean): ReactNode {
-  const tag = isError ? "[error]" : "[ok]";
-  const summary = `${tag} ${toolCallId}`;
+const CORNER = "└";
 
-  if (typeof output === "string") {
-    if (output.length === 0) return summary;
-    if (output.length <= DETAIL_THRESHOLD) return `${tag} ${output}`;
-    return <Disclosure summary={summary} body={output} open={false} />;
-  }
-
-  const json = prettyJson(output);
-  if (!json) return summary;
-  return <Disclosure summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
+function ToolLine({
+  corner = false,
+  clamp = false,
+  children,
+}: {
+  corner?: boolean;
+  /**
+   * One line of the transcript is one line on screen: overflow is cut with an ellipsis rather than
+   * wrapped.
+   *
+   * **Collapsed only.** A preview is a shape — three lines, however long each one is — and wrapping
+   * broke it: a single long result line filled six rows, so the "three lines" the `… +N lines` count
+   * promises became most of the pane. Expanded, the opposite rule applies and nothing is cut,
+   * because the reader has asked to see the whole thing and an ellipsis would hide the part they
+   * opened it for.
+   *
+   * `whitespace-pre` rather than Tailwind's `truncate`, whose `whitespace-nowrap` **still collapses
+   * runs of spaces** — that flattened the indentation of every pretty-printed payload, and a JSON
+   * block came out flush left. `pre` keeps the spaces and still refuses to wrap. `min-w-0` is what
+   * lets either take effect inside a flex row: without it the span's min-content width wins and it
+   * overflows instead of ellipsing.
+   */
+  clamp?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex gap-1.5 pl-1">
+      <span aria-hidden className="w-3 shrink-0 select-none opacity-60">
+        {corner ? CORNER : ""}
+      </span>
+      <span
+        className={cn(
+          "min-w-0",
+          clamp ? "overflow-hidden text-ellipsis whitespace-pre" : "whitespace-pre-wrap break-words",
+        )}
+      >
+        {children}
+      </span>
+    </div>
+  );
 }
 
 /**

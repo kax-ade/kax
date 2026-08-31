@@ -679,6 +679,32 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             let discovery = Arc::clone(&discovery);
             mirror_index.set(Arc::new(move || discovery.tracked_transcripts()));
         }
+        // **The live-tailer cap, enforced on a clock rather than only when the set grows.**
+        //
+        // `evict_live_mirrors` runs when a *new* mirror is materialised, which is the only moment
+        // anything checks. But a mirror becomes evictable when its last reader closes the pane, and
+        // that materialises nothing — so a tailer nobody is watching goes on opening and reading
+        // its transcript four times a second until the daemon exits. Measured against this
+        // machine's 485-conversation corpus: 1,160 CPU-seconds after two and a quarter hours,
+        // against 3.8 seconds for the same binary freshly started. See
+        // `SessionManager::sweep_live_mirrors`.
+        //
+        // 30s, which is twice the mirror sweep's own interval: this reclaims a background cost
+        // rather than serving a reader, so it should be cheap and unhurried. An attach still
+        // enforces the cap synchronously, so nothing waits on this to open a conversation.
+        {
+            let manager = manager.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+                // The first tick of a tokio interval fires immediately; skip it so a daemon that is
+                // still registering its mirrors does not evict them before anyone can attach.
+                tick.tick().await;
+                loop {
+                    tick.tick().await;
+                    manager.sweep_live_mirrors().await;
+                }
+            });
+        }
         Some(discovery)
     } else {
         None

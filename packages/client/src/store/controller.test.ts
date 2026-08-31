@@ -1815,15 +1815,79 @@ describe("store notifications per inbound event", () => {
         event: { kind: "assistant_text", data: { text: `token ${seq}` } },
       });
     }
-    // The frames are buffered and applied on the following microtask, so the count is only settled
-    // once it has drained. A microtask rather than a timer: it runs before paint, so nothing renders
-    // a half-applied burst.
-    await Promise.resolve();
+    // The frames are buffered and applied when the flush window closes, so the count is only settled
+    // once it has. A window rather than a microtask because a socket gives each frame its own task
+    // and a microtask has nothing to fold them with — see `SESSION_EVENT_FLUSH_MS`, and the case
+    // below, which is the one that shows it.
+    await new Promise((resolve) => { setTimeout(resolve, 60); });
     unsubscribe();
     controller.dispose?.();
 
     expect(notifications).toBe(1);
     expect(store.getState().transcripts.get("s-1")).toHaveLength(11);
+  });
+
+  /**
+   * The same burst, **arriving the way a socket really delivers one** — and the case the test above
+   * cannot see.
+   *
+   * That one fires ten frames in a synchronous loop, so they share a task and a microtask folds
+   * them. A WebSocket does not work like that: every frame is dispatched in its own task, and a
+   * microtask scheduled inside one runs before the next arrives. So the fold above never fired in
+   * production and a `session.attach` replay published once per frame.
+   *
+   * Measured against this machine's daemon on 2026-08-30: attaching to a live conversation
+   * delivered **297 events in 3ms, as 297 separate messages**. Each one converted the whole
+   * transcript and re-rendered it, which is the "bubbles appear one by one, flashing, for several
+   * seconds" the reader reported — the seconds were never the daemon or the network, they were 297
+   * renders of a growing list.
+   */
+  it("folds a burst that arrives as separate tasks, which is how a socket delivers one", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    engine.transportInfo = () => ({ mode: "direct" });
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 0,
+      ts: "2026-06-08T10:00:00Z",
+      event: { kind: "assistant_text", data: { text: "warm up" } },
+    });
+    await new Promise((resolve) => { setTimeout(resolve, 30); });
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => { notifications += 1; });
+    const FRAMES = 24;
+    for (let seq = 1; seq <= FRAMES; seq += 1) {
+      engine.fire({
+        type: "session.event",
+        sessionId: "s-1",
+        seq,
+        ts: "2026-06-08T10:00:00Z",
+        event: { kind: "assistant_text", data: { text: `token ${seq}` } },
+      });
+      /*
+        A **microtask checkpoint between frames**, which is the whole case and is what makes this
+        deterministic rather than a race against the clock. A socket dispatches each frame in its own
+        task, and the microtask queue drains between tasks — so this reproduces the one property that
+        matters without depending on how long a `setTimeout(0)` really takes.
+
+        Against a microtask-scheduled flush this drain *is* the flush, so the assertion below reads
+        24. Against a windowed one it does nothing at all, which is the point.
+      */
+      await Promise.resolve();
+    }
+    expect(notifications, "a burst published before its window closed").toBe(0);
+
+    await new Promise((resolve) => { setTimeout(resolve, 60); });
+    unsubscribe();
+    controller.dispose?.();
+
+    expect(notifications, "the burst did not fold into a single publish").toBe(1);
+    // And every frame lands: coalescing must not drop any.
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(FRAMES + 1);
   });
 
   /**

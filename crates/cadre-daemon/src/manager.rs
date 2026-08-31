@@ -1328,11 +1328,26 @@ impl SessionManager {
     /// `title` is still recorded even when the name is a person's, because it is the tier a *cleared*
     /// name falls back to (see [`crate::ops::SessionOps::rename`]). Dropping it would make clearing a
     /// name jump straight to the folder.
-    pub fn mark_title(&self, session_id: &str, title: &str) {
+    /// `None` means **the derivation ran and found nothing**, which is a real answer rather than a
+    /// missing one: a transcript with neither a vendor title nor a human turn inside the read budget
+    /// is a conversation that has nothing to be called. It records no title — there is none — and
+    /// clears `titlePending`, which is the half that matters. A client hiding rows until the daemon
+    /// has decided must be told about the rows it decided nothing for, or it hides them for ever.
+    pub fn mark_title(&self, session_id: &str, title: Option<&str>) {
         self.inner.with_state(|state| {
             let chosen = state.session_meta.name(session_id).is_some();
             let Some(summary) = state.summaries.get_mut(session_id) else { return };
-            if summary.title.as_deref() == Some(title) {
+            let settled = summary.title_pending.take().is_some();
+            let Some(title) = title else {
+                // Nothing to name it, so nothing changes but the waiting. Broadcast only if this row
+                // was actually pending: on a corpus where most conversations are already titled, an
+                // unconditional push here would be a roster storm that says nothing.
+                if settled {
+                    state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+                }
+                return;
+            };
+            if summary.title.as_deref() == Some(title) && !settled {
                 return;
             }
             summary.title = Some(title.to_string());

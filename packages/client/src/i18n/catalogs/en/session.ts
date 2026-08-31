@@ -181,6 +181,17 @@ export const session = {
       "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show.",
     noProjects: "No projects yet. Open the project menu at the top of the sidebar and choose \"Add project…\".",
     noSessions: "No sessions in this project",
+    /**
+     * Shown in place of a machine's rows while the daemon is still working out what its
+     * conversations are about.
+     *
+     * A discovered row is listed before its title is derived, and a client holds it back rather than
+     * draw it named after its folder and rename it a second later. This is what stands in — and it
+     * exists because the alternative was the *horizon's* empty state ("No sessions in the last
+     * 7 days") explaining an absence it had nothing to do with, beside a button that would not have
+     * helped.
+     */
+    naming: "Reading conversations...",
     machineOnline: "machine online",
     machineOffline: "machine offline",
     /**
@@ -553,6 +564,32 @@ export const session = {
      * already happened, it takes no ellipsis, and one editorial change should not move both.
      */
     thinking: "Thinking",
+    /**
+     * A tool call's status, said in words beside the dot that paints it.
+     *
+     * The dot is the visible signal and it is `aria-hidden`; these are what a reader who cannot see
+     * colour gets instead, in an `sr-only` span. The block they replaced said `[ok]` and `[error]`
+     * in the transcript itself, so dropping the words entirely would have made colour the only
+     * honest signal — which is the one cue that reader does not get.
+     */
+    /**
+     * The transcript has not arrived yet, shown *instead of an empty scroll box* — which is what
+     * this state used to be, and what was reported as "opening a session shows a white screen".
+     *
+     * A sentence about the conversation rather than about a request: three things deliver a
+     * transcript (the replay ring, `session.history` pages, live events) and the reader does not
+     * care which of them is late.
+     */
+    loading: "Loading this conversation...",
+    toolOk: "succeeded",
+    toolFailed: "failed",
+    toolRunning: "running",
+    /**
+     * The rest of a tool result, as a count of the lines held back. Claude Code says
+     * `… +37 lines (ctrl+o to expand)`; here the line *is* the control, so it says how many and
+     * stops.
+     */
+    toolMoreLines: "… +{{count}} lines",
     agentSpeaker: "Agent",
     unnamedSpeaker: "A person",
     you: "You",

@@ -610,10 +610,12 @@ function componentsFor(variant: MarkdownVariant): Components {
       const { className, ...stamp } = sourceLineProps(props);
       return (
         <blockquote
-          // The quote bar was the only thing marking a blockquote as quoted, so it becomes a fill
-          // rather than disappearing: the block is inset by its own wash the way the code fences
-          // above it are, which is the same "a surface, not a ring" move the shell makes.
-          className={cn("mt-2 rounded-md bg-accent px-3 py-1.5 text-muted-foreground", className)}
+          // **The bar is back, and the fill is gone.** This carried a `bg-accent` wash because the
+          // quote bar had been removed with every other border in the "a surface, not a ring" pass,
+          // and a quote with no bar and no fill is not marked as a quote at all. Typography draws
+          // the bar again, from `--tw-prose-quote-borders`; keeping the wash as well left the block
+          // reading as a code fence, which is the one thing it must not be confused with.
+          className={className}
           {...stamp}
         >
           {props.children}
@@ -698,23 +700,21 @@ function componentsFor(variant: MarkdownVariant): Components {
         <div className="mt-2 overflow-x-auto">
           {/* The stamp goes on the `<table>`, which is the element hast produced and so the one
               whose box the source line actually names; the scrolling wrapper is ours. */}
-          {/* Zebra rows carry what the cell grid used to. A bordered table reads as a grid; a
-              borderless one with no banding reads as loose columns of text, and wide numeric rows
-              stop being followable across. The header keeps `codeSurface`, so the two together
-              give a table its shape without a single rule. */}
-          <table
-            className={cn("w-full border-collapse text-left [&_tbody_tr:nth-child(odd)]:bg-accent", className)}
-            {...stamp}
-          >
+          {/* Zebra banding stood in for a cell grid while the app painted no rules at all. Prose
+              draws the header rule and the row rules from `--tw-prose-*-borders`, which is the
+              shape the banding was imitating — keeping both made a table read as two competing
+              grids. `w-full` and the alignment stay: those are layout, not decoration. */}
+          <table className={cn("w-full text-left", className)} {...stamp}>
             {props.children}
           </table>
         </div>
       );
     },
-    th: ({ children }) => (
-      <th className={cn("px-2 py-1 font-semibold", codeSurface)}>{children}</th>
-    ),
-    td: ({ children }) => <td className="px-2 py-1 align-top">{children}</td>,
+    // Padding and weight come from prose; the fill the header used to carry went with the banding
+    // above, for the same reason. `align-top` stays — a cell holding a paragraph beside one holding
+    // a word should not centre itself against it.
+    th: ({ children }) => <th>{children}</th>,
+    td: ({ children }) => <td className="align-top">{children}</td>,
     // GFM task lists. Already `disabled` when react-markdown emits it; the attribute is repeated
     // so a checkbox in a transcript can never be mistaken for something the reader can answer.
     input: ({ checked, type }) =>
@@ -828,6 +828,38 @@ export const MarkdownContent = memo(function MarkdownContent({
       className={cn(
         // `whitespace-normal` undoes the bubble's `pre-wrap`; see the header.
         "min-w-0 whitespace-normal break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+        /*
+          `@tailwindcss/typography` supplies the rhythm, the quote bar, the table rules and the list
+          markers, themed from this app's own tokens rather than from `prose-invert` — see the
+          `typography` block in `tailwind.config.js` for why that indirection is what makes it work
+          under six runtime themes instead of two.
+
+          **`max-w-none` is not a detail.** Prose caps itself at `65ch`, which is a good default for
+          a page of prose and the wrong one here twice over: the reader asked for the transcript to
+          use the pane, and `ch` is the glyph-metric unit that #38 removed from this file precisely
+          because it moves when a webfont lands. The bubble decides the width; prose only styles what
+          is inside it.
+
+          `prose-sm` in a chat, where the body text is `text-sm` and prose's default `1rem` would
+          make a turn larger than the interface around it.
+        */
+        // No `dark:prose-invert`: that swaps in prose's *own* dark palette and would overwrite the
+        // token mapping above, which is the thing that makes this follow all six themes rather than
+        // two. The tokens already differ per mode; there is nothing left for `invert` to do.
+        "prose max-w-none",
+        variant === "compact" ? "prose-sm" : "prose-base",
+        /*
+          Two of prose's typographic flourishes, switched off.
+
+          It wraps inline `code` in literal backticks with `::before`/`::after`, and a blockquote in
+          curly quotation marks. Both are conventions for a printed page and both are wrong here:
+          the chip already says "this is code" with a fill the app chose, and a quote in a
+          transcript is a *quotation of a file or a person*, not pull-quoted prose — the bar says so
+          without adding punctuation the author did not write. They are also unselectable, so the
+          backticks come out of a copied line as nothing at all while looking like part of it.
+        */
+        "prose-code:before:content-none prose-code:after:content-none",
+        "[&_blockquote_p:first-of-type::before]:content-none [&_blockquote_p:last-of-type::after]:content-none",
         className,
       )}
     >

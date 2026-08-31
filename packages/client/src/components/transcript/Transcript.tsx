@@ -1132,6 +1132,7 @@ function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined
 export function TranscriptThread({
   activity,
   seam,
+  pending = false,
 }: {
   activity?: ReactNode;
   /**
@@ -1139,6 +1140,13 @@ export function TranscriptThread({
    * bar itself only renders once the window has nothing left to hold back.
    */
   seam?: TranscriptSeamState | undefined;
+  /**
+   * The daemon says this conversation has a transcript and none of it has arrived here yet.
+   *
+   * Decided by the caller, which is the only side that can: it holds both the summary's `lastSeq`
+   * and the events. See `SessionPanel`.
+   */
+  pending?: boolean;
 } = {}) {
   const tr = useT();
   return (
@@ -1186,10 +1194,42 @@ export function TranscriptThread({
         */}
         <TranscriptSeamAtStart seam={seam} />
         <WindowedMessages />
+        {pending ? <TranscriptPending /> : null}
         {activity}
       </ThreadPrimitive.Viewport>
       <TranscriptAnnouncer />
     </ThreadPrimitive.Root>
+  );
+}
+
+/**
+ * What a conversation whose transcript has not arrived shows instead of nothing.
+ *
+ * **The blank pane was the bug.** A session the daemon lists with a transcript, opened, drew an
+ * empty scroll box: no rows, no chrome, no message. From the outside that is indistinguishable from
+ * a hung window — it was reported as "opening a session shows a white screen" — and it is *also*
+ * what a conversation whose events genuinely never arrive looks like, so the one state a reader most
+ * needs explained was the one with no words on it at all.
+ *
+ * `role="status"` and a polite live region, unlike the transcript above it: this is a short, stable
+ * sentence that changes at most twice (appear, disappear), which is exactly what a live region is
+ * for and the opposite of the per-token flood `Viewport` turns liveness off to avoid.
+ *
+ * The animation is the same `animate-pulse` the activity line uses rather than a spinner, and it
+ * carries `motion-reduce:animate-none` for the same reason.
+ */
+function TranscriptPending() {
+  const tr = useT();
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 px-1 py-3 text-xs text-muted-foreground"
+    >
+      <span aria-hidden className="animate-pulse motion-reduce:animate-none">
+        {"✻"}
+      </span>
+      {tr("session.transcript.loading")}
+    </div>
   );
 }
 

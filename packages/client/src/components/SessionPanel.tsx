@@ -6,6 +6,7 @@ import type { SessionEventMsg, SessionState } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
+import { transcriptIsPending } from "./transcript/pending.js";
 import {
   appendToComposer,
   COMPOSER_FOCUS_ATTR,
@@ -304,6 +305,20 @@ export function SessionPanel({
     timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
+  /**
+   * This conversation has a transcript and none of it is here yet.
+   *
+   * Stated as a fact about *this* pane rather than as a spinner on a request, deliberately — there
+   * is no single request to hang it off. The transcript arrives as a replay of the ring on attach
+   * *and* as `session.history` pages *and* as live events, and a flag per fetch would be three flags
+   * that can each be wrong.
+   *
+   * The rule itself is in {@link transcriptIsPending}, with the measurement behind it: reading
+   * `lastSeq >= 0` alone — which is what this was — answers "not pending" for every mirror the
+   * daemon has not materialised, which is precisely the set that takes longest to open and the set
+   * this whole line exists for.
+   */
+  const transcriptPending = transcriptIsPending(session, events.length);
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
@@ -1330,6 +1345,7 @@ export function SessionPanel({
         */}
         <TranscriptThread
           seam={seam}
+          pending={transcriptPending}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
         {pending?.event.kind === "permission_request" ? (

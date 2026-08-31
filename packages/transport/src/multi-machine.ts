@@ -280,6 +280,10 @@ export class MultiMachineTransport implements SessionTransport {
       // machine id, so a broadcast would return several answers a caller could not attribute.
       case "machine.models.read":
       case "machine.models.write":
+      // And the refresh, where broadcasting would be the worst of the three: it starts a vendor
+      // process, so asking every machine in the pool would launch a `claude` on each of them to
+      // answer a question about one. Addressed for that reason first and the attribution one second.
+      case "machine.models.refresh":
       // The Providers pair, for exactly the same two reasons: a broadcast write would configure
       // every machine in the pool with one machine's credentials, and a broadcast read would
       // return several answers a caller could not attribute.

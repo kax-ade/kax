@@ -68,10 +68,40 @@ function visibleSpeakers(): string[] {
 }
 
 describe("transcript rendering", () => {
+  /**
+   * The blank pane, which was reported as "opening a session shows a white screen".
+   *
+   * A conversation the daemon lists with a transcript drew an empty scroll box while its events
+   * were in flight — and drew the same empty scroll box forever if they never came. Nothing on
+   * screen distinguished those from a hung window, so the state most in need of explaining was the
+   * one with no words on it.
+   */
+  it("says the conversation is loading rather than drawing an empty pane", () => {
+    render(
+      <TranscriptRuntimeProvider events={[]} sessionId="s-1">
+        <TranscriptThread pending />
+      </TranscriptRuntimeProvider>,
+    );
+    // Found by its words and then checked for liveness, rather than by role: `TranscriptAnnouncer`
+    // is a `status` region too, and `getByRole("status")` matches both. The two never speak at once
+    // — the announcer reads the tail of a transcript, and this only exists while there is none.
+    const notice = screen.getByText(/Loading this conversation/u);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+  });
+
+  it("says nothing once the transcript is here", () => {
+    // The other half, and the one a `pending` flag gets wrong by defaulting to true: a conversation
+    // with events must not carry a loading line under them.
+    mount([evt(0, "assistant_text", { text: "hello world" })]);
+    expect(screen.queryByText(/Loading this conversation/u)).toBeNull();
+  });
+
   it("renders assistant text and tool calls", () => {
     mount([evt(0, "assistant_text", { text: "hello world" }), evt(1, "tool_call", { name: "Bash" })]);
     expect(screen.getByText("hello world")).toBeDefined();
-    expect(screen.getByText(/\[tool\] Bash/)).toBeDefined();
+    // The call carries no input, so the header is the bare tool name with no parenthesised
+    // argument after it.
+    expect(screen.getByText("Bash")).toBeDefined();
   });
 
   /**
@@ -611,22 +641,58 @@ describe("transcript rendering", () => {
     expect(screen.getByText("Alan")).toBeDefined();
   });
 
+  /**
+   * A preview is a *shape*: three lines, one row each, whatever length they are.
+   *
+   * Wrapping broke that — a single long result line filled six rows, so "three lines" became most
+   * of the pane and the promise the `… +N lines` count makes was false. Opened, the opposite rule
+   * has to apply: the reader asked to see the whole thing, and an ellipsis there would hide exactly
+   * the part they opened it for.
+   *
+   * Asserted on the wrapping declarations because jsdom has no layout — there are no boxes to
+   * measure, so the mechanism is the only thing there is to check. `whitespace-pre` rather than
+   * Tailwind's `truncate`: `nowrap` still collapses runs of spaces, which flattened the indentation
+   * of every pretty-printed payload.
+   */
+  it("keeps a collapsed tool line to one row and lets an expanded one wrap", () => {
+    const long = `${"x".repeat(400)}\n${"y".repeat(400)}\n${"z".repeat(400)}\n${"w".repeat(400)}`;
+    const { container } = mount([
+      evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(1, "tool_result", { toolCallId: "t-1", output: long }),
+    ]);
+    const rows = () => [...container.querySelectorAll('[data-tool-call="Read"] span.min-w-0')];
+
+    const collapsed = rows().filter((el) => el.textContent?.startsWith("x"));
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]!.className).toContain("whitespace-pre");
+    expect(collapsed[0]!.className).not.toContain("whitespace-pre-wrap");
+
+    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
+    const expanded = rows().filter((el) => el.textContent?.startsWith("x"));
+    expect(expanded[0]!.className).toContain("whitespace-pre-wrap");
+  });
+
   it("folds a tool result onto its call and expands the payload", () => {
     mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "src/App.tsx" } }),
       evt(1, "tool_result", { toolCallId: "t-1", output: { ok: true } }),
     ]);
 
-    const summary = screen.getByText((content, element) => element?.tagName.toLowerCase() === "summary" && content.includes("Read"));
-    fireEvent.click(summary);
+    // Collapsed, the header names the file and the first lines of the result are already on
+    // screen; the call's *input* is not. Asserted before the click, because otherwise this test
+    // passes whether or not expanding does anything - the result is visible either way.
+    expect(screen.getByText(/"ok": true/)).toBeDefined();
+    expect(screen.queryByText(/file_path/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
     expect(screen.getByText(/file_path/)).toBeDefined();
     expect(screen.getByText(/"ok": true/)).toBeDefined();
   });
 
   it("renders an orphaned tool result without inventing a call line", () => {
     mount([evt(0, "tool_result", { toolCallId: "t-missing", output: "stranded output" })]);
-    expect(screen.getByText("[ok] stranded output")).toBeDefined();
-    expect(screen.queryByText(/\[tool\]/)).toBeNull();
+    expect(screen.getByText("stranded output")).toBeDefined();
+    expect(document.querySelector("[data-tool-call]")).toBeNull();
   });
 
   it("labels a failed tool result as an error rather than as ok", () => {
@@ -634,11 +700,14 @@ describe("transcript rendering", () => {
       evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
       evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
     ]);
-    // The tag used to be `[ok]` unconditionally, so a failure read `[ok] CADRE refused the call`
-    // in red - the word contradicting the colour it was painted in. That also left the colour as
-    // the only truthful signal, which is the one a reader who cannot see it does not get.
-    expect(screen.getByText("[error] CADRE refused the call")).toBeDefined();
-    expect(screen.queryByText(/\[ok\]/)).toBeNull();
+    // The status is a coloured dot now, and the dot is `aria-hidden`. What must survive that is
+    // the *non-colour* signal: the tag used to be `[ok]` unconditionally, so a failure read
+    // `[ok] CADRE refused the call` in red - the word contradicting the colour it was painted in -
+    // and leaving colour as the only truthful signal is the one cue a reader who cannot see it
+    // does not get. So the word moved into an `sr-only` span rather than being dropped.
+    expect(screen.getByText("CADRE refused the call")).toBeDefined();
+    expect(screen.getByText("failed")).toBeDefined();
+    expect(screen.queryByText("succeeded")).toBeNull();
   });
 });
 
@@ -1065,9 +1134,9 @@ describe("transcript windowing", () => {
     expect(container.querySelectorAll("[data-turn-speaker]")).toHaveLength(1);
     // 120 live entries: the last 119 `tool_call`s plus the `tool_result`, which folds into a call
     // that is not here and therefore draws nothing of its own.
-    expect(screen.getAllByText("[tool] Read")).toHaveLength(119);
-    expect(screen.queryByText(`[tool] ${UNKNOWN_TOOL_NAME}`)).toBeNull();
-    expect(screen.queryByText("[ok] slept")).toBeNull();
+    expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(119);
+    expect(container.querySelector(`[data-tool-call="${UNKNOWN_TOOL_NAME}"]`)).toBeNull();
+    expect(screen.queryByText("slept")).toBeNull();
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("182");
   });
 
@@ -1091,9 +1160,9 @@ describe("transcript windowing", () => {
     // Backed off onto call 119, so the window is that call plus every result - each of which now has
     // the call it folds into. Nothing renders as an orphan and nothing renders empty.
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("119");
-    expect(screen.getAllByText("[tool] Read")).toHaveLength(1);
-    expect(screen.getByText("[ok] body 119")).toBeDefined();
-    expect(screen.queryByText(`[tool] ${UNKNOWN_TOOL_NAME}`)).toBeNull();
+    expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(1);
+    expect(screen.getByText("body 119")).toBeDefined();
+    expect(container.querySelector(`[data-tool-call="${UNKNOWN_TOOL_NAME}"]`)).toBeNull();
   });
 
   /**

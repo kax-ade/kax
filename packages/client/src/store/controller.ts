@@ -693,6 +693,28 @@ const EMPTY_TRANSPORT_ERROR = "websocket connection error";
  */
 const VCS_SESSION_ID = "vcs";
 
+/**
+ * How long inbound `session.event` frames accumulate before they are applied to the store.
+ *
+ * **A timer rather than a microtask, and that is the fix rather than a tuning knob.** A microtask
+ * runs at the end of the task that scheduled it, and a WebSocket dispatches every frame in a task of
+ * its own — so a microtask buffer folds a burst only when the burst was already synchronous. The
+ * doc block above `bufferSessionEvent` records the measurement from the other direction: these
+ * frames arrive *strictly one per microtask checkpoint*, "a microtask buffer has nothing to collapse
+ * them with". That was written about `session.lifecycle`; it is just as true of the transcript, and
+ * there the cost is not a redundant publish but a whole-array conversion and a re-render.
+ *
+ * Measured against this machine's daemon on 2026-08-30: a `session.attach` replay delivered **297
+ * events in 3ms as 297 separate messages**, and therefore 297 publishes. That is the "bubbles appear
+ * one by one, flashing, for several seconds" — the seconds were the renders, never the wire.
+ *
+ * 16ms is one frame at 60Hz: long enough to fold a burst that arrives in 3ms, short enough to be
+ * invisible on a live turn. **Throttle, not debounce** — the window is armed by the first frame and
+ * not extended by the ones after it, so a conversation streaming continuously flushes every 16ms
+ * instead of starving until it stops.
+ */
+const SESSION_EVENT_FLUSH_MS = 16;
+
 /** What a command that never reached a transport is explained by. */
 const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing was sent. Reconnect and try again.";
 
@@ -2008,8 +2030,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let pendingSessionEvents: SessionEventMsg[] = [];
   let pendingSessionContext: ContextId | undefined;
   let sessionEventFlushQueued = false;
+  let sessionEventFlushTimer: ReturnType<typeof setTimeout> | undefined;
 
   function flushSessionEvents(): void {
+    if (sessionEventFlushTimer !== undefined) {
+      clearTimeout(sessionEventFlushTimer);
+      sessionEventFlushTimer = undefined;
+    }
     sessionEventFlushQueued = false;
     if (pendingSessionEvents.length === 0) return;
     const batch = pendingSessionEvents;
@@ -2034,7 +2061,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingSessionEvents.push(event);
     if (sessionEventFlushQueued) return;
     sessionEventFlushQueued = true;
-    queueMicrotask(flushSessionEvents);
+    sessionEventFlushTimer = setTimeout(flushSessionEvents, SESSION_EVENT_FLUSH_MS);
   }
 
   engine.onEvent((event) => {
