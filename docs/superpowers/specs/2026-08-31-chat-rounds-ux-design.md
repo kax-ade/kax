@@ -113,12 +113,28 @@ by the time the thread is rendered a `role: "user"` message is a genuine human t
 
 The same module splits an agent message's parts into **tail** and **intermediate**:
 
-- **tail** — the **last text part**. This is "the last agent message" of requirement 5(b).
+- **tail** — the **trailing run of text**: every text part at the end, uninterrupted by work.
 - **intermediate** — everything before it: earlier text, tool calls, reasoning, plans, statuses.
 
-If a round has no text part at all — it ended on a tool call, or was interrupted — there is no tail,
-and the round shows the summary row alone. Inventing something to display would be the worse answer:
-the honest statement is "work happened, here is how much, open it if you want it".
+If a round ends on *work* rather than on speech — a tool call last, because it was interrupted or is
+being read mid-flight — there is no tail and the round shows the summary row alone. Inventing
+something to display would be the worse answer: the honest statement is "work happened, here is how
+much, open it if you want it". A round that said "let me check the tests" and then spent four minutes
+in `cargo` did not answer anything, and dressing that sentence as the answer would make an unfinished
+round look finished.
+
+**A run, not the last part, and that correction came from a fixture rather than from reasoning.**
+This was specified and built as "the last text part". Claude emits one `assistant_text` per block, so
+a three-paragraph reply arrives as three events and merges into three consecutive text parts — the
+`markdown-transcript` scenario is exactly that shape — and the rule showed the closing sentence while
+folding the headings, the code block, the table and the quote away *with the tool calls*. That is not
+what "only display the last agent message" asks for: from a reader's side the reply **is** one
+message, and the split into parts is an artefact of streaming. A tool call between two paragraphs
+still cuts the run, because a paragraph that introduced work belongs with the work it introduced.
+
+The e2e suite caught this rather than review or a screenshot, which is worth noting: the three
+`transcript markdown` cases failed with "element not found", and that read as a broken renderer until
+the cause turned out to be the tail rule discarding two thirds of an answer.
 
 ### Two parts that are never hidden
 
@@ -166,6 +182,33 @@ The key is `sessionId` + NUL + the round's user-message id. NUL rather than a co
 **Auto-collapse on the running→ended transition**, per 5(c): when a round stops running, its override
 is cleared and it collapses, even if the reader had expanded it. The rationale is that the expansion
 was a choice about *watching work happen*, and that is over.
+
+## 4a. The header is sticky (requirement 8)
+
+Added after the first build, on the reader's ask: *"when scrolling down, the title of the round (the
+time elapsed + etc) should keep on the top of the panel, not disappear."*
+
+`position: sticky` on the header, inside the scroll box. While a round is on screen its own header
+stays at the top of the pane; the next round's pushes it out. A tall round — six tool calls and a
+long answer — otherwise scrolls the only thing identifying it off the top, leaving the reader in the
+middle of output with no way to tell which prompt produced it.
+
+Three things make it work, and each was got wrong once first:
+
+- **The round must be a direct child of the scroll viewport**, so the header's containing block is
+  the round and its stickiness is naturally bounded by it. That was already true for the scroll
+  anchor's sake, and it is now load-bearing twice.
+- **Nothing between the header and the viewport may set `overflow: hidden`.** That silently turns
+  sticky into static. It is also why the header's original `-mx-1` bleed had to go rather than be
+  clipped: the bleed overflowed every round by 4px, and clipping the round would have killed the
+  header.
+- **`-top-2`, not `top-0`.** `sticky` pins to the scroll container's *padding* box, and the viewport
+  carries `py-2`, so `top-0` parked the band 8px down and let a strip of transcript slide through the
+  gap above it — a smaller version of the defect the header exists to fix.
+
+The header is present for every round with a prompt, whether or not it has work to fold: it says how
+long the round took either way, and a header that appeared and vanished round-by-round would make the
+sticky strip flicker as the reader scrolls. Only the *control* is conditional.
 
 ## 5. Tool runs
 
@@ -255,3 +298,39 @@ so `fromThreadMessageLike`'s rules (a whitespace-only text part is dropped) stil
 
 Every new behaviour gets a test that fails without the change; the auto-collapse and the geometry
 cases will be falsified explicitly (break the code, watch it go red) rather than assumed.
+
+### What the falsification pass found
+
+Four behaviours were broken deliberately and the tests watched go red, then restored:
+
+| mutation | went red |
+|---|---|
+| `sticky -top-2` removed from the header | both sticky cases |
+| the `reset()` on round-end removed | both auto-collapse cases |
+| `useRef(running)` seeded `true` instead | the "does not discard on mount" case |
+| tool runs never grouped | 6 unit cases and the fold e2e case |
+
+### The two defects the tests found that review did not
+
+Recorded because both were invisible in the diff and in a screenshot:
+
+1. **The library renames `data-*` parts.** `fromThreadMessageLike` rewrites
+   `{ type: "data-cadre-error" }` to `{ type: "data", name: "cadre-error" }`. The first
+   `ALWAYS_VISIBLE` compared against the *converter's* spelling, so it matched in unit tests fed
+   converter output and matched **nothing at runtime** — an `error` part folded away with the work it
+   exists to outlive, and every `data-*` part rendered as nothing. `rounds.test.ts` now also runs its
+   rules over the library's own conversion, which is the only way that class of mistake is visible
+   from a test at all.
+2. **An orphaned tool result has no header to click.** Gating its body on the disclosure rendered
+   stranded output as an empty row.
+
+### Three pre-existing guards repaired
+
+`transcript-follows-reflow`, `agent-thinking-line` and `history-prepend` were each red on `main` at
+`9ccd4356`, all three failing on their own **preconditions** rather than on their claims: the markdown
+typographic theme gave `p` an explicit `line-height` and tightened the transcript, so one spec's way
+of growing content stopped working and two specs' panes stopped overflowing. Repaired here rather than
+left, because they are the guards on the scroll behaviour this change touches — a broken guard means
+less coverage than the change appears to have. Verified against a baseline worktree at `9ccd4356`
+rather than assumed, which is also how the ten failures that *were* this change's were separated from
+the three that were not.
