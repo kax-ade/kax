@@ -32,10 +32,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -92,7 +94,7 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
-	keys, err := auth.NewKeySet(cfg.JWKS)
+	keys, describeKeys, err := openKeySet(cfg)
 	if err != nil {
 		return err
 	}
@@ -257,8 +259,8 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s trust-proxy=%s)",
-		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q keys=%s store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s trust-proxy=%s)",
+		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, describeKeys,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
 		cfg.VisibilityInterval, describeCluster(cfg), describeArchive, describeArchiveGC,
 		cfg.RateLimit.Max, cfg.RateLimit.Window, describeTrust(cfg.TrustProxy))
@@ -793,4 +795,64 @@ func (o orgRetention) ListWorkspacesWithArchiveRetention(ctx context.Context) ([
 		})
 	}
 	return windows, nil
+}
+
+// openKeySet resolves the verification keys, and returns the startup line's description of what
+// it resolved.
+//
+// Two modes, and the startup line names which one is live because they differ in a way an
+// operator has to know: the fetched set notices a signing-key rotation on its own, and the file
+// does not. A relay that would need a restart to accept freshly-minted tokens must not look like
+// one that would not.
+//
+// The URL mode's first fetch happens here, synchronously, inside the same startup budget the
+// databases get -- so a relay that cannot reach cadre-api fails to start rather than booting into
+// a state where every token in the deployment is rejected by a service reporting itself healthy.
+func openKeySet(cfg *relay.ServiceConfig) (auth.KeySource, string, error) {
+	if cfg.JWKSURL == "" {
+		keys, err := auth.NewKeySet(cfg.JWKS)
+		if err != nil {
+			return nil, "", err
+		}
+		return keys, fmt.Sprintf("file (%d key(s), static - a signing-key rotation needs a restart)",
+			len(cfg.JWKS.Keys)), nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
+	defer cancel()
+	remote, err := auth.NewRemoteKeySet(ctx, auth.RemoteKeySetOptions{
+		URL: cfg.JWKSURL,
+		// Without this a refresh that fails is silent: the previous keys keep serving, health
+		// stays green, and tokens signed by a rotated key fail as ordinary unknown-`kid` 401s
+		// pointing at the tokens rather than at the endpoint. Bounded by the resolver's own
+		// cooldown, so this cannot flood.
+		OnRefreshError: func(err error) {
+			log.Printf("cadre-relay WARN the key set could not be refreshed, so the previously "+
+				"fetched keys are still in use and a rotated signing key will not be accepted "+
+				"until this succeeds: %v", err)
+		},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	description := fmt.Sprintf("fetched from %s (refreshes)", redactURL(cfg.JWKSURL))
+	if cfg.PlaintextJWKS {
+		description += " PLAINTEXT - the trust anchor is unauthenticated; anyone on the path to " +
+			"it can substitute the signing key"
+	}
+	return remote, description, nil
+}
+
+// redactURL reduces a URL to scheme://host/path for logging.
+//
+// config.go already refuses a JWKS URL carrying userinfo, so this is the second line of the same
+// defence rather than the first: it drops the query and fragment, which that check does not look
+// at and which can carry a signature or a token in a URL that is otherwise perfectly valid.
+// Falls back to naming nothing rather than echoing an input it could not parse.
+func redactURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "(unparseable url)"
+	}
+	return parsed.Scheme + "://" + parsed.Host + parsed.Path
 }

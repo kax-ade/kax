@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -28,15 +29,26 @@ const (
 	EnvIssuer          = "CADRE_API_ISSUER"
 	EnvUserAudience    = "RELAY_TOKEN_AUDIENCE"
 	EnvMachineAudience = "RELAY_UPLINK_AUDIENCE"
-	// EnvJWKSFile points at a JWKS document on disk.
+	// EnvJWKSFile points at a JWKS document on disk, and EnvJWKSURL at the endpoint that serves
+	// one. **Exactly one** is required.
 	//
-	// A file, not the `CADRE_API_JWKS_URL` the TypeScript relay fetches. That is a real gap and
-	// it is named rather than hidden: a fetched key set needs a timeout, a cooldown, a cache
-	// and a bound on all three (see `packages/relay/src/auth.ts`'s `createJwksResolver`, and
-	// the stalled-body failure mode it had to work around), and none of that is this slice. A
-	// file is what a deployment can mount beside the binary today, and it is what
-	// `auth.NewKeySet` already consumes: the same document `cadre-api` publishes.
+	// The URL is the deployment default and the file is the escape hatch, which is the reverse
+	// of how this started. Through the Go migration only the file existed, and the gap was named
+	// here rather than hidden: a fetched key set needs a timeout, a cooldown, a cache and a
+	// bound on all three, and none of that was in that slice. It is now -- see
+	// `auth.RemoteKeySet`, which carries the numbers the TypeScript `createJwksResolver` used
+	// and adds the body ceiling that one could not impose.
+	//
+	// What the file mode cost, and why the URL replaced it: nothing carried the document from
+	// `cadre-api` to the relay, so `deploy/` grew a one-shot container to copy it into a shared
+	// volume, and rotating `CADRE_API_SIGNING_KEY` became a `--force-recreate` of two services
+	// rather than a key change. A verifier that can fetch its own keys notices a rotation on its
+	// own; deployment glue never could.
+	//
+	// The file stays supported because two callers legitimately have a document and no endpoint:
+	// the Rust integration tests under `crates/`, and CI's image smoke test.
 	EnvJWKSFile = "CADRE_API_JWKS_FILE"
+	EnvJWKSURL  = "CADRE_API_JWKS_URL"
 	// EnvDatabaseURL is the read-only Postgres the lattice reads. Mutually exclusive with
 	// EnvFixture.
 	EnvDatabaseURL = "DATABASE_URL"
@@ -208,6 +220,14 @@ type ServiceConfig struct {
 	// already imports the package, so a parallel declaration here would buy nothing but a
 	// second shape to keep in step.
 	JWKS tokens.JWKS
+	// JWKSURL is the endpoint to fetch the key set from, and is empty exactly when JWKS is
+	// populated: LoadConfig requires one of the two and refuses both. Non-empty means the
+	// binary builds an auth.RemoteKeySet, which refreshes, rather than a static auth.KeySet.
+	JWKSURL string
+	// PlaintextJWKS records that CADRE_API_JWKS_ALLOW_PLAINTEXT permitted an http:// endpoint
+	// off loopback. Carried onto the struct only so the startup line can say it: a relay whose
+	// trust anchor is unauthenticated must not read the same as one whose is not.
+	PlaintextJWKS bool
 	// DatabaseURL is empty when FixturePath is set, and carries a password when it is not:
 	// never logged, never quoted into an error.
 	DatabaseURL string
@@ -309,11 +329,26 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	}
 
 	var jwks tokens.JWKS
+	var plaintextJWKS bool
 	jwksPath := read(EnvJWKSFile)
+	jwksURL := read(EnvJWKSURL)
 	switch {
-	case jwksPath == "":
-		fail("%s is required: it names the JWKS document cadre-api publishes, and without it "+
-			"no token could ever verify", EnvJWKSFile)
+	case jwksPath == "" && jwksURL == "":
+		fail("%s or %s is required: one names the JWKS document cadre-api publishes and the "+
+			"other the endpoint serving it, and without either no token could ever verify",
+			EnvJWKSURL, EnvJWKSFile)
+	case jwksPath != "" && jwksURL != "":
+		// Two sources are two answers to "which keys does this relay trust". Preferring one
+		// silently is how a stale file keeps a retired key verifying after a rotation.
+		fail("%s and %s are both set; set exactly one so there is no question which key set is live",
+			EnvJWKSURL, EnvJWKSFile)
+	case jwksURL != "":
+		allowPlaintext, err := parseBool(read(EnvAllowPlaintextJWKS))
+		if read(EnvAllowPlaintextJWKS) != "" && err != nil {
+			fail("%s=%q is not a boolean", EnvAllowPlaintextJWKS, read(EnvAllowPlaintextJWKS))
+		}
+		validateJWKSURL(jwksURL, allowPlaintext, fail)
+		plaintextJWKS = allowPlaintext
 	default:
 		contents, err := os.ReadFile(jwksPath)
 		if err != nil {
@@ -413,7 +448,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	return &ServiceConfig{
 		Addr: addr, Issuer: issuer,
 		UserAudience: userAudience, MachineAudience: machineAudience,
-		JWKS: jwks, DatabaseURL: databaseURL, FixturePath: fixturePath,
+		JWKS: jwks, JWKSURL: jwksURL, PlaintextJWKS: plaintextJWKS, DatabaseURL: databaseURL, FixturePath: fixturePath,
 		EpochURL: epochURL, Schema: schemaName,
 		VisibilityInterval: visibilityInterval,
 		RedisURL:           redisURL, RedisPrefix: redisPrefix, NodeID: nodeID,
@@ -600,4 +635,59 @@ func validateAddr(addr string) error {
 		return fmt.Errorf("port %d is out of range", number)
 	}
 	return nil
+}
+
+// loopbackJWKSHosts are the hosts for which plaintext carries no risk, because for them there is
+// no network path to be on. `::1` unbracketed: url.Hostname strips the brackets a URL carries.
+var loopbackJWKSHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}
+
+// EnvAllowPlaintextJWKS permits `http://` to a non-loopback host, and exists because the compose
+// stack legitimately needs it: both services sit on one private bridge network with no published
+// ports, and the relay reaches `http://cadre-api:8788`.
+//
+// It is a **variable rather than a rule about the hostname**, and that is the second design here
+// rather than the first. The first tried to infer privacy - allow plaintext for any single-label
+// name, on the theory that `cadre-api` cannot be resolved by public DNS while `api.example.com`
+// can. An independent review took it apart and measurement agreed: a DNS search suffix can expand
+// a single-label name onto a real network, and `http://[fe80::1%25eth0]/` reaches a link-local
+// address while parsing as a hostname with no dot and no `net.ParseIP` match - so the inference
+// admitted exactly the case it was meant to exclude.
+//
+// Inferring a security property from a string was the mistake. The deployment knows whether its
+// network is private and nothing in this process can; so the deployment says so, in one place, in
+// a value that shows up in `docker compose config` and in a review of the .env. The startup line
+// says it too, because a relay trusting a plaintext trust anchor should not look like one that is
+// not.
+const EnvAllowPlaintextJWKS = "CADRE_API_JWKS_ALLOW_PLAINTEXT"
+
+func validateJWKSURL(raw string, allowPlaintext bool, fail func(string, ...any)) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		// The parser's error is **not** included, and that is not fussiness: `url.Parse` quotes
+		// the whole input back, so a malformed URL carrying credentials would reproduce them in
+		// a message that goes to the log. Measured - a bad escape in
+		// `https://user:hunter2@host/` yields an error containing `hunter2`.
+		fail("%s is not a URL", EnvJWKSURL)
+		return
+	}
+	if parsed.User != nil {
+		fail("%s must not carry credentials in the URL: a JWKS is public, and the URL is "+
+			"written to the relay's startup log", EnvJWKSURL)
+		return
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		fail("%s names no host", EnvJWKSURL)
+		return
+	}
+	if parsed.Scheme == "https" {
+		return
+	}
+	if parsed.Scheme == "http" && (loopbackJWKSHosts[host] || allowPlaintext) {
+		return
+	}
+	fail("%s must use https:// (http:// is allowed for loopback, or anywhere if %s=true): the "+
+		"JWKS endpoint is the trust anchor for every token this relay accepts, so over "+
+		"plaintext anyone on the path substitutes the signing key and no other check here "+
+		"would notice", EnvJWKSURL, EnvAllowPlaintextJWKS)
 }
