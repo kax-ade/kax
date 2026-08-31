@@ -281,8 +281,13 @@ jobs:
       # `rustup` is installed with `--default-toolchain none`: `dtolnay/rust-toolchain` below
       # shells out to `rustup` and pins the version, so installing a toolchain here would download
       # one twice and let the two disagree.
+      # `shell: bash` is not decoration. Inside a container the runner probes for bash and silently
+      # falls back to `sh -e {0}` when it does not find it - which on Ubuntu is dash, and dash
+      # answers `set -o pipefail` with "Illegal option". The image *does* ship /bin/bash 5.1, so
+      # naming it is enough; without it the step dies on its first line.
       - name: Provision the container
         if: ${{ matrix.container != '' }}
+        shell: bash
         run: |
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
