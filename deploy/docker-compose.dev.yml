@@ -13,9 +13,10 @@
 # Faster still for a tight loop: skip Docker entirely and run the binaries on the host
 # against this stack's Postgres (127.0.0.1:15433) and Redis. `go run ./cmd/cadre-api`
 # needs DATABASE_URL, CADRE_API_DB_SCHEMA, CADRE_API_ISSUER and CADRE_API_SIGNING_KEY;
-# `go run ./cmd/cadre-relay` needs the same DSN plus CADRE_API_JWKS_FILE, which
-# `curl -s localhost:8788/.well-known/jwks.json > jwks.json` produces. That is the loop
-# deploy/README.md documents under "Development".
+# `go run ./cmd/cadre-relay` needs the same DSN plus
+# CADRE_API_JWKS_URL=http://localhost:8788/.well-known/jwks.json - no file to produce and
+# nothing to re-run after a key change. That is the loop deploy/README.md documents under
+# "Development".
 
 # Without this, the project name defaults to the directory name ("deploy") and
 # collides with any other stack that also lives in a deploy/ directory - compose
@@ -47,29 +48,20 @@ services:
   web:
     profiles: ["proxy"]
 
-  # Built locally rather than pulled: minio/minio is unreachable from this daemon.
-  # S3_BUCKET is needed in the container to provision the bucket directory.
-  minio:
-    build:
-      context: ..
-      dockerfile: deploy/minio.dev.Dockerfile
-    image: cadre-minio-dev
-    environment:
-      S3_BUCKET: ${S3_BUCKET:-cadre-archives}
-
-  # Still superseded by the minio image above, which provisions the bucket in its own
-  # entrypoint (minio/mc cannot be pulled from this daemon either) - but it can no longer
-  # be profiled out. The relay now waits for this service to complete before it validates
-  # its bucket, and compose rejects a depends_on that points at an inactive profile
-  # ("service relay depends on undefined service minio-bucket-init"), so the ordering
-  # edge has to stay satisfiable here. Reusing the dev minio image keeps that free: it is
-  # already being built for the service above, so this pulls nothing and exits 0 at once.
-  minio-bucket-init:
-    build:
-      context: ..
-      dockerfile: deploy/minio.dev.Dockerfile
-    image: cadre-minio-dev
-    entrypoint: ["true"]
+  # MinIO is **not** overridden here any more: dev runs the same official `minio/minio`
+  # image the base file pins, so the object store a developer tests against is the object
+  # store a deployment runs.
+  #
+  # It used to be built locally from a binary fetched at build time, because this machine's
+  # Docker daemon could not reach registry-1.docker.io while builds could. That is fixed at
+  # the daemon rather than worked around here - `docker pull minio/minio:RELEASE...` now
+  # resolves and verifies its digest - so `minio.dev.Dockerfile` and this override are both
+  # gone. If the registry becomes unreachable again, fix the daemon's proxy rather than
+  # reintroducing a second image: the divergence is what let a dev stack pass against a
+  # MinIO no deployment runs.
+  #
+  # S3_BUCKET reaches the container from the base file, which needs it to provision the
+  # bucket in the minio entrypoint.
 
   # coturn is Phase 4 signaling only and binds host networking + a wide UDP range;
   # not needed to exercise the API from the desktop app.
