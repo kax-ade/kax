@@ -38,6 +38,14 @@ const notes = arg("notes", false) ?? "";
  * with the plugin, not a naming choice. macOS is built per-architecture rather than as a universal
  * binary on purpose: a universal `.app` would also need a universal `cadre` sidecar, which Tauri
  * does not build for you, and that is a separate piece of work from shipping an updater.
+ *
+ * **Each `installer` pattern names the one artifact the updater can apply, and on macOS that is
+ * narrower than "the thing you download".** A macOS leg ships a `.dmg` too — it is the only bundle
+ * a human can install from — and `findFiles` walks into `dmg/` *before* `macos/`, so widening this
+ * pattern to accept it does not add a download, it replaces the manifest entry with one no client
+ * can verify. Today that surfaces as the missing-signature throw below, which is luck rather than a
+ * guard: the DMG is not an updater artifact and so is never signed. `release-artifacts.test.ts`
+ * pins it deliberately.
  */
 const TARGETS = [
   { leg: "windows-x86_64", key: "windows-x86_64", installer: /-setup\.exe$/ },

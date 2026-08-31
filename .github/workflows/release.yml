@@ -365,9 +365,29 @@ jobs:
           # about the release.
           CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
-      # `if-no-files-found: error` on both, because the two halves are equally load-bearing: an
-      # installer with no `.sig` is unusable to the updater, and a `.sig` with no installer is a
-      # manifest entry pointing at nothing.
+      # `if-no-files-found: error`, because the halves are equally load-bearing: an installer with
+      # no `.sig` is unusable to the updater, and a `.sig` with no installer is a manifest entry
+      # pointing at nothing.
+      #
+      # **The `.dmg` is what a human downloads; the `.app.tar.gz` is what the updater consumes**,
+      # and macOS needs both. Tauri's `.app.tar.gz` is a bare `Gear Cadre.app` in a tarball — no
+      # version in the name, no Applications shortcut, and Safari unpacks it into Downloads where
+      # Gatekeeper is at its least forgiving. It exists so `tauri-plugin-updater` has something to
+      # swap in place, not so anyone installs from it. Without the `.dmg` here, a macOS user has no
+      # first install at all: `latest.json` only ever offers an *upgrade* to a client that is
+      # already running.
+      #
+      # The bundler already builds it (`bundle.targets: "all"`), so this uploads work that was
+      # being thrown away. It costs the macOS leg its headless-ness rather than any build time:
+      # Tauri's DMG bundler drives Finder over AppleScript and so needs a real Aqua session, which
+      # is why `kpzhang-mac-01` runs the runner as a per-user LaunchAgent under auto-login rather
+      # than as a LaunchDaemon. Dropping the `.dmg` again is the only thing that would buy that
+      # back.
+      #
+      # Adding a second bundle directory moves the artifact's internal root up to `bundle/`, so a
+      # macOS artifact now contains `macos/…` and `dmg/…` rather than the two files at its top
+      # level. Nothing downstream cares — `update-manifest.mjs` walks recursively and `gh release
+      # upload` flattens to basenames — but it is why the layout changes shape in the publish log.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.leg }}
@@ -378,6 +398,7 @@ jobs:
             packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
             packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz
             packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+            packages/client/src-tauri/target/release/bundle/dmg/*.dmg
 
   publish:
     name: publish the feed

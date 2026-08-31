@@ -21,8 +21,12 @@ and attaches it to the run as an artifact (`gear-cadre-windows-unsigned`). See
 
 Three limits worth knowing before you go looking for it:
 
-- **Windows only so far.** `.dmg`, `.deb` and `.AppImage` are configured
-  (`bundle.targets: "all"`) and have never been built or verified by anyone here.
+- **Windows and Apple-silicon macOS.** The release publishes a Windows `.exe` and an
+  `aarch64` `.dmg`, each built on a self-hosted machine. **Intel macOS, `.deb` and
+  `.AppImage` are configured (`bundle.targets: "all"`) and have never been built or
+  verified by anyone here** — for Intel that is a missing runner rather than a missing
+  target, and `latest.json` simply lists no platform for it, so those clients are offered
+  nothing rather than something broken.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
 - **Auto-update is built; no release has been cut yet.** `release.yml` produces signed
