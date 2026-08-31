@@ -194,14 +194,31 @@ function RoundHeader({
 
   return (
     /*
-      `sticky top-0` with a background, because a transparent sticky row would have the transcript
-      scrolling *through* its text. `-mx` pulls the fill out to the pane edges so the strip reads as a
-      band rather than as a floating pill, while the text stays on the message column's measure.
+      Sticky, with a background: a transparent sticky row would have the transcript scrolling
+      *through* its text. `-mx` pulls the fill out past the message column so the strip reads as a
+      band rather than as a floating pill, while the text stays on the column's measure.
+
+      **`-top-2`, not `top-0`, and the two rem it makes up for are the viewport's `py-2`.** `sticky`
+      pins to the scroll container's *padding* box, so `top-0` parked the band 8px below the pane's
+      top edge — and an 8px strip of the transcript then slid through the gap above it, which is a
+      smaller version of the exact defect a sticky header is here to fix. Measured: the header landed
+      at `viewport.y + 8` with the round scrolled into. The offset pulls it flush, and the `pt-2`
+      below puts the 8px back *inside* the band so the text does not move.
 
       `z-10` puts it over the messages it covers and under the composer and every popover, which sit
       outside this scroll box entirely.
     */
-    <div className="sticky top-0 z-10 -mx-1 mb-1 mt-3 bg-background/95 backdrop-blur-sm">
+    <div
+      /*
+        The handle both suites find this row by. A class name is not a contract — `sticky` is the
+        thing under test and `-mx-1` is arbitrary — and the obvious fallback of "the round's first
+        `button[aria-expanded]`" is *wrong*: with a store behind the transcript the speaker's name is
+        wrapped in a `UserCard` trigger, which carries `aria-expanded` and comes first in the round.
+        That cost a debugging round trip.
+      */
+      data-round-header
+      className="sticky -top-2 z-10 -mx-1 mb-1 mt-3 bg-background/95 pt-2 backdrop-blur-sm"
+    >
       {round.hasIntermediate ? (
         <button
           type="button"

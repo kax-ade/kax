@@ -56,7 +56,17 @@ export function RoundNav({
     <nav
       aria-label={tr("session.round.navAria")}
       data-round-nav
-      className="scrollbar-none flex w-7 shrink-0 flex-col items-center gap-1.5 overflow-y-auto py-3"
+      /*
+        `justify-center`, so a handful of dots reads as a deliberate control in the gutter rather than
+        as a stray cluster pinned under the title bar — which is what `justify-start` looked like with
+        three rounds in a tall pane. With enough rounds to fill the column it stops mattering and
+        `overflow-y-auto` takes over.
+
+        Not aligned with each round's *vertical position*, which is the obvious next step and is
+        deliberately out of scope here: it needs a measure-and-reflow loop against a scroll box whose
+        content changes size constantly, and the rail is useful without it.
+      */
+      className="scrollbar-none flex w-7 shrink-0 flex-col items-center justify-center gap-1.5 overflow-y-auto py-3"
     >
       {navigable.map((round) => {
         const running = round.key === runningKey;
