@@ -161,6 +161,9 @@ jobs:
     needs: version
     name: ${{ matrix.leg }}
     runs-on: ${{ matrix.runner }}
+    # Empty for every leg but Linux, which is how a matrix opts one job into a container: an unset
+    # `container` is no container at all, so Windows and macOS are untouched by this line.
+    container: ${{ matrix.container }}
     timeout-minutes: 90
     strategy:
       # One failing platform must not delete the artifacts of the others: a Windows-only release is
@@ -218,10 +221,98 @@ jobs:
           # - leg: darwin-x86_64
           #   runner: [self-hosted, macOS, X64, build]
           #   rust-target: x86_64-apple-darwin
+          # ---------------------------------------------------------------- Linux: AppImage, x86_64
+          #
+          # `liu-linux-01` (Manjaro, 28 cores, `liu@192.0.2.100`), a repo-level runner. It carries
+          # **`desktop` rather than `build`**, and that is the whole point of the label: the org's
+          # `fuji-runner-01..03` already answer to `[self-hosted, Linux, X64, build]`, so reusing
+          # that set would let every existing CI job land on an untried box - and let this leg land
+          # on a fuji runner that has no WebKitGTK and cannot bundle anything. Requiring `desktop`
+          # keeps the two fleets from ever seeing each other's work.
+          #
+          # **This is the one leg that does not build on its runner's own toolchain**, and both
+          # reasons were measured on the host rather than anticipated:
+          #
+          #   * **glibc.** An AppImage bundles the app's libraries but not libc, so it runs only on
+          #     hosts at or above the glibc it was built against. Manjaro is on **2.43** - newer
+          #     than Ubuntu 24.04 (2.39) or Debian 13 (2.41), so a natively built AppImage would
+          #     refuse to start on most of the `WebKitGTK 2.38+` floor the README advertises.
+          #     `ubuntu:22.04` is **2.35**, which clears all of them.
+          #   * **VMware.** `linuxdeploy-plugin-gtk` locates GTK libraries with a *recursive*
+          #     `find` under pkg-config's libdir, and VMware Workstation ships its own ancient GTK
+          #     stack under `/usr/lib/vmware/lib/`. On the host that find returns VMware's
+          #     `libgdk_pixbuf-2.0.so.0`, whose `libxml2.so.2` no longer exists there, and
+          #     bundling dies with `failed to run linuxdeploy`. Satisfying that dependency would be
+          #     worse than the error: the plugin passes `--library=` by basename, so VMware's copy
+          #     would then *silently overwrite* the system one inside the AppDir.
+          #
+          # A container fixes both at once and makes the leg reproducible rather than a property of
+          # one machine's library soup. It needs Docker on the runner, which `liu-linux-01` has,
+          # with the runner user in the `docker` group.
+          #
+          # Nothing here pins `bundle.targets`, so this also builds a `.deb` and an `.rpm` that
+          # nothing uploads. They cost seconds - both bundlers are pure Rust, neither shells out to
+          # `dpkg` or `rpmbuild` - so narrowing the target list would buy less than the config
+          # divergence between this workflow and `installer.yml` would cost.
+          - leg: linux-x86_64
+            runner: [self-hosted, Linux, X64, desktop]
+            rust-target: x86_64-unknown-linux-gnu
+            container: ubuntu:22.04
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
+      # **Lets an AppImage run without FUSE.** `linuxdeploy` and its `appimage` plugin are
+      # themselves AppImages, and an AppImage normally self-mounts over FUSE - which a container
+      # cannot do without `--cap-add SYS_ADMIN --device /dev/fuse`. This variable makes them
+      # unpack to a temp dir and exec from there instead, so the leg needs no elevated container.
+      # Harmless on Windows and macOS, which never read it.
+      APPIMAGE_EXTRACT_AND_RUN: '1'
     steps:
+      # **Before `checkout`, because `checkout` needs `git`** - without it the action silently
+      # falls back to downloading a tarball over the REST API, which loses the git metadata the
+      # version step reads. A bare `ubuntu:22.04` has neither git nor a compiler.
+      #
+      # No proxy is configured here and that is deliberate. This box reaches every GitHub host
+      # except `github.com` itself, and its Clash instance is wired in through the *runner's*
+      # `.env` at `http://172.17.0.1:7897` - the docker0 gateway, which resolves to Clash from the
+      # host and from inside a bridge container alike. So the proxy stays a property of the
+      # machine, and this file names no host that only exists on one LAN.
+      #
+      # `rustup` is installed with `--default-toolchain none`: `dtolnay/rust-toolchain` below
+      # shells out to `rustup` and pins the version, so installing a toolchain here would download
+      # one twice and let the two disagree.
+      # `shell: bash` is not decoration. Inside a container the runner probes for bash and silently
+      # falls back to `sh -e {0}` when it does not find it - which on Ubuntu is dash, and dash
+      # answers `set -o pipefail` with "Illegal option". The image *does* ship /bin/bash 5.1, so
+      # naming it is enough; without it the step dies on its first line.
+      - name: Provision the container
+        if: ${{ matrix.container != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          # Three groups, and the third is the one that is easy to get wrong.
+          #
+          #   1. a toolchain and the things `checkout`/`pnpm`/`cargo` need;
+          #   2. Tauri's own documented Linux prerequisites (webkit, ssl, rsvg, xdo, appindicator);
+          #   3. **binaries the AppImage bundler and `linuxdeploy-plugin-gtk` shell out to.** These
+          #      are not linked against and so appear in no `-dev` package's dependencies, which is
+          #      why a build that compiles perfectly still dies at bundling. `xdg-utils` is the one
+          #      that bit (`xdg-open binary not found`); `libglib2.0-bin` carries
+          #      `glib-compile-schemas`, `libgdk-pixbuf2.0-dev` carries `gdk-pixbuf-query-loaders`,
+          #      and `librsvg2-common` is the pixbuf SVG loader without which the app's own icon
+          #      cannot be rasterised.
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl file git pkg-config \
+            desktop-file-utils patchelf xz-utils \
+            libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev libxdo-dev \
+            libayatana-appindicator3-dev \
+            xdg-utils libglib2.0-bin libgdk-pixbuf2.0-dev librsvg2-common
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -264,6 +355,28 @@ jobs:
       # appeared and the daemon stayed stale forever. That banner is the *entire* mechanism by which
       # the daemon half of an update ever gets applied.
       #
+      # **`--offline` below can only resolve what is already in `~/.cargo`, so this puts it there
+      # first.** The three persistent runners each have a cargo cache, and it is warm for whatever
+      # `Cargo.lock` said the last time they built - which is not the same thing as warm for what it
+      # says now. `liu-linux-01` failed its first release exactly here, with
+      #
+      #     error: failed to select a version for the requirement `toml = "^1"`
+      #            (locked to 1.1.4+spec-1.1.0)
+      #     candidate versions found which didn't match: 1.1.2+spec-1.1.0, ...
+      #     note: offline mode (via `--offline`) can sometimes cause surprising resolution failures
+      #
+      # which reads as a dependency problem and is a cache problem: 1.1.4 exists, the box had 1.1.2.
+      # A fresh runner is only the loudest case. **Any** runner hits this the first release after a
+      # dependency bump, because the step that would have fetched the new version is the build, and
+      # the build runs after this one.
+      #
+      # `--locked` rather than bare `fetch`, so this cannot itself move a dependency, and it runs
+      # *before* the stamp: afterwards the workspace version no longer matches `Cargo.lock` and
+      # `--locked` would refuse. Costs ~1s warm; cold it downloads what the build needs anyway.
+      - name: Warm the cargo registry cache
+        working-directory: crates
+        run: cargo fetch --locked
+
       # `cargo update -w --offline` is not optional: changing the workspace version invalidates
       # `Cargo.lock`, and the build below passes `--locked`, which then fails with
       # "cannot update the lock file ... because --locked was passed". `-w` touches only workspace
@@ -365,9 +478,41 @@ jobs:
           # about the release.
           CADRE_OFFICIAL_RELAY_URL: https://cadre.tc-imba.com
 
-      # `if-no-files-found: error` on both, because the two halves are equally load-bearing: an
-      # installer with no `.sig` is unusable to the updater, and a `.sig` with no installer is a
-      # manifest entry pointing at nothing.
+      # `if-no-files-found: error`, because the halves are equally load-bearing: an installer with
+      # no `.sig` is unusable to the updater, and a `.sig` with no installer is a manifest entry
+      # pointing at nothing.
+      #
+      # **The `.dmg` is what a human downloads; the `.app.tar.gz` is what the updater consumes**,
+      # and macOS needs both. Tauri's `.app.tar.gz` is a bare `Gear Cadre.app` in a tarball — no
+      # version in the name, no Applications shortcut, and Safari unpacks it into Downloads where
+      # Gatekeeper is at its least forgiving. It exists so `tauri-plugin-updater` has something to
+      # swap in place, not so anyone installs from it. Without the `.dmg` here, a macOS user has no
+      # first install at all: `latest.json` only ever offers an *upgrade* to a client that is
+      # already running.
+      #
+      # The bundler already builds it (`bundle.targets: "all"`), so this uploads work that was
+      # being thrown away. It costs the macOS leg its headless-ness rather than any build time:
+      # Tauri's DMG bundler drives Finder over AppleScript and so needs a real Aqua session, which
+      # is why `kpzhang-mac-01` runs the runner as a per-user LaunchAgent under auto-login rather
+      # than as a LaunchDaemon. Dropping the `.dmg` again is the only thing that would buy that
+      # back.
+      #
+      # Adding a second bundle directory moves the artifact's internal root up to `bundle/`, so a
+      # macOS artifact now contains `macos/…` and `dmg/…` rather than the two files at its top
+      # level. Nothing downstream cares — `update-manifest.mjs` walks recursively and `gh release
+      # upload` flattens to basenames — but it is why the layout changes shape in the publish log.
+      #
+      # **Linux is not the macOS split — it is the Windows one.** Under `createUpdaterArtifacts:
+      # true` the updater *reuses* the shipped bundle wherever that bundle is a single file, so
+      # Linux gets `*.AppImage` plus `*.AppImage.sig` exactly as Windows gets `*-setup.exe` plus
+      # `*-setup.exe.sig`. Only macOS needs a second artifact, because a `.app` is a directory and
+      # cannot be one file. So there is no `.AppImage.tar.gz` here to look for: that is the legacy
+      # `v1Compatible` layout, which this workflow does not ask for.
+      #
+      # **What that AppImage will run on is decided by the container, not by this step** — see the
+      # `linux-x86_64` matrix entry. It is built in `ubuntu:22.04`, so its glibc floor is 2.35 and
+      # it covers Ubuntu 22.04+, Debian 12+ and current Fedora. Building it on the runner's own
+      # Manjaro would raise that floor to 2.43 and exclude nearly all of them.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.leg }}
@@ -378,6 +523,9 @@ jobs:
             packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
             packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz
             packages/client/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+            packages/client/src-tauri/target/release/bundle/dmg/*.dmg
+            packages/client/src-tauri/target/release/bundle/appimage/*.AppImage
+            packages/client/src-tauri/target/release/bundle/appimage/*.AppImage.sig
 
   publish:
     name: publish the feed
