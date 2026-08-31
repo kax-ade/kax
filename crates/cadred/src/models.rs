@@ -464,6 +464,17 @@ pub(crate) fn consistent_reading(
 ///
 /// `requestId` is what stops one refusal settling somebody else's write: without it a client with
 /// two edits outstanding could only give up on both.
+/// [`error`] for a caller outside this module — the refusal `machine.models.refresh` answers with
+/// when this daemon has no way to re-harvest. Exported rather than copied so both refusals are the
+/// same shape on the wire, out-of-band seq included.
+pub fn refusal(
+    message: &str,
+    request_id: Option<String>,
+    now: &dyn Fn() -> String,
+) -> DaemonEvent {
+    error(message, request_id, now)
+}
+
 fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
         r#type: SessionEvent::TYPE.to_string(),
@@ -484,6 +495,24 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// list with this minute's outcome is exactly the kind of quiet disagreement this module's header
 /// argues against elsewhere.
 pub type AdvertisedModels = Arc<dyn Fn() -> AdapterAdvertisement + Send + Sync>;
+
+/// Harvest one vendor's model list again, or every vendor's when given `None`.
+///
+/// A closure rather than the [`cadre_daemon::AdapterRegistry`] itself, matching
+/// [`AdvertisedModels`]: the host is handed the *question it can ask*, not the machinery that
+/// answers it, so nothing here has to know that a vendor may have several adapters sharing one
+/// catalog. `daemon.rs` owns that, beside the registry.
+///
+/// Boxed and pinned because the trait method behind it is `async` and the host stores this behind a
+/// `dyn`. It resolves when the harvest has been *filed*, so the caller can read the advertisement
+/// straight afterwards and see the new answer rather than the one it replaced.
+pub type RefreshModels = Arc<
+    dyn Fn(
+            Option<cadre_protocol::generated::Vendor>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Answers the `machine.models.*` pair for one relay binding, and passes everything else through.
 ///

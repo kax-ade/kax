@@ -365,5 +365,24 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// Harvest this vendor's model list again, **starting a process if that is what it takes**.
+    ///
+    /// The daemon's half of `cadre_adapter::types::AgentAdapter::refresh_models`, which carries the
+    /// reasoning: the catalog keys on the vendor executable's size and mtime, so a `claude` that
+    /// upgrades itself in place *correctly* drops its own entry, and nothing refills it until the
+    /// next session runs. Opening machine settings after an upgrade is exactly when a reader looks
+    /// and exactly when nothing has.
+    ///
+    /// The only method on this trait allowed to start a process for information. [`Self::models`]
+    /// and [`Self::harvest`] are memo reads because they answer on every roster read; this one runs
+    /// only when a person asked.
+    ///
+    /// Defaulted to `Unsupported` for the reason [`Self::harvest`] defaults to `None`: an adapter
+    /// that harvests nothing cannot be asked to do it again, and saying so beats reporting a success
+    /// that changed nothing.
+    async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        cadre_protocol::generated::ModelHarvestOutcome::Unsupported
+    }
+
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError>;
 }

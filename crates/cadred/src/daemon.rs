@@ -591,6 +591,21 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             let models = Arc::clone(&models);
             Arc::new(move || advertisement_with_custom(&registry, &models))
         })
+        // And the way to *refill* what that advertisement reads. One adapter per vendor —
+        // `harvesters` explains why asking both of claude's would start two processes to fill one
+        // memo — awaited in sequence rather than joined, because two vendors harvesting at once
+        // means two vendor processes on a machine the reader is also using.
+        .with_model_refresh({
+            let registry = Arc::clone(&registry);
+            Arc::new(move |vendor| {
+                let registry = Arc::clone(&registry);
+                Box::pin(async move {
+                    for adapter in registry.harvesters(vendor) {
+                        adapter.refresh_models().await;
+                    }
+                })
+            })
+        })
         // Cloned rather than moved: the relay uplinks get the same manager below, and an
         // `FsManager` clone shares one pending-write table -- so a chunked `fs.writeFile` that
         // starts on the local socket and is cancelled over the relay refers to the same entry.
