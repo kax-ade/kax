@@ -38,11 +38,24 @@ const notes = arg("notes", false) ?? "";
  * with the plugin, not a naming choice. macOS is built per-architecture rather than as a universal
  * binary on purpose: a universal `.app` would also need a universal `cadre` sidecar, which Tauri
  * does not build for you, and that is a separate piece of work from shipping an updater.
+ *
+ * **Each `installer` pattern names the one artifact the updater can apply, which on Windows and
+ * Linux is the same file a human downloads and on macOS is not.** Under `createUpdaterArtifacts:
+ * true` the updater reuses the shipped bundle wherever that bundle is a single file — hence
+ * `-setup.exe` and `.AppImage` here, each signed in place. A `.app` is a directory, so macOS gets a
+ * second artifact, and the `.dmg` a human installs from is *not* it.
+ *
+ * That makes the macOS pattern the fragile one. A macOS leg now ships a `.dmg` too, and `findFiles`
+ * walks into `dmg/` *before* `macos/`, so widening `\.app\.tar\.gz$` to accept it would not add a
+ * download — it would replace the manifest entry with one no client can verify. Today that surfaces
+ * as the missing-signature throw below, which is luck rather than a guard: the DMG is not an updater
+ * artifact and so is never signed. `release-artifacts.test.ts` pins it deliberately.
  */
 const TARGETS = [
   { leg: "windows-x86_64", key: "windows-x86_64", installer: /-setup\.exe$/ },
   { leg: "darwin-aarch64", key: "darwin-aarch64", installer: /\.app\.tar\.gz$/ },
   { leg: "darwin-x86_64", key: "darwin-x86_64", installer: /\.app\.tar\.gz$/ },
+  { leg: "linux-x86_64", key: "linux-x86_64", installer: /\.AppImage$/ },
 ];
 
 function findFiles(root) {

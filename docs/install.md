@@ -19,10 +19,20 @@ changed: the build now *produces* an installer, and CI builds one on every push 
 and attaches it to the run as an artifact (`gear-cadre-windows-unsigned`). See
 [§5a](#5a-building-an-installer) for building one yourself, and the sizes it comes out at.
 
-Three limits worth knowing before you go looking for it:
+Four limits worth knowing before you go looking for it:
 
-- **Windows only so far.** `.dmg`, `.deb` and `.AppImage` are configured
-  (`bundle.targets: "all"`) and have never been built or verified by anyone here.
+- **Windows, Apple-silicon macOS, and x86_64 Linux.** The release publishes a Windows
+  `.exe`, an `aarch64` `.dmg` and an `x86_64` `.AppImage`, each built on a self-hosted
+  machine. Two gaps, both missing runners rather than missing targets: **Intel macOS** and
+  **aarch64 Linux** are simply not built, and `latest.json` lists no platform for either,
+  so those clients are offered nothing rather than something broken. `.deb` and `.rpm` are
+  built (`bundle.targets: "all"`) but not published.
+- **The `.AppImage` needs glibc 2.35 or newer**, which is Ubuntu 22.04+, Debian 12+ and
+  current Fedora — the same floor as the WebKitGTK line in the table further down, which is
+  the point. An AppImage carries the app's libraries but not libc, so it cannot run below
+  the glibc it was built against; the release leg therefore builds it inside an
+  `ubuntu:22.04` container rather than on the (Manjaro, glibc 2.43) runner, whose native
+  build would refuse to start on almost every distro this project claims to support.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
 - **Auto-update is built; no release has been cut yet.** `release.yml` produces signed
