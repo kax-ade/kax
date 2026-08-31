@@ -196,6 +196,11 @@ export const machine: Catalog["machine"] = {
 
     models: {
       heading: "模型",
+      refresh: "刷新",
+      refreshing: "正在刷新……",
+      refreshWhy:
+        "请这台机器重新读取 {{vendor}} 的模型列表。为此会短暂启动 {{vendor}}——在更新它之后很有用，"
+        + "因为更新会让 CADRE 原有的列表作废。",
       lead: "在 {{machine}} 上可以用来启动 {{vendor}} 的 id。",
       notValidated: "这里的内容都没有对上面的接入地址做过校验。即使是厂商列出的 id，也可能在真正发起一轮对话时被拒绝。",
 

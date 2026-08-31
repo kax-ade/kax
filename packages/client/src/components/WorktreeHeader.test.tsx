@@ -53,6 +53,7 @@ function noopController(): Controller {
     writeFile: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     readMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
+    refreshMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     writeMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),

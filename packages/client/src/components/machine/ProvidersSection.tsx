@@ -10,6 +10,7 @@ import {
 } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
+import { FOCUS_RING } from "../ui/focus.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
@@ -371,6 +372,73 @@ export function ProvidersSection({
 
   const snapshot = loaded.snapshot;
 
+  /** Which vendor's harvest is running, so one button spins and the others only disable. */
+  const [refreshing, setRefreshing] = useState<Vendor | undefined>();
+  /**
+   * Vendors this mount has already harvested unasked, so the automatic one fires **once**.
+   *
+   * A ref and not state: it must not re-render, and more to the point it must be read by the effect
+   * *in the same tick it is written*. Without it the loop is real rather than theoretical — a
+   * refresh that files no outcome leaves the harvest entry absent, which is the very condition that
+   * triggered it, so the page would harvest, re-read, see "never" again and harvest for ever. A
+   * machine with no `claude` installed is exactly that case.
+   */
+  const harvested = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    harvested.current = new Set();
+  }, [machineId]);
+
+  const refreshModels = useCallback(
+    async (vendor: Vendor) => {
+      setRefreshing(vendor);
+      setNotice(undefined);
+      try {
+        await controller.refreshMachineModels(machineId, vendor);
+        // Re-read rather than trusting the refresh's own snapshot: this page is driven by
+        // `machine.providers.read`, which carries the model advertisement *and* the auth state the
+        // list is a consequence of. Taking the models from one answer and the rest from another is
+        // how the two come to describe different instants.
+        read();
+      } catch (err: unknown) {
+        setNotice(err instanceof Error ? err.message : String(err));
+      } finally {
+        setRefreshing(undefined);
+      }
+    },
+    [controller, machineId, read],
+  );
+
+  /*
+    **The harvest nobody asked for, and the only case that earns one.**
+
+    `harvestNever` means the daemon has attempted no harvest for this vendor *at all* — which after
+    an upgrade is the ordinary state, because the catalog keys on the vendor binary's size and mtime
+    and correctly drops its entry when `claude` updates itself in place. Nothing refills it until a
+    session runs, so a reader who has just upgraded and opened this page is looking at the built-in
+    floor with no indication that a better answer is one round trip away.
+
+    Deliberately *not* fired for any other notice. `harvestEmpty`, `timed-out` and `vendor-error` all
+    mean the daemon tried and has something to say, and repeating the attempt unasked would spend a
+    vendor process to be told the same thing. Those get the button instead. `harvestUnknown` is an
+    older daemon, which has no command to answer with.
+  */
+  useEffect(() => {
+    if (snapshot === undefined || offline || refreshing !== undefined) return;
+    /*
+      **This section's own vendor, and nothing else.** The first version of this looped over every
+      vendor CADRE reads a settings file for, and a test caught what that means: this component is
+      rendered per vendor (`vendor` is a prop), so the loop harvested `codex` and `gemini` while the
+      reader was looking at claude — two vendor processes for lists that are not on screen, from a
+      page nobody asked anything of.
+    */
+    if (harvested.current.has(vendor)) return;
+    if (harvestNotice(snapshot.harvest, vendor)?.key !== "machine.providers.models.harvestNever") {
+      return;
+    }
+    harvested.current.add(vendor);
+    void refreshModels(vendor);
+  }, [snapshot, offline, refreshing, refreshModels, vendor]);
+
   /*
     **Hand every reading to the pickers** (#454), and from one place rather than at each of the four
     that settle a snapshot.
@@ -587,6 +655,8 @@ export function ProvidersSection({
               snapshot.modelDefaults?.find((entry) => entry.vendor === vendor)?.modelId ?? ""
             }
             notice={harvestNotice(snapshot.harvest, vendor)}
+            onRefresh={() => refreshModels(vendor)}
+            refreshing={refreshing === vendor}
             busy={busy}
             readOnly={!writable}
             onNotice={setNotice}
@@ -1383,6 +1453,8 @@ function ModelsGroup({
   endpoint,
   defaultModel,
   notice,
+  onRefresh,
+  refreshing,
   busy,
   readOnly,
   onNotice,
@@ -1396,6 +1468,14 @@ function ModelsGroup({
   /** The stored machine default, or `""` for none. See the call site. */
   defaultModel: string;
   notice: ReturnType<typeof harvestNotice>;
+  /** Harvest this vendor's list again, starting a vendor process. See `machine.models.refresh`. */
+  onRefresh: () => void;
+  /**
+   * This vendor's harvest is running. Its own flag rather than a reading of `busy`, because they
+   * disable for different reasons and only one of them should say so on the button: `busy` is a
+   * *write* in flight, and a refresh is not a write.
+   */
+  refreshing: boolean;
   busy: boolean;
   /**
    * Kept separate from `busy` although both disable the same controls, because they are different
@@ -1485,9 +1565,31 @@ function ModelsGroup({
 
   return (
     <section className="flex flex-col gap-1">
-      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {t("machine.providers.models.heading")}
-      </h4>
+      {/* The heading and the refresh share a row: the control acts on this list, and a button under
+          the three explanatory lines below would read as acting on the *editor* at the bottom. */}
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {t("machine.providers.models.heading")}
+        </h4>
+        {/*
+          Not gated on `readOnly`. Every other control here writes to the machine's config and so
+          needs the share role; this one only asks the machine to re-read what its own vendor
+          reports, which changes nothing a viewer could not already see. Gating it would leave a
+          read-only viewer looking at a stale list with no way to ask for a current one.
+
+          `busy` still disables it, because a write in flight is computed from the list on screen and
+          a refresh replaces that list underneath it.
+        */}
+        <button
+          type="button"
+          disabled={refreshing || busy}
+          onClick={onRefresh}
+          title={t("machine.providers.models.refreshWhy", { vendor: label })}
+          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground underline underline-offset-2 hover:bg-accent hover:text-foreground disabled:cursor-default disabled:no-underline disabled:opacity-60 ${FOCUS_RING}`}
+        >
+          {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
+        </button>
+      </div>
       <p className="text-[10px] text-muted-foreground">
         {t("machine.providers.models.lead", { machine: machineName, vendor: label })}
       </p>
