@@ -180,32 +180,41 @@ jobs:
           - leg: windows-x86_64
             runner: [self-hosted, Windows, X64, build]
             rust-target: x86_64-pc-windows-msvc
-          # ---------------------------------------------------------------- macOS: off until it is free
+          # ---------------------------------------------------------------- macOS: aarch64 only
           #
-          # **Disabled deliberately, and not because it does not work.** Hosted macOS is the entire
-          # cost of a release - $0.062/min against $0.010 for Windows, and 10x rather than 2x against
-          # included minutes - so leaving these on would spend real money on every nightly. They come
-          # back the day a self-hosted Mac exists, by uncommenting them and setting `runner:` to its
-          # labels the way the Windows leg above does.
+          # **On since 2026-08-31, because the self-hosted Mac this was waiting for now exists**
+          # (`kpzhang-mac-01`, an M4 mini, repo-level runner labelled exactly as below). Hosted macOS
+          # was the entire billed cost of a release - $0.062/min against $0.010 for Windows, and 10x
+          # rather than 2x against included minutes - so this leg spent real money on every nightly
+          # and was disabled for that reason alone, never because it did not work. On the mini it
+          # costs no runner minutes, which is the only cost this file can do anything about.
           #
-          # Nothing else has to change to re-enable them. `update-manifest.mjs` builds the manifest
-          # from whichever legs produced artifacts and prints the ones it left out, so a
-          # Windows-only feed is a supported state rather than a broken one - macOS clients are
-          # simply offered no update until there is a macOS build to offer.
+          # `macos-13` is **retired** (December 2025), which is history rather than advice now that
+          # no leg here names a hosted image: a job naming it is never scheduled, and one sat 84
+          # minutes with no runner and no error in the first release run. The x86_64 hosted
+          # replacement would be `macos-15-intel`, itself retiring in Fall 2027.
           #
-          # Two things to carry over when they return, both already established and both easy to
-          # rediscover the hard way:
+          # macOS is built once per architecture rather than as one universal bundle, because a
+          # universal `.app` also needs a universal `cadre` sidecar and Tauri does not build that
+          # for you.
+          - leg: darwin-aarch64
+            runner: [self-hosted, macOS, ARM64, build]
+            rust-target: aarch64-apple-darwin
+          # ---------------------------------------------------------------- darwin-x86_64: still off
           #
-          #   * `macos-13` is **retired** (December 2025). A job naming it is never scheduled - it
-          #     sat 84 minutes with no runner and no error in the first release run. The x86_64
-          #     replacement is `macos-15-intel`, itself retiring in Fall 2027.
-          #   * macOS is built once per architecture rather than as one universal bundle, because a
-          #     universal `.app` also needs a universal `cadre` sidecar and Tauri does not build
-          #     that for you.
+          # **No runner carries `[self-hosted, macOS, X64]`**, and a job whose labels match no runner
+          # does not fail - it queues, for GitHub's 24-hour limit, and is only then dropped. That is
+          # the shape of the `macos-13` observation above (84 minutes, no runner, no error), and it
+          # is the reason a leg with no machine behind it is worse than an absent one: it reports
+          # nothing while holding the run open. So this stays commented until either an Intel Mac
+          # joins the fleet or someone does the work to cross-compile it from the mini.
           #
-          # - leg: darwin-aarch64
-          #   runner: [self-hosted, macOS, ARM64, build]
-          #   rust-target: aarch64-apple-darwin
+          # Cross-compiling is not simply a matter of the `rust-target` below. Tauri bundles the
+          # `cadre` sidecar per architecture, so an x86_64 `.app` needs an x86_64 sidecar, and
+          # `update-manifest.mjs` would need to be handed both from one job rather than one per leg.
+          # Until that is built and measured, a missing leg is the honest state: the manifest already
+          # prints the platforms it left out, so Intel Macs are simply offered no update.
+          #
           # - leg: darwin-x86_64
           #   runner: [self-hosted, macOS, X64, build]
           #   rust-target: x86_64-apple-darwin
