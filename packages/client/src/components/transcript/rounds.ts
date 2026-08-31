@@ -29,7 +29,7 @@
  * screenshot.
  */
 
-import { DATA_PART } from "./convert.js";
+import { DATA_PART, type CadreRoundSpan } from "./convert.js";
 
 /**
  * What this module needs of a thread message, and nothing more.
@@ -254,6 +254,10 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     }
   }
 
+  // Both ends come off the prompt, which is the only message in a round whose metadata survives the
+  // library's fold. See `CadreRoundSpan` in `convert.ts` - the span also covers events that render
+  // no row at all, which is why it cannot be recovered from the messages here.
+  const span = spanOf(prompt);
   return {
     key: promptId ?? first?.id ?? "",
     promptId,
@@ -262,11 +266,8 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     agentMessageIds: agents.map((message) => message.id ?? ""),
     toolCalls,
     failed,
-    startedAt: stampOf(first),
-    // The *last* stamp present rather than the last message's: not every message carries one (a
-    // data aside from an older daemon does not), and an absent stamp on the final message must not
-    // erase a span the rest of the round establishes.
-    endedAt: lastStamp(messages),
+    startedAt: span?.startedAt,
+    endedAt: span?.endedAt,
     hasIntermediate,
     collapsible: promptId !== undefined,
   };
@@ -328,17 +329,19 @@ function tailIndexOf(parts: readonly unknown[]): number | undefined {
   return undefined;
 }
 
-function stampOf(message: RoundMessageLike | undefined): string | undefined {
-  const at = message?.metadata?.custom?.["at"];
-  return typeof at === "string" && at.length > 0 ? at : undefined;
-}
-
-function lastStamp(messages: readonly RoundMessageLike[]): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const at = stampOf(messages[i]);
-    if (at !== undefined) return at;
-  }
-  return undefined;
+/**
+ * The round span the converter hung on the prompt, or `undefined`.
+ *
+ * Both ends are validated rather than cast. A transcript can reach here from an **archive** written
+ * by an older client, and one non-string end must not put `NaN` through `elapsedMs` — which would
+ * clamp to `0s` and so *claim* the round was instant, where saying nothing is the truth.
+ */
+function spanOf(prompt: RoundMessageLike | undefined): CadreRoundSpan | undefined {
+  const span = prompt?.metadata?.custom?.["round"];
+  if (typeof span !== "object" || span === null) return undefined;
+  const { startedAt, endedAt } = span as Partial<CadreRoundSpan>;
+  if (typeof startedAt !== "string" || typeof endedAt !== "string") return undefined;
+  return { startedAt, endedAt };
 }
 
 function promptTextOf(prompt: RoundMessageLike | undefined): string {

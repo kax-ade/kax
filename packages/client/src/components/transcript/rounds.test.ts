@@ -7,12 +7,17 @@ const text = (body: string) => ({ type: "text", text: body });
 const tool = (toolName: string, isError?: boolean) => ({ type: "tool-call", toolName, ...(isError === undefined ? {} : { isError }) });
 const data = (type: string, payload: unknown = {}) => ({ type, data: payload });
 
-function user(id: string, body: string, at?: string): RoundMessageLike {
-  return { id, role: "user", content: [text(body)], metadata: { custom: at === undefined ? {} : { at } } };
+function user(id: string, body: string, span?: { startedAt: string; endedAt: string }): RoundMessageLike {
+  return {
+    id,
+    role: "user",
+    content: [text(body)],
+    metadata: { custom: span === undefined ? {} : { round: span } },
+  };
 }
 
-function agent(id: string, content: readonly unknown[], at?: string): RoundMessageLike {
-  return { id, role: "assistant", content, metadata: { custom: at === undefined ? {} : { at } } };
+function agent(id: string, content: readonly unknown[]): RoundMessageLike {
+  return { id, role: "assistant", content };
 }
 
 describe("splitRounds", () => {
@@ -72,18 +77,27 @@ describe("splitRounds", () => {
     expect(rounds[0]?.failed).toBe(false);
   });
 
-  it("takes the span from the prompt's stamp to the last stamp in the round", () => {
+  it("reads the span off the prompt, which is where the fold cannot lose it", () => {
     const rounds = splitRounds([
-      user("u1", "go", "2026-08-31T10:00:00.000Z"),
-      agent("a1", [tool("Bash")], "2026-08-31T10:00:30.000Z"),
-      agent("a2", [text("done")], "2026-08-31T10:04:12.000Z"),
+      user("u1", "go", { startedAt: "2026-08-31T10:00:00.000Z", endedAt: "2026-08-31T10:04:12.000Z" }),
+      agent("a1", [tool("Bash"), text("done")]),
     ]);
     expect(rounds[0]?.startedAt).toBe("2026-08-31T10:00:00.000Z");
     expect(rounds[0]?.endedAt).toBe("2026-08-31T10:04:12.000Z");
   });
 
-  it("leaves the span undefined when nothing carries a stamp", () => {
+  it("leaves the span undefined when the prompt carries none", () => {
     const rounds = splitRounds([user("u1", "go"), agent("a1", [text("done")])]);
+    expect(rounds[0]?.startedAt).toBeUndefined();
+    expect(rounds[0]?.endedAt).toBeUndefined();
+  });
+
+  it("refuses a half-written span rather than passing a non-string on to the clock", () => {
+    // Reachable from an archive written by an older client. `NaN` through `elapsedMs` clamps to
+    // `0s`, which *claims* the round was instant; saying nothing is the truth.
+    const rounds = splitRounds([
+      { id: "u1", role: "user", content: [text("go")], metadata: { custom: { round: { startedAt: 12345 } } } },
+    ]);
     expect(rounds[0]?.startedAt).toBeUndefined();
     expect(rounds[0]?.endedAt).toBeUndefined();
   });

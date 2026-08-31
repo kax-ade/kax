@@ -1,4 +1,4 @@
-import type { MentionRef, SessionEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/protocol";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
 /**
@@ -283,6 +283,39 @@ function carriesDetail(detail: unknown): boolean {
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
+
+/**
+ * How long the round this prompt opened has been going, as the two instants it spans.
+ *
+ * # Why it hangs off the **prompt** and not off the agent's messages
+ *
+ * The obvious place for "when did this end" is the last message of the round, and it does not work:
+ * `joinExternalMessages` folds a contiguous run of agent output into one message and only the
+ * *first* one's metadata survives, so a stamp put there would report the moment the agent started
+ * replying as the moment it finished. A `user_message` is never merged into anything — the fold
+ * flushes on a user role — so this is the one message in a round whose metadata is safe to read
+ * back. `convert.test.ts` pins that through the library's own conversion rather than trusting it.
+ *
+ * # Why the converter computes it rather than the renderer
+ *
+ * The span has to cover events that render **nothing**: a dropped end-of-turn `result` status, a
+ * thinking heartbeat, a status that says only its own name. Those are time the round spent, and the
+ * renderer cannot see them at all — it sees messages, and there are fewer of those than events by
+ * design (see the notes at the top of this file). A duration derived from the messages would under-
+ * report every round whose last act left no row.
+ *
+ * # What `endedAt` means while the round is still running
+ *
+ * The last thing that has happened *so far*, which is why a live round's readout does not use it:
+ * `Round.tsx` counts from `startedAt` against the wall clock while a round is running, and switches
+ * to this pair only once it has stopped. Equal to `startedAt` for a prompt nothing has answered yet.
+ */
+export type CadreRoundSpan = {
+  /** The prompt's own instant — when the round began. */
+  startedAt: string;
+  /** The last in-band instant in the round. Equal to `startedAt` until something answers. */
+  endedAt: string;
+};
 
 /**
  * What the model actually received, when that differs from what the person typed.
@@ -573,6 +606,32 @@ function dataMessage(id: string, type: `data-${string}`, data: unknown): ThreadM
  * should go through {@link createMessageMemo} instead. This function allocates a fresh object per
  * message on every call, and assistant-ui caches on those objects' **identity**.
  */
+/**
+ * For each `user_message`'s **index**, the last in-band instant of the round it opened.
+ *
+ * One forward pass, and it reads as a fold: every event stamps the round that is currently open, so
+ * the value left behind when the next prompt arrives is the last one. That is why this cannot be
+ * done from `out` — the map is keyed on the *event* array, which is the only sequence that still has
+ * the events a renderer never sees.
+ *
+ * `OUT_OF_BAND_SEQ` events are skipped, and the exclusion is load-bearing rather than tidy for the
+ * reason `joinHistory` records: a per-connection refusal carries the clock at the moment it was
+ * refused and has no position in the conversation at all. One of those arriving a day later would
+ * close the open round at *now*, and a round that took twenty seconds would report twenty-nine
+ * hours.
+ */
+function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, string> {
+  const ends = new Map<number, string>();
+  let open: number | undefined;
+  events.forEach((event, index) => {
+    if (event.seq === OUT_OF_BAND_SEQ) return;
+    if (event.event.kind === "user_message") open = index;
+    if (open === undefined) return;
+    ends.set(open, event.ts);
+  });
+  return ends;
+}
+
 export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: string): ConverterMessage[] {
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
@@ -601,6 +660,8 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
     if (list) list.push(record);
     else callsByWireId.set(wireId, [record]);
   });
+
+  const roundEnds = roundEndStamps(events);
 
   // A user message ends the assistant run the library folds tool results into
   // (`chunkExternalMessages` flushes on a user/system role), so a `{role:"tool"}` message emitted
@@ -841,6 +902,13 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         separate(str(d.text));
         const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
         const custom: Record<string, unknown> = { author };
+        // The span of the round this prompt opens. Always present, because every prompt opens a
+        // round - `endedAt` falls back to the prompt's own instant while nothing has answered it.
+        // See {@link CadreRoundSpan} for why it lives here rather than on the agent's messages.
+        custom["round"] = {
+          startedAt: event.ts,
+          endedAt: roundEnds.get(index) ?? event.ts,
+        } satisfies CadreRoundSpan;
         // `fullText` is present only when the payload sent to the model differed from what the
         // person typed - a slash command expanded, or a whole AGENTS.md prepended. Carrying it
         // lets the bubble show the human's words while the transcript still holds, exactly, what
