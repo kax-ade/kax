@@ -5,7 +5,7 @@ import { unstable_convertExternalMessages as convertExternalMessages } from "@as
 import type { SessionEventMsg } from "@cadre/protocol";
 
 import { DATA_PART, eventsToMessages, type ConverterMessage } from "./convert.js";
-import { dataPartName, planAgentRun, splitRounds, tailOwner, type RoundMessageLike } from "./rounds.js";
+import { dataPartName, planAgentRun, splitRounds, tailOwnerIndex, type RoundMessageLike } from "./rounds.js";
 
 const text = (body: string) => ({ type: "text", text: body });
 const tool = (toolName: string, isError?: boolean) => ({ type: "tool-call", toolName, ...(isError === undefined ? {} : { isError }) });
@@ -127,21 +127,42 @@ describe("splitRounds", () => {
   });
 });
 
-describe("tailOwner", () => {
-  it("is the message the round's trailing text sits in", () => {
-    expect(tailOwner([agent("a1", [tool("Bash")]), agent("a2", [text("done")])])).toBe("a2");
+describe("tailOwnerIndex", () => {
+  it("is the position of the message the round's trailing text sits in", () => {
+    expect(tailOwnerIndex([agent("a1", [tool("Bash")]), agent("a2", [text("done")])])).toBe(1);
   });
 
   it("is undefined when the round ended on work rather than on speech", () => {
     // "Let me check the tests" followed by four minutes of cargo is not an answer, in one message
     // or in two. Showing it as one would dress an unfinished round as a finished one.
-    expect(tailOwner([agent("a1", [text("early")]), agent("a2", [tool("Bash")])])).toBeUndefined();
-    expect(tailOwner([agent("a1", [tool("Bash")])])).toBeUndefined();
+    expect(tailOwnerIndex([agent("a1", [text("early")]), agent("a2", [tool("Bash")])])).toBeUndefined();
+    expect(tailOwnerIndex([agent("a1", [tool("Bash")])])).toBeUndefined();
   });
 
   it("is not decided by a message carrying only always-visible asides", () => {
     // A time divider landing after the answer must not erase it.
-    expect(tailOwner([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.timeDivider)])])).toBe("a1");
+    expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.timeDivider)])])).toBe(0);
+  });
+
+  it("keeps the answer of a message that has no id at all", () => {
+    /*
+      A **position**, not an id, and this is the case that decides it. `id` is optional on
+      `RoundMessageLike`, and returning `message.id` made "no tail" and "the tail has no id" the same
+      `undefined` - so an id-less message's closing paragraph was classified as *work* and vanished
+      the moment the round folded. Found by an independent review pass, not by a screenshot: the
+      product's messages all carry ids, so nothing on screen would ever have shown it.
+    */
+    const rounds = splitRounds([
+      user("u1", "go"),
+      { role: "assistant", content: [tool("Bash"), text("the answer")] },
+    ]);
+    expect(rounds[0]?.hasIntermediate).toBe(true);
+    const idless = { role: "assistant", content: [tool("Bash"), text("the answer")] };
+    expect(tailOwnerIndex([idless])).toBe(0);
+    expect(planAgentRun(idless.content, true)).toEqual([
+      { kind: "tool-run", indices: [0], tools: ["Bash"] },
+      { kind: "part", index: 1, visibility: "tail" },
+    ]);
   });
 });
 
@@ -149,7 +170,7 @@ describe("planAgentRun", () => {
   it("makes the trailing text the tail and everything before it intermediate", () => {
     expect(planAgentRun([text("thinking out loud"), tool("Bash"), text("the answer")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "tool-run", indices: [1], tools: ["Bash"] },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
   });
@@ -163,7 +184,7 @@ describe("planAgentRun", () => {
       for. From a reader's side the reply is one message; the split is an artefact of streaming.
     */
     expect(planAgentRun([tool("Bash"), text("first"), text("second"), text("third")], true)).toEqual([
-      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "tool-run", indices: [0], tools: ["Bash"] },
       { kind: "part", index: 1, visibility: "tail" },
       { kind: "part", index: 2, visibility: "tail" },
       { kind: "part", index: 3, visibility: "tail" },
@@ -174,7 +195,7 @@ describe("planAgentRun", () => {
     // "Let me check the tests" belongs with the tests, not with the answer that came after them.
     expect(planAgentRun([text("preamble"), tool("Bash"), text("answer a"), text("answer b")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "tool-run", indices: [1], tools: ["Bash"] },
       { kind: "part", index: 2, visibility: "tail" },
       { kind: "part", index: 3, visibility: "tail" },
     ]);
@@ -193,7 +214,7 @@ describe("planAgentRun", () => {
   it("leaves a trailing tool call intermediate, so the round shows the summary alone", () => {
     expect(planAgentRun([text("working"), tool("Bash")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "tool-run", indices: [1], tools: ["Bash"] },
     ]);
   });
 
@@ -211,14 +232,28 @@ describe("planAgentRun", () => {
     ]);
   });
 
-  it("does not group a lone tool call", () => {
-    // One call is not a run, and a disclosure wrapped round a single line only adds a click.
+  it("emits a run of one as a run, so a call keeps its ancestry as the next one arrives", () => {
+    /*
+      A lone call used to be a plain part, because a disclosure round one line adds a click and hides
+      nothing. That argument survives — `ToolRun` draws no header for a single call — but the *slot*
+      has to be a run from the start: otherwise the first call of a streaming burst changes DOM parent
+      the moment the second arrives, React remounts it, and a call the reader had opened snaps shut.
+    */
     expect(planAgentRun([tool("Bash"), text("x"), tool("Edit"), text("done")], true)).toEqual([
-      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "tool-run", indices: [0], tools: ["Bash"] },
       { kind: "part", index: 1, visibility: "intermediate" },
-      { kind: "part", index: 2, visibility: "intermediate" },
+      { kind: "tool-run", indices: [2], tools: ["Edit"] },
       { kind: "part", index: 3, visibility: "tail" },
     ]);
+  });
+
+  it("keeps the run's identity as it grows, which is what makes the remount impossible", () => {
+    // The first call's index is the group's identity (the renderer keys on its `toolCallId`), and it
+    // is unchanged by a second call joining. That invariant is the fix; this pins it.
+    const one = planAgentRun([tool("Bash")], false);
+    const two = planAgentRun([tool("Bash"), tool("Edit")], false);
+    expect(one[0]).toMatchObject({ kind: "tool-run", indices: [0] });
+    expect(two[0]).toMatchObject({ kind: "tool-run", indices: [0, 1] });
   });
 
   it("breaks a run on anything that is not a tool call", () => {
@@ -231,7 +266,7 @@ describe("planAgentRun", () => {
 
   it("keeps an error visible whatever the round is doing", () => {
     expect(planAgentRun([tool("Bash"), data(DATA_PART.error, { message: "boom" }), text("done")], true)).toEqual([
-      { kind: "part", index: 0, visibility: "intermediate" },
+      { kind: "tool-run", indices: [0], tools: ["Bash"] },
       { kind: "part", index: 1, visibility: "always" },
       { kind: "part", index: 2, visibility: "tail" },
     ]);

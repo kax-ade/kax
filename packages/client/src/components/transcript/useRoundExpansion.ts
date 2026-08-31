@@ -75,17 +75,30 @@ export function useRoundExpansion(slot: string, defaultExpanded: boolean): Round
     [store, slot],
   );
 
+  /** A choice that agrees with the default is not a choice; `undefined` deletes the entry. */
+  const asChoice = useCallback((held: boolean | undefined): boolean | undefined => {
+    const target = !(held ?? latestDefault.current);
+    return target === latestDefault.current ? undefined : target;
+  }, []);
+
+  /*
+    **Both branches read the held value at call time, and neither closes over it.** The rule is
+    `useMachineCollapse`'s: two clicks landing before a re-render must not both compute from the same
+    stale value, or the second is swallowed as a no-op — fold, fold, still folded.
+
+    The store branch reads `getState()`, which was always right. The store-less branch read the
+    rendered `local` and was **not**: a double toggle before React flushed left the row where it
+    started. A functional `setLocal` fixes it and takes `local` out of this callback's dependencies,
+    which also restores the stability the note above `latestDefault` claims — with `local` in the deps
+    every row got a new handler on every one of its own toggles. Codex caught this.
+  */
   const toggle = useCallback(() => {
-    /*
-      Read at call time rather than from the rendered `expanded`, for the reason `useMachineCollapse`
-      documents: two clicks landing before a re-render would otherwise both compute the same target,
-      and the second would be swallowed as a no-op - fold, fold, still folded.
-    */
-    const current = (store === undefined ? local : recall(store.getState().roundMemory, slot)) ?? latestDefault.current;
-    const target = !current;
-    // A choice that agrees with the default is not a choice; `undefined` deletes the entry.
-    set(target === latestDefault.current ? undefined : target);
-  }, [store, local, slot, set]);
+    if (store === undefined) {
+      setLocal(asChoice);
+      return;
+    }
+    set(asChoice(recall(store.getState().roundMemory, slot)));
+  }, [store, slot, set, asChoice]);
 
   const reset = useCallback(() => {
     set(undefined);

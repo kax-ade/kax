@@ -733,6 +733,16 @@ export const session = {
     toolCalls_one: "{{count}} tool call",
     toolCalls_other: "{{count}} tool calls",
     /**
+     * That something in the round, or in the run, came back as a failure.
+     *
+     * **In words, not only in the red.** A folded round showed a red dot and "ran for 7m 34s · 5 tool
+     * calls", which is indistinguishable from a round that succeeded unless you can see the colour —
+     * and folded is exactly the state where the error itself is off screen. Deliberately vague about
+     * *what* failed: the error is one click away and naming it here would put untranslated tool output
+     * on the row.
+     */
+    someFailed: "something failed",
+    /**
      * The control on the header. It names *the work*, not the row: "expand" would describe the
      * widget, and what the reader wants to know is what appears if they press it.
      */

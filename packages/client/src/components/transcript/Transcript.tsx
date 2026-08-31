@@ -484,7 +484,7 @@ function AssistantMessage() {
   /*
     The round's answer is decided across the whole round, so a message is told whether it owns the
     tail rather than working it out. `tailMessageId === undefined` means the round ended on work and
-    nothing owns one - see `tailOwner`.
+    nothing owns one - see `tailOwnerIndex`.
   */
   const slots = useMemo(
     () => planAgentRun(content, tailMessageId !== undefined && id === tailMessageId),

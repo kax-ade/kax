@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useT } from "../../i18n/index.js";
+import { cn } from "../../lib/utils.js";
 import { roundSlot } from "../../store/roundMemory.js";
 import { elapsedMs, formatElapsed } from "./elapsed.js";
 import type { Round } from "./rounds.js";
@@ -21,7 +22,7 @@ export interface RoundState {
   /**
    * The message holding the round's answer, or `undefined` when it ended on work.
    *
-   * See `tailOwner`: an agent message compares its own id against this to learn whether its last
+   * See `tailOwnerIndex`: an agent message compares its own id against this to learn whether its last
    * text part is the round's answer or just another paragraph of work.
    */
   tailMessageId: string | undefined;
@@ -167,14 +168,25 @@ function RoundHeader({
         ? tr("session.round.runningFor", { duration })
         : tr("session.round.ranFor", { duration }),
     round.toolCalls > 0 ? tr("session.round.toolCalls", { count: round.toolCalls }) : undefined,
+    /*
+      **The failure has to be in words, and it was not.** The header carried a red dot and the text
+      "ran for 7m 34s · 5 tool calls", so a folded round that swallowed an error was indistinguishable
+      from one that succeeded unless you could see the colour — and folded is the state where the error
+      is otherwise off screen entirely. Raised by an independent review pass.
+
+      Visible rather than `sr-only`, which is where this departs from `TranscriptToolCall`'s status.
+      That one has a *word for every state* and is noise on the common one; this appears only when
+      something failed, and colour-blind readers are not served by a span they cannot see either.
+    */
+    round.failed ? tr("session.round.someFailed") : undefined,
   ].filter((piece): piece is string => piece !== undefined);
 
   const body = (
     <>
-      {/* The status is carried in words as well as in the pulse, for the reason the tool block's
-          dot is `aria-hidden` and followed by text: colour and motion are exactly the cues a reader
-          who cannot see them does not get. Here the words are the *whole* row, so nothing extra is
-          needed — "running for 12s" already says it. */}
+      {/* The status is carried in words as well as in the pulse and the colour, for the reason the
+          tool block's dot is `aria-hidden` and followed by text: colour and motion are exactly the
+          cues a reader who cannot see them does not get. "running for 12s" says the live case; the
+          summary above says the failed one. */}
       {round.failed ? (
         <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
       ) : running ? (
@@ -183,7 +195,9 @@ function RoundHeader({
           className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none"
         />
       ) : null}
-      <span className="truncate">{summary.join(" · ")}</span>
+      <span className={cn("truncate", round.failed ? "text-destructive" : undefined)}>
+        {summary.join(" · ")}
+      </span>
       {round.hasIntermediate ? (
         <span aria-hidden className="shrink-0 opacity-60">
           {expanded ? "▾" : "▸"}

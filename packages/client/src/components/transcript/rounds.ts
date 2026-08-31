@@ -19,7 +19,7 @@
  *
  * It is written for **more** than one agent message per round anyway, because nothing in the library
  * promises the merge: a `data-*` message can land between two runs, and a transcript is re-chunked
- * after conversion. {@link tailOwner} is what keeps that case correct without the renderer guessing.
+ * after conversion. {@link tailOwnerIndex} is what keeps that case correct without the renderer guessing.
  *
  * # Pure on purpose
  *
@@ -67,7 +67,7 @@ export interface Round {
   /**
    * The message holding the round's answer, or `undefined` when the round ended on work.
    *
-   * Computed here rather than in the renderer because {@link tailOwner}'s scan is over the whole
+   * Computed here rather than in the renderer because {@link tailOwnerIndex}'s scan is over the whole
    * round, and a message cannot see its siblings.
    */
   readonly tailMessageId: string | undefined;
@@ -103,14 +103,27 @@ export interface Round {
  * Scanned across the whole round rather than per message, which is the scope the question has: the
  * last text may sit in an earlier message than the last tool call. Messages carrying nothing but
  * always-visible asides do not decide it either way — see {@link tailIndexOf}.
+ *
+ * # Why this returns a **position** and not an id
+ *
+ * It returned `message.id` first, and that conflated two different answers into one `undefined`:
+ * "this round ended on work, so there is no tail" and "the tail's message has no id". `id` is
+ * optional on {@link RoundMessageLike}, so the second is reachable for the declared input — and the
+ * consequence was the bad kind: `roundOf` would pass `ownsTail: false`, the round's closing paragraph
+ * would be classified as work, and it would **vanish** when the round folded. An index cannot be
+ * absent, so the ambiguity is gone rather than guarded against. Codex caught this.
+ *
+ * The renderer still compares by id ({@link Round.tailMessageId}), and that is sound where it runs:
+ * assistant-ui assigns every message an id before a component ever sees it. What this change removes
+ * is the case where *this module* has to reason about a missing one.
  */
-export function tailOwner(agentMessages: readonly RoundMessageLike[]): string | undefined {
+export function tailOwnerIndex(agentMessages: readonly RoundMessageLike[]): number | undefined {
   for (let i = agentMessages.length - 1; i >= 0; i -= 1) {
     const message = agentMessages[i];
     if (message === undefined) continue;
     const decided = tailIndexOf(message.content ?? []);
     if (decided === undefined) continue;
-    return decided >= 0 ? message.id : undefined;
+    return decided >= 0 ? i : undefined;
   }
   return undefined;
 }
@@ -129,7 +142,13 @@ export type RunSlot =
   | { readonly kind: "part"; readonly index: number; readonly visibility: "always" | "intermediate" | "tail" }
   | {
       readonly kind: "tool-run";
-      /** Indices into the message's parts, in order. Always two or more. */
+      /**
+       * Indices into the message's parts, in order. **One or more.**
+       *
+       * A run of one is still a run, so that a call does not change DOM parent — and therefore does
+       * not lose its open/closed state — when the next one streams in beside it. Whether to draw a
+       * header for it is the renderer's decision; see the note in {@link planAgentRun}.
+       */
       readonly indices: readonly number[];
       /** Every distinct tool name, in first-use order. Capping is the renderer's business. */
       readonly tools: readonly string[];
@@ -197,7 +216,7 @@ export function dataPartName(part: unknown): string | undefined {
 /**
  * Turn one agent message's parts into slots: group the tool runs, name the tail, mark the rest.
  *
- * `ownsTail` comes from {@link tailOwner} and is not something this can decide for itself — the
+ * `ownsTail` comes from {@link tailOwnerIndex} and is not something this can decide for itself — the
  * round's last text may live in a *later* message, and a message that claimed a tail it does not own
  * would show its own last paragraph as the answer to the prompt.
  *
@@ -224,9 +243,20 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): read
         if (name !== undefined && !tools.includes(name)) tools.push(name);
         index += 1;
       }
-      const indices = range(start, index);
-      if (indices.length > 1) slots.push({ kind: "tool-run", indices, tools });
-      else slots.push({ kind: "part", index: start, visibility: "intermediate" });
+      /*
+        **Every run is a run, including a run of one**, and that is a change from the first version.
+
+        It emitted a lone call as a plain part, on the reasonable ground that a disclosure wrapped
+        round one line adds a click and hides nothing. The consequence was worse than the click: as a
+        second call streams in, the first stops being a lone part and becomes a member of a group — so
+        its component changes **DOM parent**, React unmounts and remounts it, and a call the reader had
+        opened snaps shut mid-stream. No `key` can fix that; the element really does move.
+
+        So the *structure* is stable from the first call and the **header** is what is conditional:
+        `ToolRun` draws no header and no disclosure for a single call, which keeps the original
+        argument intact. Found by an independent review pass.
+      */
+      slots.push({ kind: "tool-run", indices: range(start, index), tools });
       continue;
     }
     slots.push({
@@ -283,9 +313,11 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
   let toolCalls = 0;
   let failed = false;
   let hasIntermediate = false;
-  const tail = tailOwner(agents);
-  for (const message of agents) {
-    for (const slot of planAgentRun(message.content ?? [], message.id === tail && tail !== undefined)) {
+  // By position, so an agent message with no `id` still owns the tail it has — see
+  // `tailOwnerIndex`. The id below is for the renderer, which has one for every message.
+  const tailIndex = tailOwnerIndex(agents);
+  for (const [index, message] of agents.entries()) {
+    for (const slot of planAgentRun(message.content ?? [], index === tailIndex)) {
       if (slot.kind === "tool-run") {
         toolCalls += slot.indices.length;
         hasIntermediate = true;
@@ -315,7 +347,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     prompt: firstLine(promptTextOf(prompt)),
     messageIds: messages.map((message) => message.id ?? ""),
     agentMessageIds: agents.map((message) => message.id ?? ""),
-    tailMessageId: tail,
+    tailMessageId: tailIndex === undefined ? undefined : agents[tailIndex]?.id,
     toolCalls,
     failed,
     startedAt: span?.startedAt,
@@ -369,7 +401,7 @@ function isText(part: unknown): boolean {
  * - **`-1`** — this message ends on *work*, so the round has no answer to show;
  * - **`undefined`** — nothing here decides, because every part is an always-visible aside.
  *
- * The third case is what lets {@link tailOwner} keep looking. A `data-*` message landing after the
+ * The third case is what lets {@link tailOwnerIndex} keep looking. A `data-*` message landing after the
  * agent's last paragraph (a time divider, a permission notice) must not answer "the round ended on
  * something that is not text" and erase an answer that is right there above it.
  *

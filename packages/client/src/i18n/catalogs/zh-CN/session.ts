@@ -342,6 +342,7 @@ export const session = {
      */
     toolCalls_one: "{{count}} 次工具调用",
     toolCalls_other: "{{count}} 次工具调用",
+    someFailed: "有失败",
     showWork: "展开过程",
     hideWork: "收起过程",
     navAria: "本会话中的提问",

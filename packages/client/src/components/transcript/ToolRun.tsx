@@ -34,10 +34,16 @@ const NAMED_TOOLS = 3;
  * round's choice uses — keyed on the run's **first call id**, which `toolRunSlot` explains is the one
  * stable name a run has.
  *
- * # Why a lone call is never one of these
+ * # A run of one draws no header, but is still a run
  *
- * `planAgentRun` never emits a run of one. A disclosure wrapped round a single line adds a click and
- * hides nothing.
+ * A disclosure wrapped round a single line adds a click and hides nothing, so `count === 1` renders as
+ * a transparent wrapper: no header, no toggle, the call drawn bare.
+ *
+ * It is still *this component* rather than the call on its own, and that is the point. `planAgentRun`
+ * used to emit a lone call as a plain part, so when a second call streamed in beside it the first
+ * became a group member, changed **DOM parent**, and was unmounted and remounted — a call the reader
+ * had opened snapped shut mid-stream. Keeping the wrapper from the first call keeps the ancestry
+ * stable; only the header appears.
  */
 export function ToolRun({
   toolCallId,
@@ -66,6 +72,9 @@ export function ToolRun({
 
   const named = tools.slice(0, NAMED_TOOLS).join(", ");
   const label = tools.length > NAMED_TOOLS ? `${named}, ${tr("session.round.toolRunMore")}` : named;
+  /* A run of one draws no header, so there is nothing to fold and its body is always on screen. */
+  const grouped = count > 1;
+  const open = !grouped || expanded;
 
   return (
     <div
@@ -74,38 +83,48 @@ export function ToolRun({
       // `ml-2` under the agent's column, monospace, and the same measure. See `INDENTED_MEASURE`.
       className="ml-2 max-w-[calc(100%-2.5rem)] font-mono text-xs leading-relaxed"
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={bodyId}
-        onClick={toggle}
-        className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
-      >
-        {/* The dot is the run's status, drawn the way `TranscriptToolCall` draws a call's, and
-            `aria-hidden` for the same reason: colour alone is the cue a reader who cannot see it does
-            not get, so the count beside it carries the words. */}
-        <span
-          aria-hidden
-          className={cn(
-            "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
-            failed ? "bg-destructive" : "bg-muted-foreground/60",
-          )}
-        />
-        <span className="min-w-0 truncate text-foreground">
-          {tr("session.round.toolRun", { tools: label })}
-          <span className="text-muted-foreground">{` · ${tr("session.round.toolCalls", { count })}`}</span>
-        </span>
-        <span aria-hidden className="shrink-0 opacity-60">
-          {expanded ? "▾" : "▸"}
-        </span>
-      </button>
+      {grouped ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={toggle}
+          className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
+        >
+          {/* The dot is the run's status, drawn the way `TranscriptToolCall` draws a call's, and
+              `aria-hidden` for the same reason: colour alone is the cue a reader who cannot see it
+              does not get. Which is why `failed` is also carried **in words** below — a collapsed run
+              that swallowed an error was otherwise indistinguishable from one that succeeded to
+              anybody not seeing the red. Raised by an independent review pass. */}
+          <span
+            aria-hidden
+            className={cn(
+              "mt-[0.4em] h-1.5 w-1.5 shrink-0 rounded-full",
+              failed ? "bg-destructive" : "bg-muted-foreground/60",
+            )}
+          />
+          <span className="min-w-0 truncate text-foreground">
+            {tr("session.round.toolRun", { tools: label })}
+            <span className={cn(failed ? "text-destructive" : "text-muted-foreground")}>
+              {` · ${tr("session.round.toolCalls", { count })}`}
+              {failed ? ` · ${tr("session.round.someFailed")}` : ""}
+            </span>
+          </span>
+          <span aria-hidden className="shrink-0 opacity-60">
+            {expanded ? "▾" : "▸"}
+          </span>
+        </button>
+      ) : null}
       {/*
         Unmounted rather than hidden when closed. A run can hold twenty calls, each with its own
         output, and a `hidden` subtree is still twenty calls' worth of DOM — which is the cost
         `WindowedMessages` exists to bound. It is also what keeps a closed run out of the
         accessibility tree without an `aria-hidden` that would have to be kept in step.
+
+        The element itself is present in both states, so a call inside it keeps its ancestry — and its
+        open/closed state — as the run grows past one. See the note at the top of this file.
       */}
-      {expanded ? <div id={bodyId}>{children}</div> : null}
+      {open ? <div id={bodyId}>{children}</div> : null}
     </div>
   );
 }
