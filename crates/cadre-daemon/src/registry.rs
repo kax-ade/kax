@@ -139,6 +139,32 @@ impl AdapterRegistry {
         }
     }
 
+    /// The adapters a model harvest should ask, for one vendor or for all of them.
+    ///
+    /// **One per vendor, not one per adapter**, and that is the whole reason this is a method rather
+    /// than a filter at the call site. A vendor has several adapters — claude has `sdk` and `pty` —
+    /// and they share one process-wide [`cadre_adapter::models::ModelCatalog`], keyed on the
+    /// executable rather than on the adapter. So asking both would start two `claude` processes to
+    /// fill one memo, and the second would find the first's answer already there. Registration order
+    /// decides which one is asked, exactly as [`Self::resolve`] lets it decide.
+    ///
+    /// `None` asks every vendor this build supports, which is what a settings page recovering from
+    /// an upgrade wants: it cannot know which vendor went stale until it has asked.
+    #[must_use]
+    pub fn harvesters(&self, vendor: Option<Vendor>) -> Vec<Arc<dyn AgentAdapter>> {
+        let mut out: Vec<Arc<dyn AgentAdapter>> = Vec::new();
+        for (_, adapter) in &self.by_id {
+            if vendor.is_some_and(|wanted| adapter.vendor() != wanted) {
+                continue;
+            }
+            if out.iter().any(|seen| seen.vendor() == adapter.vendor()) {
+                continue;
+            }
+            out.push(Arc::clone(adapter));
+        }
+        out
+    }
+
     /// Every vendor this build has an adapter for, whether or not the machine can run it.
     #[must_use]
     pub fn supported_vendors(&self) -> Vec<Vendor> {

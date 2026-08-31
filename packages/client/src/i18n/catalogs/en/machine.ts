@@ -428,6 +428,24 @@ export const machine = {
 
     models: {
       heading: "Models",
+      /**
+       * The control that asks the machine to read its vendor's model list again.
+       *
+       * Worded as "Refresh" rather than "Re-harvest": the reader is not being asked to know that a
+       * list is memoised on a binary's mtime, only that this is how they get a current one after
+       * updating the CLI.
+       */
+      refresh: "Refresh",
+      refreshing: "Refreshing...",
+      /**
+       * Why it exists, on the control's own tooltip, because the cause is invisible: the list went
+       * stale when the *vendor* updated itself, which is not something CADRE did or can announce.
+       *
+       * It says a process starts, since that is the one consequence worth consenting to.
+       */
+      refreshWhy:
+        "Ask this machine to read {{vendor}}'s model list again. Starts {{vendor}} briefly to do "
+        + "it — useful after updating it, which retires the list CADRE had.",
       lead: "The ids {{machine}} can start {{vendor}} with.",
       /**
        * Measured, not cautious boilerplate: under a proxy base URL, `claude-fable-5` worked while

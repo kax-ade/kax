@@ -239,6 +239,17 @@ impl dm::AgentAdapter for BridgedAdapter {
         self.inner.harvest()
     }
 
+    /// Forwarded verbatim, with **no provider profile applied** — unlike `start` below.
+    ///
+    /// That asymmetry is deliberate. A session is started under the machine's active profile because
+    /// the turn it runs has to authenticate; a harvest reads the list the *binary* ships with, which
+    /// `control_request/initialize` answers before any credential applies. Injecting an endpoint
+    /// here would make the answer depend on which profile happened to be active, which is a
+    /// different question (`machine.providers.discover` asks that one, over HTTP).
+    async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        self.inner.refresh_models().await
+    }
+
     /// Start a session, **with the machine's active provider profile under the binding's own env**.
     ///
     /// This is the whole of the credential injection #408 deferred, and it is three lines because
