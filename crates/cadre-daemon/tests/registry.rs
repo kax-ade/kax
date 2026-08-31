@@ -32,6 +32,34 @@ fn registry(adapters: Vec<Arc<FakeAdapter>>) -> AdapterRegistry {
     registry
 }
 
+/// **One harvester per vendor**, which is what stops a refresh starting two processes to fill one
+/// memo.
+///
+/// claude has two adapters — `sdk` and `pty` — and they share the process-wide `ModelCatalog`, which
+/// is keyed on the *executable* rather than on the adapter. So asking both would launch two
+/// `claude`s, and the second would find the first's answer already filed. A caller filtering the
+/// registry itself is the version of this that gets it wrong, which is why the rule lives here.
+#[test]
+fn harvesters_names_one_adapter_per_vendor() {
+    let r = registry(vec![
+        adapter("claude", Vendor::Claude, Some(SessionMode::Sdk), None),
+        adapter("claude/pty", Vendor::Claude, Some(SessionMode::Pty), None),
+        adapter("codex", Vendor::Codex, Some(SessionMode::Sdk), None),
+    ]);
+
+    let all: Vec<String> = r.harvesters(None).iter().map(|a| a.id().to_string()).collect();
+    // Registration order decides which of claude's two is asked, exactly as `resolve` lets it.
+    assert_eq!(all, vec!["claude".to_string(), "codex".to_string()]);
+
+    let claude: Vec<String> =
+        r.harvesters(Some(Vendor::Claude)).iter().map(|a| a.id().to_string()).collect();
+    assert_eq!(claude, vec!["claude".to_string()]);
+
+    // A vendor this build has no adapter for asks nothing, rather than falling back to every vendor
+    // — which is the failure mode a `filter` that forgets its `None` case produces.
+    assert!(r.harvesters(Some(Vendor::Gemini)).is_empty());
+}
+
 /// The product fact — "CADRE knows how to drive codex" — which is useless on its own as an
 /// advertisement. That is exactly the mistake the `supported`/`available` pair exists to stop
 /// repeating: this list was once reported as what the machine can run.

@@ -151,6 +151,10 @@ pub struct DaemonHost {
     /// Answers the `machine.models.*` pair when set. Optional for the same reason `projects` is:
     /// the tests that only exercise `daemon.info` build a host with nothing else attached.
     models: Option<Arc<crate::models::ModelsStore>>,
+    /// Re-harvests the vendor model lists for `machine.models.refresh`. Optional like `models`, and
+    /// absent means the command is *refused* rather than answered from the memo — a refresh that
+    /// silently returned the stale list would be indistinguishable from one that worked.
+    refresh_models: Option<crate::models::RefreshModels>,
     /// Answers `session.search` when set. Optional like `projects` and for the same reason, and the
     /// same instance the relay chain holds -- see [`crate::search`], whose header records why one
     /// service serves both surfaces.
@@ -218,6 +222,7 @@ impl DaemonHost {
             search: None,
             history: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            refresh_models: None,
         }
     }
 
@@ -235,6 +240,14 @@ impl DaemonHost {
     ) -> Self {
         self.models = Some(store);
         self.advertised_models = advertised;
+        self
+    }
+
+    /// Let `machine.models.refresh` re-harvest. Without it the command is refused rather than
+    /// silently answered from the memo it exists to bypass.
+    #[must_use]
+    pub fn with_model_refresh(mut self, refresh: crate::models::RefreshModels) -> Self {
+        self.refresh_models = Some(refresh);
         self
     }
 
@@ -490,6 +503,55 @@ impl SessionHost for DaemonHost {
                 }
                 // No store attached: fall through rather than reply. A daemon built without one
                 // cannot answer, and a silent success would be worse than the caller's own timeout.
+            }
+            /*
+              The one models command that cannot be answered here, and the reason is time.
+
+              A harvest starts a vendor process and waits up to `MODEL_HARVEST_TIMEOUT` (30s) for its
+              handshake. `SessionHost::handle` is synchronous and every other command on this path
+              answers from memory, so doing it inline would block the socket's dispatch for half a
+              minute -- every session event, every keystroke, behind one button.
+
+              So it runs in a task and answers when it is done. The reply is built by handing
+              `answer` a *read* command: the refresh's contract is that it resolves to the same
+              `machine.models.result` a read does, and synthesising the read is how that stays one
+              code path rather than two that can drift about what a result contains.
+            */
+            ClientCommand::MachineModelsRefreshCmd(cmd) => {
+                if let (Some(store), Some(refresh)) = (&self.models, &self.refresh_models) {
+                    let store = Arc::clone(store);
+                    let advertised = Arc::clone(&self.advertised_models);
+                    let refresh = Arc::clone(refresh);
+                    let now = Arc::clone(&self.now);
+                    let ctx = Arc::clone(ctx);
+                    let (vendor, machine_id, request_id) =
+                        (cmd.vendor, cmd.machine_id.clone(), cmd.request_id.clone());
+                    tokio::spawn(async move {
+                        refresh(vendor).await;
+                        let read = ClientCommand::MachineModelsReadCmd(
+                            cadre_protocol::generated::MachineModelsReadCmd {
+                                r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE
+                                    .to_string(),
+                                machine_id,
+                                request_id,
+                            },
+                        );
+                        if let Some(event) =
+                            crate::models::answer(&store, &move || advertised(), true, &*now, &read)
+                        {
+                            ctx.reply(&event);
+                        }
+                    });
+                    return;
+                }
+                // Refused rather than answered from the memo. A refresh exists to bypass the memo,
+                // so replying with it would report success for the one thing that did not happen.
+                ctx.reply(&crate::models::refusal(
+                    "this daemon cannot re-read its vendors' model lists",
+                    cmd.request_id.clone(),
+                    &*self.now,
+                ));
+                return;
             }
             // The Providers page's own pair, gated the same way and for the same reason: the local
             // socket is the person at the keyboard, so the write permit is unconditional here and

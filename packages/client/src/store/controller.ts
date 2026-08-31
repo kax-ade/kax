@@ -413,6 +413,24 @@ export interface Controller {
    */
   readMachineModels(machineId: string): Promise<MachineModelsSnapshot>;
   /**
+   * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
+   * and return the state afterwards.
+   *
+   * The one method here that costs a process, and the reason is that the memo cannot be waited out.
+   * A model list is harvested from a session's own handshake and keyed on the vendor executable's
+   * size and mtime, so a `claude` that updates itself *correctly* invalidates its own entry — and
+   * nothing refills it until the next session runs. A reader who has just upgraded and opened this
+   * page is looking at the built-in floor with no way to ask for better.
+   *
+   * `vendor` omitted harvests every vendor the machine has an adapter for, which is what a page
+   * recovering from an upgrade wants: it cannot know which vendor went stale until it has asked.
+   *
+   * Resolves with the same snapshot {@link readMachineModels} returns, so a caller needs no second
+   * round trip. Rejects on the daemon's refusal (a build with no way to re-harvest) and on
+   * {@link ControllerOptions.modelRefreshTimeoutMs}.
+   */
+  refreshMachineModels(machineId: string, vendor?: Vendor): Promise<MachineModelsSnapshot>;
+  /**
    * Replace the user-added ids for one vendor on one machine, and return the state after the write.
    *
    * **A whole-list replace**, because that is the command's shape and not an accident of this
@@ -595,6 +613,16 @@ export interface ControllerOptions {
    * report a client timeout for a case the machine was about to explain properly.
    */
   discoveryTimeoutMs?: number;
+  /**
+   * The deadline on {@link Controller.refreshMachineModels}. Defaults to 40s.
+   *
+   * Its own knob and the longest of the three, for {@link discoveryTimeoutMs}'s reason applied to a
+   * *local* process: a refresh starts the vendor's own CLI and waits up to 30s for its handshake
+   * (`MODEL_HARVEST_TIMEOUT`), so a client deadline under that would report a client timeout for a
+   * harvest the daemon was still about to file. The extra ten seconds cover the spawn itself, which
+   * on a cold binary is not instant.
+   */
+  modelRefreshTimeoutMs?: number;
   fetchImpl?: typeof fetch;
   /**
    * Where a failure with **no session to render it on** is said out loud.
@@ -793,6 +821,7 @@ export function keyAccessHandlers(
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  const modelRefreshTimeoutMs = options.modelRefreshTimeoutMs ?? 40_000;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
   // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
   // engine cannot mint the same correlation id. A supplied client belongs to its supplier and is
@@ -1835,13 +1864,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     machineId: string,
     what: string,
     command: (requestId: string) => ClientCommandMsg,
+    /**
+     * Longer than `fsTimeoutMs` for the one command whose work is a vendor process rather than a
+     * file read. See {@link ControllerOptions.modelRefreshTimeoutMs}; every other caller wants the
+     * shared deadline and says so by omitting this.
+     */
+    timeoutMs: number = fsTimeoutMs,
   ): Promise<MachineModelsSnapshot> {
     return new Promise<MachineModelsSnapshot>((resolve, reject) => {
       const requestId = nextRequestId();
       const timer = setTimeout(() => {
         pendingModels.delete(requestId);
         reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
+      }, timeoutMs);
       pendingModels.set(requestId, { resolve, reject, timer, machineId, seq: ++modelsIssued });
       // `send` reports whether anything carried the frame. A command that never left would otherwise
       // sit for the full timeout before saying so, and the reason it did not leave (no connection,
@@ -3197,6 +3232,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
+    },
+    refreshMachineModels(machineId, vendor) {
+      return askModels(
+        machineId,
+        `machine.models.refresh ${machineId}`,
+        (requestId) => ({ type: "machine.models.refresh", machineId, requestId, ...(vendor ? { vendor } : {}) }),
+        modelRefreshTimeoutMs,
+      );
     },
     writeMachineModels(machineId, vendor, ids, expectedVersion, defaultModel) {
       // `[...ids]`, because the command is validated as a mutable array and the caller's list is
