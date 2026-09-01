@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef } from "react";
-import { Cpu } from "lucide-react";
+// `Bot` is the provider's mark in the new-chat card too, deliberately: the same idea gets the same
+// glyph, so the pane and the card that made it read as one control set.
+import { Bot, Cpu } from "lucide-react";
 import { vendorCanSetModel } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
@@ -227,6 +229,51 @@ export function ComposerModelPicker({
 
   return (
     <>
+      {/*
+        **The provider, said out loud, and permanently dead.**
+
+        The composer named the model and never the thing running it, so a reader with a Claude pane
+        and a Codex pane open side by side had only the model ids to tell them apart — and those are
+        exactly the strings that stop being self-explanatory the moment an endpoint proxies them
+        (`ModelIdLine` exists because of that). The new-chat card has always shown provider *and*
+        model together; this makes the pane that the card produced agree with it.
+
+        A disabled `Select` rather than a plain label, and the shape is the message: it is the same
+        control the draft card offers, in the same pill, so a reader recognises what it is and that it
+        is not offered here. Which it is not, and cannot be — the provider is chosen when the session
+        is spawned and there is no protocol verb that changes it afterwards. `session.setModel` moves
+        a model inside one vendor; swapping the vendor would be a different agent process holding a
+        different conversation, which is a new session rather than a rebind.
+
+        Disabled *unconditionally*, then, and not from `disabled` above: that variable is about
+        whether the reader may write here, and a writable session's provider is no more changeable
+        than a read-only one's. Tying it to `disabled` would have implied it becomes live once the
+        turn ends.
+      */}
+      <Select value={vendor ?? ""} disabled>
+        <SelectTrigger
+          data-testid="composer-provider"
+          aria-label={t("session.transcript.providerAria")}
+          title={t("session.transcript.providerWhy")}
+          className={COMPOSER_PILL}
+        >
+          <Bot className={COMPOSER_PILL_ICON} aria-hidden />
+          <span className="truncate">
+            <SelectValue placeholder={t("session.transcript.providerPlaceholder")} />
+          </span>
+        </SelectTrigger>
+        {/*
+          One item, and it is the running vendor. A disabled trigger never opens this, so it exists
+          only to give `SelectValue` something to render the label from — Radix reads the selected
+          item's text, and with an empty list the trigger falls back to the placeholder and the pill
+          would say `Provider` over a live Claude session.
+        */}
+        <SelectContent>
+          {vendor === undefined ? null : (
+            <SelectItem value={vendor}>{vendor}</SelectItem>
+          )}
+        </SelectContent>
+      </Select>
       <Select
         // The *option's* id rather than the running one, which differ by the modifier when the
         // session is at 1M. See {@link selected}.
