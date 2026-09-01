@@ -29,7 +29,7 @@
  * screenshot.
  */
 
-import { DATA_PART, type CadreRoundSpan } from "./convert.js";
+import { DATA_PART, type CadreRoundOutcome, type CadreRoundSpan } from "./convert.js";
 
 /**
  * What this module needs of a thread message, and nothing more.
@@ -71,10 +71,43 @@ export interface Round {
    * round, and a message cannot see its siblings.
    */
   readonly tailMessageId: string | undefined;
+  /**
+   * The message holding the round's **last act**, when that act was work rather than speech.
+   *
+   * `undefined` whenever {@link tailMessageId} is set: a round that ended on speech already keeps its
+   * closing paragraph on screen, and naming a second closing thing would pull two items out of one
+   * folded round.
+   *
+   * # Why a folded round has to show something
+   *
+   * A round that stopped mid-work — interrupted, cancelled, the process gone — used to fold to its
+   * header and nothing else, because it has no answer and every tool call is "intermediate". So the
+   * one round a reader most needs to look at, the one that did *not* finish, was the one that showed
+   * least: a grey line saying how long it ran, with no sign of what it was doing when it stopped.
+   *
+   * The last thing it did is the closest thing it has to an answer, so it stays on screen with the
+   * round folded, and the renderer opens it. The rest of the work still folds away, which is what
+   * keeps this from being "give up on folding".
+   */
+  readonly closingMessageId: string | undefined;
   /** How many tool calls the round made, for the summary row. */
   readonly toolCalls: number;
-  /** An errored tool call, or an `error` part, anywhere in the round. */
+  /**
+   * An errored tool call, or an `error` part, anywhere in the round.
+   *
+   * **A statement about a step, not about the round** — which is why {@link outcome} exists beside
+   * it and why the header no longer says "something failed". A round that greps a missing path,
+   * notices, and finishes the job has `failed: true` and ended perfectly well.
+   */
   readonly failed: boolean;
+  /**
+   * How the round ended, in the daemon's own words, or `undefined` when nothing said.
+   *
+   * Read off the prompt's {@link CadreRoundSpan} rather than derived here, for the reason the span
+   * itself records: the lifecycle edge that carries it renders no row, so this module cannot see it.
+   * Absent for a round still running and for any transcript with no lifecycle edges in it.
+   */
+  readonly outcome: CadreRoundOutcome | undefined;
   /** The prompt's stamp; `undefined` when the transcript carries none. */
   readonly startedAt: string | undefined;
   /** The last stamp in the round. Equal to `startedAt` for a round nothing has answered. */
@@ -304,6 +337,95 @@ export function splitRounds(messages: readonly RoundMessageLike[]): readonly Rou
   return rounds;
 }
 
+/**
+ * Every round in a conversation, as the little the **nav rail** needs of one.
+ *
+ * # Why the rail cannot use {@link splitRounds}
+ *
+ * It did, and that is the defect this fixes: the rail was handed the runtime's thread messages, which
+ * are the *window* rather than the conversation (see `TranscriptRuntimeProvider`). So an index of the
+ * whole transcript showed dots only for the hundred-odd messages currently mounted — a control whose
+ * job is "show me where everything is" quietly showing where a slice of it is, with no indication
+ * that it was doing so. The rail has to see all of it, so it reads the conversation directly.
+ *
+ * # Why it is a separate, cheaper pass
+ *
+ * `splitRounds` runs {@link planAgentRun} over every part of every agent message, which is exactly
+ * the linear cost the window exists to keep off the hot path — running it over the full conversation
+ * on every event would put it straight back. This reads one field off each **human** turn and skips
+ * everything else, so it is a scan of the array rather than of its contents.
+ *
+ * The price is that a stub knows nothing about the round's tool calls, `failed` included. That is the
+ * caller's to fill in: `RoundNav` merges the richer {@link Round} for whichever rounds are mounted
+ * and shows the rest by {@link RoundStub.outcome}, which comes off the prompt's own metadata and so
+ * is available for every round whether or not it is on screen.
+ */
+export function indexRounds(
+  messages: readonly RoundMessageLike[],
+  /**
+   * Stubs from the previous call, keyed on the message object, so an unchanged prompt is not
+   * re-derived. Optional: a caller with nothing to reuse simply omits it.
+   *
+   * **This is not a micro-optimisation, and a review pass was right to press on it.** A live
+   * transcript hands this a *new* array on every event — `createMessageMemo` keeps the message
+   * objects but rebuilds the list — so a plain memo on array identity re-runs the whole scan per
+   * token. The scan itself is cheap; {@link firstLine} is not, because it splits the prompt and then
+   * spreads it into an array of **code points**, which is an allocation proportional to the prompt's
+   * length. Per prompt, per event, over the whole conversation, on the hot path the window exists to
+   * keep clear.
+   *
+   * Keyed on the message *object* rather than on its id, because identity is what the memo actually
+   * preserves and an id can be absent. That is only sound because `createMessageMemo` reuses an
+   * object exactly when the new one is **deeply equal** to it (see `equivalent`): a prompt whose
+   * round span moved — a new `endedAt`, an outcome arriving — is therefore a different object and
+   * misses the cache, which is what keeps a live round's verdict from being frozen at its first read.
+   *
+   * The `index` is re-checked rather than assumed: a `session.history` prepend shifts every position,
+   * and a stub is only reusable if its own is still right.
+   *
+   * A **`WeakMap`**, and that is not interchangeable with a `Map` here. The running round's prompt is
+   * superseded on every event of its own round, so a strong map would retain one dead entry per
+   * event for the life of the pane — a leak proportional to the session, in the component that exists
+   * to bound exactly that.
+   */
+  cache?: WeakMap<RoundMessageLike, RoundStub>,
+): readonly RoundStub[] {
+  const stubs: RoundStub[] = [];
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== "user") continue;
+    const reused = cache?.get(message);
+    if (reused !== undefined && reused.index === index) {
+      stubs.push(reused);
+      continue;
+    }
+    const span = spanOf(message);
+    const stub: RoundStub = {
+      key: message.id ?? "",
+      index,
+      prompt: firstLine(promptTextOf(message)),
+      outcome: span?.outcome,
+    };
+    cache?.set(message, stub);
+    stubs.push(stub);
+  }
+  return stubs;
+}
+
+/** One round, as much of it as an index of the whole conversation can afford to know. */
+export interface RoundStub {
+  /** The prompt's id — the same key {@link Round.key} carries, so the two join on it. */
+  readonly key: string;
+  /**
+   * Where the prompt sits in the **conversation**, so a rail click can mount a round that is above
+   * the window. See `TranscriptWindow.reveal`.
+   */
+  readonly index: number;
+  /** The prompt's first line, capped — the dot's accessible name and its tooltip. */
+  readonly prompt: string;
+  /** How the round ended, from the prompt's span. `undefined` while it runs, or when nothing said. */
+  readonly outcome: CadreRoundOutcome | undefined;
+}
+
 function roundOf(messages: readonly RoundMessageLike[]): Round {
   const first = messages[0];
   const prompt = first?.role === "user" ? first : undefined;
@@ -316,8 +438,17 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
   // By position, so an agent message with no `id` still owns the tail it has — see
   // `tailOwnerIndex`. The id below is for the renderer, which has one for every message.
   const tailIndex = tailOwnerIndex(agents);
+  /**
+   * The last agent message that draws anything, for a round with no answer. See
+   * {@link Round.closingMessageId}.
+   *
+   * Tracked in this loop rather than found in a second one, because "draws anything" is exactly what
+   * `planAgentRun` decides and re-deriving it would be a second opinion about the same question.
+   */
+  let closingIndex: number | undefined;
   for (const [index, message] of agents.entries()) {
     for (const slot of planAgentRun(message.content ?? [], index === tailIndex)) {
+      closingIndex = index;
       if (slot.kind === "tool-run") {
         toolCalls += slot.indices.length;
         hasIntermediate = true;
@@ -348,8 +479,14 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     messageIds: messages.map((message) => message.id ?? ""),
     agentMessageIds: agents.map((message) => message.id ?? ""),
     tailMessageId: tailIndex === undefined ? undefined : agents[tailIndex]?.id,
+    // Only when there is no answer: a round that ended on speech already shows its last act, and
+    // naming a second one would fold two things out of the same round. See the field's doc.
+    closingMessageId: tailIndex !== undefined || closingIndex === undefined
+      ? undefined
+      : agents[closingIndex]?.id,
     toolCalls,
     failed,
+    outcome: span?.outcome,
     startedAt: span?.startedAt,
     endedAt: span?.endedAt,
     hasIntermediate,
@@ -440,9 +577,20 @@ function tailIndexOf(parts: readonly unknown[]): number | undefined {
 function spanOf(prompt: RoundMessageLike | undefined): CadreRoundSpan | undefined {
   const span = prompt?.metadata?.custom?.["round"];
   if (typeof span !== "object" || span === null) return undefined;
-  const { startedAt, endedAt } = span as Partial<CadreRoundSpan>;
+  const { startedAt, endedAt, outcome } = span as Partial<CadreRoundSpan>;
   if (typeof startedAt !== "string" || typeof endedAt !== "string") return undefined;
-  return { startedAt, endedAt };
+  /*
+    Validated against the vocabulary rather than passed through, for the same reason the ends are: an
+    archive written by a newer client can carry a value this build has no word for, and a header that
+    printed whatever string it found would put an untranslated wire value on the row.
+
+    A value that fails the check degrades to `"unknown"` rather than to `undefined`, and the
+    distinction is the one {@link CadreRoundOutcome} documents: the round *did* report an end, so
+    nothing downstream may go back to inferring one from the tool calls.
+  */
+  if (typeof outcome !== "string") return { startedAt, endedAt };
+  const known = outcome === "done" || outcome === "cancelled" || outcome === "failed";
+  return { startedAt, endedAt, outcome: known ? outcome : "unknown" };
 }
 
 function promptTextOf(prompt: RoundMessageLike | undefined): string {

@@ -41,7 +41,15 @@ import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { AssistantPart, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
-import { planAgentRun, splitRounds, type Round, type RoundMessageLike } from "./rounds.js";
+import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
+import {
+  indexRounds,
+  planAgentRun,
+  splitRounds,
+  type Round,
+  type RoundMessageLike,
+  type RoundStub,
+} from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
 import { ToolRun } from "./ToolRun.js";
 import { ViewerProvider } from "./viewer.js";
@@ -262,6 +270,23 @@ interface TranscriptWindow {
   /** Mount one more step upwards, from wherever the window currently starts. */
   extend: () => void;
   /**
+   * Every round in the **conversation**, not in the window — the nav rail's index.
+   *
+   * Published from here because here is the only place that holds the whole conversation: everything
+   * below the runtime sees a slice. See {@link indexRounds} for why it is a cheaper pass than
+   * `splitRounds` rather than the same one run twice.
+   */
+  rounds: readonly RoundStub[];
+  /**
+   * Mount far enough back that the message at `index` is on screen, for a rail click on a round the
+   * window is holding back.
+   *
+   * Distinct from {@link extend}, which steps a fixed amount and knows nothing about a destination.
+   * Jumping thirty rounds up would otherwise mean pressing a dot and watching nothing happen, since
+   * the element the rail scrolls to is not in the document.
+   */
+  reveal: (index: number) => void;
+  /**
    * The reader has reached the top of everything this client holds. See
    * {@link TranscriptRuntimeProvider}'s `onReachedStart`.
    *
@@ -281,6 +306,8 @@ const WHOLE_CONVERSATION: TranscriptWindow = {
   sessionId: "",
   atBottom: { current: true },
   extend: () => {},
+  rounds: [],
+  reveal: () => {},
   reachedStart: { current: undefined },
 };
 
@@ -427,9 +454,61 @@ export function TranscriptRuntimeProvider({
     setRequestedStart(Math.max(0, committedStart.current - WINDOW_STEP));
   }, []);
 
+  /**
+   * The rail's index of the whole conversation.
+   *
+   * Memoized on the conversation like everything else derived from it — but that memo alone is not
+   * enough, and an independent review pass was right to say so: a live transcript hands this a new
+   * array on every event, so the memo misses per token and the scan runs over the *whole*
+   * conversation each time. The cache is what makes the miss cheap; see {@link indexRounds} for why
+   * the expensive part is `firstLine` rather than the walk.
+   *
+   * A `useRef` rather than a module-level cache, so it dies with the pane instead of outliving every
+   * conversation the app has ever opened.
+   */
+  const stubCache = useRef<WeakMap<RoundMessageLike, RoundStub>>(new WeakMap());
+  const rounds = useMemo(
+    () => indexRounds(conversation as readonly RoundMessageLike[], stubCache.current),
+    [conversation],
+  );
+
+  /**
+   * Mount back to a message the window is holding behind, for a rail jump.
+   *
+   * **`atBottom` has to be cleared, and forgetting it makes this silently do nothing.** The window is
+   * derived through {@link liveWindowStart}, which slides straight back to the tail while the reader
+   * is pinned to the end — so a request to mount 4,000 messages earlier, made from the bottom of a
+   * live transcript, would be granted and revoked in the same render. Writing the ref is not a lie
+   * about where the reader is: pressing a dot in the rail *is* leaving the end, and the scroll that
+   * follows is what makes it true a frame later.
+   *
+   * `Math.min`, so a jump never *shrinks* the window under a reader who has already opened more of it.
+   *
+   * # What this costs, said out loud
+   *
+   * The window is a **suffix** (`conversation.slice(start)`), so mounting a round means mounting
+   * everything after it too: pressing the first dot of a five-thousand-message conversation mounts
+   * all five thousand. A review pass raised that as a defect and it is worth answering rather than
+   * only noting, because the answer is the design's and not this function's.
+   *
+   * {@link WindowedMessages} already accepts exactly this trade for `extend`, in as many words: "a
+   * reader who scrolls to the beginning of a 5,000-message transcript ends up with what the whole
+   * transcript used to cost on arrival. That is deliberate — 'the reader asked for all of it' is a
+   * different case from 'the agent emitted a token'." A rail jump is the same request arriving by
+   * one click instead of forty scrolls, and there is no cheaper way to *show* that round: any route
+   * to it mounts the same suffix.
+   *
+   * Bounding it would mean a windowing scheme with two edges rather than one — a real change, with a
+   * scroll-anchoring problem at each end — and is not something to smuggle in behind a nav rail.
+   */
+  const reveal = useCallback((index: number) => {
+    atBottom.current = false;
+    setRequestedStart((current) => Math.min(current, Math.max(0, index)));
+  }, []);
+
   const liveWindow = useMemo<TranscriptWindow>(
-    () => ({ start, sessionId, atBottom, extend, reachedStart }),
-    [start, sessionId, extend],
+    () => ({ start, sessionId, atBottom, extend, rounds, reveal, reachedStart }),
+    [start, sessionId, extend, rounds, reveal],
   );
 
   const onNew = useCallback(
@@ -478,7 +557,7 @@ function AssistantMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { expanded, tailMessageId } = useRoundState();
+  const { expanded, tailMessageId, closingMessageId } = useRoundState();
   const { sessionId } = useContext(WindowContext);
 
   /*
@@ -491,14 +570,31 @@ function AssistantMessage() {
     [content, id, tailMessageId],
   );
 
+  /*
+    **A round that ended on work still shows what it was doing when it stopped.**
+
+    Folding used to leave such a round as its header and nothing else: it has no answer, and every
+    tool call is `intermediate`. So the round a reader most needs to look at — the one that was
+    cancelled, interrupted, or whose process died — was the one that showed least. Its last act is
+    the closest thing it has to an answer, so that one slot survives the fold and is drawn open; the
+    rest of the work still folds away, which is what keeps this from being "stop folding".
+
+    Only in the *closing* message, and only its final slot — `rounds.ts` decides which message that
+    is, because a message cannot see its siblings.
+  */
+  const closes = closingMessageId !== undefined && id === closingMessageId;
+  const lastSlot = slots.length - 1;
+
   return (
     <MessagePrimitive.Root className="mt-2 flex w-full flex-col items-start gap-1.5">
       <SpeakerName name={tr(AGENT_SPEAKER_KEY)} />
-      {slots.map((slot) => {
-        // `intermediate` is the only visibility a fold hides: `always` is an outcome and `tail` is
-        // the answer. See `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
+      {slots.map((slot, position) => {
+        const closing = closes && position === lastSlot;
+        // `intermediate` is the only visibility a fold hides: `always` is an outcome, `tail` is the
+        // answer, and `closing` is the last act of a round that never produced one. See
+        // `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
         if (slot.kind === "tool-run") {
-          if (!expanded) return null;
+          if (!expanded && !closing) return null;
           const first = content[slot.indices[0] ?? 0];
           return (
             <ToolRun
@@ -508,6 +604,9 @@ function AssistantMessage() {
               tools={slot.tools}
               count={slot.indices.length}
               failed={slot.indices.some((index) => erroredCall(content[index]))}
+              // Shown *and* open: a closing run drawn collapsed would answer "what was it doing" with
+              // a row that has to be clicked, which is the state this exists to get out of.
+              openByDefault={closing}
             >
               {slot.indices.map((index) => (
                 <AssistantPart key={index} part={content[index]} />
@@ -515,7 +614,7 @@ function AssistantMessage() {
             </ToolRun>
           );
         }
-        if (slot.visibility === "intermediate" && !expanded) return null;
+        if (slot.visibility === "intermediate" && !expanded && !closing) return null;
         return <AssistantPart key={slot.index} part={content[slot.index]} />;
       })}
     </MessagePrimitive.Root>
@@ -622,33 +721,39 @@ function SpeakerCard({ name, userId, children }: { name: string; userId: string;
 }
 
 /**
- * A human turn - the reader's own on the right, anybody else's on the left under their name.
+ * A human turn: **on the right, under the name of whoever typed it** — always, whosever it is.
  *
- * The name is deliberately *not* shown for the reader's own turns (the side already says so) nor
- * on a continuation of the same person's previous turn, which is what keeps a back-and-forth from
- * turning into a column of repeated labels.
+ * # Why the side no longer means anything
+ *
+ * It used to: the reader's own turns went right, everybody else's went left, and the agent was on
+ * the left too. That reads well in a two-party chat and badly here, because a CADRE session is not
+ * one. A shared session has several humans in it, and a *mirrored* one has turns that carry no
+ * identity at all (`ownsUnattributed`) — so "left" meant three different things at once: another
+ * person, an unattributed human, and the agent. A reader scanning the column could not tell a
+ * colleague's prompt from the agent's reply by position, which is the one job position had.
+ *
+ * So position now says exactly one thing, and says it reliably: **right is a human, left is the
+ * agent.** Who the human is comes from the name above the bubble and the fill behind it, which are
+ * the two channels that can carry more than two values.
+ *
+ * # Which is why the name is now always drawn
+ *
+ * It was suppressed for the reader's own turns (the side said so) and for continuations. Neither
+ * argument survives: the side no longer distinguishes people, so dropping the name on a run of
+ * turns would leave a column of anonymous bubbles whose author changes silently in the middle. It
+ * is a `UserCard` trigger wherever the turn carries an id, so the name answers "who is this" both
+ * ways — read it, or click it.
+ *
+ * `grouped` still tightens the spacing, which is all it was ever really for.
  */
 function UserMessage() {
   const tr = useT();
   const { name, userId, mine, grouped } = useUserTurn();
   return (
     <MessagePrimitive.Root
-      className={cn(
-        "flex w-full flex-col gap-1",
-        mine ? "items-end" : "items-start",
-        grouped ? "mt-1" : "mt-4",
-      )}
+      className={cn("flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
     >
-      {/*
-        The *visible* rule is unchanged - no label on the reader's own turns, none on a continuation
-        of the same person's - and `visible` is what expresses it. The name itself is now always
-        present for a reader who cannot see the sides; see `SpeakerName`.
-      */}
-      <SpeakerName
-        name={humanSpeaker(tr, name, mine)}
-        userId={userId}
-        visible={!mine && !grouped && name.length > 0}
-      />
+      <SpeakerName name={humanSpeaker(tr, name, mine)} userId={userId} visible />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
@@ -666,14 +771,28 @@ function UserMessage() {
  * hook's `t` is what re-renders this label when the language changes.
  */
 function humanSpeaker(t: TFunction, name: string, mine: boolean): string {
-  if (mine) return t("session.transcript.you");
-  return name.length > 0 ? name : t("session.transcript.anotherPerson");
+  /*
+    **The person's own name wins over "you", where there is one**, which is a change from when this
+    label was invisible on the reader's own turns. A shared session's roster shows everybody by name,
+    and a column that called one of them `you` and the rest by name made the reader's own turns the
+    one row nobody else's transcript agreed with. `you` survives only where there is nothing else to
+    say — an unattributed turn this reader owns, which is every turn of a session they are driving
+    from their own keyboard.
+  */
+  if (name.length > 0) return name;
+  return mine ? t("session.transcript.you") : t("session.transcript.anotherPerson");
 }
 
 const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;
 
-/** Marks the scroll box, so the window below can find it without knowing the tree between. */
-const VIEWPORT_ATTR = "data-transcript-viewport";
+/*
+  `VIEWPORT_ATTR` moved to `useAnchoredToggle.ts` and is re-exported here.
+
+  It marks the scroll box so the window's effects below can find it without knowing the tree between,
+  and the rows *inside* the box now need the same lookup — an import of this module from `Round.tsx`
+  or `parts.tsx` would close a cycle, so the constant lives in the leaf both sides can reach.
+*/
+export { VIEWPORT_ATTR };
 
 /**
  * The id of the **first mounted message**, published on the window marker for readers outside.
@@ -1277,6 +1396,9 @@ export function TranscriptThread({
   const tr = useT();
   const messages = useAuiState(selectThreadMessages);
   const rounds = useMemo(() => splitRounds(messages as readonly RoundMessageLike[]), [messages]);
+  // The index of the *whole* conversation, for the rail. Computed above the runtime, because that is
+  // the only place the whole conversation exists — see `TranscriptWindow.rounds`.
+  const { rounds: allRounds, reveal } = useContext(WindowContext);
   /*
     **At most the last round**, and only while the session says it is working.
 
@@ -1298,9 +1420,29 @@ export function TranscriptThread({
   */
   const frame = useRef<HTMLDivElement>(null);
   return (
-    <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-      <div ref={frame} className="flex min-h-0 flex-1">
-      <RoundNav rounds={rounds} runningKey={runningKey} frameRef={frame} />
+    /*
+      **`bg-inherit` down to the scroll box, and it is load-bearing rather than tidy.**
+
+      The round header is a sticky band and has to be opaque, or the transcript scrolls through its
+      text. It cannot name a colour, though: this pane paints `--background` in the workbench layout
+      and `--card` in the buddy one, so `bg-background` there was a white slab on a grey pane. So the
+      band inherits, and `background-color: inherit` only carries a colour as far as the first
+      transparent element — which was every one of these. See `RoundHeader`.
+    */
+    <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col bg-inherit">
+      <div ref={frame} className="flex min-h-0 flex-1 bg-inherit">
+      {/*
+        Two round lists, and the difference is the point. `allRounds` is the whole conversation, which
+        is what an index of it has to be; `rounds` is the window, which is what is on screen and so
+        the only half that can carry a mounted round's tool-level state. See `indexRounds`.
+      */}
+      <RoundNav
+        rounds={allRounds}
+        mounted={rounds}
+        runningKey={runningKey}
+        frameRef={frame}
+        onReveal={reveal}
+      />
       {/*
         `role="log"`, because that is what this is: an append-only record whose newest entry is at
         the end. assistant-ui's `Viewport` renders a bare `div` with no role at all, so the region
@@ -1345,7 +1487,8 @@ export function TranscriptThread({
           too narrow to spare 5%. Together with `MEASURE` dropping its own inset, that makes every
           message exactly `panel − 2 × margin`, which is requirement 2.
         */
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-[max(1rem,5%)] py-2 text-sm [overflow-anchor:none]"
+        // `bg-inherit` continues the chain the sticky round header's fill rides on — see `Root` above.
+        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit px-[max(1rem,5%)] py-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.

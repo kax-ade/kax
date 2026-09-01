@@ -5,13 +5,24 @@ import { unstable_convertExternalMessages as convertExternalMessages } from "@as
 import type { SessionEventMsg } from "@cadre/protocol";
 
 import { DATA_PART, eventsToMessages, type ConverterMessage } from "./convert.js";
-import { dataPartName, planAgentRun, splitRounds, tailOwnerIndex, type RoundMessageLike } from "./rounds.js";
+import {
+  dataPartName,
+  indexRounds,
+  planAgentRun,
+  splitRounds,
+  tailOwnerIndex,
+  type RoundMessageLike,
+} from "./rounds.js";
 
 const text = (body: string) => ({ type: "text", text: body });
 const tool = (toolName: string, isError?: boolean) => ({ type: "tool-call", toolName, ...(isError === undefined ? {} : { isError }) });
 const data = (type: string, payload: unknown = {}) => ({ type, data: payload });
 
-function user(id: string, body: string, span?: { startedAt: string; endedAt: string }): RoundMessageLike {
+function user(
+  id: string,
+  body: string,
+  span?: { startedAt: string; endedAt: string; outcome?: string },
+): RoundMessageLike {
   return {
     id,
     role: "user",
@@ -23,6 +34,49 @@ function user(id: string, body: string, span?: { startedAt: string; endedAt: str
 function agent(id: string, content: readonly unknown[]): RoundMessageLike {
   return { id, role: "assistant", content };
 }
+
+describe("indexRounds", () => {
+  it("names every prompt, with where it sits and how its round ended", () => {
+    const index = indexRounds([
+      user("u1", "first\nand a second line nobody needs"),
+      agent("a1", [tool("Bash"), text("done")]),
+      user("u2", "second", { startedAt: "t0", endedAt: "t1", outcome: "failed" }),
+      agent("a2", [text("also done")]),
+    ]);
+    expect(index).toEqual([
+      { key: "u1", index: 0, prompt: "first", outcome: undefined },
+      { key: "u2", index: 2, prompt: "second", outcome: "failed" },
+    ]);
+  });
+
+  /**
+   * The whole reason this is a separate pass: the rail has to index the **conversation**, and the
+   * conversation is the only thing that knows about a round the window is holding back.
+   *
+   * Asserted as "more rounds than `splitRounds` finds in the window", because that comparison is
+   * exactly the bug — the rail was fed the runtime's messages, so a two-hundred-round conversation
+   * got a dozen dots and said nothing about the rest.
+   */
+  it("indexes rounds the window would have hidden", () => {
+    const whole: RoundMessageLike[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      whole.push(user(`u${i}`, `prompt ${i}`), agent(`a${i}`, [text("ok")]));
+    }
+    const window = whole.slice(-10);
+    expect(splitRounds(window)).toHaveLength(5);
+    expect(indexRounds(whole)).toHaveLength(40);
+    expect(indexRounds(whole)[0]).toMatchObject({ key: "u0", index: 0 });
+  });
+
+  it("skips everything that is not a human turn, tool results included", () => {
+    const index = indexRounds([
+      user("u1", "go"),
+      { id: "t1", role: "tool", content: [] },
+      agent("a1", [text("ok")]),
+    ]);
+    expect(index.map((round) => round.key)).toEqual(["u1"]);
+  });
+});
 
 describe("splitRounds", () => {
   it("opens a round at each user message and closes it before the next", () => {
@@ -419,6 +473,102 @@ describe("rounds over library-normalized messages", () => {
     );
     expect(rounds[0]?.startedAt).toBe("2026-08-31T10:00:00.000Z");
     expect(rounds[0]?.endedAt).toBe("2026-08-31T10:04:12.000Z");
+  });
+
+  /**
+   * The defect the round header's word exists to fix, end to end through the real converter.
+   *
+   * The agent runs a command, it fails, it retries, it finishes — and the round ends `end_turn`. The
+   * header used to read "something failed" over that, because it inferred the verdict from the calls
+   * rather than reading the one the session actually reported.
+   *
+   * Both halves are asserted: `failed` is still true (a call in there really did error, and the tool
+   * run says so) and `outcome` is `done`. A fix that simply stopped tracking `failed` would pass a
+   * one-sided version of this test and lose the signal the tool run needs.
+   */
+  it("reports a round that recovered from a failed call as done, not as failed", () => {
+    const rounds = splitRounds(
+      threadOf([
+        evt(1, "user_message", { text: "run the suite" }, "2026-08-31T10:00:00.000Z"),
+        evt(2, "tool_call", { id: "t1", name: "Bash", input: { command: "pnpm test" } }, "2026-08-31T10:00:01.000Z"),
+        evt(3, "tool_result", { id: "t1", output: "ENOENT", isError: true }, "2026-08-31T10:00:02.000Z"),
+        evt(4, "tool_call", { id: "t2", name: "Bash", input: { command: "cd x && pnpm test" } }, "2026-08-31T10:00:03.000Z"),
+        evt(5, "tool_result", { id: "t2", output: "ok" }, "2026-08-31T10:00:04.000Z"),
+        evt(6, "assistant_text", { text: "green" }, "2026-08-31T10:00:05.000Z"),
+        evt(7, "state_update", { state: "idle", stopReason: "end_turn" }, "2026-08-31T10:00:06.000Z"),
+      ]),
+    );
+    expect(rounds[0]?.outcome).toBe("done");
+    expect(rounds[0]?.failed).toBe(true);
+  });
+
+  it("carries cancelled and failed verdicts through to the round", () => {
+    const verdictOf = (stopReason: string) =>
+      splitRounds(
+        threadOf([
+          evt(1, "user_message", { text: "go" }),
+          evt(2, "assistant_text", { text: "working" }),
+          evt(3, "state_update", { state: "idle", stopReason }),
+        ]),
+      )[0]?.outcome;
+    expect(verdictOf("cancelled")).toBe("cancelled");
+    expect(verdictOf("_stopped")).toBe("cancelled");
+    expect(verdictOf("_error")).toBe("failed");
+    expect(verdictOf("refusal")).toBe("done");
+  });
+
+  /**
+   * **An unrecognised reason is not the same as no reason**, and collapsing the two would put the old
+   * lie back on screen for transcripts a newer daemon produced.
+   *
+   * A round the session ended with a `stopReason` this build has never heard of is a round that
+   * *ended*: it gets no word on the header, because inventing one would be worse, but the renderer
+   * must not go back to inferring "failed" from a tool call either. Both halves are asserted, because
+   * either alone passes for the wrong reason — `undefined` would satisfy the first and reopen the
+   * second. Raised by an independent review pass.
+   */
+  it("distinguishes a reason it cannot name from no reason at all", () => {
+    const outcomeOf = (events: readonly SessionEventMsg[]) => splitRounds(threadOf(events))[0]?.outcome;
+    expect(
+      outcomeOf([
+        evt(1, "user_message", { text: "go" }),
+        evt(2, "tool_call", { id: "t1", name: "Bash", input: {} }),
+        evt(3, "tool_result", { id: "t1", output: "boom", isError: true }),
+        evt(4, "state_update", { state: "idle", stopReason: "_something_later" }),
+      ]),
+    ).toBe("unknown");
+    // No edge at all stays `undefined`, which is what licenses the old inference for an archive that
+    // predates lifecycle edges.
+    expect(outcomeOf([evt(1, "user_message", { text: "go" }), evt(2, "assistant_text", { text: "ok" })]))
+      .toBeUndefined();
+    // An idle edge carrying no reason is also nothing to read.
+    expect(
+      outcomeOf([evt(1, "user_message", { text: "go" }), evt(2, "state_update", { state: "idle" })]),
+    ).toBeUndefined();
+  });
+
+  /**
+   * `_error` is documented as **not necessarily terminal** — a codex turn failure can be followed by
+   * a retry — so the last edge in the round has to win rather than the worst one.
+   */
+  it("lets a round that resumed after an error still end well", () => {
+    const rounds = splitRounds(
+      threadOf([
+        evt(1, "user_message", { text: "go" }),
+        evt(2, "state_update", { state: "idle", stopReason: "_error" }),
+        evt(3, "state_update", { state: "running" }),
+        evt(4, "assistant_text", { text: "recovered" }),
+        evt(5, "state_update", { state: "idle", stopReason: "end_turn" }),
+      ]),
+    );
+    expect(rounds[0]?.outcome).toBe("done");
+  });
+
+  it("says nothing about a round the transcript carries no lifecycle edge for", () => {
+    const rounds = splitRounds(
+      threadOf([evt(1, "user_message", { text: "go" }), evt(2, "assistant_text", { text: "done" })]),
+    );
+    expect(rounds[0]?.outcome).toBeUndefined();
   });
 
   it("does not treat reasoning as an always-visible aside", () => {

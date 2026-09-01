@@ -4,6 +4,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { toolRunSlot } from "../../store/roundMemory.js";
 import { useRoundState } from "./Round.js";
+import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
 
 /**
@@ -34,16 +35,21 @@ const NAMED_TOOLS = 3;
  * round's choice uses — keyed on the run's **first call id**, which `toolRunSlot` explains is the one
  * stable name a run has.
  *
- * # A run of one draws no header, but is still a run
+ * # A run of one is a run, header and all
  *
- * A disclosure wrapped round a single line adds a click and hides nothing, so `count === 1` renders as
- * a transparent wrapper: no header, no toggle, the call drawn bare.
+ * `count === 1` used to render as a transparent wrapper — no header, no toggle, the call drawn bare —
+ * on the argument that a disclosure round a single line adds a click and hides nothing.
  *
- * It is still *this component* rather than the call on its own, and that is the point. `planAgentRun`
- * used to emit a lone call as a plain part, so when a second call streamed in beside it the first
- * became a group member, changed **DOM parent**, and was unmounted and remounted — a call the reader
- * had opened snapped shut mid-stream. Keeping the wrapper from the first call keeps the ancestry
- * stable; only the header appears.
+ * That produced two indents for one kind of row. A grouped run's header sat at this element's `ml-2`;
+ * a lone call was the `TranscriptToolCall` itself, which adds its own `ml-2` inside — so its status
+ * dot sat half a rem right of every other status dot in the transcript, for no reason a reader could
+ * infer. The left edge of a column is a thing people read down, and a ragged one that encodes nothing
+ * is worse than the click it saved.
+ *
+ * So every run draws its header and every call is nested under one. The wrapper was already
+ * unconditional for a different reason that still holds: `planAgentRun` once emitted a lone call as a
+ * plain part, so when a second call streamed in the first became a group member, changed **DOM
+ * parent**, and was unmounted and remounted — a call the reader had opened snapped shut mid-stream.
  */
 export function ToolRun({
   toolCallId,
@@ -51,6 +57,7 @@ export function ToolRun({
   tools,
   count,
   failed,
+  openByDefault = false,
   children,
 }: {
   /** The run's first call's id — its identity for the remembered fold. */
@@ -62,39 +69,77 @@ export function ToolRun({
   count: number;
   /** Any call in the run came back as a failure. */
   failed: boolean;
+  /**
+   * Start open regardless of the round's own default.
+   *
+   * True for the run that is a round's **last act** — see `Round.closingMessageId`. Such a run is
+   * drawn even with the round folded, because it is the only thing a round that never answered has
+   * to show, and drawing it collapsed would replace one row that says nothing with another.
+   *
+   * A *default*, not a lock: the reader's own toggle still overrides it and is still remembered.
+   */
+  openByDefault?: boolean;
   /** The individual calls, drawn only while the run is open. */
   children: ReactNode;
 }) {
   const tr = useT();
   const { running } = useRoundState();
-  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), running);
+  /*
+    **A run of one opens by default, and that is what keeps the uniform header free.**
+
+    The header is here for the *margin* — every call at one indent, every status dot in one column —
+    and not to hide anything. A single call has nothing worth hiding, which was the whole of the old
+    argument for drawing no header at all; folding it as well would have answered the alignment
+    complaint by charging a click for the row it aligned.
+
+    So the structure is uniform and the *default* is what varies: a lone call is open, a burst is open
+    only while its round runs. The reader can still fold it — the control is real — it simply does not
+    start folded.
+  */
+  const { expanded, toggle } = useRoundExpansion(
+    toolRunSlot(sessionId, toolCallId),
+    running || count === 1 || openByDefault,
+  );
   const bodyId = useId();
+  // Twenty calls unfolding below this row used to shove it off the top of the pane. See
+  // {@link useAnchoredToggle}; the header is what holds still, so the first call appears where the
+  // header already was.
+  const anchor = useAnchoredToggle<HTMLButtonElement>();
 
   const named = tools.slice(0, NAMED_TOOLS).join(", ");
   const label = tools.length > NAMED_TOOLS ? `${named}, ${tr("session.round.toolRunMore")}` : named;
   /*
-    A run of one draws no header, so there is nothing to fold and its body is always on screen.
+    **Every run draws a header, including a run of one**, and that is a change from the version this
+    file's opening note describes.
 
-    **Why the 1 → 2 transition cannot close the body under the reader**, which is the whole point of
-    the wrapper existing at one call: a run only *grows* while its round is running, and a running
-    round's default expansion is `running` — so `expanded` is already `true` by the time `grouped`
-    flips and `open` stops being forced. A finished round never gains a call, and a reader cannot have
-    stored a collapse for a singleton because a singleton has no control to collapse with. Stated
-    rather than defended, because a second review pass read the expression as a remount hazard and the
-    reasoning is not visible in it.
+    The old rule — no header below two calls — was argued as "a disclosure wrapped round a single
+    line adds a click and hides nothing", which is true in isolation and wrong in a column. It left
+    two kinds of row at two different indents: a grouped run's header sat at the run's own `ml-2`,
+    while a lone call was drawn bare and so sat at the *call's* `ml-2` inside it — half a rem further
+    in, with its status dot in a different column from every other status dot on screen. A reader
+    scanning the left edge for "what did it do next" was reading a ragged margin, and the raggedness
+    encoded nothing: a burst of one and a burst of three are the same kind of thing.
+
+    So the structure is now uniform — every tool call lives under a run header — and the alignment
+    falls out of that rather than being maintained as a second rule. What it costs is the click the
+    old argument was protecting, and that is the trade the uniform margin is worth.
+
+    The wrapper was already unconditional, for a separate reason worth keeping in view: a lone call
+    that became a group used to change **DOM parent**, so React unmounted and remounted it and a call
+    the reader had opened snapped shut mid-stream. Nothing about that changes here.
   */
-  const grouped = count > 1;
-  const open = !grouped || expanded;
+  const open = expanded;
 
   return (
     <div
       data-tool-run={toolCallId}
       // Borrows the tool block's geometry so a run sits exactly where the calls inside it would have:
-      // `ml-2` under the agent's column, monospace, and the same measure. See `INDENTED_MEASURE`.
-      className="ml-2 max-w-[calc(100%-2.5rem)] font-mono text-xs leading-relaxed"
+      // `ml-2` under the agent's column, monospace, and the same measure. See `INDENTED_MEASURE`,
+      // which is also where the `w-full` comes from — without it these rows were as narrow as their
+      // own headline.
+      className="ml-2 w-full max-w-[calc(100%-0.5rem)] font-mono text-xs leading-relaxed"
     >
-      {grouped ? (
-        <button
+      <button
           type="button"
           aria-expanded={expanded}
           /*
@@ -106,7 +151,8 @@ export function ToolRun({
             review pass rather than by a test.
           */
           {...(open ? { "aria-controls": bodyId } : {})}
-          onClick={toggle}
+          ref={anchor.ref}
+          onClick={() => anchor.hold(toggle)}
           className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
         >
           {/* The dot is the run's status, drawn the way `TranscriptToolCall` draws a call's, and
@@ -131,8 +177,7 @@ export function ToolRun({
           <span aria-hidden className="shrink-0 opacity-60">
             {expanded ? "▾" : "▸"}
           </span>
-        </button>
-      ) : null}
+      </button>
       {/*
         Unmounted rather than hidden when closed. A run can hold twenty calls, each with its own
         output, and a `hidden` subtree is still twenty calls' worth of DOM — which is the cost

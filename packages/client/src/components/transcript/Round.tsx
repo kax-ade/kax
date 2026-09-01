@@ -1,10 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { useT } from "../../i18n/index.js";
+import type { TFunction } from "i18next";
+
+import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { roundSlot } from "../../store/roundMemory.js";
 import { elapsedMs, formatElapsed } from "./elapsed.js";
 import type { Round } from "./rounds.js";
+import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
 
 /**
@@ -26,10 +29,21 @@ export interface RoundState {
    * text part is the round's answer or just another paragraph of work.
    */
   tailMessageId: string | undefined;
+  /**
+   * The message whose **last slot** survives the fold, for a round that ended on work.
+   *
+   * See `Round.closingMessageId`. `undefined` when the round has an answer, which is already shown.
+   */
+  closingMessageId: string | undefined;
 }
 
 /** A message rendered outside any round — everything folded away, nothing to fold. */
-const NO_ROUND: RoundState = { expanded: true, running: false, tailMessageId: undefined };
+const NO_ROUND: RoundState = {
+  expanded: true,
+  running: false,
+  tailMessageId: undefined,
+  closingMessageId: undefined,
+};
 
 const RoundContext = createContext<RoundState>(NO_ROUND);
 
@@ -94,12 +108,19 @@ export function RoundBlock({
   // over. This is requirement 5(a)/5(b), expressed as one boolean.
   const { expanded, toggle, reset } = useRoundExpansion(slot, running);
   useAutoCollapseOnEnd(running, reset);
+  // The same rule the header's colour uses, so the test handle and the row agree about one word.
+  const broken = roundBroke(round, running);
 
   return (
     <div
       data-round={round.key}
+      /*
+        `bg-inherit` here as well as on the header, and it is not decoration: the header's fill is
+        `inherit`, so this element is the link that hands it the pane's surface. See `RoundHeader`.
+      */
+      className="bg-inherit"
       {...(running ? { "data-round-running": "" } : {})}
-      {...(round.failed ? { "data-round-failed": "" } : {})}
+      {...(broken ? { "data-round-failed": "" } : {})}
     >
       {prompt}
       {round.collapsible ? (
@@ -111,6 +132,7 @@ export function RoundBlock({
           expanded: round.collapsible ? expanded : true,
           running,
           tailMessageId: round.tailMessageId,
+          closingMessageId: round.closingMessageId,
         }}
       >
         {reply}
@@ -148,6 +170,126 @@ function useAutoCollapseOnEnd(running: boolean, reset: () => void) {
  * disabled button: an affordance that announces itself and then does nothing is worse than no
  * affordance. Same rule `TranscriptToolCall` follows for a call with no body.
  */
+/**
+ * The row's own type and spacing, shared by the button and the plain-row branch.
+ *
+ * **`text-sm`, up from `text-xs`.** The header is the one line that says what a whole round is, and
+ * at 12px it read as a caption on the message above it rather than as the label of the block below —
+ * so a reader scanning for "which prompt am I in" was reading the smallest text on the screen. It
+ * still sits in `muted-foreground`, which is what keeps it chrome rather than speech; size is the
+ * axis that was carrying too much of that job.
+ */
+const HEADER_ROW = "flex w-full items-center gap-1.5 px-1 py-1 text-sm text-muted-foreground";
+
+/**
+ * The catalog key for each of the three words, bare and with a clock time beside it.
+ *
+ * **No entry for `unknown`, deliberately**, which is why these are `Partial` records rather than
+ * total ones: that outcome means the session reported an end this build has no word for, and the
+ * honest rendering of it is no word at all. See {@link CadreRoundOutcome}.
+ */
+const OUTCOME_KEY = {
+  done: "session.round.outcomeDone",
+  cancelled: "session.round.outcomeCancelled",
+  failed: "session.round.outcomeFailed",
+} as const satisfies Partial<Record<NonNullable<Round["outcome"]>, MessageKey>>;
+
+const OUTCOME_AT_KEY = {
+  done: "session.round.outcomeDoneAt",
+  cancelled: "session.round.outcomeCancelledAt",
+  failed: "session.round.outcomeFailedAt",
+} as const satisfies Partial<Record<NonNullable<Round["outcome"]>, MessageKey>>;
+
+/**
+ * The round's verdict, with the clock time it landed at when the transcript knows one.
+ *
+ * `done 14:32` rather than `done`, because the time is what makes the row a **place** in the session
+ * rather than only a stopwatch reading: scrolling back through an afternoon, "how long did this
+ * take" is the second question and "when was this" is the first.
+ *
+ * Through `Intl`, and given the UI's locale explicitly. A clock reading is not a translatable string
+ * — no catalog can hold "2:31 PM" against "14:31" — and every `Intl` API silently falls back to the
+ * *host* locale when handed `undefined`, which renders a Chinese UI's timestamps in English on an
+ * English machine and passes every English test while doing it. `TimeDividerPart` documents the same
+ * trap at more length.
+ *
+ * Falls back to the bare word when there is no usable stamp: an archive whose client wrote none, or
+ * a span `spanOf` refused as half-written. A dangling "done " with a gap after it would be worse
+ * than saying only what is known.
+ */
+function outcomeWord(tr: TFunction, locale: string, round: Round, running: boolean): string | undefined {
+  const outcome = effectiveOutcome(round, running);
+  /*
+    **The old words survive for a transcript with no lifecycle edge at all**, and leaving them out
+    was a real regression a second review pass caught.
+
+    `roundBroke` still falls back to `Round.failed` there — it is the only signal such a transcript
+    has — so the row goes red. With no word beside it, that red is the *whole* statement, which is
+    precisely the defect `someFailed` was added to fix: a reader who cannot see the colour learns
+    nothing, and folded is the state where the error itself is off screen. So the fallback keeps its
+    sentence; what changed is that a round which *reported* an outcome never reaches this branch, and
+    a round that reported `done` is never called a failure.
+  */
+  if (outcome === undefined) return round.failed ? tr("session.round.someFailed") : undefined;
+  // `unknown`: this build has no word for what the session reported, and printing the raw wire value
+  // would put an untranslated string on the row. Nor may it borrow `someFailed` — the round ended,
+  // and "some call in it errored" is not an answer to how. See `OUTCOME_KEY`.
+  if (outcome === "unknown") return undefined;
+  const at = round.endedAt === undefined ? Number.NaN : Date.parse(round.endedAt);
+  if (Number.isNaN(at)) return tr(OUTCOME_KEY[outcome]);
+  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(at));
+  return tr(OUTCOME_AT_KEY[outcome], { time });
+}
+
+/**
+ * Whether to draw this round in `destructive` — red dot, red words.
+ *
+ * The round's **own** verdict when it has one, which is the change: a red row used to mean "some
+ * tool call in here errored", and that fired on most long rounds while saying nothing about whether
+ * the round succeeded.
+ *
+ * The fallback to {@link Round.failed} is for transcripts that carry no lifecycle edge **at all** —
+ * an archive written before those were recorded, a mirror that never saw one. There the old
+ * inference is the only signal there is, and losing it would make a round that visibly blew up look
+ * ordinary. A round that *reported* `done` is never reddened by a failed step inside it, which is
+ * the case this exists to stop.
+ *
+ * **`unknown` takes the reported branch, not the fallback**, and the difference is the whole reason
+ * that value exists. A round the session ended with a `stopReason` newer than this build is a round
+ * that ended; we cannot name how, but "some tool call in there errored" is not an answer to that
+ * question either — falling back would put the old lie on screen for exactly the transcripts a newer
+ * daemon produces. Raised by an independent review pass.
+ *
+ * Never while it is still running: a live round has not ended, so it has not ended badly.
+ */
+function roundBroke(round: Round, running: boolean): boolean {
+  if (running) return false;
+  const outcome = effectiveOutcome(round, running);
+  return outcome === undefined ? round.failed : outcome === "failed";
+}
+
+/**
+ * The round's outcome, including the one this build can infer when the wire said nothing.
+ *
+ * **A finished round with no answer did not finish.** A round whose last act was work and which is
+ * not running any more stopped in the middle of it — the turn was interrupted, the process went
+ * away, the session ended — so `cancelled` is what happened to it. It used to render as a bare
+ * duration, which reads exactly like a round that completed quietly and is the one state a reader
+ * most needs told apart from that.
+ *
+ * Inferred here rather than in `rounds.ts`, and deliberately not written into
+ * {@link CadreRoundSpan.outcome}: that field is *what the session reported*, and a renderer's
+ * deduction has no business being stored beside it where an archive reader would take it for one.
+ *
+ * The wire always wins. A round that reported `end_turn` right after a tool call, with nothing to
+ * say afterwards, is `done` and is not second-guessed here.
+ */
+function effectiveOutcome(round: Round, running: boolean): Round["outcome"] {
+  if (round.outcome !== undefined) return round.outcome;
+  if (running) return undefined;
+  return round.tailMessageId === undefined ? "cancelled" : undefined;
+}
+
 function RoundHeader({
   round,
   running,
@@ -160,7 +302,18 @@ function RoundHeader({
   onToggle: () => void;
 }) {
   const tr = useT();
+  const locale = useLocale();
   const duration = useRoundDuration(round, running);
+  const broken = roundBroke(round, running);
+  /*
+    Opening a round inserts its whole body below this row, and without this the row was pushed off
+    the top of the pane by however much it revealed — the reader pressed a control and lost sight of
+    both it and the work it uncovered. See {@link useAnchoredToggle}.
+
+    Anchored on the *header*, not on the body: what has to hold still is the line that was clicked,
+    so the first line of the work appears directly under where it already was.
+  */
+  const anchor = useAnchoredToggle<HTMLDivElement>();
   const summary = [
     duration === undefined
       ? undefined
@@ -169,16 +322,26 @@ function RoundHeader({
         : tr("session.round.ranFor", { duration }),
     round.toolCalls > 0 ? tr("session.round.toolCalls", { count: round.toolCalls }) : undefined,
     /*
-      **The failure has to be in words, and it was not.** The header carried a red dot and the text
-      "ran for 7m 34s · 5 tool calls", so a folded round that swallowed an error was indistinguishable
-      from one that succeeded unless you could see the colour — and folded is the state where the error
-      is otherwise off screen entirely. Raised by an independent review pass.
+      **How the round *ended*, which is not what this used to say.**
 
-      Visible rather than `sr-only`, which is where this departs from `TranscriptToolCall`'s status.
-      That one has a *word for every state* and is noise on the common one; this appears only when
-      something failed, and colour-blind readers are not served by a span they cannot see either.
+      It said "something failed" whenever any tool call in the round came back an error, and that is
+      a claim about a step rather than about the round. An agent that greps a path that is not there,
+      notices, and finishes the job ended `done` — so the common case for the loudest word on the row
+      was a round that went fine, and a label that cries wolf is a label readers learn to skip.
+
+      The round's real outcome is on the wire and always was (`state_update { state: "idle",
+      stopReason }`); `CadreRoundSpan.outcome` carries it here. Three words, because those are the
+      three a reader does something different about: it finished, somebody stopped it, or it broke.
+
+      Nothing at all while the round is running — "running for 12s · done" would be a contradiction —
+      and nothing for a transcript whose events carry no lifecycle edge, which is honest: this build
+      cannot tell, and inventing `done` for it would be the same lie in the other direction.
+
+      Visible rather than `sr-only`, which is where this departs from `TranscriptToolCall`'s status:
+      colour-blind readers are not served by a span they cannot see, and the dot beside it is the
+      only other thing saying so.
     */
-    round.failed ? tr("session.round.someFailed") : undefined,
+    running ? undefined : outcomeWord(tr, locale, round, running),
   ].filter((piece): piece is string => piece !== undefined);
 
   const body = (
@@ -187,7 +350,7 @@ function RoundHeader({
           tool block's dot is `aria-hidden` and followed by text: colour and motion are exactly the
           cues a reader who cannot see them does not get. "running for 12s" says the live case; the
           summary above says the failed one. */}
-      {round.failed ? (
+      {broken ? (
         <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
       ) : running ? (
         <span
@@ -195,8 +358,11 @@ function RoundHeader({
           className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none"
         />
       ) : null}
-      <span className={cn("truncate", round.failed ? "text-destructive" : undefined)}>
-        {summary.join(" · ")}
+      {/* Commas, not the `·` the tool rows use. The row is one sentence about one round — "cooked
+          for 5m 34s, 16 tool uses, done 14:32" — and a middot separates *items*, which is what the
+          run header below it really is a list of. */}
+      <span className={cn("truncate", broken ? "text-destructive" : undefined)}>
+        {summary.join(", ")}
       </span>
       {round.hasIntermediate ? (
         <span aria-hidden className="shrink-0 opacity-60">
@@ -238,21 +404,41 @@ function RoundHeader({
         That cost a debugging round trip.
       */
       data-round-header
-      className="sticky -top-2 z-10 mb-1 mt-3 bg-background/95 pt-2 backdrop-blur-sm"
+      ref={anchor.ref}
+      /*
+        **`bg-inherit`, not `bg-background`, and the difference is a whole surface.**
+
+        This carried `bg-background/95` with a blur behind it, which is only the right colour in a
+        pane that happens to paint `--background`. The transcript does not always: `parts.tsx`
+        records that it renders onto `--card` in the buddy layout, and there the band came out a
+        white slab on a grey pane — a strip of chrome the design never asked for, drawing the eye to
+        the least interesting row on screen.
+
+        `background-color: inherit` copies whatever the *parent element computed*, so a chain of them
+        from the pane down carries the real surface here whatever it is. That is why the round
+        wrapper, the viewport, the frame and `ThreadPrimitive.Root` all carry `bg-inherit` too: the
+        chain is only as long as its first transparent link, and every one of those was transparent.
+        Break the chain and the band goes see-through, which is visible immediately rather than
+        subtly wrong.
+
+        Fully opaque, so the blur is gone with the alpha: `backdrop-blur-sm` behind a solid fill is a
+        composite nothing can see, on a row that repeats once per round.
+      */
+      className="sticky -top-2 z-10 mb-1 mt-3 bg-inherit pt-2"
     >
       {round.hasIntermediate ? (
         <button
           type="button"
           aria-expanded={expanded}
-          onClick={onToggle}
+          onClick={() => anchor.hold(onToggle)}
           title={expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}
-          className="flex w-full items-center gap-1.5 px-1 py-1 text-left text-xs text-muted-foreground hover:text-foreground"
+          className={cn(HEADER_ROW, "text-left hover:text-foreground")}
         >
           {body}
           <span className="sr-only">{expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}</span>
         </button>
       ) : (
-        <div className="flex w-full items-center gap-1.5 px-1 py-1 text-xs text-muted-foreground">{body}</div>
+        <div className={HEADER_ROW}>{body}</div>
       )}
     </div>
   );

@@ -339,14 +339,35 @@ test("a mirror typed at this machine puts the reader's turns on the right", asyn
   await expect(viewport.getByText("human", { exact: true })).toHaveCount(0);
 });
 
-test("a mirror from another machine leaves those turns on the left", async ({ page }) => {
+/**
+ * **The side no longer says whose a turn is; the fill does.**
+ *
+ * This asserted `x - left < EDGE_SLACK` — an unclaimed turn on the *left*. Every human turn is on
+ * the right now, whoever typed it, because "left" was carrying three meanings at once in a session
+ * with more than two participants: another person, an unattributed human, and the agent. So the
+ * claim moves to the thing that still distinguishes them, which is the fill: `bg-primary/25` is
+ * somebody else's turn, the solid `bg-primary` is the reader's.
+ *
+ * Asserted against the sibling scenario's bubble rather than against a colour literal, because the
+ * two fills are theme-derived and a literal here would pin one of the six themes.
+ */
+test("a mirror from another machine is not drawn as the reader's own", async ({ page }) => {
   await gotoScenario(page, "mirror-remote-turns");
   const viewport = page.getByLabel("transcript");
-  const turn = bubbleOf(viewport.getByText("Fix it and add the regression."));
-  const [turnBox, column] = await Promise.all([turn.boundingBox(), columnOf(viewport)]);
+  const theirs = bubbleOf(viewport.getByText("Fix it and add the regression."));
+  const [theirsBox, column, theirsFill] = await Promise.all([
+    theirs.boundingBox(),
+    columnOf(viewport),
+    theirs.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ]);
+  // On the right like every human turn...
+  expect(column.right - (theirsBox!.x + theirsBox!.width)).toBeLessThan(EDGE_SLACK);
 
-  expect(turnBox!.x - column.left).toBeLessThan(EDGE_SLACK);
-  await expect(viewport.getByText("human", { exact: true })).toHaveCount(0);
+  // ...and drawn in a different fill from the same turn in a session this machine is driving.
+  await gotoScenario(page, "mirror-local-turns");
+  const mineFill = await bubbleOf(page.getByLabel("transcript").getByText("Fix it and add the regression."))
+    .evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(theirsFill).not.toBe(mineFill);
 });
 
 /**
@@ -772,22 +793,38 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // Edges, not the midpoint: "starts past the centre" is only true of a bubble narrower than half
   // the pane, so it would stop meaning anything the moment someone types a long message.
   const { left, right } = column;
-  // Right-aligned: the reader's bubble ends at the right gutter and starts to the right of both
-  // left-aligned ones.
+  /*
+    **Both humans on the right, the agent on the left** — which is a change of what a side means.
+
+    It used to be mine-right / theirs-left, and that reading does not survive a session with more
+    than two participants in it: "left" was the other human, an unattributed human *and* the agent at
+    once, so the one cue a reader takes in without reading distinguished nothing. Position now says
+    exactly one thing — right is a human — and who the human is comes from the name above the bubble
+    and the fill behind it, which are the two channels that can carry more than two values.
+  */
   expect(right - (mineBox!.x + mineBox!.width)).toBeLessThan(EDGE_SLACK);
-  expect(mineBox!.x).toBeGreaterThan(theirsBox!.x);
-  // Left-aligned: the other human and the agent share one gutter.
-  expect(theirsBox!.x - left).toBeLessThan(EDGE_SLACK);
-  expect(agentBox!.x).toBeCloseTo(theirsBox!.x, 0);
+  expect(right - (theirsBox!.x + theirsBox!.width)).toBeLessThan(EDGE_SLACK);
+  // The agent keeps the left gutter, which is what the humans are now distinguished *from*.
+  expect(agentBox!.x - left).toBeLessThan(EDGE_SLACK);
+  expect(mineBox!.x).toBeGreaterThan(agentBox!.x);
   // ...and nothing spans the pane, or "sides" would mean nothing. Every bubble, not just one.
   for (const box of [mineBox!, theirsBox!, agentBox!]) {
     expect(box.width).toBeLessThan(column.width * 0.9);
   }
 
-  // The other human is named *on screen*; the reader is not, because the side already says so.
-  // `:not(.sr-only)` is the whole point: every turn now carries its speaker for a linear reading
-  // (see `e2e/a11y.spec.ts`), and a bare `getByText` counts those hidden labels too.
-  await expect(viewport.locator("[data-turn-speaker]:not(.sr-only)")).toHaveText(["Bea"]);
+  /*
+    **Both humans named on screen**, where this used to assert only the other one.
+
+    The reader's own turn went unlabelled because its side said whose it was. With every human turn in
+    one column that is no longer true, so the name is the only thing identifying a speaker — and the
+    reader's own label is their *name* rather than "you", so one transcript reads the same to everyone
+    looking at it.
+
+    `:not(.sr-only)` still matters: every turn carries its speaker for a linear reading (see
+    `e2e/a11y.spec.ts`), and a bare `getByText` counts those hidden labels too.
+  */
+  const named = await viewport.locator("[data-turn-speaker]:not(.sr-only)").allTextContents();
+  expect(new Set(named)).toEqual(new Set(["Bea", "Ada"]));
 
   /*
     Same side as the agent, different bubble — and what says so has **changed sides**.

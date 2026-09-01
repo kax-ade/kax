@@ -190,6 +190,44 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
+  /*
+    Codex 0.147 and later carry the human turn as an **item**, not as `user_message`.
+
+    This twin matters as much as the Rust one: it is what a browser runs to render an encrypted
+    archive, so without it an archived Codex conversation shows the agent talking to itself while the
+    live view of the same session shows both sides.
+
+    Measured on the machine this was found on: of 1,159 rollouts, 109 use the item form and **none**
+    uses both, so the two paths cannot double-count.
+  */
+  it("maps an item_completed UserMessage to user_message, injections stripped", () => {
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "UserMessage",
+          id: "i-1",
+          content: [{ type: "text", text: "<agents-instructions>all of AGENTS.md</agents-instructions> run the tests" }],
+        },
+      },
+    });
+    const events = normalizeCodexRollout(line);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.kind).toBe("user_message");
+    expect((events[0]!.data as { text: string }).text).toBe("run the tests");
+  });
+
+  // Only `UserMessage`: `AgentMessage` and `Reasoning` items have exact `response_item` twins that
+  // are already rendered, so claiming those here would print every agent paragraph twice.
+  it("leaves a non-user item_completed as the status it always was", () => {
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: { type: "item_completed", item: { type: "AgentMessage", id: "i-2", content: [{ type: "text", text: "on it" }] } },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([{ kind: "status", data: { phase: "item_completed" } }]);
+  });
+
   it("splits the AGENTS.md dump Codex prefixes to a user_message", () => {
     // 31 of 2,425 real user_message events open with the project's whole AGENTS.md and end with
     // the one line the person typed; the median payload was 16,922 characters.
