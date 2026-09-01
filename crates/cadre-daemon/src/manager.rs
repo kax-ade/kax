@@ -825,6 +825,10 @@ impl SessionManager {
             // for why persisting it is what makes the gate mandatory rather than tidy.
             ClientCommand::SessionRename(cmd) => self.rename(&cmd, ctx).await,
             ClientCommand::SessionSetDone(cmd) => self.set_done(&cmd, ctx).await,
+            // Standing automation. Synchronous, unlike their neighbours: both are a gate plus a
+            // state mutation, and the one thing they *cause* — a turn — happens later on a timer.
+            ClientCommand::SessionLoopSet(cmd) => self.loop_set(&cmd, ctx),
+            ClientCommand::SessionLoopSetStatus(cmd) => self.loop_set_status(&cmd, ctx),
             ClientCommand::SessionTakeover(cmd) => self.takeover(&cmd, ctx).await,
             ClientCommand::RoleGrant(cmd) => self.inner.with_state(|state| {
                 if !state.sessions.contains_key(&cmd.session_id) {

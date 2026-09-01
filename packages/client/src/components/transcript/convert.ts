@@ -1197,6 +1197,23 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         break;
       }
 
+      case "goal":
+      case "loop": {
+        // **Standing automation is session state, not scrollback**, for the reason `state_update`
+        // above gives and one more of its own: these are *replacements*, re-published on every turn
+        // end as the counters move. A long goal would therefore write a hundred near-identical rows
+        // into the transcript, each superseding the last, and the reader would scroll through the
+        // history of a progress bar.
+        //
+        // The surface is the strip above the composer, which folds the array to the newest event —
+        // the same bargain `AgentBoard` already makes for `plan`. The *turns* the engine causes are
+        // in the scrollback, where they belong: they arrive as real `user_message`s carrying
+        // `origin`, so they open rounds and are attributable without any of this being drawn twice.
+        //
+        // Named rather than left to `default` so the `never` fence below still covers every kind.
+        break;
+      }
+
       default: {
         // Exhaustive today; the annotation is what fails the build if `EventKind` grows. The
         // branch still runs, so an unknown kind off the wire degrades to an inert part instead of

@@ -285,6 +285,23 @@ export const session = {
     agentFailed: "已失败",
   },
 
+  automation: {
+    durationMinutesOnly: "{{minutes}} 分钟",
+    durationHoursOnly: "{{hours}} 小时",
+    loopAria: "该会话的循环",
+    loop: "循环",
+    every: "每 {{duration}}",
+    selfPaced: "由代理自行安排",
+    selfPacedEvery: "由代理自行安排，{{duration}} 后继续",
+    fired_one: "已触发 {{count}} 次",
+    fired_other: "已触发 {{count}} 次",
+    firedOf: "已触发 {{count}}/{{max}} 次",
+    setBy: "· 由 {{who}} 设置",
+    pause: "暂停循环",
+    resume: "恢复循环",
+    stop: "停止循环",
+  },
+
   transcript: {
     thinking: "思考过程",
     loading: "正在加载该会话……",

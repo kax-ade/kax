@@ -90,5 +90,31 @@ export const EventKind = z.enum([
    * wrong — see {@link SessionState}.
    */
   "state_update",
+  /**
+   * A standing objective the session works toward on its own — see {@link GoalData}.
+   *
+   * **CADRE-native, and deliberately not a projection of either vendor's.** Both ship a `/goal`
+   * (`claude`'s is a Stop-hook loop, `codex`'s a `thread_goals` row) and neither is usable as the
+   * source of truth here: Claude's emits nothing structured — its `goal_status` never leaves the
+   * TUI, and an *achieved* goal produces no event at all — while ACP has no goal concept in the
+   * protocol whatsoever. So a projection would be empty on one provider and impossible on another.
+   *
+   * A **replacement**, never a delta, for the same reason {@link PlanData} is: the newest event is
+   * the whole state, which is what lets a client fold the array with no reconciliation. Hence
+   * `status: "cleared"` rather than an absent event standing in for it.
+   */
+  "goal",
+  /**
+   * A prompt the session re-sends on a schedule — see {@link LoopData}.
+   *
+   * Also CADRE-native, and here the vendors offer even less: `codex` has no scheduler and neither
+   * does ACP, so only Claude has anything, and what it has is a *tool* the model calls rather than
+   * session state anyone can read. A CADRE-driven session disallows that tool
+   * (`docs/superpowers/specs/2026-09-01-goal-loop-design.md` §16) precisely so that this kind is the
+   * only answer to "is anything scheduled here" — two schedulers on one session is one too many.
+   *
+   * A replacement, as `goal` is.
+   */
+  "loop",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

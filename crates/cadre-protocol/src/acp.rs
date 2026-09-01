@@ -239,6 +239,26 @@ pub fn domain(kind: EventKind) -> Domain {
                   it**. Nothing does: the state machine (`crate::lifecycle`) is driven by \
                   CADRE's own events and operations and never reads a peer's answer.",
         },
+        EventKind::Goal => Domain::Excluded {
+            reason: ExclusionReason::NoV1Equivalent,
+            why: "A standing objective the session pursues on its own. ACP has no goal concept \
+                  at all — measured, not assumed: across `agent-client-protocol-schema`, the only \
+                  occurrences of the word are prose in the `Plan` docs, and there is no request, \
+                  notification or state for it in v1 or v2. So this is a stronger exclusion than \
+                  `state_update`'s, which at least has a v2 discriminant to point at. It is also \
+                  not `CadreOnly`: unlike a lease or a share role, a goal is not identity-shaped \
+                  and a 1:1 protocol *could* carry one — both vendor CLIs do. ACP simply has not \
+                  modelled it, which is exactly what `NoV1Equivalent` says.",
+        },
+        EventKind::Loop => Domain::Excluded {
+            reason: ExclusionReason::NoV1Equivalent,
+            why: "A prompt the session re-sends on a schedule. ACP models no scheduling of any \
+                  kind, and here the gap is wider than the goal's: a loop makes turns begin \
+                  without a client prompting one, and v1's `session/prompt` is the only way a \
+                  turn starts. An external peer would see turns it did not ask for, which is a \
+                  fact about *who drives the session* rather than a payload needing a variant. \
+                  Not projected for that reason, and not projectable by adding `_meta` either.",
+        },
         EventKind::Error => Domain::Excluded {
             reason: ExclusionReason::ElsewhereInAcp,
             why: "A failure or a refusal. ACP reports failures as JSON-RPC errors and turn \
@@ -582,6 +602,8 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         | EventKind::TranscriptLine
         | EventKind::ApprovalResolved
         | EventKind::PermissionWithdrawn
+        | EventKind::Goal
+        | EventKind::Loop
         | EventKind::BindingChanged => None,
     }
 }
@@ -659,7 +681,7 @@ mod tests {
         let members = artifact["$defs"]["EventKind"]["enum"]
             .as_array()
             .expect("EventKind is a string enum in the artifact");
-        assert_eq!(members.len(), 15, "the vocabulary changed; classify the new kinds");
+        assert_eq!(members.len(), 17, "the vocabulary changed; classify the new kinds");
 
         let mut projected = Vec::new();
         let mut excluded = Vec::new();
@@ -706,6 +728,8 @@ mod tests {
                 "permission_withdrawn",
                 "binding_changed",
                 "state_update",
+                "goal",
+                "loop",
             ]
         );
     }

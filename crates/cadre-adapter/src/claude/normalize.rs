@@ -6,6 +6,7 @@
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
+use crate::plan::{plan_entries, snake_case_status};
 use crate::types::NormalizedEvent;
 
 /// Map one SDK message. Anything unrecognised produces nothing — the live stream's unknown
@@ -90,16 +91,20 @@ pub const TODO_WRITE: &str = "TodoWrite";
 /// instead of it, so `tool_result` correlation is untouched and a client that has never heard of
 /// plans loses nothing.
 ///
-/// Three shapes of refusal, each for its own reason:
+/// Two shapes of refusal:
 ///
 /// - **`todos` absent or not an array** — nothing was said about a plan. `None`, never `entries:
 ///   []`, which the protocol defines as *the plan is now empty* ([`PlanData`]'s docstring).
-/// - **an entry with no string `content`** — dropped on its own. One malformed row should not cost
-///   the rest of the list.
-/// - **every entry dropped from a non-empty list** — `None` again, for the first reason: we learned
-///   nothing, and reporting a clear would delete a plan the agent still holds.
+/// - **any entry with no string `content`** — `None` for the whole list. See [`crate::plan`].
 ///
 /// An explicitly empty `todos: []` *is* a clear, and is reported as one.
+///
+/// **The middle rule used to be the opposite, and the reasoning here used to defend it**: "an entry
+/// with no string `content` — dropped on its own. One malformed row should not cost the rest of the
+/// list." That is wrong for a *replacement* event, and it is recorded rather than quietly rewritten
+/// because the sentence was persuasive. Dropping one row does not cost the rest of the list — it
+/// publishes a list that no longer contains that row, and a reader replacing what it held then shows
+/// a plan the agent never had. The cost is not a missing entry; it is a false one.
 ///
 /// `activeForm` — Claude's present-tense phrase for the running entry — has no [`PlanEntry`] field
 /// and is dropped. Extending `PlanEntry` was the alternative and is worse: CADRE took the type from
@@ -113,30 +118,12 @@ pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
         return None;
     }
     let todos = input.get("todos")?.as_array()?;
-    let entries: Vec<Value> = todos
-        .iter()
-        .filter_map(|todo| {
-            let content = todo.get("content")?.as_str()?;
-            let status = match todo.get("status").and_then(Value::as_str) {
-                // Passed through only when it is one of the three the protocol names. The field is
-                // an `openEnum`, so an unknown string would survive the wire — but it would survive
-                // as a status no reader can draw, where `pending` is both drawable and the truthful
-                // reading of "not reported as started or finished".
-                Some(known @ ("pending" | "in_progress" | "completed")) => known,
-                _ => "pending",
-            };
-            Some(json!({
-                "content": content,
-                // TodoWrite has no priority. `medium` rather than an omission, because `PlanEntry`
-                // requires all three fields — ACP does too.
-                "priority": "medium",
-                "status": status,
-            }))
-        })
-        .collect();
-    if entries.is_empty() && !todos.is_empty() {
-        return None;
-    }
+    // Every rule about the mapping is in `crate::plan`, shared with the Codex path. It used to be
+    // inline here and `filter_map`ped past an unreadable entry, which — because a `plan` is a
+    // *replacement* — published a checklist missing that step, i.e. reported the agent as having
+    // abandoned it. Extracted after an independent review found the same defect in both copies and
+    // only one of them fixed.
+    let entries = plan_entries(todos, "content", snake_case_status)?;
     Some(NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries })))
 }
 
@@ -356,22 +343,51 @@ mod tests {
         );
     }
 
-    /// One malformed row costs that row, and an unrecognised status is drawable rather than
-    /// passed through — `PlanEntryStatus` is an `openEnum`, so the wire would have carried it.
+    /// **Inverted deliberately.** This test used to be `one_bad_row_does_not_cost_the_list` and
+    /// asserted that a list with one unreadable row published the readable ones — the behaviour an
+    /// independent review identified as a defect, and which the docstring above used to defend.
+    ///
+    /// A `plan` is a *replacement*, so publishing the survivors does not "keep" the list: it states
+    /// that the list is now shorter, and a reader shows the agent as having abandoned a step it is
+    /// still working on. Rejecting leaves the previous plan standing — stale, but never false.
+    ///
+    /// Kept as one test rather than deleted and replaced, so the inversion is visible in the history
+    /// of the file that asserted the opposite.
     #[test]
-    fn one_bad_row_does_not_cost_the_list() {
+    fn one_unreadable_row_rejects_the_whole_list_rather_than_shortening_it() {
+        assert!(
+            todo_write_plan(
+                "TodoWrite",
+                &json!({ "todos": [
+                    { "content": "kept", "status": "urgent" },
+                    { "content": 7, "status": "pending" },
+                    { "status": "pending" },
+                ] }),
+            )
+            .is_none(),
+            "a partly-unreadable list must publish nothing, not the rows that parsed",
+        );
+    }
+
+    /// An unrecognised *status*, on the other hand, still costs only that row's precision — it has a
+    /// truthful default where a missing `content` has none. `PlanEntryStatus` is an `openEnum`, so
+    /// the wire would have carried `urgent` intact to a client with no glyph for it.
+    #[test]
+    fn an_unrecognised_status_draws_as_pending_without_rejecting_the_list() {
         let plan = todo_write_plan(
             "TodoWrite",
             &json!({ "todos": [
                 { "content": "kept", "status": "urgent" },
-                { "content": 7, "status": "pending" },
-                { "status": "pending" },
+                { "content": "also kept" },
             ] }),
         )
-        .expect("one row survived");
+        .expect("both rows have text, so both are readable");
         assert_eq!(
             plan.data["entries"],
-            json!([{ "content": "kept", "priority": "medium", "status": "pending" }]),
+            json!([
+                { "content": "kept", "priority": "medium", "status": "pending" },
+                { "content": "also kept", "priority": "medium", "status": "pending" },
+            ]),
         );
     }
 

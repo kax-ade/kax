@@ -6101,6 +6101,102 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * The loop row above the plan row, which is the whole layout decision: a loop is a standing
+     * instruction to the session and the plan is the model's own checklist, so the slower-moving of
+     * the two sits further from the composer. Seeded beside a real plan precisely because the two
+     * together are the case that has to stay legible.
+     */
+    id: "session-loop-active",
+    title: "Session - a loop firing on a period",
+    description:
+      "CADRE's own engine, so the controls work: pause and stop are offered because `source` is "
+      + "`cadre`. The turn each fire causes is an ordinary `user_message` carrying `origin`, which "
+      + "is what makes it open a round instead of piling into the previous one.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        ...agentActivityTranscript(),
+        {
+          kind: "loop",
+          data: {
+            status: "active",
+            source: "cadre",
+            schedule: { mode: "interval", everySeconds: 300 },
+            prompt: "re-run the transport tests and report only what changed",
+            fires: 4,
+            setBy: "alice",
+            lastFireAt: "2026-09-01T09:20:00.000Z",
+            nextFireAt: "2026-09-01T09:25:00.000Z",
+          },
+          ts: new Date().toISOString(),
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * Two states that must not look alike: a loop a person paused (resumable, so the control turns
+     * into a play button) and one CADRE paused because another process took the session (not
+     * resumable, and the daemon refuses it — `automation_ops.rs`). Both read `paused`; only the
+     * second is a fact about who owns the session, which is why the engine keeps a `PauseCause`.
+     */
+    id: "session-loop-paused",
+    title: "Session - a loop paused, and one it may not resume",
+    description:
+      "The upper row is a loop somebody paused: the control offers to resume it. A loop paused "
+      + "because the session went `occupied` looks identical here and is not resumable — the daemon "
+      + "refuses, so the difference is enforced there rather than drawn here.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        {
+          kind: "loop",
+          data: {
+            status: "paused",
+            source: "cadre",
+            schedule: { mode: "dynamic" },
+            prompt: "poll the deploy until it reports green",
+            fires: 11,
+            setBy: "alice",
+          },
+          ts: new Date().toISOString(),
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * A mirrored session's vendor loop: `source` is not `cadre`, so **no controls at all**. Offering
+     * a stop button CADRE cannot honour is worse than offering none, and `isControllable` treats an
+     * unknown source the same way for the same reason.
+     */
+    id: "session-loop-vendor",
+    title: "Session - a vendor's loop, read-only",
+    description:
+      "Seen from a mirror, where CADRE observes and cannot drive. The reading is the half a viewer "
+      + "may have; the controls are absent because they could not work.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", [
+        {
+          kind: "loop",
+          data: {
+            status: "active",
+            source: "vendor",
+            schedule: { mode: "interval", everySeconds: 60 },
+            prompt: "append the time to beat.log",
+            fires: 7,
+          },
+          ts: new Date().toISOString(),
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "session-send-failed",
     title: "Session - a message that never left",
     description:
