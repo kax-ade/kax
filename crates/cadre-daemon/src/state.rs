@@ -253,20 +253,36 @@ pub(crate) struct ArmedAutomation {
     pub cancel_fire: Option<crate::manager::Cancel>,
     /// When the armed fire is due, RFC 3339, for `nextFireAt` on the event.
     pub next_fire_at: Option<String>,
+    /// Which arming the pending fire belongs to — **and `Cancel` alone is not enough without it.**
+    ///
+    /// Found by an independent review. A timer callback does not do the work; it *spawns* a task
+    /// that then waits for this lock. So `Cancel` can be called after the callback has already run,
+    /// which cancels nothing: the spawned task is still queued. If a pause, a clear or a
+    /// replacement lands in that window, the queued task wakes, finds whatever loop is there now,
+    /// and fires it — an extra turn, on a cadence nobody chose, for a loop that may have been armed
+    /// a millisecond ago.
+    ///
+    /// So every arming takes a number, the fire carries the number it was armed with, and a fire
+    /// whose number has moved on is dropped. That is checkable under the same lock that does the
+    /// work, which is the only place it can be checked soundly.
+    pub generation: u64,
 }
 
 impl ArmedAutomation {
     fn new(automation: Automation) -> Self {
-        Self { automation, cancel_fire: None, next_fire_at: None }
+        Self { automation, cancel_fire: None, next_fire_at: None, generation: 0 }
     }
 
-    /// Disarm whatever is pending. Idempotent, and safe to call on a timer that already fired —
-    /// `Cancel`'s contract says so.
+    /// Disarm whatever is pending, and invalidate any fire already in flight for it.
+    ///
+    /// Bumping the generation is the half that actually stops a fired-but-not-yet-run timer;
+    /// `cancel_fire` only stops one that has not fired. Both are needed and neither is redundant.
     fn disarm(&mut self) {
         if let Some(cancel) = self.cancel_fire.take() {
             cancel();
         }
         self.next_fire_at = None;
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -2087,6 +2103,13 @@ impl State {
         }
     }
 
+    /// A fire's prompt reached the agent. Commits the exhaustion clear and republishes.
+    pub fn note_fire_sent(&mut self, session_id: &str) {
+        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        entry.automation.note_fire_sent();
+        self.publish_loop(session_id);
+    }
+
     /// Forget a session's automation entirely. Called when the conversation itself ends.
     pub fn drop_automation(&mut self, session_id: &str) {
         if let Some(mut entry) = self.automation.remove(session_id) {
@@ -2105,6 +2128,10 @@ impl State {
         }
         let Some(entry) = self.automation.get_mut(session_id) else { return };
         let crate::automation::Action::Arm(delay) = entry.automation.on_idle() else { return };
+        // Re-arming supersedes anything pending, including a fire already in flight. Bumped before
+        // the new timer is built so the number the callback captures is the new one.
+        entry.disarm();
+        let generation = entry.generation;
         let due = self.now_plus(delay);
         let me = self.me.clone();
         let id = session_id.to_string();
@@ -2112,7 +2139,7 @@ impl State {
             delay,
             Box::new(move || {
                 let Some(inner) = me.upgrade() else { return };
-                tokio::spawn(async move { inner.fire_loop(id).await });
+                tokio::spawn(async move { inner.fire_loop(id, generation).await });
             }),
         );
         let Some(entry) = self.automation.get_mut(session_id) else { return };

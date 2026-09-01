@@ -104,8 +104,14 @@ function text(value: unknown, limit = PROMPT_LIMIT): string | undefined {
   return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
 }
 
+/**
+ * A non-negative integer, or `undefined`.
+ *
+ * `Number.isInteger` and not merely `isFinite`: a period of `1.5` seconds is not a period the daemon
+ * can have meant, and rendering it would state a cadence with more precision than the engine has.
+ */
 function count(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
 function dataOf(event: SessionEventMsg): Record<string, unknown> {
@@ -136,14 +142,24 @@ export function automationOf(events: readonly SessionEventMsg[]): Automation {
     const mode = text(schedule?.mode, 40);
     // A row with no status, no prompt or no mode cannot be drawn at all, so it is not a row.
     if (status === undefined || prompt === undefined || mode === undefined) continue;
+    const everySeconds = count(schedule?.everySeconds);
+    const delaySeconds = count(schedule?.delaySeconds);
+    // **Validated per mode**, which the first version was not — an independent review pointed out
+    // that `{mode: "interval"}` with no period was accepted and *replaced* a perfectly good row with
+    // one that could state no cadence at all. The protocol requires `everySeconds` for `interval`,
+    // so an interval without one is malformed by definition, and an unrecognised mode cannot be
+    // drawn either. Both now fall through to the same rule as any other malformed event: ignored,
+    // last good row left standing.
+    if (mode === "interval" && everySeconds === undefined) continue;
+    if (mode !== "interval" && mode !== "dynamic") continue;
     loop = {
       status,
       // Absent `source` reads as `vendor`, i.e. read-only. A daemon that predates the field is not
       // one whose loops this client should offer to stop.
       source: text(data.source, 40) ?? "vendor",
       mode,
-      everySeconds: count(schedule?.everySeconds),
-      delaySeconds: count(schedule?.delaySeconds),
+      everySeconds,
+      delaySeconds,
       prompt,
       fires: count(data.fires) ?? 0,
       maxFires: count(data.maxFires),

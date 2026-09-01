@@ -18,7 +18,7 @@ use cadre_protocol::generated::{
     ClientCommand, EventKind, LoopSchedule, LoopScheduleInterval, LoopStatusRequest, SessionEvent,
     SessionLoopSet, SessionLoopSetStatus,
 };
-use common::{quiet_ctx, spawn_command, Sink};
+use common::{ctx, quiet_ctx, spawn_command, Sink};
 
 struct Fixture {
     manager: SessionManager,
@@ -263,6 +263,110 @@ async fn an_observer_cannot_set_a_loop() {
     f.timers.fire();
     settle().await;
     assert!(injected_turns(&f.out).is_empty());
+}
+
+/// **A period the schema forbids is refused, not normalised.**
+///
+/// From an independent review: the first version took `unsigned_abs`, so `everySeconds: -300` armed a
+/// perfectly good five-minute loop. The generated Rust carries shape and not constraints, so nothing
+/// upstream of the daemon rejects it.
+#[tokio::test]
+async fn a_negative_period_is_refused() {
+    let f = fixture().await;
+    // `ctx` and not `quiet_ctx`: a refusal is answered to the *connection*, so a context that
+    // drops its replies would make this assert on an empty sink and pass for the wrong reason.
+    f.manager.handle(set_loop("backwards", -300, None), &ctx("c-a", Some(("u-a", "Alice")), &f.out)).await;
+    settle().await;
+    assert!(loops(&f.out).is_empty(), "no loop was armed");
+    assert!(
+        f.out.error_text().contains("positive"),
+        "and the refusal says why: {}",
+        f.out.error_text()
+    );
+}
+
+#[tokio::test]
+async fn a_non_positive_fire_limit_is_refused() {
+    let f = fixture().await;
+    f.manager.handle(set_loop("bad limit", 60, Some(0)), &quiet_ctx("c-a", Some(("u-a", "Alice")))).await;
+    settle().await;
+    assert!(loops(&f.out).is_empty());
+}
+
+/// **A self-paced loop is refused while its pacing mechanism does not exist.**
+///
+/// The other half of the review's dynamic-mode finding. Accepting one would arm a loop that can only
+/// fire at the floor for ever, which is an interval loop wearing a misleading name. The protocol keeps
+/// the mode so the follow-up need not re-shape the schedule.
+#[tokio::test]
+async fn a_self_paced_loop_is_refused_for_now_and_says_so() {
+    let f = fixture().await;
+    f.manager
+        .handle(
+            ClientCommand::SessionLoopSet(SessionLoopSet {
+                r#type: SessionLoopSet::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                prompt: "pace yourself".to_string(),
+                schedule: LoopSchedule::LoopScheduleDynamic(
+                    cadre_protocol::generated::LoopScheduleDynamic {
+                        mode: "dynamic".to_string(),
+                        delay_seconds: None,
+                    },
+                ),
+                max_fires: None,
+                request_id: None,
+            }),
+            &ctx("c-a", Some(("u-a", "Alice")), &f.out),
+        )
+        .await;
+    settle().await;
+    assert!(loops(&f.out).is_empty(), "nothing armed");
+    assert!(
+        f.out.error_text().contains("not supported yet"),
+        "the refusal names the reason: {}",
+        f.out.error_text()
+    );
+    // And nothing fires, which is the property that matters: a dynamic loop armed at zero would
+    // inject continuously.
+    f.timers.fire();
+    settle().await;
+    assert!(injected_turns(&f.out).is_empty());
+}
+
+/// **A fire from a superseded arming is dropped.**
+///
+/// From an independent review. A timer callback *spawns* the work, so `Cancel` cannot stop one whose
+/// callback already ran — the task is queued. Without a generation check, a replacement landing in
+/// that window would be fired immediately by the stale task, on a cadence nobody chose.
+///
+/// The manual timer driver reproduces exactly that: `fire()` runs the callback (queuing the task),
+/// and the replacement lands before the queued task takes the lock.
+#[tokio::test]
+async fn a_fire_from_a_superseded_arming_is_dropped() {
+    let f = fixture().await;
+    let ctx = quiet_ctx("c-a", Some(("u-a", "Alice")));
+    f.manager.handle(set_loop("first", 60, None), &ctx).await;
+    settle().await;
+
+    // The callback runs and queues `fire_loop` with the generation it was armed under. No `settle`,
+    // so the spawned task has not run yet.
+    f.timers.fire();
+    // The replacement bumps the generation while that task is still queued.
+    f.manager.handle(set_loop("second", 60, None), &ctx).await;
+    settle().await;
+
+    let turns = injected_turns(&f.out);
+    assert!(
+        turns.is_empty(),
+        "the stale fire must not inject the replacement's prompt: {:?}",
+        turns.iter().map(|t| t.event.data.clone()).collect::<Vec<_>>()
+    );
+    // The replacement's own timer still works, so nothing was broken by dropping the stale one.
+    f.timers.fire();
+    settle().await;
+    let turns = injected_turns(&f.out);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].event.data.clone().unwrap()["text"], "second");
 }
 
 /// An unknown session is refused rather than silently creating automation for an id nothing holds.

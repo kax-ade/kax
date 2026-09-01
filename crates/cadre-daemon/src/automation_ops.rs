@@ -36,7 +36,9 @@ impl SessionManager {
     pub(crate) fn loop_set(&self, command: &SessionLoopSet, ctx: &ReplyContext) {
         let session_id = command.session_id.clone();
         let cadence = automation::read_schedule(&command.schedule);
-        let max_fires = command.max_fires.map(i64::unsigned_abs);
+        // `None` from `positive` means the wire disagreed with the schema, which is refused below
+        // rather than normalised — see `automation::read_schedule`.
+        let max_fires = command.max_fires.map(automation::positive);
         let prompt = command.prompt.clone();
         let request_id = command.request_id.clone();
         self.inner.with_state(|state| {
@@ -49,7 +51,43 @@ impl SessionManager {
             if state.refuse_observer(ctx, &session_id, &who.user_id, request_id.as_deref()) {
                 return;
             }
-            let next = Loop::new(prompt, cadence, max_fires, Some(who.user_id));
+            let Some(cadence) = cadence else {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "a loop's period must be a positive number of seconds",
+                    request_id.as_deref(),
+                );
+                return;
+            };
+            if matches!(max_fires, Some(None)) {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "a loop's fire limit must be a positive count",
+                    request_id.as_deref(),
+                );
+                return;
+            }
+            // **Dynamic mode is refused for now**, and this is the honest half of the fix an
+            // independent review prompted. The mode by which an agent states its next delay does
+            // not exist yet — nothing calls `set_dynamic_delay` — so accepting one would arm a loop
+            // that can only ever fire at the floor, which is an interval loop wearing a misleading
+            // name. `Automation::on_idle` also refuses to arm it at zero, so the two guards are
+            // belt and braces: this one keeps it out, that one keeps it harmless if it ever gets in.
+            //
+            // The protocol keeps the mode, because the follow-up that adds the pacing mechanism
+            // should not also have to re-shape the schedule.
+            if matches!(cadence, automation::Cadence::Dynamic(_)) {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "a self-paced loop is not supported yet: give it a period",
+                    request_id.as_deref(),
+                );
+                return;
+            }
+            let next = Loop::new(prompt, cadence, max_fires.flatten(), Some(who.user_id));
             state.set_loop(&session_id, next);
         });
     }
@@ -98,12 +136,20 @@ impl SessionManager {
 impl Inner {
     /// A loop timer elapsed. Decide under the lock, then send outside it.
     ///
-    /// **Everything is re-checked here.** A timer armed a period ago is evidence about the past: in
+    /// **Everything is re-read here.** A timer armed a period ago is evidence about the past: in
     /// between, the session may have ended, been taken over, gone busy, or had its loop paused from
-    /// another machine. So existence, ownership and busy-ness are all read again rather than captured
-    /// when the timer was set — the alternative is a fire landing in a session somebody else is now
-    /// driving, which is the one outcome this feature must never produce.
-    pub(crate) async fn fire_loop(self: Arc<Self>, session_id: String) {
+    /// another machine. So existence, ownership, busy-ness and the arming's own generation are all
+    /// read again rather than captured when the timer was set.
+    ///
+    /// **One window this does not close**, stated rather than glossed: `agent.send()` happens after
+    /// the lock is released, so a take-over landing in that gap is checked-then-stale. That is the
+    /// same ordering `ops.rs::input` accepts and documents at length — the alternatives are worse,
+    /// and the two available ones are "check after sending" (which cannot refuse) and "hold the lock
+    /// across an await" (which would deadlock the daemon). What makes it tolerable here is that the
+    /// `agent` handle is captured with the decision: a handle whose process is gone fails its send,
+    /// which the `Err` arm turns into a paused loop and a visible error rather than a silent
+    /// injection into somebody else's session.
+    pub(crate) async fn fire_loop(self: Arc<Self>, session_id: String, generation: u64) {
         let decision = self.with_state(|state| {
             // Gone: forget the automation rather than leaving a map entry behind for a session id
             // nothing will ever mention again.
@@ -118,8 +164,17 @@ impl Inner {
             }
             let busy = state.session_is_busy(&session_id);
             let now = state.now();
-            let agent = state.sessions.get(&session_id).map(|s| s.agent.clone());
+            // **The agent first, and the fire is abandoned without one.** Ordering, not taste: the
+            // old version asked `on_fire` before looking, so a session whose object had gone while
+            // its summary remained counted a fire and wrote a `user_message` into the transcript
+            // that nothing ever received. An independent review found it. There is no un-emitting an
+            // event from a numbered, broadcast, archived stream, so the only fix is not to emit it.
+            let agent = state.sessions.get(&session_id).map(|s| s.agent.clone())?;
             let entry = state.automation.get_mut(&session_id)?;
+            // A fire from a superseded arming. See `ArmedAutomation::generation`.
+            if entry.generation != generation {
+                return None;
+            }
             // The armed timer is this one, and it has now fired. Cleared before the decision so
             // every path below leaves no stale handle and no stale `nextFireAt`.
             entry.cancel_fire = None;
@@ -139,7 +194,7 @@ impl Inner {
                     // A real `user_message`, which is what makes the turn open a transcript round
                     // and clear the sub-agent board. See `UserMessageData.origin`.
                     state.emit_session_event(&session_id, EventKind::UserMessage, data);
-                    agent.map(|agent| (agent, text))
+                    Some((agent, text))
                 }
                 // Skipped because the session was busy — the engine recorded it as overdue and the
                 // next idle will arm at once. Nothing is published: the state a reader can see has
@@ -154,6 +209,10 @@ impl Inner {
         match agent.send(&text).await {
             Ok(()) => self.with_state(|state| {
                 state.note_operation(&session_id, cadre_protocol::lifecycle::Operation::Send);
+                // Only now may a `maxFires`-exhausted loop clear itself: `cleared` is terminal and
+                // unresumable, so a send that failed must not spend the last fire. See
+                // `Automation::note_fire_sent`.
+                state.note_fire_sent(&session_id);
             }),
             Err(err) => self.with_state(|state| {
                 let message = format!("the loop could not send its prompt: {err}");

@@ -79,6 +79,35 @@ describe("automationOf", () => {
     }
   });
 
+  /**
+   * From an independent review: an interval with no period was accepted and **replaced** a good row
+   * with one that could state no cadence at all. The protocol requires `everySeconds` for `interval`,
+   * so it is malformed by definition.
+   */
+  it("ignores an interval with no period, and an unrecognised mode", () => {
+    const good = loopEvent({ prompt: "real" }, 0);
+    const noPeriod = event(
+      "loop",
+      { status: "active", prompt: "x", schedule: { mode: "interval" }, fires: 0 },
+      1,
+    );
+    expect(automationOf([good, noPeriod]).loop?.prompt).toBe("real");
+
+    const novelMode = event(
+      "loop",
+      { status: "active", prompt: "x", schedule: { mode: "sidereal" }, fires: 0 },
+      1,
+    );
+    expect(automationOf([good, novelMode]).loop?.prompt).toBe("real");
+  });
+
+  /** A fractional period is not one the engine can have meant, so it is not rendered as one. */
+  it("refuses a non-integer period", () => {
+    const good = loopEvent({ prompt: "real" }, 0);
+    const fractional = loopEvent({ schedule: { mode: "interval", everySeconds: 1.5 } }, 1);
+    expect(automationOf([good, fractional]).loop?.prompt).toBe("real");
+  });
+
   it("reports a cleared loop rather than dropping the row", () => {
     const { loop } = automationOf([loopEvent({ status: "cleared", fires: 3 })]);
     expect(loop?.status).toBe("cleared");

@@ -252,8 +252,13 @@ impl Automation {
         }
         Action::Arm(match l.cadence {
             Cadence::Every(period) => period,
-            // Dynamic with nothing chosen yet: fire now and let the agent pace it from there.
-            Cadence::Dynamic(delay) => delay.unwrap_or(Duration::ZERO),
+            // **`MIN_DELAY`, not zero, when the agent has not chosen yet.** Zero was the obvious
+            // reading — "fire now and let it pace itself from there" — and an independent review
+            // caught what it actually does: nothing calls `set_dynamic_delay` yet, so every idle
+            // would re-arm at zero and the loop would inject continuously, a hot loop of model
+            // calls with no ceiling. The floor makes that unreachable even if dynamic mode is
+            // somehow armed before its pacing mechanism exists (`loop_set` also refuses it).
+            Cadence::Dynamic(delay) => delay.unwrap_or(MIN_DELAY),
         })
     }
 
@@ -273,13 +278,26 @@ impl Automation {
         l.fires += 1;
         l.last_fire_at = Some(now.to_string());
         let text = l.prompt.clone();
-        // Cleared *after* the last fire, not before, so `maxFires: 1` fires once. Reading it the
-        // other way would make a one-shot loop a no-op, which is the kind of off-by-one that looks
-        // like the feature is broken rather than like a boundary is wrong.
-        if l.exhausted() {
-            l.status = LoopStatus::Cleared;
-        }
         Action::Inject { text, origin: ORIGIN_LOOP_FIRE }
+    }
+
+    /// The fire's prompt actually reached the agent.
+    ///
+    /// **The exhaustion clear lives here and not in [`Self::on_fire`]**, which an independent review
+    /// is the reason for. Clearing on the *attempt* meant a `maxFires: 1` loop whose send failed was
+    /// `cleared` — terminal, unresumable — having accomplished nothing. Clearing only on success
+    /// leaves a failed one `paused` instead, which a person can retry. The count still moves on the
+    /// attempt, deliberately: the turn is in the transcript either way, and a fire nobody can see in
+    /// the tally is worse than one that failed visibly.
+    ///
+    /// Cleared *after* the last fire rather than before it, so `maxFires: 1` fires once — reading it
+    /// the other way makes a one-shot loop a no-op.
+    pub fn note_fire_sent(&mut self) {
+        if let Some(l) = &mut self.loop_ {
+            if l.exhausted() {
+                l.status = LoopStatus::Cleared;
+            }
+        }
     }
 
     /// The agent chose its own next delay (dynamic mode).
@@ -353,16 +371,35 @@ impl Automation {
 }
 
 /// Read a `LoopSchedule` off a command into `(every, dynamic)`.
+/// Read a `LoopSchedule` off a command, or `None` when it does not describe a cadence.
+///
+/// **Rejects a non-positive number rather than normalising it.** The first version took
+/// `unsigned_abs`, which turns `everySeconds: -300` into a perfectly good five-minute loop and
+/// `maxFires: -1` into a one-shot — an invalid command silently becoming a valid one, which an
+/// independent review flagged. The schema says `.positive()`, but the generated Rust deliberately
+/// carries shape and not constraints (`generated.rs`'s header), so nothing else on this path checks
+/// it. Refusing is the honest answer: a caller that sent a negative period did not mean any period.
 #[must_use]
-pub fn read_schedule(schedule: &LoopSchedule) -> Cadence {
+pub fn read_schedule(schedule: &LoopSchedule) -> Option<Cadence> {
     match schedule {
         LoopSchedule::LoopScheduleInterval(LoopScheduleInterval { every_seconds, .. }) => {
-            Cadence::Every(Duration::from_secs(every_seconds.unsigned_abs()))
+            Some(Cadence::Every(Duration::from_secs(positive(*every_seconds)?)))
         }
         LoopSchedule::LoopScheduleDynamic(LoopScheduleDynamic { delay_seconds, .. }) => {
-            Cadence::Dynamic(delay_seconds.map(|s| Duration::from_secs(s.unsigned_abs())))
+            match delay_seconds {
+                None => Some(Cadence::Dynamic(None)),
+                Some(seconds) => {
+                    Some(Cadence::Dynamic(Some(Duration::from_secs(positive(*seconds)?))))
+                }
+            }
         }
     }
+}
+
+/// A count the protocol declares positive, or `None` when the wire disagreed with the schema.
+#[must_use]
+pub fn positive(value: i64) -> Option<u64> {
+    u64::try_from(value).ok().filter(|n| *n > 0)
 }
 
 #[cfg(test)]
@@ -418,9 +455,31 @@ mod tests {
             loop_: Some(Loop::new("once".into(), Cadence::Every(MIN_DELAY), Some(1), None)),
         };
         assert!(matches!(a.on_fire(false, NOW), Action::Inject { .. }));
+        // Still active until the send is known to have landed — see `note_fire_sent`.
+        assert_eq!(a.loop_.as_ref().unwrap().status, LoopStatus::Active);
+        a.note_fire_sent();
         assert_eq!(a.loop_.as_ref().unwrap().status, LoopStatus::Cleared);
         assert_eq!(a.on_fire(false, NOW), Action::Nothing, "exhausted");
         assert_eq!(a.on_idle(), Action::Nothing, "and it does not re-arm");
+        assert_eq!(a.loop_.as_ref().unwrap().fires, 1);
+    }
+
+    /// **A one-shot whose send failed must not be `cleared`.**
+    ///
+    /// Found by an independent review. `cleared` is terminal and unresumable, so spending the last
+    /// fire on an attempt that never reached the agent would end the loop for good over a transient
+    /// failure. The caller pauses instead, which a person can retry.
+    #[test]
+    fn a_one_shot_whose_send_failed_stays_resumable() {
+        let mut a = Automation {
+            loop_: Some(Loop::new("once".into(), Cadence::Every(MIN_DELAY), Some(1), None)),
+        };
+        assert!(matches!(a.on_fire(false, NOW), Action::Inject { .. }));
+        // No `note_fire_sent`: the send failed, so the caller pauses it.
+        assert!(a.request_status(LoopStatus::Paused));
+        assert_eq!(a.loop_.as_ref().unwrap().status, LoopStatus::Paused);
+        assert_ne!(a.loop_.as_ref().unwrap().status, LoopStatus::Cleared);
+        // The count still moved, because the turn is in the transcript either way.
         assert_eq!(a.loop_.as_ref().unwrap().fires, 1);
     }
 
@@ -469,13 +528,19 @@ mod tests {
         );
     }
 
-    /// Dynamic mode with no delay yet fires as soon as the session is idle; the agent then paces it.
+    /// **Dynamic mode with no delay yet arms at the floor, never at zero.**
+    ///
+    /// This asserted `Arm(ZERO)` until an independent review pointed out what that does: nothing
+    /// calls `set_dynamic_delay` yet, so every idle re-armed at zero and the loop injected turns
+    /// continuously — an unbounded spend with no ceiling. The floor makes the hot loop
+    /// unrepresentable; `loop_set` refuses the mode outright as the other half of the fix.
     #[test]
-    fn dynamic_mode_starts_immediately_and_then_honours_the_agents_delay() {
+    fn dynamic_mode_with_no_delay_arms_at_the_floor_rather_than_spinning() {
         let mut a = Automation {
             loop_: Some(Loop::new("poll".into(), Cadence::Dynamic(None), None, None)),
         };
-        assert_eq!(a.on_idle(), Action::Arm(Duration::ZERO));
+        assert_eq!(a.on_idle(), Action::Arm(MIN_DELAY));
+        assert_ne!(a.on_idle(), Action::Arm(Duration::ZERO), "zero here is a hot loop");
         a.set_dynamic_delay(Duration::from_secs(270));
         assert_eq!(a.on_idle(), Action::Arm(Duration::from_secs(270)));
         // Clamped like any other delay, so an agent asking for two seconds does not get it.
@@ -499,6 +564,29 @@ mod tests {
         a.set_loop(interval(120));
         assert_eq!(a.on_idle(), Action::Arm(Duration::from_secs(120)));
         assert_eq!(a.loop_.as_ref().unwrap().fires, 0, "a replacement starts its own count");
+    }
+
+    /// A negative on the wire is refused, not made positive. The schema says these are positive and
+    /// the generated Rust carries shape only, so this is the only place it is checked.
+    #[test]
+    fn a_non_positive_number_is_refused_rather_than_normalised() {
+        assert_eq!(positive(300), Some(300));
+        assert_eq!(positive(1), Some(1));
+        assert_eq!(positive(0), None, "zero is not a period");
+        assert_eq!(positive(-300), None, "and -300 is not five minutes");
+        assert_eq!(positive(-1), None);
+
+        let bad = LoopSchedule::LoopScheduleInterval(LoopScheduleInterval {
+            mode: "interval".into(),
+            every_seconds: -300,
+        });
+        assert!(read_schedule(&bad).is_none(), "a negative period describes no cadence");
+
+        let good = LoopSchedule::LoopScheduleInterval(LoopScheduleInterval {
+            mode: "interval".into(),
+            every_seconds: 300,
+        });
+        assert_eq!(read_schedule(&good), Some(Cadence::Every(Duration::from_secs(300))));
     }
 
     #[test]
