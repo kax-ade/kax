@@ -285,7 +285,40 @@ jobs:
         run: |
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
+
+          # **The packages below are ~250 MB and none of it changes between runs, so it is cached
+          # on the runner rather than downloaded.** Measured on the 2026-09-01 release: this step
+          # took 1233s, of which 1000s was that download, 118s was `update`, and 196s was the work
+          # that actually had to happen. It was the single most expensive thing in a release.
+          #
+          # `/__w` is the runner's `_work` directory, which the runner bind-mounts into every
+          # container job (`-v /home/liu/actions-runner/_work:/__w`). That makes it the one
+          # writable path in here that outlives the container - a package cache with no
+          # `actions/cache` round trip, which matters because the cache service is the slowest link
+          # this box has: 91 MB of artifact took 272s to upload.
+          #
+          # It needs no key, no restore step and no fallback logic, because a cold, wiped or
+          # foreign cache is not an error state - apt just downloads what is missing, exactly as
+          # before. On a hosted runner the directory is always empty and this is a no-op. What apt
+          # will *not* do is create `partial/` itself; without it the run dies with
+          # "Archives directory /__w/_apt-cache/archives/partial is missing".
+          #
+          # The lists cache is safe to keep only because `update` still runs against it: apt
+          # revalidates with If-Modified-Since, so a warm copy is nearly free and a moved mirror
+          # still refreshes. Skipping `update` to save that time instead would resolve stale
+          # versions and then 404 at download - the classic way this optimisation turns into a
+          # broken build weeks later.
+          #
+          # It grows: a superseded .deb is not evicted, so expect ~250 MB per package generation
+          # and prune `/home/liu/actions-runner/_work/_apt-cache` if the runner's disk gets tight.
+          apt_cache=/__w/_apt-cache
+          mkdir -p "$apt_cache/archives/partial" "$apt_cache/lists/partial"
+          apt_opts=(
+            -o Dir::Cache::archives="$apt_cache/archives"
+            -o Dir::State::Lists="$apt_cache/lists"
+          )
+
+          apt-get "${apt_opts[@]}" update -qq
           # Three groups, and the third is the one that is easy to get wrong.
           #
           #   1. a toolchain and the things `checkout`/`pnpm`/`cargo` need;
@@ -297,7 +330,7 @@ jobs:
           #      `glib-compile-schemas`, `libgdk-pixbuf2.0-dev` carries `gdk-pixbuf-query-loaders`,
           #      and `librsvg2-common` is the pixbuf SVG loader without which the app's own icon
           #      cannot be rasterised.
-          apt-get install -y --no-install-recommends \
+          apt-get "${apt_opts[@]}" install -y --no-install-recommends \
             build-essential ca-certificates curl file git pkg-config \
             desktop-file-utils patchelf xz-utils \
             libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev libxdo-dev \
