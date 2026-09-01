@@ -29,10 +29,21 @@ export interface RoundState {
    * text part is the round's answer or just another paragraph of work.
    */
   tailMessageId: string | undefined;
+  /**
+   * The message whose **last slot** survives the fold, for a round that ended on work.
+   *
+   * See `Round.closingMessageId`. `undefined` when the round has an answer, which is already shown.
+   */
+  closingMessageId: string | undefined;
 }
 
 /** A message rendered outside any round — everything folded away, nothing to fold. */
-const NO_ROUND: RoundState = { expanded: true, running: false, tailMessageId: undefined };
+const NO_ROUND: RoundState = {
+  expanded: true,
+  running: false,
+  tailMessageId: undefined,
+  closingMessageId: undefined,
+};
 
 const RoundContext = createContext<RoundState>(NO_ROUND);
 
@@ -121,6 +132,7 @@ export function RoundBlock({
           expanded: round.collapsible ? expanded : true,
           running,
           tailMessageId: round.tailMessageId,
+          closingMessageId: round.closingMessageId,
         }}
       >
         {reply}
@@ -205,8 +217,8 @@ const OUTCOME_AT_KEY = {
  * a span `spanOf` refused as half-written. A dangling "done " with a gap after it would be worse
  * than saying only what is known.
  */
-function outcomeWord(tr: TFunction, locale: string, round: Round): string | undefined {
-  const outcome = round.outcome;
+function outcomeWord(tr: TFunction, locale: string, round: Round, running: boolean): string | undefined {
+  const outcome = effectiveOutcome(round, running);
   /*
     **The old words survive for a transcript with no lifecycle edge at all**, and leaving them out
     was a real regression a second review pass caught.
@@ -252,7 +264,30 @@ function outcomeWord(tr: TFunction, locale: string, round: Round): string | unde
  */
 function roundBroke(round: Round, running: boolean): boolean {
   if (running) return false;
-  return round.outcome === undefined ? round.failed : round.outcome === "failed";
+  const outcome = effectiveOutcome(round, running);
+  return outcome === undefined ? round.failed : outcome === "failed";
+}
+
+/**
+ * The round's outcome, including the one this build can infer when the wire said nothing.
+ *
+ * **A finished round with no answer did not finish.** A round whose last act was work and which is
+ * not running any more stopped in the middle of it — the turn was interrupted, the process went
+ * away, the session ended — so `cancelled` is what happened to it. It used to render as a bare
+ * duration, which reads exactly like a round that completed quietly and is the one state a reader
+ * most needs told apart from that.
+ *
+ * Inferred here rather than in `rounds.ts`, and deliberately not written into
+ * {@link CadreRoundSpan.outcome}: that field is *what the session reported*, and a renderer's
+ * deduction has no business being stored beside it where an archive reader would take it for one.
+ *
+ * The wire always wins. A round that reported `end_turn` right after a tool call, with nothing to
+ * say afterwards, is `done` and is not second-guessed here.
+ */
+function effectiveOutcome(round: Round, running: boolean): Round["outcome"] {
+  if (round.outcome !== undefined) return round.outcome;
+  if (running) return undefined;
+  return round.tailMessageId === undefined ? "cancelled" : undefined;
 }
 
 function RoundHeader({
@@ -306,7 +341,7 @@ function RoundHeader({
       colour-blind readers are not served by a span they cannot see, and the dot beside it is the
       only other thing saying so.
     */
-    running ? undefined : outcomeWord(tr, locale, round),
+    running ? undefined : outcomeWord(tr, locale, round, running),
   ].filter((piece): piece is string => piece !== undefined);
 
   const body = (

@@ -57,6 +57,7 @@ export function ToolRun({
   tools,
   count,
   failed,
+  openByDefault = false,
   children,
 }: {
   /** The run's first call's id — its identity for the remembered fold. */
@@ -68,6 +69,16 @@ export function ToolRun({
   count: number;
   /** Any call in the run came back as a failure. */
   failed: boolean;
+  /**
+   * Start open regardless of the round's own default.
+   *
+   * True for the run that is a round's **last act** — see `Round.closingMessageId`. Such a run is
+   * drawn even with the round folded, because it is the only thing a round that never answered has
+   * to show, and drawing it collapsed would replace one row that says nothing with another.
+   *
+   * A *default*, not a lock: the reader's own toggle still overrides it and is still remembered.
+   */
+  openByDefault?: boolean;
   /** The individual calls, drawn only while the run is open. */
   children: ReactNode;
 }) {
@@ -85,7 +96,10 @@ export function ToolRun({
     only while its round runs. The reader can still fold it — the control is real — it simply does not
     start folded.
   */
-  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), running || count === 1);
+  const { expanded, toggle } = useRoundExpansion(
+    toolRunSlot(sessionId, toolCallId),
+    running || count === 1 || openByDefault,
+  );
   const bodyId = useId();
   // Twenty calls unfolding below this row used to shove it off the top of the pane. See
   // {@link useAnchoredToggle}; the header is what holds still, so the first call appears where the

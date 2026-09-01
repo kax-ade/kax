@@ -191,10 +191,19 @@ describe("a round header with no lifecycle edge behind it", () => {
     return all;
   }
 
+  /*
+    **Its own session id, and that is not decoration.** A round's fold choice is remembered per
+    session *and* per round, and the tests above deliberately store one under `SESSION`'s only round.
+    Reusing that id here made a folded round render expanded — the earlier test's remembered click,
+    arriving in a case that is about the default. Found the hard way.
+  */
+  const OWN = "s-closing";
+  const OWN_ROUND = `${OWN}:0:0`;
+
   function show(all: SessionEventMsg[]) {
     return render(
       <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
-        <TranscriptRuntimeProvider events={all} sessionId={SESSION}>
+        <TranscriptRuntimeProvider events={all.map((e) => ({ ...e, sessionId: OWN }))} sessionId={OWN}>
           <TranscriptThread running={false} />
         </TranscriptRuntimeProvider>
       </AppProvider>,
@@ -210,8 +219,42 @@ describe("a round header with no lifecycle edge behind it", () => {
   */
   it("keeps the failure in words, not only in the colour", () => {
     const { container } = show(withFailedCall());
-    expect(container.querySelector(`[data-round="${ROUND_KEY}"][data-round-failed]`)).not.toBeNull();
+    expect(container.querySelector(`[data-round="${OWN_ROUND}"][data-round-failed]`)).not.toBeNull();
     expect(container.querySelector("[data-round-header]")?.textContent).toContain("something failed");
+  });
+
+  /*
+    **A round that stopped mid-work did not finish, and the row has to say so.**
+
+    It used to read as a bare duration — "cooked for 3s, 1 tool use" — which is exactly what a round
+    that completed quietly looks like, so the one state a reader needs told apart from "done" was the
+    one that looked most like it. `effectiveOutcome` infers `cancelled` from the absence of an answer;
+    the wire still wins wherever it said anything.
+  */
+  it("calls a round that stopped mid-work cancelled", () => {
+    // Prompt, one call, and nothing after it: the round has no answer and never reported an end.
+    const all = events().slice(0, 2);
+    const { container } = show(all);
+    const row = container.querySelector("[data-round-header]")?.textContent ?? "";
+    expect(row).toContain("cancelled");
+    expect(row).not.toContain("done");
+  });
+
+  /*
+    **And it shows what it was doing when it stopped.** Folding used to leave such a round as its
+    header alone — it has no answer, and every call is intermediate — so the round a reader most
+    wants to look at showed least. The closing run survives the fold and is drawn open.
+  */
+  it("keeps the last tool use on screen, and open, with the round folded", () => {
+    const { container } = show(events().slice(0, 2));
+    const round = container.querySelector(`[data-round="${OWN_ROUND}"]`)!;
+    // The round itself is folded...
+    expect(round.querySelector("[data-round-header] button")?.getAttribute("aria-expanded")).toBe("false");
+    // ...and its last act is still there, expanded rather than behind a second click.
+    const run = round.querySelector("[data-tool-run]");
+    expect(run).not.toBeNull();
+    expect(run!.querySelector(":scope > button")?.getAttribute("aria-expanded")).toBe("true");
+    expect(round.querySelector('[data-tool-call="Bash"]')).not.toBeNull();
   });
 
   it("says nothing about the outcome of a round that merely has no edge", () => {

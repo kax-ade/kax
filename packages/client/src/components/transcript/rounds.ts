@@ -71,6 +71,25 @@ export interface Round {
    * round, and a message cannot see its siblings.
    */
   readonly tailMessageId: string | undefined;
+  /**
+   * The message holding the round's **last act**, when that act was work rather than speech.
+   *
+   * `undefined` whenever {@link tailMessageId} is set: a round that ended on speech already keeps its
+   * closing paragraph on screen, and naming a second closing thing would pull two items out of one
+   * folded round.
+   *
+   * # Why a folded round has to show something
+   *
+   * A round that stopped mid-work — interrupted, cancelled, the process gone — used to fold to its
+   * header and nothing else, because it has no answer and every tool call is "intermediate". So the
+   * one round a reader most needs to look at, the one that did *not* finish, was the one that showed
+   * least: a grey line saying how long it ran, with no sign of what it was doing when it stopped.
+   *
+   * The last thing it did is the closest thing it has to an answer, so it stays on screen with the
+   * round folded, and the renderer opens it. The rest of the work still folds away, which is what
+   * keeps this from being "give up on folding".
+   */
+  readonly closingMessageId: string | undefined;
   /** How many tool calls the round made, for the summary row. */
   readonly toolCalls: number;
   /**
@@ -419,8 +438,17 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
   // By position, so an agent message with no `id` still owns the tail it has — see
   // `tailOwnerIndex`. The id below is for the renderer, which has one for every message.
   const tailIndex = tailOwnerIndex(agents);
+  /**
+   * The last agent message that draws anything, for a round with no answer. See
+   * {@link Round.closingMessageId}.
+   *
+   * Tracked in this loop rather than found in a second one, because "draws anything" is exactly what
+   * `planAgentRun` decides and re-deriving it would be a second opinion about the same question.
+   */
+  let closingIndex: number | undefined;
   for (const [index, message] of agents.entries()) {
     for (const slot of planAgentRun(message.content ?? [], index === tailIndex)) {
+      closingIndex = index;
       if (slot.kind === "tool-run") {
         toolCalls += slot.indices.length;
         hasIntermediate = true;
@@ -451,6 +479,11 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     messageIds: messages.map((message) => message.id ?? ""),
     agentMessageIds: agents.map((message) => message.id ?? ""),
     tailMessageId: tailIndex === undefined ? undefined : agents[tailIndex]?.id,
+    // Only when there is no answer: a round that ended on speech already shows its last act, and
+    // naming a second one would fold two things out of the same round. See the field's doc.
+    closingMessageId: tailIndex !== undefined || closingIndex === undefined
+      ? undefined
+      : agents[closingIndex]?.id,
     toolCalls,
     failed,
     outcome: span?.outcome,

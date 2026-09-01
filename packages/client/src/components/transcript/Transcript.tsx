@@ -557,7 +557,7 @@ function AssistantMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { expanded, tailMessageId } = useRoundState();
+  const { expanded, tailMessageId, closingMessageId } = useRoundState();
   const { sessionId } = useContext(WindowContext);
 
   /*
@@ -570,14 +570,31 @@ function AssistantMessage() {
     [content, id, tailMessageId],
   );
 
+  /*
+    **A round that ended on work still shows what it was doing when it stopped.**
+
+    Folding used to leave such a round as its header and nothing else: it has no answer, and every
+    tool call is `intermediate`. So the round a reader most needs to look at — the one that was
+    cancelled, interrupted, or whose process died — was the one that showed least. Its last act is
+    the closest thing it has to an answer, so that one slot survives the fold and is drawn open; the
+    rest of the work still folds away, which is what keeps this from being "stop folding".
+
+    Only in the *closing* message, and only its final slot — `rounds.ts` decides which message that
+    is, because a message cannot see its siblings.
+  */
+  const closes = closingMessageId !== undefined && id === closingMessageId;
+  const lastSlot = slots.length - 1;
+
   return (
     <MessagePrimitive.Root className="mt-2 flex w-full flex-col items-start gap-1.5">
       <SpeakerName name={tr(AGENT_SPEAKER_KEY)} />
-      {slots.map((slot) => {
-        // `intermediate` is the only visibility a fold hides: `always` is an outcome and `tail` is
-        // the answer. See `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
+      {slots.map((slot, position) => {
+        const closing = closes && position === lastSlot;
+        // `intermediate` is the only visibility a fold hides: `always` is an outcome, `tail` is the
+        // answer, and `closing` is the last act of a round that never produced one. See
+        // `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
         if (slot.kind === "tool-run") {
-          if (!expanded) return null;
+          if (!expanded && !closing) return null;
           const first = content[slot.indices[0] ?? 0];
           return (
             <ToolRun
@@ -587,6 +604,9 @@ function AssistantMessage() {
               tools={slot.tools}
               count={slot.indices.length}
               failed={slot.indices.some((index) => erroredCall(content[index]))}
+              // Shown *and* open: a closing run drawn collapsed would answer "what was it doing" with
+              // a row that has to be clicked, which is the state this exists to get out of.
+              openByDefault={closing}
             >
               {slot.indices.map((index) => (
                 <AssistantPart key={index} part={content[index]} />
@@ -594,7 +614,7 @@ function AssistantMessage() {
             </ToolRun>
           );
         }
-        if (slot.visibility === "intermediate" && !expanded) return null;
+        if (slot.visibility === "intermediate" && !expanded && !closing) return null;
         return <AssistantPart key={slot.index} part={content[slot.index]} />;
       })}
     </MessagePrimitive.Root>
