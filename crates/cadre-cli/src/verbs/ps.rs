@@ -314,6 +314,11 @@ mod tests {
             last_seen_at: TIMESTAMP.into(),
             machine_id: id.into(),
             name: name.into(),
+            // Absent, standing for a relay that predates configurable names -- which is what
+            // `cadre ps` must keep rendering correctly. The named cases live in the relay's own
+            // suite; this fixture is about the table.
+            default_name: None,
+            name_overridden: None,
             online,
             path_style: None,
         }

@@ -100,6 +100,9 @@ pub struct UplinkDeps {
     /// advertises the same models locally and over every relay -- and so a `machine.models.write`
     /// arriving over one binding is visible to the next `daemon.info` without a restart.
     pub models: Arc<crate::models::ModelsStore>,
+    /// What this machine calls itself, shared with [`crate::host::DaemonHost`] for the reason
+    /// `models` is: a name written over one surface must be the one every binding advertises.
+    pub machine_name: Arc<crate::machine_name::MachineNameStore>,
     pub http: Arc<dyn cadre_archive::HttpTransport>,
     /// Answers `session.search`, shared with [`crate::host::DaemonHost`] so a search over a binding
     /// enumerates the same history a local one does -- including the mirror index, which neither
@@ -386,6 +389,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.projects),
             self.deps.fs.clone(),
             Arc::clone(&self.deps.models),
+            Arc::clone(&self.deps.machine_name),
             Arc::clone(&self.deps.search),
             Arc::clone(&self.deps.history),
         );
@@ -627,6 +631,13 @@ mod tests {
                 session_keys,
                 shells,
                 models: Arc::new(crate::models::ModelsStore::new(config_dir.to_path_buf())),
+                // No name configured and nothing to broadcast to: these tests drive the uplink
+                // set, not the setting, and a store that wrote into the shared temp dir would
+                // leak between them.
+                machine_name: Arc::new(crate::machine_name::MachineNameStore::new(
+                    config_dir,
+                    Arc::new(|_| {}),
+                )),
                 // A registry of its own per test, and empty: nothing here drives a project command,
                 // and `fs`'s roots come from it.
                 projects: Arc::new(cadre_daemon_support::projects::ProjectManager::new(

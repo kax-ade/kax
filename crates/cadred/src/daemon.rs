@@ -420,6 +420,30 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `AdapterRegistry::advertisement` exists to prevent, one field over.
     let models = Arc::new(crate::models::ModelsStore::new(state_dir.clone()));
 
+    /*
+      What this box calls itself, and the way a change to it reaches every relay.
+
+      The cell exists because the two halves need each other: the store's broadcast fans out over
+      `BindingUplinks::forwarders`, and `BindingUplinks` is built below holding this store. A `Weak`
+      rather than an `Arc` so that pair is not a cycle -- the uplinks own the store, never the other
+      way round -- and an unset or dead cell simply drops the broadcast, which is the right answer
+      for a daemon started with `--no-relay` and for one being torn down.
+
+      Dropping it is not a lost write either: the value is in `config.json`, and the next connect
+      carries it on the hello.
+    */
+    let uplinks_for_name: Arc<std::sync::OnceLock<std::sync::Weak<crate::bindings::BindingUplinks>>> =
+        Arc::default();
+    let machine_name = Arc::new(crate::machine_name::MachineNameStore::new(&state_dir, {
+        let cell = Arc::clone(&uplinks_for_name);
+        Arc::new(move |name: Option<String>| {
+            let Some(uplinks) = cell.get().and_then(std::sync::Weak::upgrade) else { return };
+            for forwarder in uplinks.forwarders() {
+                forwarder.announce_machine_name(name.clone());
+            }
+        })
+    }));
+
     // The transcript index and the one service that reads it, built **before** both surfaces so
     // they share it. The cell is empty until mirror discovery exists — which is after the server is
     // serving, several steps below — and that is precisely why it is a cell. See
@@ -465,6 +489,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // instance would compile and would read the same file -- and would still be wrong
                 // the moment anything here starts caching it.
                 models: Arc::clone(&models),
+                // The same store the local socket writes through, so a name set from either
+                // surface is the one every binding advertises.
+                machine_name: Arc::clone(&machine_name),
                 // One client, one trust policy, shared by every binding: two would resolve the
                 // platform trust store twice and could disagree about it.
                 http: Arc::new(crate::http::DaemonHttpTransport::new()),
@@ -478,6 +505,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             },
         ))
     });
+
+    // Now that they exist, let a name change reach them. Before anything is started, so a write
+    // that races the first connect still finds the forwarder it should tell.
+    if let Some(uplinks) = uplinks.as_ref() {
+        let _ = uplinks_for_name.set(Arc::downgrade(uplinks));
+    }
 
     // The port is not known until `start()` returns, and `daemon.info` must report the bound one.
     let bound_port = Arc::new(AtomicU16::new(0));
@@ -591,6 +624,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             let models = Arc::clone(&models);
             Arc::new(move || advertisement_with_custom(&registry, &models))
         })
+        // The same store every binding advertises from, for the reason `models` is shared: a
+        // machine that answered `machine.name.read` differently on two channels would be the defect
+        // one field over.
+        .with_machine_name(Arc::clone(&machine_name))
         // And the way to *refill* what that advertisement reads. One adapter per vendor —
         // `harvesters` explains why asking both of claude's would start two processes to fill one
         // memo — awaited in sequence rather than joined, because two vendors harvesting at once
@@ -968,6 +1005,7 @@ pub(crate) fn binding_host(
     projects: Arc<ProjectManager>,
     fs: cadre_fs::FsManager,
     models: Arc<crate::models::ModelsStore>,
+    machine_name: Arc<crate::machine_name::MachineNameStore>,
     search: Arc<crate::search::SearchService>,
     history: Arc<crate::history::HistoryService>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
@@ -1018,7 +1056,11 @@ pub(crate) fn binding_host(
         },
         crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),
-    ))
+    )
+    // On the same decorator, under the same role rule, and it is also what makes this chain answer
+    // `ForwarderHost::default_machine_name` -- so the hello this binding sends carries the
+    // configured name rather than nothing.
+    .with_machine_name(machine_name))
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.
@@ -1204,6 +1246,7 @@ mod tests {
             test_projects(),
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
+            test_machine_name(),
             test_search(&manager),
             test_history(&manager),
         );
@@ -1260,6 +1303,7 @@ mod tests {
             test_projects(),
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
+            test_machine_name(),
             test_search(&manager),
             test_history(&manager),
         );
@@ -1280,6 +1324,18 @@ mod tests {
     /// A search service with no mirror index published — every target then comes from the roster
     /// through `LocateTranscript`, which is what these tests want: none of them has a transcript on
     /// disk, and the point here is the chain, not the scan.
+    /// A machine-name store over a scratch directory with nothing configured and nobody to tell.
+    ///
+    /// The chain tests are about which commands the wrappers answer, not about the setting, so this
+    /// deliberately reads no real `config.json`: pointing it at the developer's own state directory
+    /// would make the suite's answers depend on whether they had named their box.
+    fn test_machine_name() -> Arc<crate::machine_name::MachineNameStore> {
+        Arc::new(crate::machine_name::MachineNameStore::new(
+            &std::env::temp_dir().join("cadre-binding-host-tests"),
+            Arc::new(|_| {}),
+        ))
+    }
+
     fn test_search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
         crate::search::SearchService::new(
             manager.clone(),
@@ -1332,6 +1388,7 @@ mod tests {
             test_projects(),
             cadre_fs::FsManager::builder().build(),
             Arc::new(crate::models::ModelsStore::new(std::env::temp_dir())),
+            test_machine_name(),
             test_search(&manager),
             test_history(&manager),
         );

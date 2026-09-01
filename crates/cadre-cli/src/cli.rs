@@ -258,7 +258,7 @@ pub struct MachineAddArgs {
     /// Workspace id or name. Omitted means the single workspace you manage on that relay.
     #[arg(long)]
     pub workspace: Option<String>,
-    /// The machine's display name on the relay. Defaults to this host's name.
+    /// The machine's name on the relay. Defaults to the configured machine name, or this host's.
     #[arg(long)]
     pub name: Option<String>,
     /// Read a workspace auth key from **stdin** and redeem that instead of minting one — the path

@@ -310,7 +310,7 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
         }
     };
 
-    let name = args.name.clone().unwrap_or_else(super::login_verb::hostname);
+    let name = args.name.clone().unwrap_or_else(super::login_verb::default_machine_name);
     let added = add_this_machine(&AddOptions {
         relay_url,
         workspace: args.workspace.as_deref(),
