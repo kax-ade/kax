@@ -107,6 +107,31 @@ function eventMsg(
       const text = typeof payload.message === "string" ? payload.message : "";
       return humanTurn(text, extractCodexHumanInput);
     }
+    case "item_completed": {
+      /*
+        Where a human turn lives on Codex 0.147 and later — the same branch `codex_tail/normalize.rs`
+        grew, and for the same reason. The `user_message` arm above is the only path to a human turn,
+        and current Codex stopped writing it: the client moved to an *item* stream and the person's
+        turn arrives as `item_completed` carrying `item: { type: "UserMessage", content }`.
+
+        This twin has to keep pace because it is not a copy for its own sake: it is what a **browser**
+        runs to render an end-to-end encrypted archive, where no Rust exists in the page (see the
+        package's own note). An archived Codex conversation would otherwise show the agent talking to
+        itself while the live view of the same session showed both sides.
+
+        Measured over the 1,159 rollouts on the machine this was found on: no rollout emits both
+        forms, so the two paths cannot double-count and neither needs state. Only `UserMessage` —
+        `Reasoning` and `AgentMessage` items have exact `response_item` twins that are already
+        rendered, so claiming those here would print every agent paragraph twice.
+      */
+      const item = payload.item;
+      if (item && typeof item === "object" && (item as { type?: unknown }).type === "UserMessage") {
+        // Through `humanTurn` like the event above it, so an `<agents-instructions>` wrapper is
+        // stripped by the same rules rather than by a second copy of them.
+        return humanTurn(textOfContent((item as { content?: unknown }).content), extractCodexHumanInput);
+      }
+      return [{ kind: "status", data: { phase: "item_completed" } }];
+    }
     case "error":
       return [{ kind: "error", data: { message: messageOf(payload) } }];
     case "token_count":
