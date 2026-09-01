@@ -110,6 +110,16 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
   const [stopped, setStopped] = useState(false);
   /** Bumped by an incoming intent, so the keybinding lands the caret in the box. */
   const [focusSignal, setFocusSignal] = useState(0);
+  /**
+   * Bumped whenever a search starts, so the bar's search-options popup gets out of the way.
+   *
+   * Here rather than in the bar because `run` has four callers and only one of them is the bar's
+   * own Enter: an intent, a facet click and a recent-search pick all start a search from outside
+   * that component. The scoped action is the one that makes it load-bearing - it runs a search
+   * *and* focuses the box, and focus is what opens the popup, so without this the filter list would
+   * cover the results the same gesture had just gone to fetch.
+   */
+  const [dismissSignal, setDismissSignal] = useState(0);
 
   /**
    * The in-flight run, so a second search cancels the first.
@@ -167,6 +177,10 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
 
   const run = useCallback(
     async (text: string) => {
+      // Before the refusal branches, not after: a query the planner turns away still replaces the
+      // popup with an explanation, and a filter list left open over that reads as an offer to fix
+      // it with a filter - which is the one thing that would not help.
+      setDismissSignal((n) => n + 1);
       const parsed = parseQuery(text);
       const plan = planSearch(parsed, { ...roster, nowMs: Date.now() });
       /*
@@ -369,6 +383,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
         roster={roster}
         unresolved={unresolved}
         focusSignal={focusSignal}
+        dismissSignal={dismissSignal}
       />
 
       {error ? (

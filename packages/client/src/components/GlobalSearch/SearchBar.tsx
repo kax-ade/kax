@@ -9,12 +9,29 @@
  * edited a token by hand, which is the commonest thing a person does with a query they can see.
  * Removing a chip therefore edits the string (`removeToken`), and the row re-derives.
  *
- * # Completion
+ * # The popup, and its two modes
  *
- * Offered only for the token the caret is inside, and offered *including* when its value is empty:
- * `machine:|` is precisely the moment a list of machines is useful. The suggestion list is a
- * `listbox` with `aria-activedescendant` rather than moving focus, because focus must stay in the
- * input - the user is still typing, and every arrow press that stole focus would break the caret.
+ * Discord's flow, copied: the caret lands in the box and the list of **search options** is already
+ * there, so the grammar is discovered by looking rather than by knowing. One popup, two modes, and
+ * which one is showing is a question about where the caret is:
+ *
+ * - **Options.** The caret is in ordinary text, so what is on offer is the list of *filters* -
+ *   `from:`, `machine:`, `in:` - each with what it does beside it. The word under the caret filters
+ *   the list by name (`fr|` offers `from:`), and a word that names no filter leaves the list whole
+ *   rather than emptying it: somebody typing `deploy` is searching, not failing to complete, and a
+ *   popup that vanished on the first real search term would take the grammar with it.
+ * - **Values.** The caret is inside a token, so what is on offer is that filter's *values* -
+ *   machines, conversations, senders, dates - and offered *including* when the value is still
+ *   empty, because `machine:|` is precisely the moment a list of machines is useful.
+ *
+ * Enter is what leaves: it runs the search and closes the popup, which is the whole of the flow the
+ * user asked for - type, narrow, Enter, results.
+ *
+ * Both modes render one `listbox` and share one highlight. That is not tidiness: `active` is an
+ * index and the arrows walk it, so a second list would need a second index and a rule about which
+ * one owns the keyboard. It is a `listbox` with `aria-activedescendant` rather than moving focus,
+ * because focus must stay in the input - the user is still typing, and every arrow press that stole
+ * focus would break the caret.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -25,8 +42,10 @@ import {
   replaceRange,
   parseQuery,
   tokenAtCaret,
+  wordAtCaret,
   type QueryToken,
   type SearchRoster,
+  type TokenKey,
   type UnresolvedToken,
 } from "../../search/query.js";
 import { Button } from "../ui/button.js";
@@ -38,6 +57,26 @@ interface Suggestion {
   readonly label: string;
   readonly hint?: string;
 }
+
+/**
+ * The filters the options popup offers, in the order the box is usually spoken in: who and where
+ * before when.
+ *
+ * `session` is deliberately absent although the grammar accepts it. It is an alias of `in`, and two
+ * rows doing the same thing is a list that asks the reader to choose between them.
+ */
+const FILTER_KEYS = ["from", "machine", "in", "has", "before", "after", "during", "kind"] as const;
+
+/** One row of the popup, in whichever mode it is in. See the header for why they share a list. */
+type Row =
+  | ({ readonly kind: "value" } & Suggestion)
+  | {
+      readonly kind: "option";
+      readonly key: TokenKey;
+      /** What the row reads on the left: the filter as it is typed, colon and all. */
+      readonly label: string;
+      readonly hint: string;
+    };
 
 export interface SearchBarProps {
   value: string;
@@ -67,6 +106,19 @@ export interface SearchBarProps {
    * existing text is what makes a second press retype rather than append.
    */
   focusSignal?: number;
+  /**
+   * Bumped when a search runs, to put the popup away. Any change closes it.
+   *
+   * The panel owns this rather than the bar closing itself on submit, because Enter is not the only
+   * way a search starts: an intent from `Ctrl+Shift+F`, a facet click and a recent-search pick all
+   * call `run` without passing through this component at all. One of those - the scoped action -
+   * arrives *with* a focus signal, so the box would take the keyboard, open its filter list on
+   * focus, and hang it over the results the very same gesture had just asked for.
+   *
+   * A signal rather than reading `running`: that goes back to false when the fan-out ends, and an
+   * effect keyed on a boolean cannot tell a search that just started from one that just finished.
+   */
+  dismissSignal?: number;
 }
 
 const AUTHORS = ["me", "agent", "tool", "system"];
@@ -163,6 +215,7 @@ export function SearchBar({
   roster,
   unresolved,
   focusSignal,
+  dismissSignal,
 }: SearchBarProps) {
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
@@ -188,6 +241,27 @@ export function SearchBar({
    * changed prefix is a different list.
    */
   const [navigated, setNavigated] = useState(false);
+  /**
+   * The box has the keyboard, which is what opens the popup at all.
+   *
+   * Discord's rule, and the reason it is focus rather than the caret: clicking into an empty box
+   * has no token and no word under the caret, and that is exactly the moment the list of filters is
+   * worth showing. Blur closes it, so a panel the user has clicked away from is not still holding a
+   * popup open over its own results.
+   */
+  const [focused, setFocused] = useState(false);
+  /**
+   * The popup was sent away, by Escape or by a search that ran, and stays away until asked for.
+   *
+   * A flag rather than dropping the caret, which is how Escape used to close the list. Dropping the
+   * caret is a lie about where the caret is - the box still has it - and the keyup of the very same
+   * press read it back and reopened the list over its own dismissal. Worse now than then: the
+   * options mode does not need a caret at all, so there is nothing to drop that would close it.
+   *
+   * Cleared by typing, by clicking in the box, and by focusing it, because each of those is a
+   * person asking the box for something again.
+   */
+  const [dismissed, setDismissed] = useState(false);
 
   /*
    * Focus whenever the signal changes - the keybinding, or the "Search all chats" action.
@@ -219,12 +293,76 @@ export function SearchBar({
     node.select();
   }, [focusSignal]);
 
+  /*
+   * A search ran, so the popup goes.
+   *
+   * Declared **after** the focus effect on purpose. A scoped `in:<session>` action bumps both
+   * signals in one render, and effects run in the order they are written: `focus()` fires first and
+   * its handler clears `dismissed`, then this one sets it again. Written the other way round the
+   * focus would undo the dismissal and the filter list would sit over the results.
+   *
+   * The same remembered-value comparison as the focus effect, and for the same reason: under
+   * `React.StrictMode` an effect is set up, torn down and set up again while refs survive, so a
+   * "have I run yet" boolean would fire on the value nobody sent.
+   */
+  const lastDismiss = useRef(dismissSignal);
+  useEffect(() => {
+    if (dismissSignal === lastDismiss.current) return;
+    lastDismiss.current = dismissSignal;
+    setDismissed(true);
+    setActive(0);
+    setNavigated(false);
+  }, [dismissSignal]);
+
   const parsed = useMemo(() => parseQuery(value), [value]);
   const token = useMemo(
     () => (caret === undefined ? undefined : tokenAtCaret(value, caret)),
     [value, caret],
   );
-  const suggestions = useMemo(() => (token ? suggestionsFor(token, roster) : []), [token, roster]);
+  /**
+   * The word the options list is filtered by, or `""` when there is no caret to read one under.
+   *
+   * Empty rather than "the last word" for a query the user was *handed* - `Ctrl+Shift+F` with a
+   * remembered search, the scoped `in:<session>` action. Nobody typed a prefix, so nothing has been
+   * narrowed, and the whole list is the honest answer.
+   */
+  const word = useMemo(
+    () => (caret === undefined ? "" : wordAtCaret(value, caret).text),
+    [value, caret],
+  );
+  /**
+   * The rows on offer, and with them which mode the popup is in.
+   *
+   * Values win wherever there are any: a caret inside `machine:` is a question about machines, and
+   * answering it with the list of filters would offer `machine:` to somebody who has just typed it.
+   * A token whose values are all filtered out - `machine:Studio` on a one-machine roster - falls
+   * through to nothing rather than to the options list, because a completed filter is not a request
+   * for the grammar.
+   */
+  const rows = useMemo<Row[]>(() => {
+    if (!focused || dismissed) return [];
+    if (token) return suggestionsFor(token, roster).map((entry) => ({ kind: "value", ...entry }));
+    const typed = word.toLowerCase();
+    const named = FILTER_KEYS.filter((key) => typed.length > 0 && key.startsWith(typed));
+    // A word that names no filter leaves the list whole; see the header for why it does not empty.
+    const keys = named.length > 0 ? named : FILTER_KEYS;
+    return keys.map((key) => ({
+      kind: "option",
+      key,
+      label: `${key}:`,
+      hint: t(`search.options.${key}`),
+    }));
+  }, [focused, dismissed, token, roster, word, t]);
+  const options = rows[0]?.kind === "option";
+  /**
+   * `active` clamped to the list actually on screen.
+   *
+   * `active` is reset to zero by every route that *retypes* the list, but a list can also shrink
+   * under a highlight nobody moved - a machine dropping off the roster while `machine:` is open is
+   * enough. The raw index would then name a row that is not rendered, which `aria-activedescendant`
+   * would publish to a screen reader as a live pointer at nothing.
+   */
+  const highlight = rows.length > 0 ? Math.min(active, rows.length - 1) : 0;
   /** Keyed by offset, so two chips reading the same text are still two independent chips. */
   const problems = useMemo(
     () => new Map(unresolved.map((entry) => [entry.token.start, entry])),
@@ -237,6 +375,24 @@ export function SearchBar({
     setNavigated(false);
     if (onClear) onClear();
     else onChange("");
+  }
+
+  /**
+   * Put the caret at `at` once React has written `next` into the box.
+   *
+   * Deferred a frame because the input is controlled: setting a range before the new value has been
+   * written to the node would position the caret in the old string. The frame is why the value is
+   * re-checked - the user may have typed on in the meantime, and their caret then outranks this one
+   * - and it also covers unmount, where there is no input left to place a caret in.
+   */
+  function placeCaret(next: string, at: number): void {
+    requestAnimationFrame(() => {
+      const node = input.current;
+      if (!node || node.value !== next) return;
+      const where = Math.min(next.length, at);
+      node.setSelectionRange(where, where);
+      setCaret(where);
+    });
   }
 
   function accept(suggestion: Suggestion): void {
@@ -253,54 +409,105 @@ export function SearchBar({
     // Not one past it: the character there is the space before the *next* token, and stepping over
     // it would drop the next keystroke inside that token - completing `machine:Stu` in
     // `machine:Stu deploy` would give you `machine:Studio xdeploy`.
-    //
-    // Deferred a frame because the input is controlled: setting a range before React has written
-    // the new value would position the caret in the old string. The frame is why the value is
-    // re-checked - the user may have typed on in the meantime, and their caret then outranks this
-    // one. It also covers unmount, where there is no input left to place a caret in.
-    requestAnimationFrame(() => {
-      const node = input.current;
-      if (!node || node.value !== next) return;
-      const where = Math.min(next.length, at);
-      node.setSelectionRange(where, where);
-      setCaret(where);
-    });
+    placeCaret(next, at);
+  }
+
+  /**
+   * Take a filter off the options list: write `key:` into the box and offer its values next.
+   *
+   * The caret lands immediately after the colon, which is *inside* the token it just wrote, so the
+   * popup changes mode by itself and the machines are on screen before the user has typed a letter
+   * of one. That is the whole gesture Discord's list exists for.
+   *
+   * Whether the half-typed word is replaced or kept is decided by whether it was ever a *prefix* of
+   * this filter. `fr` + `from:` is a completion and the `fr` goes; `deploy` + `from:` is a person
+   * adding a filter to a search term they have already typed, and eating that word would delete the
+   * thing they came here to look for.
+   */
+  function acceptOption(key: TokenKey): void {
+    const at = caret ?? value.length;
+    const under = wordAtCaret(value, at);
+    const typed = under.text.toLowerCase();
+    const inserted = `${key}:`;
+    let next: string;
+    let to: number;
+    if (typed.length > 0 && key.startsWith(typed)) {
+      ({ text: next, caret: to } = replaceRange(value, under.start, under.end, inserted));
+    } else {
+      // Appended, with the same trailing space `replaceRange` leaves behind: both routes out of
+      // this function must hand the caret an identical box to type a value into, or the two would
+      // differ by a character nobody can see and only one of them would be tested.
+      const head = value.replace(/\s+$/, "");
+      const lead = head.length > 0 ? `${head} ` : "";
+      next = `${lead}${inserted} `;
+      to = lead.length + inserted.length;
+    }
+    onChange(next);
+    setActive(0);
+    setNavigated(false);
+    // Explicitly *not* dismissed: the point of taking a filter is to be shown its values.
+    setDismissed(false);
+    placeCaret(next, to);
+  }
+
+  /** One highlight walks both modes, so one function has to know what taking a row means. */
+  function acceptRow(row: Row): void {
+    if (row.kind === "option") acceptOption(row.key);
+    else accept(row);
+  }
+
+  /**
+   * Run the search. The popup goes away with it, by way of `dismissSignal`.
+   *
+   * Closing is half of what the user pressed Enter for - results appear under the box, and a list of
+   * filters hanging over them would cover the answer it was asked to help find - but it is not done
+   * here. Enter is one of four ways a search starts and the other three never reach this function,
+   * so the panel closes the popup for all of them at once. Typing reopens it.
+   */
+  function submit(): void {
+    setActive(0);
+    setNavigated(false);
+    onSubmit();
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>): void {
-    if (suggestions.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    if (rows.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActive((current) => (current + step + suggestions.length) % suggestions.length);
+      setActive((current) => (current + step + rows.length) % rows.length);
       // From here on the highlight is an instruction rather than a default; see `navigated`.
       setNavigated(true);
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      // A suggestion the user *walked to* takes Enter first: they are completing a token, and
-      // running a fan-out across every machine for a half-typed machine name is work nobody asked
-      // for. A suggestion merely sitting at row 0 does not, because row 0 is where the list starts
+      // A row the user *walked to* takes Enter first: they are picking a filter or completing a
+      // token, and running a fan-out across every machine for a half-typed machine name is work
+      // nobody asked for. A row merely sitting at 0 does not, because 0 is where the list starts
       // rather than something anybody chose - `machine:Studio` with a `Studio Two` on the roster
-      // would otherwise search Studio Two on the Enter that meant "search what I typed".
-      const chosen = navigated ? suggestions[active] : undefined;
-      if (chosen && token && token.value !== chosen.insert) accept(chosen);
-      else onSubmit();
+      // would otherwise search Studio Two on the Enter that meant "search what I typed", and with
+      // the options list now open from the moment the box is focused, a bare Enter in an untouched
+      // box would type `from:` at somebody instead of searching.
+      const chosen = navigated ? rows[highlight] : undefined;
+      if (chosen && chosen.kind === "option") acceptRow(chosen);
+      else if (chosen && token && token.value !== chosen.insert) acceptRow(chosen);
+      else submit();
       return;
     }
     if (event.key === "Escape") {
       /*
-       * Escape closes the completion list first and clears the query second, so one press never
-       * does both - losing a query you only meant to stop completing would be the worse surprise.
+       * Escape closes the popup first and clears the query second, so one press never does both -
+       * losing a query you only meant to stop completing would be the worse surprise.
        *
        * `preventDefault` lives *inside* the two branches, not above them. `WorkspacePageHost`
        * listens for Escape on the window and bails on `defaultPrevented`, which is how a dropdown
        * gets to close without the page closing behind it - so a blanket call here would claim every
        * Escape this box ever sees and leave the search page with no keyboard way out at all.
        */
-      if (suggestions.length > 0) {
+      if (rows.length > 0) {
         event.preventDefault();
-        setCaret(undefined);
+        setDismissed(true);
+        setActive(0);
         setNavigated(false);
       } else if (value.length > 0) {
         event.preventDefault();
@@ -311,17 +518,18 @@ export function SearchBar({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+      {/* `relative` so the popup can hang *over* the answer instead of shoving it down the page.
+          An inline list moved the results by its own height the moment the box took focus, which
+          is the one thing the reader was looking at. */}
+      <div className="relative flex items-center gap-2">
         <input
           ref={input}
           data-cadre-search-input
           aria-label={t("search.panel.inputAria")}
           role="combobox"
-          aria-expanded={suggestions.length > 0}
+          aria-expanded={rows.length > 0}
           aria-controls="cadre-search-suggestions"
-          aria-activedescendant={
-            suggestions.length > 0 ? `cadre-search-suggestion-${active}` : undefined
-          }
+          aria-activedescendant={rows.length > 0 ? `cadre-search-suggestion-${highlight}` : undefined}
           className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
           placeholder={t("search.panel.placeholder")}
           value={value}
@@ -332,6 +540,9 @@ export function SearchBar({
             // A changed prefix is a different list, so whatever row the arrows had walked to is not
             // a choice about this one. See `navigated`.
             setNavigated(false);
+            // Typing is asking for the list again, which is what makes Escape and a finished search
+            // a pause rather than a door that stays shut for the rest of the session.
+            setDismissed(false);
           }}
           /*
            * The caret is read back on key *up* so that arrowing about the text reopens completion
@@ -344,10 +555,35 @@ export function SearchBar({
             if (event.key === "Escape") return;
             setCaret(event.currentTarget.selectionStart ?? 0);
           }}
-          onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-          // Leaving the box takes the caret with it, so a panel the user has clicked away from is
-          // not still holding a completion list open over its results.
-          onBlur={() => setCaret(undefined)}
+          onClick={(event) => {
+            setCaret(event.currentTarget.selectionStart ?? 0);
+            setDismissed(false);
+          }}
+          /*
+           * Focus is what opens the popup - Discord's rule, and the reason no `caret` is set here.
+           * A caret set on focus would be a caret nobody placed, and the value list keys off it:
+           * `Ctrl+Shift+F` onto a remembered `from:me deploy` would come up offering senders for a
+           * token the user has not gone near. With no caret there is no token, so what opens is the
+           * filter list - the right answer to "I have just arrived here".
+           */
+          onFocus={() => {
+            setFocused(true);
+            setDismissed(false);
+            /*
+             * Arriving at the list is not choosing from it. Blur leaves `navigated` standing, so a
+             * highlight arrowed to before the user clicked away would still be an *instruction* on
+             * the way back in - and the Enter that meant "search what I typed" would type a filter
+             * at them instead. See `navigated`.
+             */
+            setActive(0);
+            setNavigated(false);
+          }}
+          // Leaving the box takes the caret and the popup with it, so a panel the user has clicked
+          // away from is not still holding a list open over its results.
+          onBlur={() => {
+            setFocused(false);
+            setCaret(undefined);
+          }}
           onKeyDown={onKeyDown}
         />
         {running ? (
@@ -355,7 +591,7 @@ export function SearchBar({
             {t("search.panel.cancel")}
           </Button>
         ) : (
-          <Button size="sm" onClick={onSubmit}>
+          <Button size="sm" onClick={submit}>
             {t("search.panel.submit")}
           </Button>
         )}
@@ -369,41 +605,66 @@ export function SearchBar({
             {t("search.panel.clear")}
           </Button>
         ) : null}
-      </div>
 
-      {suggestions.length > 0 ? (
-        <ul
-          id="cadre-search-suggestions"
-          role="listbox"
-          aria-label={t("search.tokens.suggestionsAria")}
-          className="max-h-40 overflow-y-auto rounded-md border border-border bg-popover text-sm"
-        >
-          {suggestions.map((suggestion, index) => (
-            <li
-              key={`${suggestion.insert}-${index}`}
-              id={`cadre-search-suggestion-${index}`}
-              role="option"
-              aria-selected={index === active}
-              className={`flex cursor-pointer items-baseline justify-between gap-2 px-2 py-1 ${
-                index === active ? "bg-accent text-accent-foreground" : ""
-              }`}
-              /*
-               * `onMouseDown`, not `onClick`: a click blurs the input first, and the pointer must
-               * not be the one route into this list that loses the caret it is completing against.
-               */
-              onMouseDown={(event) => {
-                event.preventDefault();
-                accept(suggestion);
-              }}
+        {rows.length > 0 ? (
+          <div
+            data-cadre-search-popup
+            className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-border bg-popover shadow-md"
+          >
+            {/* Discord's header row, and it earns its line: without it the filter list reads as a
+                completion for the word being typed rather than as the box's whole vocabulary. */}
+            {options ? (
+              <div className="border-b border-border px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                {t("search.options.heading")}
+              </div>
+            ) : null}
+            <ul
+              id="cadre-search-suggestions"
+              role="listbox"
+              aria-label={t(options ? "search.options.listAria" : "search.tokens.suggestionsAria")}
+              className="max-h-56 overflow-y-auto text-sm"
             >
-              <span>{suggestion.label}</span>
-              {suggestion.hint && suggestion.hint !== suggestion.label ? (
-                <span className="truncate text-[10px] text-muted-foreground">{suggestion.hint}</span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+              {rows.map((row, index) => (
+                <li
+                  key={row.kind === "option" ? row.key : `${row.insert}-${index}`}
+                  id={`cadre-search-suggestion-${index}`}
+                  role="option"
+                  aria-selected={index === highlight}
+                  className={`flex cursor-pointer items-baseline justify-between gap-2 px-2 py-1 ${
+                    index === highlight ? "bg-accent text-accent-foreground" : ""
+                  }`}
+                  /*
+                   * `onMouseDown`, not `onClick`: a click blurs the input first, and the pointer
+                   * must not be the one route into this list that loses the caret it is completing
+                   * against - or, for an option, the focus that keeps the popup open to show what
+                   * the filter it just wrote can take.
+                   */
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    acceptRow(row);
+                  }}
+                >
+                  {row.kind === "option" ? (
+                    <>
+                      <span className="font-mono text-[12px]">{row.label}</span>
+                      <span className="truncate text-[11px] text-muted-foreground">{row.hint}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{row.label}</span>
+                      {row.hint && row.hint !== row.label ? (
+                        <span className="truncate text-[10px] text-muted-foreground">
+                          {row.hint}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
 
       {parsed.tokens.length > 0 ? (
         <div className="flex flex-wrap gap-1">

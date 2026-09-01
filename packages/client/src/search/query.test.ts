@@ -6,6 +6,7 @@ import {
   replaceRange,
   resolveDateWord,
   tokenAtCaret,
+  wordAtCaret,
   type ParsedQuery,
 } from "./query.js";
 
@@ -129,6 +130,23 @@ describe("removeToken / replaceRange / tokenAtCaret", () => {
   it("finds the token under the caret, including an empty value", () => {
     expect(tokenAtCaret("deploy machine:", 15)).toMatchObject({ key: "machine", value: "" });
     expect(tokenAtCaret("deploy machine:studio", 3)).toBeUndefined();
+  });
+
+  /**
+   * The word under the caret is what filters the search-options popup, and what an accepted option
+   * replaces. Offsets rather than the text alone: `fr` becoming `from:` is an edit to a span, and a
+   * caller given only the word would have to find it again - in a string that may contain it twice.
+   */
+  it("finds the word under the caret, and an empty one where there is no word", () => {
+    expect(wordAtCaret("deploy the relay", 9)).toEqual({ text: "the", start: 7, end: 10 });
+    // Both edges belong to the word: a caret that has just finished typing `fr` sits at its end,
+    // and that is the caret every completion in this box is made from.
+    expect(wordAtCaret("fr", 2)).toEqual({ text: "fr", start: 0, end: 2 });
+    expect(wordAtCaret("fr", 0)).toEqual({ text: "fr", start: 0, end: 2 });
+    // In whitespace, or in an empty box: an empty span at the caret, which is the span to write
+    // into. Returning `undefined` here would only make every caller invent this same value.
+    expect(wordAtCaret("deploy ", 7)).toEqual({ text: "", start: 7, end: 7 });
+    expect(wordAtCaret("", 0)).toEqual({ text: "", start: 0, end: 0 });
   });
 });
 

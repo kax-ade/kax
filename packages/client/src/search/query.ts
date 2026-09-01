@@ -250,6 +250,36 @@ export function tokenAtCaret(input: string, caret: number): QueryToken | undefin
   return parseQuery(input).tokens.find((token) => caret >= token.start && caret <= token.end);
 }
 
+/** A free-text word in the query, and where it sits, so a caller can replace it in place. */
+export interface QueryWord {
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * The word the caret sits in, for the search-options list.
+ *
+ * The companion to {@link tokenAtCaret}, and used when that one finds nothing: the caret is in
+ * ordinary text, so what is on offer is the list of *filters* rather than the values of one. The
+ * word is what filters that list - `fr|` offers `from:` - and the offsets are what lets an accepted
+ * option replace the half-typed name rather than being glued onto the end of it.
+ *
+ * Always returns something. A caret in whitespace, or at the end of an empty box, is an empty word
+ * at that offset, which is exactly the span a caller wants to write into.
+ *
+ * Whitespace-delimited, so a caret inside `machine:stu` reports the whole slice rather than a
+ * fragment of it. That case belongs to {@link tokenAtCaret}; ask that first.
+ */
+export function wordAtCaret(input: string, caret: number): QueryWord {
+  for (const slice of slices(input)) {
+    if (caret >= slice.start && caret <= slice.end) {
+      return { text: slice.text, start: slice.start, end: slice.end };
+    }
+  }
+  return { text: "", start: caret, end: caret };
+}
+
 /* ------------------------------------------------------------------ *
  * Dates
  * ------------------------------------------------------------------ */
