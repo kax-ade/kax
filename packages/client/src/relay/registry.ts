@@ -85,6 +85,13 @@ export interface RelayRegistry {
  *
  * A listener that throws is not allowed to stop the others: this is a fan-out to independent
  * subscribers, and in a test more than one shell can be mounted at once.
+ *
+ * **Deliberately not scoped to a server**, which an independent review asked about. Exactly one
+ * registry is mounted at a time - the effect that owns it is keyed on the *active* server - so the
+ * only thing a signal raised for a relay the user has since left can do is ask the relay they are on
+ * now for its roster. That is one idempotent GET, and it is the right answer rather than a wasted
+ * one: a switch is itself a moment when what this client may see has changed. Carrying a server id
+ * would buy nothing and would need the enrolment hook, which knows a relay url, to derive one.
  */
 const staleListeners = new Set<() => void>();
 
@@ -129,6 +136,8 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
    * delivering registry events that nothing can ever disconnect.
    */
   let generation = 0;
+  /** Which {@link RelayRegistry.refresh} is allowed to publish. See its own note. */
+  let refreshSeq = 0;
   /** Wakes the default backoff early, so `stop` leaves neither a timer nor a pending promise. */
   let wakeBackoff: (() => void) | undefined;
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => {
@@ -238,9 +247,19 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       // generation would be current by construction, which is no check at all — and it would leave
       // the live socket's own loop abandoned.
       const mine = generation;
+      /*
+        And a second stamp, because the generation cannot order two refreshes *within* one.
+
+        Two are easy to provoke and the sequence is the interesting one: joining a workspace and then
+        enrolling this machine are one click apart, and both ask. If the second answer arrives first
+        the first would overwrite it with a roster taken before the enrolment — putting the machine
+        the user has just added back out of sight, which is the defect this method exists to fix,
+        reintroduced by its own concurrency. Raised by an independent review.
+      */
+      const mineRefresh = ++refreshSeq;
       const token = await authenticate();
       const machines = await fetchSnapshot(token);
-      if (mine !== generation) return;
+      if (mine !== generation || mineRefresh !== refreshSeq) return;
       options.onMachines(machines);
     },
     stop() {

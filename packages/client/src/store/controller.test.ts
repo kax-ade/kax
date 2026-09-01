@@ -1882,6 +1882,85 @@ describe("superseded connection attempts", () => {
       }
     });
 
+    /*
+     * Two `GET /org` in flight at once is routine - a connect, an inbound `org` event, and every
+     * mutation that awaits a refresh - and nothing makes the network answer them in order. The older
+     * reply landing second wrote its tree over the newer one, so a workspace you had just joined
+     * vanished again until something asked a third time; and because the late reply compares against
+     * the `before` it read when it *started*, it also stayed silent about the roster it had just made
+     * stale. Raised by an independent review.
+     */
+    it("keeps the newest workspace list when an older answer lands after it", async () => {
+      const store = createSessionStore();
+      const server = activateRelayServer(store);
+      const second = { ...workspace, workspaceId: "ws-2", name: "Second" };
+      /** The workspaces each `GET /org` answers with, by call number. */
+      const answers: Record<number, unknown[]> = {
+        1: [{ ...workspace, projects: [] }],
+        2: [{ ...workspace, projects: [] }],
+        3: [{ ...workspace, projects: [] }, { ...second, projects: [] }],
+      };
+      const gates: (() => void)[] = [];
+      let orgCalls = 0;
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith("/auth/challenge")) {
+          return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+        }
+        if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+        if (url.endsWith("/machines/access")) return { ok: true, status: 200, json: async () => [] };
+        if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+        if (url.endsWith("/org")) {
+          orgCalls += 1;
+          const which = orgCalls;
+          // Held, so the test decides which answer lands first.
+          return {
+            ok: true,
+            status: 200,
+            json: () => new Promise<unknown>((resolve) => {
+              gates.push(() => resolve({ workspaces: answers[which] }));
+            }),
+          };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }) as unknown as typeof fetch;
+      const controller = createController(store, fakeEngine(), {
+        fetchImpl,
+        reconnect: { enabled: false },
+        orgRetry: { enabled: false },
+      });
+      const workspaceIds = () =>
+        store.getState().contexts.get(server.serverId)?.org?.workspaces.map((w) => w.workspaceId);
+      const asked = vi.fn();
+      const off = onMachineRosterStale(asked);
+      try {
+        // A tree to begin with, so both refreshes below have a `before` to compare against - the
+        // first tree for a server deliberately signals nothing.
+        const seed = controller.createWorkspace("Core");
+        await vi.waitFor(() => expect(gates).toHaveLength(1));
+        gates.pop()!();
+        await seed;
+        expect(workspaceIds()).toEqual(["ws-1"]);
+        expect(asked).not.toHaveBeenCalled();
+
+        // Now two at once. The *newer* request is the one that sees the new membership, and its
+        // answer arrives first.
+        const older = controller.createWorkspace("Core");
+        const newer = controller.createWorkspace("Second");
+        await vi.waitFor(() => expect(gates).toHaveLength(2));
+        gates[1]!();
+        gates[0]!();
+        await Promise.all([older, newer]);
+
+        expect(workspaceIds()).toEqual(["ws-1", "ws-2"]);
+        // Told once, by the answer that actually changed the membership - and *not* a second time by
+        // the late one, which compares against a `before` that no longer describes anything.
+        expect(asked).toHaveBeenCalledTimes(1);
+      } finally {
+        off();
+        controller.dispose?.();
+      }
+    });
+
     it("does not ask again when only the projects moved", async () => {
       const store = createSessionStore();
       activateRelayServer(store);

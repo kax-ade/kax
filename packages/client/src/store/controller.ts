@@ -1506,6 +1506,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
+  /**
+   * The request stamp that orders `GET /org` answers per relay. See {@link refreshOrgTree}, and
+   * `machineAccessSeq` for the same rule on the fetch beside it.
+   */
+  const orgTreeSeq = new Map<string, number>();
+
   async function refreshOrgTree(): Promise<void> {
     const server = selectActiveServer(store.getState());
     if (!server) {
@@ -1517,11 +1523,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // `setOrgTree` defaults to the *current* active context, so a context switch during the
     // request filed a relay's workspaces under the local context - where the org sidebar would
     // then render for a daemon that has no org at all, and nothing would correct it.
+    //
+    /*
+      And a **newer answer for the same relay always wins**, which is `refreshMachineAccess`'s
+      `machineAccessSeq` rule applied to the tree beside it, for reasons that are if anything
+      stronger here.
+
+      Two refreshes of one relay are routinely in flight together - a connect, an inbound `org`
+      event, and every mutation below that awaits one - and nothing makes the network return them in
+      the order they were sent. The older reply landing second wrote its tree over the newer one, so
+      a workspace you had just joined *disappeared again* until something asked a third time. It also
+      defeated the membership comparison below: the late reply compares against the `before` it read
+      when it started, sees no change, and stays silent about a roster that has just been made stale.
+
+      Claimed before the first await, so the ordering is by request rather than by arrival.
+    */
+    const seq = (orgTreeSeq.get(server.serverId) ?? 0) + 1;
+    orgTreeSeq.set(server.serverId, seq);
     try {
       // Read before the fetch lands, so what is compared below is the tree this refresh replaces
       // rather than one a concurrent refresh may have written in the meantime.
       const before = store.getState().contexts.get(server.serverId)?.org;
       const tree = await fetchOrgTree(server, fetchImpl);
+      // Superseded: a newer refresh of this relay is in flight or has already landed, and it owns
+      // the tree, the retry and the notice. `finally` still runs, so the access badge is refreshed
+      // either way - it is per-caller and has an ordering rule of its own.
+      if (disposed || orgTreeSeq.get(server.serverId) !== seq) return;
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
       /*
@@ -1560,8 +1587,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * cannot be told apart from a relay you have been given nothing on.
        *
        * A failed refresh is not evidence that the org is empty, so it no longer says so.
+       *
+       * Nor does a **superseded** failure arm anything: a newer refresh of this relay owns the
+       * retry, and letting a late refusal spend a window would report an outage that the request
+       * behind it may have already disproved.
        */
-      scheduleOrgRetry(server.serverId, error);
+      if (orgTreeSeq.get(server.serverId) === seq) scheduleOrgRetry(server.serverId, error);
     } finally {
       /*
         Same triggers as the tree, and deliberately *after* it: this is a badge as well as a gate,

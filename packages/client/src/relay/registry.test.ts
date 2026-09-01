@@ -308,6 +308,43 @@ describe("relay registry client", () => {
       expect(h.machineBatches).toEqual([[{ ...machineRow, capabilities: [] }]]);
     });
 
+    /*
+     * Joining a workspace and enrolling this machine are one click apart and both ask, so two
+     * refreshes in flight is the ordinary case rather than a contrived one. The older answer landing
+     * second used to win, which puts the machine just enrolled back out of sight - the very defect
+     * `refresh` exists to fix, reintroduced by its own concurrency.
+     */
+    it("lets the newest refresh win, whatever order the answers arrive in", async () => {
+      const gates: (() => void)[] = [];
+      let calls = 0;
+      const h = harness({
+        machines: () => {
+          calls += 1;
+          if (calls === 1) return { ok: true, status: 200, json: async () => [] };
+          const which = calls;
+          return {
+            ok: true,
+            status: 200,
+            // Held until the test releases it, so the second request can answer first.
+            json: () => new Promise<unknown>((resolve) => {
+              gates.push(() => resolve(which === 2 ? [] : [machineRow]));
+            }),
+          };
+        },
+      });
+      await h.registry.start();
+
+      const first = h.registry.refresh();
+      const second = h.registry.refresh();
+      await vi.waitFor(() => expect(gates).toHaveLength(2));
+      // The newer answer lands first, the older one second.
+      gates[1]!();
+      gates[0]!();
+      await Promise.all([first, second]);
+
+      expect(h.machineBatches).toEqual([[], [{ ...machineRow, capabilities: [] }]]);
+    });
+
     it("publishes nothing when the registry is stopped while it is away", async () => {
       const h = harness();
       await h.registry.start();
