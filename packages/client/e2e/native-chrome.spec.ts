@@ -10,7 +10,7 @@ import { gotoScenario } from "./_ready";
  * and read `color-scheme` and nothing else: a native `<select>`'s option popup, the caret and arrow
  * inside the closed control, form-control internals, and every scrollbar outside
  * `.scrollbar-monaco`. Nothing set `color-scheme`, so a dark palette opened a **white** option list
- * on all nine of the app's native selects.
+ * on all eleven of the app's native selects.
  *
  * This has to be a browser test, and it is worth saying why each cheaper check does not cover it:
  *
@@ -18,10 +18,12 @@ import { gotoScenario } from "./_ready";
  *   popups, so it cannot tell the difference between "written to the root" and "in effect".
  * - `src/styles.test.ts` proves a rule reached the compiled CSS. Same gap as `palette-alpha.spec.ts`
  *   documents: a declaration in the stylesheet says nothing about whether the engine resolved it.
- * - A **screenshot cannot see this at all.** The option list is an OS-level popup window, outside
- *   the page's own surface, so it does not appear in a capture whether it is white or dark. That is
- *   what made the defect survive as long as it did, and it is why the assertions below read
- *   `getComputedStyle` rather than compare pixels.
+ * - A **screenshot could not see this at all** while the list was the platform's: an OS-level popup
+ *   window is outside the page's own surface and never appears in a capture, white or dark. That is
+ *   what let the defect survive as long as it did, and it is why the assertions below read
+ *   `getComputedStyle` rather than compare pixels. `appearance: base-select` changes that for the
+ *   engines that support it - the picker becomes in-page DOM - but the fallback path is still
+ *   invisible, so computed style stays the assertion that covers both.
  *
  * Both modes, because "light chrome on a dark palette" and "dark chrome on a light one" are the same
  * defect and only one of them was the reported one. `mode` is `registry.tsx`'s `modeOverride`.
@@ -53,7 +55,7 @@ for (const mode of MODES) {
  * `color-scheme: dark` buys the *system* dark list - grey on grey - not the palette's. Chromium on
  * Windows paints the option list from the author's `background-color`/`color` when they are set, so
  * `styles.css`'s `select option` rule is what puts the app's raised surface on it. Asserted on an
- * `<option>` rather than on the `<select>`, because the nine call sites deliberately disagree about
+ * `<option>` rather than on the `<select>`, because the eleven call sites deliberately disagree about
  * the closed control's fill and only the popup is shared.
  */
 test("options carry the palette's raised surface, not the system's", async ({ page }) => {
@@ -116,3 +118,80 @@ for (const mode of MODES) {
     expect(meta).toBe(body);
   });
 }
+
+/**
+ * The highlight, which is the one part of the list `color-scheme` and `--popover` never reached.
+ *
+ * Hovered and selected rows were painted by the platform in the system accent - the blue that
+ * showed through the palette however the options themselves were coloured. `appearance:
+ * base-select` is what removes it, by replacing the platform popup with real DOM, so the check that
+ * matters is whether the picker is in-page at all: if it is, `:hover` and `:checked` are ordinary
+ * selectors and the blue has nowhere to come from.
+ *
+ * Falsifiable in one edit: drop `appearance: base-select` from `styles.css` and the option stops
+ * being a visible box, because the list goes back to being an OS window.
+ */
+test("the option list is in-page DOM, so the platform never paints the highlight", async ({
+  page,
+}) => {
+  await gotoInMode(page, "machine-permissions", "dark");
+
+  const select = page.locator("select").first();
+  await select.scrollIntoViewIfNeeded();
+  await select.click();
+
+  const options = select.locator("option");
+  // A native popup's options report no box at all - `isVisible` is false and `boundingBox` is null.
+  await expect(options.first()).toBeVisible();
+  expect(await options.first().boundingBox()).not.toBeNull();
+
+  const paint = await page.evaluate(() => {
+    const resolve = (value: string): string => {
+      const probe = document.createElement("span");
+      probe.style.color = value;
+      document.body.appendChild(probe);
+      const out = getComputedStyle(probe).color;
+      probe.remove();
+      return out;
+    };
+    const root = getComputedStyle(document.documentElement);
+    const checked = document.querySelector<HTMLOptionElement>("select option:checked");
+    const resting = document.querySelector<HTMLOptionElement>("select option:not(:checked)");
+    return {
+      checked: getComputedStyle(checked!).backgroundColor,
+      resting: getComputedStyle(resting!).backgroundColor,
+      popover: resolve(root.getPropertyValue("--popover").trim()),
+      accent: resolve(root.getPropertyValue("--accent").trim()),
+    };
+  });
+
+  // Both rows wear one of *our* two tokens, which is the whole claim: nothing here is the system
+  // accent. The selected row is the app's `--accent` rather than the resting surface because the
+  // picker opens with it focused - the same lift `dropdown-menu.tsx` gives a focused item, and the
+  // reason `option:focus` is in the rule alongside `option:hover`.
+  expect(paint.checked).toBe(paint.accent);
+  expect(paint.resting).toBe(paint.popover);
+});
+
+/**
+ * Hover, which is what the highlight is replaced *with*.
+ *
+ * `--accent` rather than a colour invented here: `dropdown-menu.tsx` and the Radix `ui/select.tsx`
+ * both highlight with it, so a native select now reads like every other menu in the app. Asserted
+ * as "differs from the resting row" rather than against a literal, because the wash is translucent
+ * and composites against whatever `--popover` resolved to for the loaded theme.
+ */
+test("a hovered option lifts off the resting surface", async ({ page }) => {
+  await gotoInMode(page, "machine-permissions", "dark");
+
+  const select = page.locator("select").first();
+  await select.scrollIntoViewIfNeeded();
+  await select.click();
+
+  const options = select.locator("option");
+  const resting = await options.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor);
+  await options.nth(0).hover();
+  const hovered = await options.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor);
+
+  expect(hovered).not.toBe(resting);
+});

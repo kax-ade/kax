@@ -80,28 +80,66 @@
      Any explicit `border-*` color utility still wins via the utilities layer. */
   * { border-color: var(--border); }
 
-  /* Native `<select>`: the closed control is ours, the open popup is the platform's.
+  /* Native `<select>`: two engines, two very different amounts of control.
 
-     `color-scheme` (above, and `theme/apply.ts`) is what stops the popup being painted light on a
-     dark palette, but it only buys the *system* dark list - grey-on-grey rather than the palette.
-     Chromium on Windows paints the option list from the author's own `background-color`/`color`
-     when they are set, so these two rules are what put the app's colours on it.
+     The option list has always been the platform's, not ours. `color-scheme` (above, and
+     `theme/apply.ts`) stops it being painted light on a dark palette, and author `background-color`
+     / `color` on `option` reach the list in Chromium - but the *highlight* on the hovered and
+     selected rows does not. That one is drawn by the platform in the system accent, which is the
+     blue that appeared over the palette no matter what we set.
 
-     Three things this deliberately does not do:
+     `appearance: base-select` is the only lever that removes it, because it replaces the platform
+     popup with real in-page DOM: `::picker(select)` is an element in the top layer, `option` is an
+     ordinary box, and `:hover` / `:checked` become ordinary selectors. Engines that do not know the
+     value drop the declaration and keep the native popup, which is the graceful half - they still
+     get `color-scheme` and the `--popover` options below, exactly as before.
+
+     Colours follow the app's own menu convention rather than inventing one: `dropdown-menu.tsx` and
+     the Radix `ui/select.tsx` both highlight with `bg-accent` + `text-accent-foreground`, so these
+     do too, and a native select now reads the same as every other menu in the app. Note this
+     reverses an earlier note here that `--accent` was unusable: that was true while the popup was
+     the platform's and an 8% wash had nothing of ours to composite against. Inside `::picker` the
+     surface underneath is `--popover`, which we paint, so the wash lands correctly.
+
+     Two things this still deliberately does not do:
 
      - **It does not set a background on the `<select>` itself.** All eleven call sites already
        choose one, and they disagree on purpose: `bg-background` where the control sits on a card,
        and `bg-accent` where it sits *in* a popover and `--background` would make it vanish (see
        the note in `UserProfile.tsx`). A background here would be overridden by those utilities
        anyway, and writing one would only suggest otherwise.
-     - **It uses `--popover` for the options, not `--accent`.** `--accent` is an 8% wash - a
-       translucent fill over whatever happens to be behind it, and behind a platform popup there is
-       nothing of ours to composite against. `--popover` is `resolveRaisedSurface`'s opaque answer,
-       which is what the rest of the app already paints floating panels with.
      - **It stays in `@layer base`.** A `text-*` utility at a call site still wins, which is what
        lets a disabled or muted select say so. */
-  select { color: var(--foreground); }
-  select option { background-color: var(--popover); color: var(--popover-foreground); }
+  select { color: var(--foreground); appearance: base-select; }
+
+  select::picker(select) {
+    appearance: base-select;
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 0.25rem;
+    box-shadow: 0 10px 30px -10px rgb(0 0 0 / 0.45);
+  }
+
+  /* `--popover` is kept on the option, not moved onto the picker alone, because it is also what
+     dresses the *native* list on engines that ignored `base-select` above. */
+  select option {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+  }
+
+  /* `:checked` before `:hover` so the pointer still wins on the row that is already selected. */
+  select option:checked { background-color: var(--popover); }
+  select option:hover,
+  select option:focus,
+  select option:checked:hover,
+  select option:checked:focus {
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+  }
 
   html, body, #root { height: 100%; }
   /* The app shell is a fixed h-screen layout; only inner regions scroll. */
