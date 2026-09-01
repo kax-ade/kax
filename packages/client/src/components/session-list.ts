@@ -133,6 +133,72 @@ export interface HostGroup {
  */
 export const PENDING_LOCAL_MACHINE_ID = "pending:this-machine";
 
+/**
+ * **The machine roster, split by liveness and sorted by name** -- the order the chat list draws.
+ *
+ * A machine's liveness used to be a coloured dot in front of its name, six pixels of `bg-ok`. One
+ * indent below it, every *session* row draws the same dot at the same size in the same green for an
+ * unrelated fact. Two questions -- can I reach this box, is this chat running -- one mark, and no way
+ * to tell from the column which one you were being answered. So liveness stopped being a mark and
+ * became a **position**: two categories the reader can scan, and the dot that remains means exactly
+ * one thing (design 2026-09-02).
+ *
+ * # Why this is a separate pass rather than a sort of `hosts`
+ *
+ * `hosts` is built in three phases -- the roster walk, then checkout-only machines, then the pending
+ * offer -- and that insertion order is load-bearing for its *consumers*: `explorerScope` flattens it,
+ * and `session-list.test.ts` reads it positionally in some twenty places. None of that cares how a
+ * sidebar chooses to stack rows. Ordering for display is a presentation concern, so it is computed
+ * from `hosts` rather than baked into it, and `hosts` keeps saying what it has always said.
+ *
+ * # Three buckets, because `online: false` is not one fact
+ *
+ * `pending` is checked **first and separately**. It is the offer to enrol *this* box, whose id is a
+ * local sentinel and whose `online: false` exists only because the field is a boolean -- it has no
+ * liveness to report, so putting it under OFFLINE would be a claim about a machine the relay has
+ * never heard of. It sorts last, after both categories, as an offer rather than a row.
+ *
+ * A **synthetic or checkout-only** row (`known: false`) does go under OFFLINE, and this is the one
+ * concession the split makes: the honest answer for it is "we were never told". The category is a
+ * coarser statement than the row, and the row walks it back -- `MachineSection`s `<h3>` carries
+ * "liveness unknown" as its `title` for exactly this bucket. That sentence is load-bearing, not
+ * decoration: without it the heading is the only thing speaking and it reports a machine down that
+ * nobody has reported at all. It went missing for a few hours when the liveness dot came off the row
+ * and this paragraph went on promising it, so if the two ever disagree again, the row is what is
+ * wrong. Grouping it with the machines you cannot reach right now is true in the sense the reader is
+ * actually asking about.
+ *
+ * # `localeCompare`, and a tie-break that is not the name
+ *
+ * `sensitivity: "base"` so that case and accents do not shuffle a roster of hand-typed hostnames:
+ * `desktop-a` belongs beside `DESKTOP-B`, not in a second alphabet after `Z`. Two machines really can
+ * share a name -- two checkouts of the same box, a remembered name reused -- and `localeCompare`
+ * returns 0 for those, which would leave their order at the mercy of the sort's stability and the
+ * phase that happened to push them. `machineId` breaks the tie, so the rows hold still across
+ * renders.
+ */
+export interface HostCategories {
+  online: HostGroup[];
+  offline: HostGroup[];
+  /** The enrol offer, drawn after both categories. At most one, and often none. */
+  pending: HostGroup[];
+}
+
+export function categorizeHosts(hosts: HostGroup[]): HostCategories {
+  const online: HostGroup[] = [];
+  const offline: HostGroup[] = [];
+  const pending: HostGroup[] = [];
+  for (const host of hosts) {
+    (host.pending === true ? pending : host.online ? online : offline).push(host);
+  }
+  const byName = (a: HostGroup, b: HostGroup) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.machineId.localeCompare(b.machineId);
+  online.sort(byName);
+  offline.sort(byName);
+  pending.sort(byName);
+  return { online, offline, pending };
+}
+
 
 /**
  * What the client knows about a local machine that is not on this relay yet.

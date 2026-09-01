@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Archive, ArchiveRestore, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
@@ -14,10 +14,20 @@ import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineButton } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
-import { applyMachineSessionView, lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
+import { applyMachineSessionView, categorizeHosts, lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import type { HostGroup } from "./session-list.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
+
+/**
+ * The ONLINE / OFFLINE headings over the machine roster.
+ *
+ * Quieter than the machines under it and louder than nothing, which is the whole job: it is the CHATS
+ * heading's own type (`text-[10px] uppercase tracking-wider text-muted-foreground`) one level in, so
+ * the sidebar has two sizes of label rather than three. `px-2` lines the word up with the machine
+ * names below it instead of with the section title above, because the group it opens is the rows.
+ */
+const CATEGORY_HEADING = "px-2 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
@@ -116,6 +126,74 @@ export function ChatList({
    */
   const connection = useSessionState((s) => s.connection);
   const now = useClock();
+  /*
+    Display order, computed from `hosts` rather than baked into it. `hosts` keeps its build order for
+    the consumers that read it positionally; how a sidebar chooses to stack rows is this file's
+    business. See `categorizeHosts` for the three buckets and why `pending` is one of them.
+  */
+  const machines = useMemo(() => categorizeHosts(hosts), [hosts]);
+  /**
+   * One machine, wherever its category put it.
+   *
+   * A function rather than a component because everything it closes over -- the enrolment latch, the
+   * drafts, the clock, the active markers -- belongs to this render and would otherwise be eleven
+   * props threaded through a wrapper that adds nothing. It is called from three places now (online,
+   * offline, the enrol offer), which is precisely why it is written once: three copies of a
+   * `<MachineSection>` invocation is three chances for one category's rows to drift from another's.
+   *
+   * No hooks in here, and there must not be: it runs a variable number of times per render.
+   * `MachineSection` and `MachineSessions` are real components, so the hooks they need are their own.
+   */
+  const renderHost = (host: HostGroup) => (
+    <MachineSection
+      key={host.machineId}
+      host={host}
+      /*
+        Only the pending row passes anything here, and a pending row gets *no* `...`.
+
+        Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this box
+        and then opens a draft against the id the relay just gave it. A menu in its place would
+        be three dead items - a machine that is not enrolled has no sessions to order and no
+        settings to open - and the enrol button is the one affordance a reader in this state
+        needs. Every other row gets `MachineRowMenu` by default.
+      */
+      addSlot={
+        host.pending ? (
+          <AddThisMachineButton
+            name={host.name}
+            busy={enrolment.busy}
+            onAdd={async () => {
+              const outcome = await enrolment.enrol();
+              // A `problem` is already rendered below as the section's error, and `null` means
+              // nothing was attempted; either way there is nothing to open.
+              if (outcome === null || !("machineId" in outcome)) return;
+              /*
+                Straight into a draft chat. This used to hoist a `SpawnFlow` up to this
+                component, because enrolment succeeding is exactly what removes the pending row
+                and a dialog owned by that row would be unmounted in the tick it opened. A draft
+                does not have that problem at all: it is store state keyed by the machine id the
+                relay just minted and a tab in the editor area, neither of which is inside the
+                row that vanishes. So the hoisted state is gone rather than moved.
+              */
+              if (drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
+              void openDraftPane(outcome.machineId);
+            }}
+          />
+        ) : undefined
+      }
+    >
+      <MachineSessions
+        host={host}
+        transcripts={transcripts}
+        liveEventAt={liveEventAt}
+        now={now}
+        activeSessionId={draftIsListed ? undefined : activeSessionId}
+        hasDraft={drafts[host.machineId] !== undefined}
+        draftActive={activeDraftMachineId === host.machineId}
+        onOpenSession={onOpenSession}
+      />
+    </MachineSection>
+  );
 
   return (
     /**
@@ -174,56 +252,54 @@ export function ChatList({
              row and a `+` per machine and would otherwise say nothing about being empty. */
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
-        {hosts.map((host) => (
-          <MachineSection
-            key={host.machineId}
-            host={host}
-            /*
-              Only the pending row passes anything here, and a pending row gets *no* `...`.
+        {/* **The roster, stacked by liveness rather than dotted with it** (design 2026-09-02).
 
-              Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this box
-              and then opens a draft against the id the relay just gave it. A menu in its place would
-              be three dead items - a machine that is not enrolled has no sessions to order and no
-              settings to open - and the enrol button is the one affordance a reader in this state
-              needs. Every other row gets `MachineRowMenu` by default.
-            */
-            addSlot={
-              host.pending ? (
-                <AddThisMachineButton
-                  name={host.name}
-                  busy={enrolment.busy}
-                  onAdd={async () => {
-                    const outcome = await enrolment.enrol();
-                    // A `problem` is already rendered below as the section's error, and `null` means
-                    // nothing was attempted; either way there is nothing to open.
-                    if (outcome === null || !("machineId" in outcome)) return;
-                    /*
-                      Straight into a draft chat. This used to hoist a `SpawnFlow` up to this
-                      component, because enrolment succeeding is exactly what removes the pending row
-                      and a dialog owned by that row would be unmounted in the tick it opened. A draft
-                      does not have that problem at all: it is store state keyed by the machine id the
-                      relay just minted and a tab in the editor area, neither of which is inside the
-                      row that vanishes. So the hoisted state is gone rather than moved.
-                    */
-                    if (drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
-                    void openDraftPane(outcome.machineId);
-                  }}
-                />
-              ) : undefined
-            }
-          >
-            <MachineSessions
-              host={host}
-              transcripts={transcripts}
-              liveEventAt={liveEventAt}
-              now={now}
-              activeSessionId={draftIsListed ? undefined : activeSessionId}
-              hasDraft={drafts[host.machineId] !== undefined}
-              draftActive={activeDraftMachineId === host.machineId}
-              onOpenSession={onOpenSession}
-            />
-          </MachineSection>
-        ))}
+            The headings are emitted here rather than inside `MachineSection` for a structural reason,
+            not a stylistic one: that component owns a `<div>` holding its `<h3>` and its `<ul>`, and
+            two of its tests assert that nothing else is in there. A heading rendered as a sibling of
+            the row it labels would live in the block belonging to *one* machine while naming a group
+            of them, which is wrong in the DOM before it is wrong in a test.
+
+            `role="group"` rather than a heading level. The pane above is an `<h2>` and every machine
+            is an `<h3>`; slotting a third level between them would push every row to `<h4>` and
+            rewrite every `getByRole("heading", { level: 3 })` in the suite to buy an announcement a
+            labelled group already makes. The visible word is `aria-hidden` beside it so the group is
+            named once rather than twice.
+
+            **Only non-empty categories draw.** A single-machine local user has no offline machines
+            and an OFFLINE heading over nothing would be a question with no answer under it; the
+            surviving ONLINE heading still earns its place, because it is what says the other category
+            exists at all.
+
+            **A machine that changes liveness remounts**, and that is a cost of grouping rather than
+            an oversight. Its `key` is stable, but its DOM *parent* is not: React reconciles by key
+            within a parent, so crossing from one wrapper to the other unmounts `MachineSection` and
+            mounts a fresh one. It loses that row local state -- an open context menu, and focus if it
+            was inside the row -- on an event the reader did not cause. Before the split a flip only
+            repainted a dot.
+
+            Kept anyway, because the alternatives are worse than the symptom. One flat parent with
+            the headings as siblings would reconcile, but then the group has no element to be, and
+            `aria-owns` buys the announcement back by hand-maintaining an id list -- a much larger
+            thing to get wrong. And the row is *moving between two places on screen* by design: a
+            reader watching a machine drop off sees it jump regardless, so the menu closing with it
+            is nearer to right than to surprising. Revisit if liveness ever flaps. */}
+        {machines.online.length > 0 ? (
+          <div role="group" aria-label={t("session.chatList.categoryOnlineAria")}>
+            <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOnline")}</p>
+            {machines.online.map(renderHost)}
+          </div>
+        ) : null}
+        {machines.offline.length > 0 ? (
+          <div role="group" aria-label={t("session.chatList.categoryOfflineAria")}>
+            <p aria-hidden className={CATEGORY_HEADING}>{t("session.chatList.categoryOffline")}</p>
+            {machines.offline.map(renderHost)}
+          </div>
+        ) : null}
+        {/* Last, and under neither heading. The enrol offer is *this* box before the relay has given
+            it an identity, so it has no liveness to be grouped by -- filing it under OFFLINE would
+            state a fact about a machine the relay has never heard of. See `categorizeHosts`. */}
+        {machines.pending.map(renderHost)}
         {/* No banner between the list and the error. There used to be one carrying "this machine
             was added; it joins the workspace when the local daemon restarts", with [Restart now]
             beside it. The daemon picks the binding up on its own, so the sentence has nothing left to

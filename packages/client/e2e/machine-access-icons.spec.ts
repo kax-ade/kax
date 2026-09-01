@@ -110,20 +110,29 @@ test.describe("machines you cannot use", () => {
     await expect(chats.getByRole("img", { name: "You have no access to this machine" })).toHaveCount(2);
 
     /*
-      The dot's own sentence, which is the accessible half of the colour. `exact` is load-bearing:
-      `getByRole`'s name option is a *substring* match by default, so without it this also matches the
-      permission glyph on the same row ("You have no access to this machine") and counts four.
-    */
-    await expect(page.getByRole("img", { name: "no access to this machine", exact: true })).toHaveCount(1);
-    // The refused machine that is *also* down says both, because the red swatch can only carry one.
-    await expect(page.getByRole("img", { name: "no access to this machine, and it is offline", exact: true })).toHaveCount(1);
+      **Liveness is the heading now, not a dot on the row** (design 2026-09-02). This row used to lead
+      with a coloured swatch whose whole sentence was "no access to this machine, and it is offline" --
+      one 6px circle carrying two answers because there was only one circle to carry them. The session
+      rows an indent below draw the same circle in the same green for whether a *chat* is running, so
+      the column answered two unrelated questions and never said which.
 
-    // And the colour itself. Shared Build Box is *online* -- the state that used to draw green.
-    const colour = async (name: string) =>
-      page.getByRole("img", { name, exact: true }).first().evaluate((el) => getComputedStyle(el).backgroundColor);
-    const refused = await colour("no access to this machine");
-    const reachable = await colour("machine online");
-    expect(refused).not.toBe(reachable);
+      So reachability became position. Refusal keeps its glyph -- it is about *you*, not the box, and it
+      is asserted just above -- and the machine's own state is which group its row is drawn in.
+    */
+    const online = chats.getByRole("group", { name: "online machines" });
+    const offline = chats.getByRole("group", { name: "offline machines" });
+    // Refused *and* reachable, which is the pair the one red swatch could never show at once.
+    await expect(online.getByRole("heading", { name: /Shared Build Box/ })).toBeVisible();
+    await expect(offline.getByRole("heading", { name: /Offline Lab Box/ })).toBeVisible();
+
+    /*
+      And no liveness mark survives in the chat list, under any of the sentences it used to say.
+      Asserting the groups alone would stay green if a dot came back beside them, which is the whole
+      regression -- two marks for two questions is what the categories were built to end.
+    */
+    for (const name of ["machine online", "machine offline", "liveness unknown"]) {
+      await expect(chats.getByRole("img", { name, exact: true })).toHaveCount(0);
+    }
   });
 
   /**

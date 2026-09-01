@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -114,6 +114,16 @@ function rowOrder(header: HTMLElement): string[] {
     if (child.getAttribute("aria-hidden") === "true") {
       return child.getAttribute("aria-haspopup") === "menu" ? "menu anchor" : "spacer";
     }
+    /* The leading access slot is a bare wrapper: no label and no text of its own, because what names
+       it is the glyph inside -- and there is often no glyph at all, since `MachineAccessMark` draws
+       nothing until the relay answers and nothing ever in a local context. Reading through to the
+       child is what lets one expected array cover both an answered row and an unanswered one.
+
+       The empty box reports `"access slot"` rather than `""` so that it stays distinguishable from a
+       control that lost its label, which is the failure this helper exists to catch. */
+    if (child.getAttribute("data-slot") === "access") {
+      return child.querySelector("[aria-label]")?.getAttribute("aria-label") ?? "access slot";
+    }
     return child.getAttribute("aria-label") ?? child.textContent ?? "";
   });
 }
@@ -211,7 +221,7 @@ describe("MachineSection - what the header says", () => {
     children rather than as pixels -- jsdom has no layout, so the DOM order *is* the claim, and it is
     the order a screen reader walks regardless of how flexbox arranges it.
   */
-  it("orders the row: dot, name, fold | count, permission, plus", () => {
+  it("orders the row: permission, name, fold | count, plus", () => {
     const store = collapsedStore();
     render(
       <AppProvider value={{ store, controller: {} as Controller }}>
@@ -221,7 +231,8 @@ describe("MachineSection - what the header says", () => {
       </AppProvider>,
     );
     expect(rowOrder(headerAndSiblings().header)).toEqual([
-      "machine online",
+      // Access leads, in the slot the liveness dot used to hold.
+      "You can run and type here",
       // The name, which is a button now and therefore announces what pressing it does rather than
       // only what it says. `rowOrder` reports the accessible name, so this slot reads "settings for
       // Studio" while the visible text is still "Studio".
@@ -229,7 +240,88 @@ describe("MachineSection - what the header says", () => {
       "expand Studio",
       "spacer",
       "2",
-      "You can run and type here",
+      "new chat on Studio",
+      "menu anchor",
+    ]);
+  });
+
+  /*
+    **No liveness on this row at all**, which is the other half of the same change (2026-09-02).
+
+    The dot this row used to lead with drew a 6px `bg-ok` circle for *machine reachable*, and the
+    session rows one indent below draw the same 6px `bg-ok` circle for *chat running*. One picture,
+    two unrelated questions, and nothing in the column to say which had been answered. Reachability is
+    `ChatList`'s ONLINE/OFFLINE headings now, so the mark below is left meaning exactly one thing.
+
+    Pinned by the labels rather than by counting children, because a status dot re-added under a
+    *different* name would slip past the order assertion above -- that one proves the first slot holds
+    access, not that liveness is absent anywhere. `MachineStatusDot` itself is still live code and
+    still tested: `workspace/MachinesSection.tsx` draws it on a surface with no categories to group by.
+  */
+  it("draws no liveness mark, whether the machine is up or down", () => {
+    for (const online of [true, false]) {
+      // Two mounts, one case: a second header in the document would make `headerAndSiblings` ambiguous.
+      cleanup();
+      mount(host({ online, sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+      const { header } = headerAndSiblings();
+      for (const name of ["machine online", "machine offline", "liveness unknown", "not on this server yet"]) {
+        expect(within(header).queryByRole("img", { name })).toBeNull();
+      }
+    }
+  });
+
+  /*
+    The leading column is held open even when there is nothing to put in it.
+
+    `MachineAccessMark` renders `null` until `GET /machines/access` lands, and forever in a local
+    context where nobody was going to be asked -- so the common case for a fresh window is an *empty*
+    first slot. Without a fixed box every name in the roster would sit 12px left of where it ends up,
+    and the whole list would step sideways as the answer arrived.
+
+    So the box is the claim here, not the glyph: same slot, same position, one of them empty.
+  */
+  /*
+    The category heading says OFFLINE for a machine nobody has said anything about, because that is
+    where a reader looks for machines they cannot start work on. This is the row refusing to repeat
+    the claim: a checkout-only machine is *unreported*, not reported down, and the difference is what
+    somebody diagnosing "why can't I reach that box" needs. It rode on the liveness dot until the
+    dot came off (2026-09-02).
+  */
+  it("says the liveness is unknown on a machine the roster never described", () => {
+    mount(host({ known: false, online: false, sessions: [session("s-1")] }));
+    expect(headerAndSiblings().header.getAttribute("title")).toBe("liveness unknown");
+  });
+
+  /*
+    And does not say it about the two states that *are* reports. An unconditional tooltip would be
+    the same defect in the other direction -- every row claiming the roster is silent about it.
+  */
+  it("makes no liveness claim on a machine the roster did describe", () => {
+    for (const online of [true, false]) {
+      mount(host({ online, sessions: [session("s-1")] }));
+      expect(headerAndSiblings().header.getAttribute("title")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("reserves the access column before the relay has answered", () => {
+    mount(host({ sessions: [session("s-1")] }));
+    /*
+      The box, not just its place in the order. Reserving the column is the whole job of this
+      wrapper -- an empty `<span>` with no size sits in the child list exactly as this one does and
+      still lets every name in the roster jump 12px left the moment `GET /machines/access` lands.
+      So the size classes are the assertion and the order below is the corroboration.
+    */
+    const slot = headerAndSiblings().header.querySelector('[data-slot="access"]');
+    expect(slot?.className).toContain("h-3");
+    expect(slot?.className).toContain("w-3");
+    expect(slot?.className).toContain("shrink-0");
+    expect(rowOrder(headerAndSiblings().header)).toEqual([
+      "access slot",
+      "settings for Studio",
+      "collapse Studio",
+      "spacer",
+      "1",
       "new chat on Studio",
       "menu anchor",
     ]);
@@ -251,12 +343,11 @@ describe("MachineSection - what the header says", () => {
   it("keeps the count in its slot whether folded or not", () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     expect(rowOrder(headerAndSiblings().header)).toEqual([
-      "machine online",
+      "You can run and type here",
       "settings for Studio",
       "collapse Studio",
       "spacer",
       "1",
-      "You can run and type here",
       "new chat on Studio",
       "menu anchor",
     ]);
@@ -341,9 +432,15 @@ describe("MachineSection - right-click is the rest of the row", () => {
     entered only at the fold, and a row whose name was plain text had nothing to press the key on.
 
     **Tabbed to, not focused programmatically.** `name.focus()` alone would prove the element can
-    hold focus and say nothing about whether a reader can get there; the status dot before it is a
-    `role="img"` and skipped, so the name is the row's first stop and one Tab from outside is the
-    claim.
+    hold focus and say nothing about whether a reader can get there, so one Tab from outside is the
+    claim. What precedes the name is the access slot, and on *somebody else's* machine -- which this
+    fixture is, since it sets a permission and not a sharing flag -- that slot holds
+    `MachinePermissionIcon`, a `role="img"` span that takes no focus. The name is therefore still the
+    row's first stop.
+
+    On a machine of the reader's **own** the slot holds `MachineSharingToggle`, a real `<button>`, so
+    the padlock becomes the first stop and the name is one Tab further in. That is the right order for
+    a leftmost control and is deliberate; `MachineSharingToggle.test.tsx` owns the padlock's focus.
 
     Escape then hands focus back **to the name**, not to the fold. The row's fallback is the fold, so
     a test that only checked "focus went somewhere in the row" would pass with the recorded control
@@ -523,12 +620,11 @@ describe("MachineSection - the count while an answer is outstanding", () => {
   it("occupies exactly the slot the number will take", () => {
     mountAwaiting(host({ sessions: [] }));
     expect(rowOrder(headerAndSiblings().header)).toEqual([
-      "machine online",
+      "You can run and type here",
       "settings for Studio",
       "collapse Studio",
       "spacer",
       LOADING,
-      "You can run and type here",
       "new chat on Studio",
       "menu anchor",
     ]);

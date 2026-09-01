@@ -32,11 +32,20 @@ test("an empty workspace offers this box as a row you can add", async ({ page })
   await expect(page.getByText("This machine").first()).toBeVisible();
   await expect(page.getByLabel(ADD)).toBeEnabled();
   /*
-    The dot's sentence, which is the part a component test cannot photograph and a user acts on. "Offline"
-    would say a machine that belongs here is unreachable - sending them to go look at the box - when the
-    truth is that nothing has added it, and the fix is the button immediately beside it.
+    **The offer is in neither category** (design 2026-09-02). It used to say so with a hollow dot
+    labelled "not on this server yet"; it says so now by sitting outside both groups, which is the same
+    claim in the one place the reader is already looking. Filing it under OFFLINE would say a machine
+    that belongs here is unreachable -- sending them to go look at the box -- when the truth is that
+    nothing has added it and the fix is the button immediately beside it.
+
+    Asserted as *absence of the groups* rather than as document position, because with one machine on
+    screen there is no group at all to be positioned after -- and that is exactly the state somebody
+    who has just joined a server is in.
   */
-  await expect(page.getByLabel("not on this server yet")).toBeVisible();
+  for (const group of ["online machines", "offline machines"]) {
+    await expect(page.getByRole("group", { name: group })).toHaveCount(0);
+  }
+  await expect(page.getByLabel("not on this server yet")).toHaveCount(0);
   await expect(page.getByLabel("machine offline")).toHaveCount(0);
 });
 

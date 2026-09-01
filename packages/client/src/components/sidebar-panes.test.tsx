@@ -339,6 +339,103 @@ describe("project switcher", () => {
   });
 });
 
+/*
+  **Reachability is position now, not a mark** (design 2026-09-02).
+
+  The machine row used to lead with a 6px `bg-ok` dot for *this box is reachable*, and the session
+  rows one indent below still draw the same 6px `bg-ok` dot for *this chat is running*. Two unrelated
+  questions answered by one identical picture, with nothing in the column to say which. So liveness
+  came off the row and became the group a row is drawn in, which leaves the dot below meaning exactly
+  one thing -- and that is what `chat list rows` right underneath is asserting about.
+
+  These live here rather than in `MachineSection.test.tsx` because the categories are the *list*'s
+  job: `MachineSection` renders one machine and is deliberately unable to say which group it is in.
+*/
+describe("machine categories", () => {
+  /* Any instant will do -- nothing under test reads it, and `MachineStatusDot`'s tooltip is gone. */
+  const SEEN = "2026-06-15T09:00:00.000Z";
+
+  function seedLiveness(store: ReturnType<typeof createSessionStore>): void {
+    store.getState().setMachines([
+      // Deliberately not alphabetical, and deliberately not grouped: the input order is the build
+      // order, and reproducing it here is what makes the assertions below about sorting rather than
+      // about luck.
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
+      { machineId: "m-2", name: "Zulu", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
+      { machineId: "m-3", name: "Air", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
+      { machineId: "m-4", name: "Bench", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    // One session per machine, so that no row is folded away by the list's own empty state and each
+    // category has something to draw.
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: ["m-1", "m-2", "m-3", "m-4"].map((machineId, i) =>
+        session(`s-${i + 1}`, { machineId, projectId: "p-1" }),
+      ),
+    });
+  }
+
+  /** The machine names inside one category, top to bottom. */
+  function rowsUnder(label: string): string[] {
+    const group = screen.getByRole("group", { name: label });
+    return within(group).getAllByRole("heading", { level: 3 }).map((h) => {
+      const name = within(h).queryByRole("button", { name: /^settings for / });
+      return name?.textContent ?? "";
+    });
+  }
+
+  it("stacks the roster under ONLINE and OFFLINE, alphabetical in each", () => {
+    const store = createSessionStore();
+    seedLiveness(store);
+    renderSidebar(store);
+
+    expect(rowsUnder("online machines")).toEqual(["Air", "Studio"]);
+    expect(rowsUnder("offline machines")).toEqual(["Bench", "Zulu"]);
+
+    // Online first, which is the half a reader can act on. Asserted as document position rather than
+    // as two separate queries, because both would pass whichever way round the groups were drawn.
+    const online = screen.getByRole("group", { name: "online machines" });
+    const offline = screen.getByRole("group", { name: "offline machines" });
+    expect(online.compareDocumentPosition(offline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  /*
+    The label is drawn for sighted readers and hidden from assistive tech, which is why the visible
+    text and the group's accessible name are asserted separately. It cannot be a heading: the pane is
+    already an `h2` and every machine row an `h3`, so a level in between would push all of them to
+    `h4` -- a churn across the whole suite in exchange for nothing a labelled group does not give.
+  */
+  it("writes the category out for a sighted reader without repeating it to a screen reader", () => {
+    const store = createSessionStore();
+    seedLiveness(store);
+    renderSidebar(store);
+
+    const chats = screen.getByLabelText("chats");
+    // Both labels, because they are drawn by two separate call sites in `ChatList` and only one of
+    // them being `aria-hidden` would double-speak one category and not the other.
+    for (const label of ["Online", "Offline"]) {
+      expect(within(chats).getByText(label).getAttribute("aria-hidden")).toBe("true");
+      expect(within(chats).queryByRole("heading", { name: label })).toBeNull();
+    }
+  });
+
+  /*
+    An empty category draws nothing at all. The single-machine case is the common one, and a lone
+    `ONLINE` heading over one row already costs a line it barely earns; an `OFFLINE` heading with
+    nothing under it would spend a second line saying that nothing is wrong.
+  */
+  it("draws no heading for a category with nothing in it", () => {
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    expect(screen.getByRole("group", { name: "online machines" })).toBeDefined();
+    expect(screen.queryByRole("group", { name: "offline machines" })).toBeNull();
+    expect(within(screen.getByLabelText("chats")).queryByText("Offline")).toBeNull();
+  });
+});
+
 describe("chat list rows", () => {
   it("groups by host, and draws no vendor icon on a session row", () => {
     const store = createSessionStore();
