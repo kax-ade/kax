@@ -305,6 +305,9 @@ export const session = {
     attachAria: "附加文件",
     modelAria: "下一条消息使用的模型",
     modelPlaceholder: "模型",
+    providerAria: "运行此会话的服务方",
+    providerPlaceholder: "服务方",
+    providerWhy: "服务方在会话创建时确定，无法在此更改。",
     modelBusyWhy: "请等待当前回合结束后再更改模型。",
     modelVendorWhy: "{{vendor}} 无法在不重启代理的情况下更改模型。",
     modelUnavailableWhy: "无法从这里向此会话写入。",
@@ -334,8 +337,8 @@ export const session = {
     durationSeconds: "{{count}} 秒",
     durationMinutes: "{{minutes}} 分 {{seconds}} 秒",
     durationHours: "{{hours}} 小时 {{minutes}} 分",
-    ranFor: "耗时 {{duration}}",
-    runningFor: "已运行 {{duration}}",
+    ranFor: "已忙活 {{duration}}",
+    runningFor: "正忙活 {{duration}}",
     /**
      * Chinese selects only `_other`, but both are declared for the reason the catalog records
      * elsewhere: the `Catalog` type demands the same keys, and a missing `_one` is a typecheck error.
@@ -343,6 +346,12 @@ export const session = {
     toolCalls_one: "{{count}} 次工具调用",
     toolCalls_other: "{{count}} 次工具调用",
     someFailed: "有失败",
+    outcomeDone: "已完成",
+    outcomeCancelled: "已取消",
+    outcomeFailed: "失败",
+    outcomeDoneAt: "{{time}} 完成",
+    outcomeCancelledAt: "{{time}} 取消",
+    outcomeFailedAt: "{{time}} 失败",
     showWork: "展开过程",
     hideWork: "收起过程",
     navAria: "本会话中的提问",

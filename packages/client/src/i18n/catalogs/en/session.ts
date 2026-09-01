@@ -618,6 +618,19 @@ export const session = {
     modelAria: "Model for the next message",
     modelPlaceholder: "Model",
     /**
+     * The dead provider pill beside the model picker.
+     *
+     * Names what it shows rather than what it would do, because it does nothing: the provider is
+     * fixed when the session is spawned. `providerWhy` is the tooltip that says so — a disabled
+     * control with no explanation is how a reader concludes the app is broken.
+     *
+     * The vendor ids themselves (`claude`, `codex`) are not translated: they are proper nouns, the
+     * same ones the new-chat card shows, and the same ones on the wire.
+     */
+    providerAria: "Provider running this session",
+    providerPlaceholder: "Provider",
+    providerWhy: "The provider is chosen when a session starts and cannot be changed here.",
+    /**
      * Why the picker is dead, as the trigger's own description - one sentence per cause the daemon
      * would refuse for, said *before* the click rather than as a refusal in the scrollback
      * afterwards.
@@ -728,10 +741,20 @@ export const session = {
      * most useful thing the row says: a reader scanning a long transcript is looking for the round
      * that has not finished.
      */
-    ranFor: "ran for {{duration}}",
-    runningFor: "running for {{duration}}",
-    toolCalls_one: "{{count}} tool call",
-    toolCalls_other: "{{count}} tool calls",
+    /*
+      **Claude Code's own wording, asked for by name.** "cooked for 5m 34s, 16 tool uses, done 14:32"
+      — the verb is the agent's, the unit is "tool use" rather than "tool call" (a reader is watching
+      a thing being used, not an API being called), and the outcome carries the clock time the round
+      landed at, which is what turns the row from a duration into a place in the session.
+
+      Present tense while it is still going, past once it is not, which is the distinction this pair
+      has always drawn: a reader scanning a long transcript is looking for the round that has not
+      finished.
+    */
+    ranFor: "cooked for {{duration}}",
+    runningFor: "cooking for {{duration}}",
+    toolCalls_one: "{{count}} tool use",
+    toolCalls_other: "{{count}} tool uses",
     /**
      * That something in the round, or in the run, came back as a failure.
      *
@@ -742,6 +765,35 @@ export const session = {
      * on the row.
      */
     someFailed: "something failed",
+    /**
+     * How the **round** ended, which is a different claim from {@link someFailed} above it.
+     *
+     * `someFailed` is still what a *tool run* says, and it is right there: some call in that burst
+     * errored. The round header used to borrow it, and that was the bug — an agent that greps a
+     * missing path, notices and finishes the job made a round that said "something failed" and had
+     * not. These three come off the wire (`state_update { state: "idle", stopReason }`) and describe
+     * the round itself.
+     *
+     * Three words out of nine wire reasons, because a header row is not where a reader learns the
+     * difference between `max_tokens` and `end_turn` — see `roundOutcomeOf`. Lower case, because
+     * they are the tail of a sentence the row has already started: "ran for 5m 34s · 16 tool calls ·
+     * done".
+     */
+    outcomeDone: "done",
+    outcomeCancelled: "cancelled",
+    outcomeFailed: "failed",
+    /**
+     * The same three words with the clock time the round ended at — "done 14:32".
+     *
+     * A pair of keys rather than one with an optional interpolation, because a transcript can carry
+     * no usable end stamp (an archive from a client that wrote none, a span this build refused as
+     * half-written) and `done {{time}}` with nothing to put in it renders a dangling word and a
+     * space. The time itself is **not** in the catalog: a clock reading is `Intl`'s to format from
+     * the UI's locale, and no translation can hold "2:31 PM" against "14:31".
+     */
+    outcomeDoneAt: "done {{time}}",
+    outcomeCancelledAt: "cancelled {{time}}",
+    outcomeFailedAt: "failed {{time}}",
     /**
      * The control on the header. It names *the work*, not the row: "expand" would describe the
      * widget, and what the reader wants to know is what appears if they press it.

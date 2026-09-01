@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import type { Round } from "./rounds.js";
+import type { Round, RoundStub } from "./rounds.js";
 
 /**
  * A column of dots down the left of the transcript, one per prompt.
@@ -28,12 +28,39 @@ import type { Round } from "./rounds.js";
  * an `aria-label`. And deliberately not the *only* route to a round: the transcript is linear text in
  * a `role="log"`, so a reader who cannot use this loses a shortcut rather than the content.
  */
+/**
+ * How long a rail jump waits for its round to mount before giving up.
+ *
+ * Generous against what it is waiting for — a `setState` in the provider plus the runtime's own
+ * passive republish, which is a commit or two — and short against the life of a pane, which is what
+ * the bound is for. See the effect that uses it.
+ */
+const REVEAL_TIMEOUT_MS = 2_000;
+
 export function RoundNav({
   rounds,
+  mounted,
   runningKey,
   frameRef,
+  onReveal,
 }: {
-  rounds: readonly Round[];
+  /**
+   * Every round in the **conversation** — see `indexRounds`.
+   *
+   * It used to be the rounds of whatever the runtime held, which is the *window*: on a long
+   * transcript the rail showed a dozen dots for a conversation of two hundred rounds and said
+   * nothing about the difference, so the one control whose job is to index the whole thing was
+   * quietly indexing a slice of it.
+   */
+  rounds: readonly RoundStub[];
+  /**
+   * The rounds that are on screen right now, richer than the stubs above.
+   *
+   * Joined on the key so a mounted round's dot can still show a failed tool call in it, which a stub
+   * cannot know without the linear scan `indexRounds` exists to avoid. A round outside the window
+   * falls back to its own reported outcome, which is available for all of them.
+   */
+  mounted: readonly Round[];
   /** The round that is live, so its dot can pulse. `undefined` when nothing is running. */
   runningKey: string | undefined;
   /**
@@ -44,13 +71,60 @@ export function RoundNav({
    * for this lookup and is what the window's own effects climb to.
    */
   frameRef: React.RefObject<HTMLElement>;
+  /**
+   * Mount back far enough that a round above the window is in the document.
+   *
+   * The rail scrolls to `[data-round=…]`, and for a round the window is holding back there is no such
+   * element — so without this a dot for an older round was a button that did nothing. See
+   * `TranscriptWindow.reveal`.
+   */
+  onReveal: (index: number) => void;
 }) {
   const tr = useT();
-  const navigable = rounds.filter((round) => round.promptId !== undefined);
-  const current = useRoundInView(frameRef, navigable);
+  const current = useRoundInView(frameRef, rounds);
+  /**
+   * A jump whose target was not in the document yet, retried once it is.
+   *
+   * Mounting the window back is a `setState`, so the element the click wanted to scroll to arrives a
+   * commit later. Held as state rather than chased with a timeout: the effect below re-runs on the
+   * render that mounts it, which is exactly when there is something to scroll to.
+   */
+  const [pending, setPending] = useState<string | undefined>(undefined);
+  /*
+    **No dependency array, and the guard is the whole cost.**
+
+    No array because the render that mounts the target is not one this component can name: it is
+    produced by a `setState` in the *provider* above, and the runtime republishes its messages from a
+    passive effect, so the arrival lands a commit or two later and is not visible in any prop here.
+    With nothing pending this is one comparison per render.
+
+    **The retry must not drive its own renders.** A version of this incremented an attempt counter in
+    state when the target was absent — which re-renders, which runs the effect, which increments
+    again: a synchronous burst that would have spent every attempt before the commit it was waiting
+    for ever arrived. The give-up is a *clock* instead, below, so waiting costs nothing.
+  */
+  useEffect(() => {
+    if (pending === undefined) return;
+    if (scrollToRound(viewportOf(frameRef.current), pending)) setPending(undefined);
+  });
+  /*
+    Stop waiting for a round that is never going to mount.
+
+    Without this a key that cannot resolve — a rail built from a conversation the pane has since been
+    retargeted away from — leaves `pending` set for the life of the pane, and the effect above
+    re-scans the viewport on every render for ever. A click that visibly did nothing is a better
+    outcome than a pane that quietly gets slower. Raised by an independent review pass.
+  */
+  useEffect(() => {
+    if (pending === undefined) return undefined;
+    const timer = setTimeout(() => setPending(undefined), REVEAL_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [pending]);
+  /** By key, so a mounted round's dot keeps the tool-level `failed` a stub cannot see. */
+  const live = useMemo(() => new Map(mounted.map((round) => [round.key, round])), [mounted]);
 
   // Nothing to index. A rail holding one dot is chrome pretending to be a control.
-  if (navigable.length < 2) return null;
+  if (rounds.length < 2) return null;
 
   return (
     <nav
@@ -68,9 +142,19 @@ export function RoundNav({
       */
       className="scrollbar-none flex w-7 shrink-0 flex-col items-center justify-center gap-1.5 overflow-y-auto py-3"
     >
-      {navigable.map((round) => {
+      {rounds.map((round) => {
         const running = round.key === runningKey;
         const active = round.key === current;
+        /*
+          Red when the round *ended* badly, and — only for a round we can see — when a tool call in it
+          errored. The second half is the old rule and is kept for transcripts that carry no lifecycle
+          edge **at all**, where it is the only signal there is. An `unknown` outcome is a reported
+          end this build has no word for and takes the reported branch, not the fallback. See
+          `roundBroke` in `Round.tsx`, which is the same decision for the header.
+        */
+        const failed = round.outcome === undefined
+          ? live.get(round.key)?.failed === true
+          : round.outcome === "failed";
         const name = round.prompt.length > 0
           ? tr("session.round.jumpTo", { prompt: round.prompt })
           : tr("session.round.jumpToUntitled");
@@ -86,7 +170,13 @@ export function RoundNav({
             title={name}
             aria-label={name}
             aria-current={active ? "true" : undefined}
-            onClick={() => scrollToRound(viewportOf(frameRef.current), round.key)}
+            onClick={() => {
+              if (scrollToRound(viewportOf(frameRef.current), round.key)) return;
+              // Above the window, so there is nothing to scroll to yet. Mount back to it and let the
+              // effect above finish the jump on the commit that puts it in the document.
+              onReveal(round.index);
+              setPending(round.key);
+            }}
             /*
               The hit area is the button; the dot is drawn inside it. A 6px target is unusable with a
               trackpad and unreachable with a finger, so the button is the full 28px of the rail and
@@ -101,7 +191,7 @@ export function RoundNav({
                 active ? "h-2 w-2" : "h-1.5 w-1.5",
                 running
                   ? "animate-pulse bg-muted-foreground motion-reduce:animate-none"
-                  : round.failed
+                  : failed
                     ? "bg-destructive"
                     : active
                       ? "bg-foreground/70"
@@ -120,10 +210,36 @@ function viewportOf(frame: HTMLElement | null): HTMLElement | null {
   return frame?.querySelector<HTMLElement>("[data-transcript-viewport]") ?? null;
 }
 
-function scrollToRound(viewport: HTMLElement | null, key: string) {
-  const target = viewport?.querySelector<HTMLElement>(`[data-round="${CSS.escape(key)}"]`);
-  // `start`, so the round's prompt lands at the top of the pane rather than just inside it.
-  target?.scrollIntoView({ block: "start", behavior: "smooth" });
+/**
+ * Scroll a round into view, reporting whether there was one to scroll to.
+ *
+ * The boolean is what tells a click apart from a click that has to wait: a round above the window
+ * has no element, and silently doing nothing is how the rail used to answer for most of a long
+ * conversation. See the caller.
+ */
+function scrollToRound(viewport: HTMLElement | null, key: string): boolean {
+  if (viewport === null) return false;
+  /*
+    **Scanned and compared, not interpolated into a selector.**
+
+    This built `[data-round="${CSS.escape(key)}"]`, and `CSS.escape` is not everywhere: it is absent
+    from jsdom 24, so the first unit test to press a dot threw `Cannot read properties of undefined
+    (reading 'escape')` from inside a click handler — which surfaces as "the round never mounted"
+    rather than as a missing API. A round key is a message id off the wire, so it is also exactly the
+    kind of value that should never be spliced into a selector in the first place.
+
+    The scan is over the rounds that are mounted, which is at most one window's worth.
+  */
+  for (const element of viewport.querySelectorAll<HTMLElement>("[data-round]")) {
+    if (element.getAttribute("data-round") !== key) continue;
+    // `start`, so the round's prompt lands at the top of the pane rather than just inside it.
+    // Guarded because jsdom does not implement it, and a rail click must not throw in a unit test.
+    if (typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -142,7 +258,7 @@ function scrollToRound(viewport: HTMLElement | null, key: string) {
  * mounts a new box. The observer is on the round wrappers, which are stable DOM objects for the life
  * of a round — `Unstable_MessageById` keys on ids the store holds still (see `scroll-anchor.ts`).
  */
-function useRoundInView(frameRef: React.RefObject<HTMLElement>, rounds: readonly Round[]): string | undefined {
+function useRoundInView(frameRef: React.RefObject<HTMLElement>, rounds: readonly RoundStub[]): string | undefined {
   const [current, setCurrent] = useState<string | undefined>(undefined);
   // A primitive, so the effect below re-runs when the *set* of rounds changes and not on every
   // render that rebuilds the filtered array.
