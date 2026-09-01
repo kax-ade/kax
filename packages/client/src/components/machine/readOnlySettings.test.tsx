@@ -109,7 +109,7 @@ function mount(section: MachineSettingsSection, permission?: "none" | "read" | "
   ]);
   store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
   store.getState().applyEvent({ type: "session.list.result", sessions: [session()] });
-  if (permission !== undefined) store.getState().setMachineAccess(new Map([["m-1", permission]]));
+  if (permission !== undefined) store.getState().setMachineAccess([{ machineId: "m-1", permission }]);
   const controller = stubController();
   render(
     <AppProvider value={{ store, controller }}>

@@ -18,7 +18,7 @@ import type { DraftChat } from "../../store/drafts.js";
 import { LongContextToggle } from "../LongContextToggle.js";
 import { ModelIdLine } from "../ModelIdLine.js";
 import { useEndpointModels } from "../useEndpointModels.js";
-import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
+import { MachineAccessMark } from "../MachineSharingToggle.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 import {
   DRAFT_VENDORS,
@@ -210,7 +210,7 @@ export function DraftControls({
                   folder here is picking the box the work runs on, so "you can only watch this one" is
                   worth knowing *before* the draft is sent rather than after it is refused.
                 */}
-                <MachinePermissionIcon machineId={group.machineId} />
+                <MachineAccessMark machineId={group.machineId} />
               </SelectLabel>
               {group.folders.map((option) => (
                 <SelectItem

@@ -507,7 +507,31 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 	if !ok {
 		return
 	}
-	if !CanWrite(targetRole) {
+	/*
+	   `CanWrite` on the target's **workspace**, and then the sharing switch by hand.
+
+	   The second half is here for the reason `putKeyGrant`'s is: this route resolves a *workspace*
+	   scope, so `EffectiveRole` never sees the target machine's id and the gate in the lattice does
+	   not reach it. A fork is a request to spawn a session on a named host -- it ends in
+	   `session.fork` on that machine's uplink, a few lines below -- so without this a workspace
+	   member could make a machine whose owner had switched sharing off resume a conversation on it.
+	   That is the loudest thing the switch is supposed to prevent.
+
+	   Both refusals are the same 403 and are written together, which is worth doing and is **not**
+	   concealment: a caller who knows they hold workspace write can infer from the 403 that the
+	   target is unshared. That inference is inherent in enforcing the switch at all -- refusing a
+	   request is observable -- and this plane does not have the machine plane's byte-identical-401
+	   property to lose. What sharing one branch buys is narrower and still real: the two cannot
+	   drift into different statuses or bodies as one of them is edited.
+	   (The overclaim was caught by an independent review.)
+
+	   Note what is *not* fixed here: the scope itself. Resolving `RoleScope{MachineID: target.ID}`
+	   would gate itself and would also honour the per-machine role grid, which this route currently
+	   ignores -- a workspace member the machine's owner set to `read` can still fork onto it. That is
+	   the same #164 family and predates sharing, so it is recorded rather than changed under a commit
+	   about a different rule.
+	*/
+	if !CanWrite(targetRole) || (!target.Shared && principal.ID != target.OwnerUserID) {
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}

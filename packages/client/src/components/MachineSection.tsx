@@ -5,7 +5,7 @@ import { useSessionState } from "../react/context.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
-import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
+import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { MachineRowMenu, type MenuAnchor } from "./MachineRowMenu.js";
 import { openMachineSettings } from "./workspacePages/route.js";
 import { MachineStatusDot } from "./MachineRowMarks.js";
@@ -319,8 +319,12 @@ export function MachineSection({
         )}
         {/* Renders nothing until the relay has answered, which is why it needs no guard here: see its
             own note on why "not asked yet" must not be painted as a refusal. On the row rather than
-            under it now, so the answer landing no longer changes the header's height. */}
-        <MachinePermissionIcon machineId={host.machineId} />
+            under it now, so the answer landing no longer changes the header's height.
+
+            On a machine of *this user's own* it is the sharing padlock instead of the permission
+            glyph -- one component decides, so this row and the other two cannot disagree about
+            which. See `MachineAccessMark`. */}
+        <MachineAccessMark machineId={host.machineId} />
         {addSlot ?? <MachineNewChatButton machineId={host.machineId} name={host.name} known={host.known} />}
         {menu ? (
           <MachineRowMenu

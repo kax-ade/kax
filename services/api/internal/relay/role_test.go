@@ -63,7 +63,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// only raise. Demoting one person is what `denied` is for -- the case below.
 			name: "a grant unions with workspace membership instead of replacing it",
 			fixture: Fixture{
-				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}},
 				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleAdmin}},
 				Shares:           []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareObserver}},
 			},
@@ -72,7 +72,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 		{
 			name: "a denied grant beats the workspace role outright",
 			fixture: Fixture{
-				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}},
 				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleAdmin}},
 				Shares:           []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareDenied}},
 			},
@@ -84,7 +84,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// workspace. `viewer` is read, which `CanWrite` refuses.
 			name: "the default grid makes a workspace member a viewer on a machine",
 			fixture: Fixture{
-				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}},
 				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleMember}},
 			},
 			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleViewer,
@@ -93,7 +93,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// ...and a grant is how that member gets write back, which is the pane's whole point.
 			name: "a collaborator grant raises a member the grid left at read",
 			fixture: Fixture{
-				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}},
 				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleMember}},
 				Shares:           []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareCollaborator}},
 			},
@@ -101,13 +101,13 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 		},
 		{
 			name:    "returns owner for the machine owner",
-			fixture: Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}}},
+			fixture: Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}}},
 			userID:  "u-owner", scope: RoleScope{MachineID: "m-1"}, want: RoleOwner,
 		},
 		{
 			name: "uses machine workspace membership when there is no machine share",
 			fixture: Fixture{
-				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+				Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}},
 				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleAdmin}},
 			},
 			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleAdmin,
@@ -120,7 +120,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// makes the next case survivable.
 			name: "a share can no longer shadow the machine owner",
 			fixture: Fixture{
-				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}},
 				Shares:   []FixtureShare{{MachineID: "m-1", UserID: "u-owner", Role: ShareObserver}},
 			},
 			userID: "u-owner", scope: RoleScope{MachineID: "m-1"}, want: RoleOwner,
@@ -131,7 +131,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// lock an owner out of their own host with nothing able to let them back in.
 			name: "a denied grant on the owner does not lock them out",
 			fixture: Fixture{
-				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}},
 				Shares:   []FixtureShare{{MachineID: "m-1", UserID: "u-owner", Role: ShareDenied}},
 			},
 			userID: "u-owner", scope: RoleScope{MachineID: "m-1"}, want: RoleOwner,
@@ -143,7 +143,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// change silently revoking access.
 			name: "a share role outside the vocabulary is a viewer, not a denial",
 			fixture: Fixture{
-				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}},
 				Shares:   []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareRole("wat")}},
 			},
 			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleViewer,
@@ -151,7 +151,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 		{
 			name: "a collaborator share is a member",
 			fixture: Fixture{
-				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}},
 				Shares:   []FixtureShare{{MachineID: "m-1", UserID: "u-1", Role: ShareCollaborator}},
 			},
 			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleMember,
@@ -161,7 +161,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// "may this user see this machine as part of *that* workspace" is answerable.
 			name: "an explicit workspace in the scope beats the machine's own",
 			fixture: Fixture{
-				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-machine"}},
+				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-machine", Shared: true}},
 				WorkspaceMembers: []FixtureMember{
 					{WorkspaceID: "ws-machine", UserID: "u-1", Role: RoleAdmin},
 					{WorkspaceID: "ws-asked", UserID: "u-1", Role: RoleViewer},
@@ -171,7 +171,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 		},
 		{
 			name:    "a machine in no workspace grants nothing to a non-owner",
-			fixture: Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}}},
+			fixture: Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}}},
 			userID:  "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleNone,
 		},
 		{
@@ -184,7 +184,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			// makes `session.join`'s verdict identical to `machine.join`'s for the session's
 			// machine.
 			name:    "a session id in the scope changes nothing",
-			fixture: Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}}},
+			fixture: Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}}},
 			userID:  "u-owner", scope: RoleScope{MachineID: "m-1", SessionID: "s-1"}, want: RoleOwner,
 		},
 		{
@@ -245,7 +245,7 @@ func TestEffectiveRoleReportsAStoreFailureRatherThanDenyingQuietly(t *testing.T)
 	boom := errors.New("the database is on fire")
 	// The machine row has to be present, or the layer short-circuits on corner 4 and the share read
 	// this test is about never happens.
-	present := Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}}}
+	present := Fixture{Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}}}
 	role, err := EffectiveRole(context.Background(),
 		failingStore{Store: NewFixtureStore(present), err: boom}, "u-1", RoleScope{MachineID: "m-1"})
 	if !errors.Is(err, boom) {
@@ -253,5 +253,100 @@ func TestEffectiveRoleReportsAStoreFailureRatherThanDenyingQuietly(t *testing.T)
 	}
 	if role != RoleNone {
 		t.Errorf("EffectiveRole = %q, want no role alongside the error", role)
+	}
+}
+
+// The sharing switch, over the whole machine layer at once.
+//
+// One table rather than five entries in the case list above, because what these share is a
+// *negative*: each one is a world where some layer would grant access and the switch takes it away
+// before that layer is read. Asserting them together is what makes the exception -- the owner --
+// visible as the exception rather than as another row.
+//
+// The `denied` case is here for the ordering, not for the verdict: a deny short-circuits inside the
+// machine layer too, so a gate placed after it would still answer None and this test would pass on
+// an implementation with the precedence wrong. What pins the ordering is the **owner** case:
+// ownership is checked before the gate, so an owner keeps `owner` on a machine nobody has switched
+// on -- which is every machine, immediately after `00011_machine_sharing.sql`.
+func TestTheSharingSwitchGatesTheMachineLayer(t *testing.T) {
+	t.Parallel()
+
+	// One world, twice: identical but for the switch.
+	world := func(shared bool) Fixture {
+		return Fixture{
+			Machines: []FixtureMachine{
+				{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: shared},
+			},
+			WorkspaceMembers: []FixtureMember{
+				{WorkspaceID: "ws-1", UserID: "u-admin", Role: RoleAdmin},
+				{WorkspaceID: "ws-1", UserID: "u-member", Role: RoleMember},
+			},
+			Shares: []FixtureShare{
+				{MachineID: "m-1", UserID: "u-collab", Role: ShareCollaborator},
+				{MachineID: "m-1", UserID: "u-denied", Role: ShareDenied},
+			},
+		}
+	}
+
+	cases := []struct {
+		who          string
+		userID       string
+		whenShared   Role
+		whenUnshared Role
+	}{
+		// The owner is the whole exception, and it is checked before the gate.
+		{"the machine's owner", "u-owner", RoleOwner, RoleOwner},
+		{"a workspace admin", "u-admin", RoleAdmin, RoleNone},
+		{"a workspace member", "u-member", RoleViewer, RoleNone},
+		{"an explicit collaborator", "u-collab", RoleMember, RoleNone},
+		// Already None while shared; here so the gate cannot be read as *granting* anything.
+		{"a denied user", "u-denied", RoleNone, RoleNone},
+		{"a stranger", "u-stranger", RoleNone, RoleNone},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.who, func(t *testing.T) {
+			t.Parallel()
+			for _, shared := range []bool{true, false} {
+				want := testCase.whenUnshared
+				if shared {
+					want = testCase.whenShared
+				}
+				role, err := EffectiveRole(context.Background(), NewFixtureStore(world(shared)),
+					testCase.userID, RoleScope{MachineID: "m-1"})
+				if err != nil {
+					t.Fatalf("EffectiveRole(shared=%v): %v", shared, err)
+				}
+				if role != want {
+					t.Errorf("with shared=%v, %s resolved to %q, want %q",
+						shared, testCase.who, role, want)
+				}
+			}
+		})
+	}
+}
+
+// An **explicit workspace in the scope does not route around the switch.**
+//
+// Corner 3 says a named workspace wins over the machine's own, which is a widening of *which*
+// workspace the membership is read from -- not a way to reach a machine the gate has closed. The
+// gate returns before that widening happens, and this is the test that says so: without it, a caller
+// asking "may this user see this machine as part of that workspace" could be answered from the
+// workspace layer with the machine's own switch never consulted.
+func TestAnExplicitWorkspaceDoesNotBypassTheSharingSwitch(t *testing.T) {
+	t.Parallel()
+	fixture := Fixture{
+		Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-machine"}},
+		WorkspaceMembers: []FixtureMember{
+			{WorkspaceID: "ws-named", UserID: "u-1", Role: RoleAdmin},
+			{WorkspaceID: "ws-machine", UserID: "u-1", Role: RoleViewer},
+		},
+	}
+	role, err := EffectiveRole(context.Background(), NewFixtureStore(fixture), "u-1",
+		RoleScope{MachineID: "m-1", WorkspaceID: "ws-named"})
+	if err != nil {
+		t.Fatalf("EffectiveRole: %v", err)
+	}
+	if role != RoleNone {
+		t.Errorf("an explicit workspace resolved to %q on an unshared machine, want none", role)
 	}
 }

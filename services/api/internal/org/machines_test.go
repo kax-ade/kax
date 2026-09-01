@@ -145,15 +145,17 @@ func TestListMachinesForUserIsOneQueryAndCarriesTheRoleInputs(t *testing.T) {
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u2", "admin")
-	// Owned by u2, in no workspace.
+	// Owned by u2, in no workspace -- and deliberately **not** switched on, which is what proves
+	// the sharing term guards the two derived legs and not ownership.
 	dbtest.SeedMachine(t, f.dsn, "m_owned", "pk1", "Owned", "u2", "")
 	// In u2's workspace, owned by somebody else.
-	dbtest.SeedMachine(t, f.dsn, "m_workspace", "pk2", "Workspace", "u1", "w1")
+	dbtest.SeedSharedMachine(t, f.dsn, "m_workspace", "pk2", "Workspace", "u1", "w1")
 	// Shared with u2 explicitly, owned by somebody else, in no workspace.
-	dbtest.SeedMachine(t, f.dsn, "m_shared", "pk3", "Shared", "u1", "")
+	dbtest.SeedSharedMachine(t, f.dsn, "m_shared", "pk3", "Shared", "u1", "")
 	dbtest.SeedShare(t, f.dsn, "m_shared", "u2", "observer")
-	// Nothing to do with u2.
-	dbtest.SeedMachine(t, f.dsn, "m_other", "pk4", "Other", "u1", "w2")
+	// Nothing to do with u2 -- switched on, so its absence below is about the missing relationship
+	// rather than about the switch.
+	dbtest.SeedSharedMachine(t, f.dsn, "m_other", "pk4", "Other", "u1", "w2")
 
 	counter := &countingQueryer{inner: f.repo.reader}
 	counted := &Repository{reader: counter}

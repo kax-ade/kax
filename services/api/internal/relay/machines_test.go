@@ -99,13 +99,31 @@ func (a *recordingAnnouncer) seen(name string) []announcedFrame {
 	return found
 }
 
+// all is `seen` with no filter, for a case whose assertion is that **nothing** was announced. Behind
+// the mutex like every other read here rather than touching `frames` directly, which the race
+// detector would object to.
+func (a *recordingAnnouncer) all() []announcedFrame {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]announcedFrame(nil), a.frames...)
+}
+
+// forget drops what has been recorded, so a case that drives two writes can assert on the second
+// alone. The alternative -- counting the difference -- makes the expected numbers depend on what the
+// earlier step happened to emit, which is the kind of arithmetic that rots.
+func (a *recordingAnnouncer) forget() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.frames = nil
+}
+
 const testPersonalMachine = "m-personal"
 
 func machineFixture() Fixture {
 	return Fixture{
 		Machines: []FixtureMachine{
-			{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Name: "desk"},
-			{ID: testPersonalMachine, OwnerUserID: testOwner, Name: "laptop"},
+			{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Name: "desk", Shared: true},
+			{ID: testPersonalMachine, OwnerUserID: testOwner, Name: "laptop", Shared: true},
 		},
 		Sessions: []FixtureSession{{ID: testSession, MachineID: testMachine}},
 		WorkspaceMembers: []FixtureMember{
@@ -287,6 +305,18 @@ func TestTheMachineRefusalsAreByteIdentical(t *testing.T) {
 			unauthorisedBody: map[string]any{"permission": "write"},
 			conceals:         "machine existence and ownership",
 		},
+		{
+			name: "PUT /machines/{id}/sharing", method: http.MethodPut,
+			unknownPath:      "/machines/m-nope/sharing",
+			unauthorisedPath: "/machines/" + testMachine + "/sharing",
+			unknownBody:      map[string]any{"shared": true},
+			unauthorisedBody: map[string]any{"shared": true},
+			// The route with the most to conceal on this page: a non-owner learning that a machine
+			// id exists *and* is one they cannot switch is exactly the enumeration the uniform 401
+			// exists to prevent, and the answer here would otherwise be the only way to distinguish
+			// "not shared with me" from "does not exist".
+			conceals: "machine existence and ownership",
+		},
 	}
 
 	for _, testCase := range cases {
@@ -346,6 +376,14 @@ func TestAWorkspaceAdminIsNotAMachineOwner(t *testing.T) {
 		testAdmin, map[string]any{"permission": "write"})
 	if removed.Status != http.StatusUnauthorized {
 		t.Fatalf("PUT /permissions/users admitted a workspace admin with %d", removed.Status)
+	}
+	// ...and the switch itself, which is the one a workspace admin would most like to have: the
+	// whole point of the sharing switch is that whether a host is on offer to a workspace is the
+	// *host owner's* decision rather than the workspace administrator's.
+	sharing := harness.call(t, http.MethodPut, "/machines/"+testMachine+"/sharing", testAdmin,
+		map[string]any{"shared": false})
+	if sharing.Status != http.StatusUnauthorized {
+		t.Fatalf("PUT /sharing admitted a workspace admin with %d", sharing.Status)
 	}
 }
 
@@ -734,7 +772,7 @@ func TestTheOwnerRouteServesTheDaemonsGrantTarget(t *testing.T) {
 func TestAnOwnerWithNoKeyIsConcealed(t *testing.T) {
 	fixture := machineFixture()
 	fixture.Machines = append(fixture.Machines,
-		FixtureMachine{ID: "m-keyless", OwnerUserID: "u-keyless", WorkspaceID: testWorkspace})
+		FixtureMachine{ID: "m-keyless", OwnerUserID: "u-keyless", WorkspaceID: testWorkspace, Shared: true})
 	store := NewFixtureStore(fixture)
 	harness := newMachineHarnessOver(t, store)
 

@@ -44,6 +44,16 @@ type FixtureRegistryStore struct {
 	// no stored grid, which reads as `rolelattice.DefaultGrid` -- so this map is empty for almost
 	// every fixture, exactly as the table is empty for almost every machine.
 	grids map[string]map[Role]Permission
+	// sharing is `public."Machine".shared`, keyed by machine, and it holds only the **overrides** a
+	// route has written. On the write side with `shares` and `grids`, for the reason they give: the
+	// sharing route writes it and the lattice reads it, so a second copy would let a route test pass
+	// while every client kept seeing the machine at its pre-write visibility.
+	//
+	// An absent machine falls back to what the document declared, which is what keeps the fixture's
+	// `shared` field meaningful and keeps this map empty for every case that never flips the switch.
+	// A `map[string]bool` cannot express "absent" versus "false" through a plain read, so the read
+	// half returns the two separately rather than defaulting -- see machineShared.
+	sharing map[string]bool
 	// mentions is `public."Mention"`, keyed (machine, session) -> user -> count. On the write side
 	// with `shares` and `grids`, and for the same reason: the uplink writes it and the badge reads
 	// it, so two copies would let an uplink test pass while every client kept the old count.
@@ -315,6 +325,27 @@ func (s *FixtureRegistryStore) machineRoleGrid(machineID string) map[string]stri
 		grid[string(role)] = string(permission)
 	}
 	return grid
+}
+
+// SetMachineShared is the write half of `public."Machine".shared`.
+func (s *FixtureRegistryStore) SetMachineShared(_ context.Context, machineID string, shared bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sharing == nil {
+		s.sharing = map[string]bool{}
+	}
+	s.sharing[machineID] = shared
+	return nil
+}
+
+// machineShared is the read half, and it reports **whether it has an answer** rather than
+// defaulting: the fallback is the fixture document's own `shared` field, which lives on the other
+// side and which a `false` from here would silently override.
+func (s *FixtureRegistryStore) machineShared(machineID string) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	shared, written := s.sharing[machineID]
+	return shared, written
 }
 
 // UpsertShare and DeleteShare are the write half of `public."Share"`.

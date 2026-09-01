@@ -3,7 +3,7 @@ import { selectActiveServer } from "../../store/context.js";
 import { openMachineSettings } from "../workspacePages/route.js";
 import { Button } from "../ui/button.js";
 import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
-import { MachinePermissionIcon } from "../MachinePermissionIcon.js";
+import { MachineAccessMark } from "../MachineSharingToggle.js";
 import { MachineStatusDot, NoAccessBadge } from "../MachineRowMarks.js";
 import { ThisMachineBadge, useThisMachineId } from "../ThisMachineBadge.js";
 
@@ -122,10 +122,14 @@ export function MachinesSection() {
             </div>
             {/* Under the name, above the capability chips: what the reader may do here qualifies the
                 machine itself, whereas the chips describe what it can run. Same indent as the chips
-                so the two lines share a left edge. `MachinePermissionIcon` renders nothing until the
-                access fetch lands, and this row has no padding of its own, so no gap is left behind. */}
+                so the two lines share a left edge. Both halves of `MachineAccessMark` render nothing
+                until the access fetch lands, and this row has no padding of its own, so no gap is
+                left behind.
+
+                On this user's own machines the mark is the sharing padlock rather than the permission
+                glyph — the shortcut to the switch the Permissions page below also sets. */}
             <div className="px-6">
-              <MachinePermissionIcon machineId={machine.machineId} />
+              <MachineAccessMark machineId={machine.machineId} />
             </div>
             {machine.capabilities.length > 0 ? (
               <div className="flex flex-wrap gap-1 px-6 pb-1">

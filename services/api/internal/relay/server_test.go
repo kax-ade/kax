@@ -42,7 +42,7 @@ const (
 // one session on it, and a stranger who is in nothing.
 func testFixture() Fixture {
 	return Fixture{
-		Machines: []FixtureMachine{{ID: testMachine, OwnerUserID: testOwner}},
+		Machines: []FixtureMachine{{ID: testMachine, OwnerUserID: testOwner, Shared: true}},
 		Sessions: []FixtureSession{{ID: testSession, MachineID: testMachine}},
 	}
 }

@@ -238,7 +238,7 @@ describe("ProvidersSection - asking an endpoint what it serves", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-27T00:00:00.000Z" },
     ]);
-    store.getState().setMachineAccess(new Map([["m-1", "read"]]));
+    store.getState().setMachineAccess([{ machineId: "m-1", permission: "read" }]);
     const controller = stubController();
     render(
       <AppProvider value={{ store, controller }}>

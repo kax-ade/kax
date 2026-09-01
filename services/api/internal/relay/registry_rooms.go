@@ -104,8 +104,25 @@ func visibilityRooms(visibility Visibility) []string {
 //
 // Hub.emit takes the union with a set, so a user who is both the owner and a workspace member
 // receives one copy, not two.
+//
+// # An unshared machine is addressed to its owner alone
+//
+// The two derived rooms are dropped, which is the same narrowing the lattice performs one layer
+// down: while sharing is off, `CanRead(EffectiveRole(...))` is false for everybody but the owner, so
+// addressing `share:` or `ws:` would deliver a machine's id, name and liveness -- and every
+// `registry.session.upsert` on it -- to people the relay refuses every read to. That is precisely
+// the privacy half of the defect this file was written to close, so it must be gated here too.
+//
+// Note what is deliberately *not* changed: the rooms a socket has **joined**. A viewer keeps holding
+// `share:<machineId>` from a grant that still exists, and that is harmless because nothing addresses
+// it any more -- gating the addressing side is total, needs no sweep to converge, and cannot leave a
+// socket half-subscribed the way a re-derivation racing a flip could.
 func machineRooms(machine Machine) []string {
-	rooms := []string{userRoom(machine.OwnerUserID), shareRoom(machine.ID)}
+	rooms := []string{userRoom(machine.OwnerUserID)}
+	if !machine.Shared {
+		return rooms
+	}
+	rooms = append(rooms, shareRoom(machine.ID))
 	if machine.WorkspaceID != "" {
 		rooms = append(rooms, workspaceRoom(machine.WorkspaceID))
 	}

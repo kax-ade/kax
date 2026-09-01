@@ -319,7 +319,7 @@ const (
 func newArchiveHarness(t *testing.T, withStorage bool) *archiveHarness {
 	t.Helper()
 	store := NewFixtureStore(Fixture{
-		Machines: []FixtureMachine{{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace}},
+		Machines: []FixtureMachine{{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Shared: true}},
 		Sessions: []FixtureSession{{ID: testSession, MachineID: testMachine}},
 		WorkspaceMembers: []FixtureMember{
 			{WorkspaceID: testWorkspace, UserID: testOwner, Role: "member"},

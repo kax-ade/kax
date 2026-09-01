@@ -113,6 +113,37 @@ export const machine = {
     noneBadge: "no access",
   },
 
+  /**
+   * The sharing switch: whether a machine is on offer to anybody but its owner.
+   *
+   * Its own group rather than keys under `permissions` or {@link access}, and the reason is the thing
+   * these strings have to convey: **sharing is not a permission.** It sits above the grid -- while it
+   * is off, nobody but the owner resolves to anything at all, whatever the grid says -- so wording it
+   * as a fourth level of access would teach exactly the wrong model.
+   *
+   * The two `Aria` strings are for a padlock with no text beside it, so each names **what a click
+   * does** rather than only what is true now: a padlock's two states are not self-evidently a switch,
+   * and `aria-pressed` is already carrying the state half. Whole sentences for the reason
+   * {@link access} gives -- the string *is* the explanation, for a screen reader and a hover alike.
+   */
+  sharing: {
+    // Read on a machine that is **not** shared: the click will start sharing it.
+    startAria: "Share this machine with your workspace",
+    // Read on a machine that **is** shared: the click will stop.
+    stopAria: "Stop sharing this machine with your workspace",
+
+    heading: "Sharing",
+    // Says what "off" means in terms of *people* rather than of permissions, because that is the
+    // question an owner is actually asking. "Nobody but you" is the point and is stated first.
+    lead: "While this is off, nobody but you can see or use {{machine}} — whatever the roles below say.",
+    // The switch's own label. Present tense, matching the state rather than the action, because
+    // unlike the row padlock this control has visible text and a checkbox role beside it.
+    label: "Share this machine",
+    off: "Not shared. Only you can see this machine.",
+    on: "Shared. The roles below decide what each person may do.",
+    saveFailed: "The sharing setting could not be saved: {{message}}",
+  },
+
   permissions: {
     lead: "Who may use {{machine}}, and what they may do.",
     loading: "Reading this machine's permissions…",

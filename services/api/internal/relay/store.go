@@ -39,6 +39,13 @@ type Machine struct {
 	WorkspaceID string
 	// Name is free text chosen at enrolment. Carried into `MachineInfo`.
 	Name string
+	// Shared is the sharing switch: whether this machine is on offer to anybody but its owner.
+	//
+	// A precondition rather than a permission -- while it is false the role lattice answers `None`
+	// for every other user before it reads the grid, the share or the membership. False for a newly
+	// enrolled machine and for every machine that predates the column, by design: see
+	// `00011_machine_sharing.sql` for why there is no backfill.
+	Shared bool
 	// LastSeenAt is the machine's liveness half. **Read, never written**: `touchMachine` is not
 	// ported. See RegistryStore for what this relay does and does not write.
 	LastSeenAt time.Time
@@ -440,4 +447,17 @@ type RegistryStore interface {
 	// roles are always present in the map -- the request schema requires them -- so this is a
 	// delete-and-insert rather than an upsert-and-hope.
 	ReplaceMachineRoleGrid(ctx context.Context, machineID string, grid map[Role]Permission) error
+	// SetMachineShared flips a machine's sharing switch: whether it is on offer to anybody but its
+	// owner.
+	//
+	// The **only** write this interface makes to `public."Machine"`, which is otherwise read-only
+	// here -- `touchMachine` is deliberately not ported, per the note above. It is admitted because
+	// the column is a setting rather than a fact about the machine's own state: it is chosen by the
+	// owner from a settings page this relay serves, and nothing else in the system can write it.
+	//
+	// Idempotent, and no report of whether a row moved. The caller has already read the row through
+	// `ownerOnly`, so a zero-row update means the machine was deleted between the check and the
+	// write; and the route decides what to announce by re-deriving the share set rather than from
+	// this answer, exactly as the grid write does.
+	SetMachineShared(ctx context.Context, machineID string, shared bool) error
 }

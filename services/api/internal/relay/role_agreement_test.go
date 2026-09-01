@@ -62,16 +62,19 @@ func agreementWorld(t *testing.T, dsn string) {
 	dbtest.SeedProjectMember(t, dsn, "p1", "u_member", "admin")
 	dbtest.SeedProjectMember(t, dsn, "p1", "u_admin", "viewer")
 
-	dbtest.SeedMachine(t, dsn, "m_ws", "pk-m-ws", "In A Workspace", "u_owner", "w1")
-	dbtest.SeedMachine(t, dsn, "m_personal", "pk-m-personal", "Personal", "u_owner", "")
+	// Every machine in this world is asked about by somebody other than its owner, so all six are
+	// switched on: an unshared one answers None before the share and the grid are read, which
+	// would make each case assert agreement about a read that never happened.
+	dbtest.SeedSharedMachine(t, dsn, "m_ws", "pk-m-ws", "In A Workspace", "u_owner", "w1")
+	dbtest.SeedSharedMachine(t, dsn, "m_personal", "pk-m-personal", "Personal", "u_owner", "")
 	dbtest.SeedShare(t, dsn, "m_personal", "u_stranger", "collaborator")
-	dbtest.SeedMachine(t, dsn, "m_downgrade", "pk-m-downgrade", "Downgrade", "u_owner", "w1")
+	dbtest.SeedSharedMachine(t, dsn, "m_downgrade", "pk-m-downgrade", "Downgrade", "u_owner", "w1")
 	dbtest.SeedShare(t, dsn, "m_downgrade", "u_admin", "observer")
-	dbtest.SeedMachine(t, dsn, "m_ownshare", "pk-m-ownshare", "Owner Shared", "u_owner", "w1")
+	dbtest.SeedSharedMachine(t, dsn, "m_ownshare", "pk-m-ownshare", "Owner Shared", "u_owner", "w1")
 	dbtest.SeedShare(t, dsn, "m_ownshare", "u_owner", "observer")
-	dbtest.SeedMachine(t, dsn, "m_odd", "pk-m-odd", "Odd Share", "u_owner", "w1")
+	dbtest.SeedSharedMachine(t, dsn, "m_odd", "pk-m-odd", "Odd Share", "u_owner", "w1")
 	dbtest.SeedShare(t, dsn, "m_odd", "u_stranger", "Collaborator")
-	dbtest.SeedMachine(t, dsn, "m_empty", "pk-m-empty", "Empty Share", "u_owner", "w1")
+	dbtest.SeedSharedMachine(t, dsn, "m_empty", "pk-m-empty", "Empty Share", "u_owner", "w1")
 	dbtest.SeedShare(t, dsn, "m_empty", "u_viewer", "")
 }
 
@@ -247,7 +250,7 @@ func TestBothEffectiveRolesTurnAReadFailureIntoAnError(t *testing.T) {
 	// carry the machine (owned by somebody else, so ownership does not short-circuit either) and a
 	// membership, or four of these cases would pass by never performing the read they name.
 	present := Fixture{
-		Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1"}},
+		Machines:         []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true}},
 		WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-1", UserID: "u-1", Role: RoleMember}},
 	}
 
@@ -371,6 +374,11 @@ func (r brokenOrgReader) FindWorkspaceMember(context.Context, string, string) (o
 // FindMachine answers with a real row unless it is the read under test, mirroring the relay
 // fixture: the layers below it are unreachable for a machine that does not exist, so an absent row
 // here would make four of the cases assert nothing.
+//
+// `Shared: true` for the same reason, one gate further in. The sharing switch returns None *before*
+// the share and the grid are read, so a row left at the column's default would make the "share" and
+// "role grid" cases assert that a read which never happened did not fail -- which is exactly how
+// they failed when the gate landed.
 func (r brokenOrgReader) FindMachine(context.Context, string) (org.Machine, error) {
 	if r.read == "machine" {
 		return org.Machine{}, r.err
@@ -379,6 +387,7 @@ func (r brokenOrgReader) FindMachine(context.Context, string) (org.Machine, erro
 		ID:          "m-1",
 		OwnerUserID: "u-owner",
 		WorkspaceID: sql.NullString{String: "ws-1", Valid: true},
+		Shared:      true,
 	}, nil
 }
 

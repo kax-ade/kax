@@ -73,9 +73,11 @@ func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Mach
 	var machine Machine
 	var workspaceID sql.NullString
 	err := s.reader.queryRow(ctx,
-		`SELECT "id", "ownerUserId", "workspaceId", "name", "lastSeenAt" FROM public."Machine" WHERE "id" = $1`,
+		`SELECT "id", "ownerUserId", "workspaceId", "name", "lastSeenAt", "shared"
+		   FROM public."Machine" WHERE "id" = $1`,
 		machineID,
-	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &machine.LastSeenAt)
+	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &machine.LastSeenAt,
+		&machine.Shared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: machine %q", ErrNotFound, machineID)
 	}
@@ -406,15 +408,26 @@ func (s *PostgresStore) ListWorkspaceMembers(ctx context.Context, workspaceID st
 // ListMachinesForUser is `GET /machines`' whole authorization, expressed as a predicate.
 //
 // See the Store interface for why the disjunction is the filter rather than a prelude to one.
+//
+// # The sharing switch is a *term of the predicate*, not a filter over its result
+//
+// `m."shared"` guards the share and workspace legs and deliberately not the ownership one: an owner
+// sees their own machine whether or not it is on offer to anybody else, and they are the only person
+// who can turn it on. Written as `m."shared" AND (share OR membership)` rather than as a trailing
+// `AND (owner OR shared)` because the two are different answers in the case that matters -- a
+// machine somebody was granted access to and whose owner has since switched sharing off must not
+// come back at all. A row that came back with `permission: none` beside it is a machine the roster
+// still draws, which is the picture the switch exists to remove.
 func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error) {
 	rows, err := s.reader.query(ctx,
-		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."lastSeenAt"
+		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."lastSeenAt", m."shared"
 		   FROM public."Machine" m
 		   LEFT JOIN public."Share" s
 		     ON s."machineId" = m."id" AND s."userId" = $1
 		   LEFT JOIN public."WorkspaceMember" w
 		     ON w."workspaceId" = m."workspaceId" AND w."userId" = $1
-		  WHERE m."ownerUserId" = $1 OR s."userId" IS NOT NULL OR w."userId" IS NOT NULL
+		  WHERE m."ownerUserId" = $1
+		     OR (m."shared" AND (s."userId" IS NOT NULL OR w."userId" IS NOT NULL))
 		  ORDER BY m."createdAt" ASC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("relay: listing the machines of user %q: %w", userID, err)
@@ -426,7 +439,7 @@ func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) 
 		var machine Machine
 		var workspaceID sql.NullString
 		if err := rows.Scan(&machine.ID, &machine.OwnerUserID, &workspaceID,
-			&machine.Name, &machine.LastSeenAt); err != nil {
+			&machine.Name, &machine.LastSeenAt, &machine.Shared); err != nil {
 			return nil, fmt.Errorf("relay: reading a machine of user %q: %w", userID, err)
 		}
 		machine.WorkspaceID = workspaceID.String

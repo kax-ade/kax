@@ -3074,6 +3074,9 @@
         },
         "permission": {
           "$ref": "#/$defs/MachinePermission"
+        },
+        "shared": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3509,6 +3512,10 @@
             "null"
           ]
         },
+        "shared": {
+          "type": "boolean",
+          "default": false
+        },
         "roles": {
           "$ref": "#/$defs/MachineRoleGrid"
         },
@@ -3837,6 +3844,18 @@
       "required": [
         "machineId",
         "userId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineSharingRequest": {
+      "type": "object",
+      "properties": {
+        "shared": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "shared"
       ],
       "additionalProperties": false
     },

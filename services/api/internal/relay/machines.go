@@ -25,6 +25,7 @@ import (
 //	PUT    /machines/{id}/permissions/roles     replace the whole role grid
 //	PUT    /machines/{id}/permissions/users/{userId}
 //	                                            set or clear one person's grant
+//	PUT    /machines/{id}/sharing               flip the sharing switch
 //	GET    /ice-servers                         STUN/TURN, with a TURN credential bound to the caller
 //
 // They are on this binary rather than `cadre-api` because spec §3 partitions the path space by
@@ -86,12 +87,17 @@ type sessionReader interface {
 }
 
 // shareWriter is the write half of `public."Share"` and `public."MachineRolePolicy"` -- the two
-// tables the permissions pane writes between them.
+// tables the permissions pane writes between them -- plus the one column on `public."Machine"` the
+// same pane owns.
 type shareWriter interface {
 	UpsertShare(ctx context.Context, machineID, userID string, role ShareRole) error
 	DeleteShare(ctx context.Context, machineID, userID string) (bool, error)
 	ReplaceMachineRoleGrid(ctx context.Context, machineID string, grid map[Role]Permission) error
 	UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error
+	// SetMachineShared flips the sharing switch. The **only** write this relay makes to
+	// `public."Machine"` -- `touchMachine` is deliberately not ported (see RegistryStore) -- and it
+	// is here rather than there because the route that calls it is this pane's.
+	SetMachineShared(ctx context.Context, machineID string, shared bool) error
 }
 
 // machineLiveness is what a `MachineInfo` needs beyond the row: whether the machine is connected and
@@ -216,6 +222,10 @@ func (m *MachineRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /machines/{id}/permissions", user(m.readPermissions))
 	mux.Handle("PUT /machines/{id}/permissions/roles", user(m.writeRoleGrid))
 	mux.Handle("PUT /machines/{id}/permissions/users/{userId}", user(m.writeUserPermission))
+	// Not under `/permissions/`, and the path says why: sharing is the precondition for the
+	// permission system rather than a part of it. A route nested inside `/permissions` would read as
+	// a fourth thing the grid governs.
+	mux.Handle("PUT /machines/{id}/sharing", user(m.writeSharing))
 	mux.Handle("GET /ice-servers", bearer(m.readIceServers))
 }
 
@@ -387,7 +397,13 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 			m.storeFailure(w, err, "the role behind a machine's access")
 			return
 		}
-		access = append(access, MachineAccess{MachineID: machine.ID, Permission: permissionOfRole(role)})
+		row := MachineAccess{MachineID: machine.ID, Permission: permissionOfRole(role)}
+		// The switch, for the one caller it belongs to. See MachineAccess.Shared.
+		if machine.OwnerUserID == principal.ID {
+			shared := machine.Shared
+			row.Shared = &shared
+		}
+		access = append(access, row)
 	}
 	writeJSON(w, http.StatusOK, access)
 }
@@ -396,6 +412,33 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 type MachineAccess struct {
 	MachineID  string     `json:"machineId"`
 	Permission Permission `json:"permission"`
+	// Shared is the sharing switch, and it is **omitted for anybody but the machine's owner**.
+	//
+	// # Why it rides on this route
+	//
+	// "Is this machine mine, and is it on offer" is a per-caller fact, and this is already the
+	// per-caller readout every machine row fetches. `MachineInfo` was the other candidate and is
+	// wrong for the reason its own doc gives: it is the payload of the
+	// `registry.machine.online`/`offline` broadcasts, so a per-caller member there is either a lie
+	// for every recipient but the first or a fan-out of one frame per viewer.
+	//
+	// # Why absent rather than false
+	//
+	// A non-owner is told *nothing* about the switch, and the two answers a boolean could give are
+	// both statements it should not make: `false` would claim the machine is not shared, which is
+	// false of every machine a non-owner can see at all, and `true` would advertise a setting they
+	// cannot change. An absent member says "not yours", which is what the client needs in order to
+	// draw the permission glyph instead of the toggle. A machine principal's synthetic self-row omits
+	// it for the same reason: a host is not a person and owns nothing.
+	//
+	// # `omitempty` on a **pointer** is safe here, and on a plain bool it would not be
+	//
+	// `encoding/json` treats a non-nil pointer as non-empty whatever it points at, so `false` still
+	// travels -- which matters, because `false` is the state an owner most needs to see. The same tag
+	// on a `bool` field would drop exactly that case. The schema
+	// (`packages/protocol/src/relay.ts`) spells the other side as `z.boolean().optional()`, which is
+	// this package's settled shape for "the peer did not say".
+	Shared *bool `json:"shared,omitempty"`
 }
 
 // permissionOfRole projects a resolved role onto the policy vocabulary.
@@ -563,6 +606,23 @@ func (m *MachineRoutes) putKeyGrant(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 	if machine.WorkspaceID == "" {
+		conceal(w)
+		return
+	}
+	/*
+	   The sharing switch, checked by hand here and nowhere else on this plane.
+
+	   Every other route's admission runs through `EffectiveRole` on a **machine** scope, which gates
+	   itself (see rolelattice's machine layer). This one deliberately asks about the machine's
+	   *workspace* instead -- condition 1 above -- so the lattice never sees the machine id and the
+	   gate does not reach it. Without this, a workspace member could keep depositing scope keys on a
+	   host whose owner had switched sharing off, which is the one write this plane has.
+
+	   Both halves of the pair must be the owner, not just the caller: an owner sealing a grant *to*
+	   somebody else on an unshared machine is asking the relay to hold a credential for a person who
+	   may not read it back, and the daemon's roster is empty for them anyway.
+	*/
+	if !machine.Shared && (principal.ID != machine.OwnerUserID || grant.GranteeUserID != machine.OwnerUserID) {
 		conceal(w)
 		return
 	}

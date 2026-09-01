@@ -1802,10 +1802,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     try {
       const rows = await readMachineAccess(server.relayUrl, server, fetchImpl);
       if (disposed || machineAccessSeq.get(server.serverId) !== seq) return;
-      store.getState().setMachineAccess(
-        new Map(rows.map((row) => [row.machineId, row.permission])),
-        server.serverId,
-      );
+      // The rows verbatim. The store derives both the permission map and the sharing map from them,
+      // so the two cannot land out of step; see `setMachineAccess`.
+      store.getState().setMachineAccess(rows, server.serverId);
     } catch (error) {
       // Still not a notice and still not a retry of its own; see above. The map keeps whatever it
       // last knew, and a context that has an answer keeps saying `loaded`.

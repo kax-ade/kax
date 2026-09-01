@@ -20,8 +20,8 @@ import (
 func twoNodeFixture() Fixture {
 	return Fixture{
 		Machines: []FixtureMachine{
-			{ID: testMachine, OwnerUserID: testOwner, Name: "dev-box"},
-			{ID: "m-ws", OwnerUserID: testOwner, WorkspaceID: "ws-1", Name: "ws-box"},
+			{ID: testMachine, OwnerUserID: testOwner, Name: "dev-box", Shared: true},
+			{ID: "m-ws", OwnerUserID: testOwner, WorkspaceID: "ws-1", Name: "ws-box", Shared: true},
 		},
 		Sessions: []FixtureSession{
 			{ID: testSession, MachineID: testMachine},
