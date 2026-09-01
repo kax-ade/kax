@@ -86,7 +86,7 @@ describe("binary frames over the direct WebSocket", () => {
   it("leaves text frames exactly as they were", async () => {
     const { client, host } = await connected();
     // See `frame.test.ts`: compared against the decoded value, so it states the defaulted field.
-    const input: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [] };
+    const input: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false };
     client.send(input);
     // The opening client.hello is the handshake, consumed by the transport itself, so only the input
     // reaches the host. (A *repeat* hello is a rename and does get handed on — see server.test.ts.)

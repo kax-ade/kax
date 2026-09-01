@@ -186,7 +186,7 @@ describe("MultiMachineTransport", () => {
     transport.send({ type: "session.spawn", machineId: "m-b", vendor: "codex", cwd: "/b", args: {} });
     transport.send({ type: "client.hello", userId: "u-1", name: "User One" });
     transport.send({ type: "session.list" });
-    transport.send({ type: "session.input", sessionId: "missing", userId: "u-1", text: "ignored", clientMsgId: "msg-1", mentions: [] });
+    transport.send({ type: "session.input", sessionId: "missing", userId: "u-1", text: "ignored", clientMsgId: "msg-1", mentions: [], queueWhenBusy: false });
 
     expect(clients.get("m-a")!.sent).toEqual([
       { type: "client.hello", userId: "u-1", name: "User One" },
@@ -263,14 +263,14 @@ describe("MultiMachineTransport", () => {
     });
 
     transport.send({ type: "session.attach", sessionId: "s-a", fromSeq: 0 });
-    transport.send({ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [] });
+    transport.send({ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [], queueWhenBusy: false });
 
     expect(events).toEqual([
       listEvent,
       { type: "session.lifecycle", sessionId: "s-b", change: "created", summary: summary("s-b", "m-b") },
     ]);
     expect(clients.get("m-a")!.sent).toEqual([{ type: "session.attach", sessionId: "s-a", fromSeq: 0 }]);
-    expect(clients.get("m-b")!.sent).toEqual([{ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [] }]);
+    expect(clients.get("m-b")!.sent).toEqual([{ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [], queueWhenBusy: false }]);
   });
 
   /**
@@ -344,7 +344,7 @@ describe("MultiMachineTransport", () => {
     clients.get("m-a")!.emit({ type: "session.list.result", sessions: [summary("s-a", "m-a")] });
 
     await transport.close();
-    transport.send({ type: "session.input", sessionId: "s-a", userId: "u-1", text: "ignored", clientMsgId: "msg-3", mentions: [] });
+    transport.send({ type: "session.input", sessionId: "s-a", userId: "u-1", text: "ignored", clientMsgId: "msg-3", mentions: [], queueWhenBusy: false });
     clients.get("m-a")!.emit({ type: "presence", sessionId: "s-a", viewers: [] });
 
     expect(transport.connectedMachines()).toEqual([]);

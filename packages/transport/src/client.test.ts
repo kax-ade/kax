@@ -32,8 +32,8 @@ describe("TransportClient", () => {
     const connected = client.connect();
     fake.emit("open", {});
     await connected;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [] });
-    expect(JSON.parse(fake.sent[0])).toEqual({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [] });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false });
+    expect(JSON.parse(fake.sent[0])).toEqual({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false });
   });
 
   it("rejects connect() when the socket errors before opening", async () => {

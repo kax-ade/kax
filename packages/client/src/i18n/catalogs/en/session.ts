@@ -763,4 +763,31 @@ export const session = {
     /** Appended to `tools` when the run used more kinds of tool than the row has room to name. */
     toolRunMore: "…",
   },
+  /**
+   * The send queue above the composer.
+   *
+   * Two conventions worth naming here. The heading is **pluralised as a whole sentence** rather
+   * than "N" plus a fragment, for the reason the file header gives. And `sendNow` and `sendNowIdle`
+   * are separate keys rather than one with a conditional clause, because they describe different
+   * actions: one stops a turn that is running, the other releases a queue on a session that has
+   * already stopped, and a label that promised to interrupt when there was nothing to interrupt
+   * would be a false statement about what the button does.
+   */
+  queue: {
+    heading_one: "1 message waiting for the agent",
+    heading_other: "{{count}} messages waiting for the agent",
+    aria_one: "1 message queued",
+    aria_other: "{{count}} messages queued",
+    /** A turn is running, so this stops it first. The gesture Claude and Codex both offer. */
+    sendNow: "Stop and send",
+    /** Nothing is running, so there is nothing to stop. */
+    sendNowIdle: "Send now",
+    clear: "Discard mine",
+    removeAria: "Remove this queued message",
+    /**
+     * The one thing a reader cannot infer from the list: *when* it goes. Said plainly, because the
+     * alternative is a person watching a message sit there and wondering whether it is stuck.
+     */
+    explain: "These are sent together when the agent finishes its turn.",
+  },
 };

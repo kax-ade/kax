@@ -1364,6 +1364,7 @@ async fn awakening_a_dead_conversation_keeps_its_durable_id() {
                 text: "carry on".to_string(),
                 client_msg_id: "m-1".to_string(),
                 mentions: vec![],
+                queue_when_busy: false,
             }),
             &h.ctx,
         )
@@ -1566,6 +1567,7 @@ async fn a_model_chosen_on_a_resting_conversation_is_kept_for_the_agent_that_sta
                 text: "carry on".to_string(),
                 client_msg_id: "m-1".to_string(),
                 mentions: vec![],
+                queue_when_busy: false,
             }),
             &caller,
         )

@@ -5818,6 +5818,49 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * The send queue above the composer, mid-turn, with two authors.
+     *
+     * Two authors rather than one deliberately: a single-author queue is the common case but the
+     * multi-author one is what the strip's layout has to survive — two names of different lengths,
+     * a remove control on one row and not the other, and the reader's own entry not being first.
+     * The turn is running for the same reason `session-rounds-running` makes it run: the send
+     * control's wording depends on it, and a queue on an idle session says "Send now" instead.
+     */
+    id: "session-queued-messages",
+    title: "Session - messages queued mid-turn",
+    description:
+      "Two people have typed while the agent is working. Their messages wait above the composer, "
+      + "attributed, with a remove control on the reader's own and a Stop-and-send for the batch.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.splice(events.length - 1, 0, {
+        kind: "state_update",
+        data: { state: "running" },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
+      });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
+      store.getState().setQueue(sessionId, [
+        {
+          id: "q-1",
+          userId: "u-2",
+          name: "Bob",
+          text: "don't touch the schema while you're in there",
+          at: new Date(Date.UTC(2026, 7, 31, 9, 11, 20)).toISOString(),
+        },
+        {
+          id: "q-2",
+          userId: store.getState().userId,
+          name: "Ann",
+          text: "also check the Windows path handling",
+          at: new Date(Date.UTC(2026, 7, 31, 9, 11, 34)).toISOString(),
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
      * Six rounds of several paragraphs each — a transcript **taller than the pane**, which is the
      * only shape a sticky header can be tested against. See `tallRoundsTranscriptSample`.
      *

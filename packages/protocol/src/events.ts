@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
 import { openEnum } from "./open-enum.js";
@@ -467,6 +467,16 @@ export const InjectedSpanKind = openEnum([
    * `fullText` is that with the wrapper in front.
    */
   "human_side_conversation",
+  /**
+   * A `From <name>: ` label on one message of a **multi-author queue flush**.
+   *
+   * The second member CADRE produces rather than removes. Messages queued while the agent was busy
+   * are released as one turn, joined; when they came from more than one person, joining them
+   * unlabelled would hand the model several people's instructions with no way to tell them apart.
+   * A queue with a single author — the ordinary case — carries no label and therefore no span, so
+   * those events stay byte-identical to an unqueued send's.
+   */
+  "queued_attribution",
 ]);
 export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
 
@@ -864,6 +874,42 @@ export const MentionState = z.object({
   pending: z.record(z.number().int().positive()),
 });
 export type MentionStateMsg = z.infer<typeof MentionState>;
+
+/** One message waiting for a turn boundary. */
+export const QueueEntry = z.object({
+  /** Daemon-minted; what {@link SessionQueueRemove} names. */
+  id: QueuedMessageId,
+  userId: UserId,
+  name: DisplayName,
+  /** Exactly what was typed. Untrusted — render as text. */
+  text: z.string(),
+  /** When the daemon accepted it, which is the order the flush uses. */
+  at: Timestamp,
+});
+export type QueueEntry = z.infer<typeof QueueEntry>;
+
+/**
+ * Everything waiting to be sent to this session's agent, in flush order.
+ *
+ * **Broadcast on every change including when it empties**, and replayed to a connection on attach.
+ * Both halves matter and the second is the one that is easy to drop: a queue is the only piece of
+ * a conversation that exists *outside* the numbered stream, so a client that attached after the
+ * message was queued has no other way to learn of it, and a viewer who could not see a colleague's
+ * pending message would be surprised by a turn nobody appeared to send. An emptied list is how the
+ * strip is told to disappear, so it must never be suppressed as "nothing to say" — the same rule
+ * {@link MentionState} follows, and for the same reason.
+ *
+ * **Not a numbered event, deliberately.** A queued message has not been said to the agent yet, and
+ * the archive records what the agent saw. The cost is stated rather than mitigated in the daemon:
+ * a queue does not survive a daemon restart or a mirror eviction, and it is the client's shadow
+ * copy that returns the text to the composer when that happens.
+ */
+export const QueueState = z.object({
+  type: z.literal("queue.state"),
+  sessionId: SessionId,
+  entries: z.array(QueueEntry),
+});
+export type QueueStateMsg = z.infer<typeof QueueState>;
 
 export const Turn = z.object({
   type: z.literal("turn"),
@@ -1338,6 +1384,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // Additive, and safe to drop: a client built before mentions existed never renders a badge, and
   // the held message itself still arrives as an ordinary `user_message` it can read.
   MentionState,
+  // Additive, and safe to drop for the same reason: a client built before queueing never sets
+  // `queueWhenBusy`, so a daemon has nothing of its to queue and this says nothing about it.
+  QueueState,
   Turn,
   // The terminal channel of `pty` mode — its own stream, never `session.event` (I4).
   PtySnapshot,

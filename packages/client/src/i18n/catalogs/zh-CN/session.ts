@@ -351,4 +351,15 @@ export const session = {
     toolRun: "工具调用：{{tools}}",
     toolRunMore: "…",
   },
+  queue: {
+    heading_one: "有 1 条消息在等待智能体",
+    heading_other: "有 {{count}} 条消息在等待智能体",
+    aria_one: "已排队 1 条消息",
+    aria_other: "已排队 {{count}} 条消息",
+    sendNow: "中断并发送",
+    sendNowIdle: "立即发送",
+    clear: "丢弃我的",
+    removeAria: "移除这条排队消息",
+    explain: "智能体本轮结束后，这些消息会一起发出。",
+  },
 };
