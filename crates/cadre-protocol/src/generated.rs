@@ -2912,8 +2912,8 @@ impl<'de> serde::Deserialize<'de> for LoopSchedule {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoopScheduleDynamic {
-    #[serde(rename = "delaySeconds")]
-    pub delay_seconds: i64,
+    #[serde(rename = "delaySeconds", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub delay_seconds: Option<i64>,
     pub mode: String,
 }
 

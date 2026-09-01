@@ -836,10 +836,22 @@ export const LoopScheduleInterval = z.object({
 export const LoopScheduleDynamic = z.object({
   mode: z.literal("dynamic"),
   /**
-   * Seconds until the next fire. On a `loop` event this is the value **after** the engine's clamp,
-   * so a client shows what will happen rather than what was asked for.
+   * Seconds until the next fire — **optional, because in this mode nobody has chosen one yet.**
+   *
+   * That is the whole point of `dynamic`: the agent picks the delay at the end of each turn. So on
+   * the *command* that creates the loop there is no delay to state (the first fire is immediate),
+   * and on the first *event* there is none either. Requiring it here would force a client to invent
+   * a number the engine discards on the next turn.
+   *
+   * When present it means two different things by direction, and both are useful:
+   * - on a command — the initial delay, i.e. *start checking in ten minutes* rather than now;
+   * - on an event — the value the agent asked for **after** the engine's clamp, so a client shows
+   *   what will happen instead of what was requested.
+   *
+   * {@link LoopData.nextFireAt} is the authoritative answer to *when*, and it is always present on a
+   * live loop. This field is what a reader is told about the cadence, not how the daemon computes it.
    */
-  delaySeconds: z.number().int().positive(),
+  delaySeconds: z.number().int().positive().optional(),
 });
 
 export const LoopSchedule = z.discriminatedUnion("mode", [LoopScheduleInterval, LoopScheduleDynamic]);

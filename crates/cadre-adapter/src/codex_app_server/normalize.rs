@@ -3,6 +3,7 @@
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
+use crate::plan::{camel_case_status, plan_entries};
 use crate::types::NormalizedEvent;
 
 #[must_use]
@@ -52,47 +53,23 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
 /// status}`, beside an optional `explanation`. Read off the shipped binary rather than assumed —
 /// `struct PlanItemArg with 2 elements`, `struct TurnPlanUpdatedNotification with 4 elements`.
 ///
-/// The three rules here are [`crate::claude::normalize::todo_write_plan`]'s, deliberately, because
-/// the two feed one event kind and two nearly-identical mappings is how they come to disagree:
+/// Every rule about *how* a checklist maps lives in [`crate::plan`], shared with the `TodoWrite`
+/// path — the two feed one event kind, and two nearly-identical mappings is how they come to
+/// disagree, which an independent review caught them already doing.
 ///
-/// - **`plan` absent or not an array yields nothing**, never `entries: []`. The protocol defines an
-///   empty list as *the plan is now empty*, so coercing a malformed payload into one would tell a
-///   reader the agent abandoned its checklist.
-/// - **An unrecognised status becomes `pending`.** `PlanEntryStatus` is an open enum, so a novel
-///   value would survive the wire — but it would survive as something no client can draw, whereas
-///   `pending` is drawable and is the honest reading of "not reported as started or finished".
+/// What is specific to Codex is only this: the text is under `step`, and the status needs the
+/// camelCase → snake_case rename ([`camel_case_status`]).
 ///
-/// **`inProgress` is renamed, not passed through**, and this is the one place the two vendors
-/// genuinely differ. `TurnPlanStepStatus` is `pending | inProgress | completed` — camelCase, read
-/// off the generated schema — while `PlanEntryStatus` is ACP's and spells the middle one
-/// `in_progress`. Passing the vendor's spelling along would land in the open enum intact and be
-/// drawn by nobody, so a step the model reported as *running* would render as *not started*. It
-/// would also do so silently, which is why the rename is asserted by its own test rather than left
-/// to the fallback that would otherwise swallow it.
-/// - **`priority` is `medium`.** Codex has no per-step priority and `PlanEntry` requires the field.
+/// **`plan` absent or not an array yields nothing**, never `entries: []` — the protocol defines an
+/// empty list as *the plan is now empty*, so coercing a malformed payload into one would tell a
+/// reader the agent abandoned its checklist.
 ///
 /// `explanation` is dropped: `PlanData` carries entries and nothing else, and the alternative —
 /// widening the protocol for a field one of three providers sends — is the kind of vendor bulge the
 /// vocabulary is meant to avoid. It is prose *about* the plan, and the plan is what this is.
 fn turn_plan_updated(params: &Value) -> Vec<NormalizedEvent> {
     let Some(plan) = params.get("plan").and_then(Value::as_array) else { return Vec::new() };
-    let entries: Vec<Value> = plan
-        .iter()
-        .filter_map(|item| {
-            let step = item.get("step")?.as_str()?;
-            let status = match item.get("status").and_then(Value::as_str) {
-                Some("inProgress") => "in_progress",
-                Some(known @ ("pending" | "completed")) => known,
-                _ => "pending",
-            };
-            Some(json!({ "content": step, "priority": "medium", "status": status }))
-        })
-        .collect();
-    // Every item was unreadable though the list was not empty: that is a payload this build does not
-    // understand, not a cleared plan, and the two must not look the same to a reader.
-    if entries.is_empty() && !plan.is_empty() {
-        return Vec::new();
-    }
+    let Some(entries) = plan_entries(plan, "step", camel_case_status) else { return Vec::new() };
     vec![NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries }))]
 }
 
@@ -366,6 +343,28 @@ mod tests {
                 .is_empty()
         );
         assert!(normalize_app_server_notification("turn/plan/updated", &json!({})).is_empty());
+    }
+
+    /// **One bad step among good ones rejects the whole list**, and this is the case an independent
+    /// review found missing — the tests above only covered a list where *every* item was unreadable.
+    ///
+    /// Emitting the readable two would not lose the third: a `plan` is a replacement, so it would
+    /// publish a two-step plan and a reader would show the agent as having dropped a step it is still
+    /// working on. `crate::plan` owns the rule; this asserts the Codex path reaches it.
+    #[test]
+    fn one_unreadable_step_rejects_the_whole_plan_rather_than_shortening_it() {
+        let events = normalize_app_server_notification(
+            "turn/plan/updated",
+            &json!({ "plan": [
+                { "step": "first", "status": "completed" },
+                { "status": "pending" },
+                { "step": "third", "status": "pending" },
+            ] }),
+        );
+        assert!(
+            events.is_empty(),
+            "a partly-unreadable plan must publish nothing, not a shorter plan: {events:?}"
+        );
     }
 
     /// **The rename, on its own.** `TurnPlanStepStatus` is camelCase and `PlanEntryStatus` is ACP's

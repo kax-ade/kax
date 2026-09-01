@@ -3027,8 +3027,7 @@
         }
       },
       "required": [
-        "mode",
-        "delaySeconds"
+        "mode"
       ],
       "additionalProperties": false
     },
