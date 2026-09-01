@@ -223,6 +223,18 @@ into a CLI). Without it a mode change would strand a queue nobody connected to i
   the agent saw — and it does not survive a daemon restart or a mirror eviction. The shadow copy
   above is the mitigation.
 
+  **One window it does not close, stated rather than papered over.** The shadow is populated from
+  `queue.state`, so a daemon that accepts the frame and dies *before broadcasting* leaves the client
+  with nothing to hand back. This is not introduced here — a plain send the daemon accepts and then
+  dies on is lost today, for the same reason and with the same silence — and closing it needs a
+  provisional shadow entry cleared by correlating the `user_message` echo, which `user_message` has
+  no `clientMsgId` to correlate on. Raised by an independent review; accepted.
+
+- **Total memory.** `QUEUE_BYTES_LIMIT` bounds the queued **text**, which is the dominant term, not
+  the names, ids, timestamps, attribution labels or separators around it. It is a bound on the thing
+  that can grow without limit, not an exact accounting of the final send. Also raised by that
+  review.
+
 ## Testing
 
 Every item below must fail without the change; break it, watch it go red, put it back.

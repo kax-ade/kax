@@ -515,6 +515,27 @@ impl Session {
         std::mem::take(&mut self.queued)
     }
 
+    /// Put a drained batch back at the **front**, oldest first, because the delivery it was drained
+    /// for did not happen.
+    ///
+    /// Only one caller, and it is the one path where a drain is not also a log: a `pty` binding
+    /// carries an inherited queue as *keystrokes*, and §7.2 R2 forbids the daemon logging a turn the
+    /// transcript tail will write. So if that write is refused there is no record anywhere, and
+    /// without this the messages would be gone — the silently-stranded-queue failure this whole
+    /// feature is designed against, reintroduced at its one unlogged edge. Found by an independent
+    /// review.
+    ///
+    /// The cap is deliberately **not** re-checked: these were already accepted, and refusing to
+    /// restore what we failed to deliver would be the loss this exists to prevent.
+    pub fn restore_queued(&mut self, mut messages: Vec<QueuedMessage>) {
+        if messages.is_empty() {
+            return;
+        }
+        self.queued_bytes += messages.iter().map(|m| m.text.len()).sum::<usize>();
+        messages.append(&mut self.queued);
+        self.queued = messages;
+    }
+
     /// Drop one message, but only if `user_id` is the person who queued it; `true` if it went.
     ///
     /// **Own messages only.** Removing a colleague's queued message is invisible to them and buys

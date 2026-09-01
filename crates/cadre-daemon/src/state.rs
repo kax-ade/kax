@@ -1611,23 +1611,38 @@ impl State {
     /// conversation state, and a colleague who could not see a pending message would be surprised
     /// by a turn nobody appeared to send.
     pub fn emit_queue_state(&mut self, session_id: &str) {
-        let Some(session) = self.sessions.get(session_id) else { return };
-        let entries = session
-            .queued()
-            .iter()
-            .map(|message| QueueEntry {
-                id: message.id.clone(),
-                user_id: message.user_id.clone(),
-                name: message.name.clone(),
-                text: message.text.clone(),
-                at: message.at.clone(),
-            })
-            .collect();
-        self.emit(DaemonEvent::QueueState(QueueState {
+        let Some(event) = self.queue_state(session_id) else { return };
+        self.emit(DaemonEvent::QueueState(event));
+    }
+
+    /// The same payload, to one connection. What an attach replays; see `ops::attach`.
+    ///
+    /// **Sent even when the queue is empty**, unlike the broadcast, and the asymmetry is deliberate:
+    /// a broadcast fires on a *change* and an empty one is how the strip is cleared, while this
+    /// answers a question ("what is waiting?") whose honest answer is sometimes "nothing" — and a
+    /// reconnecting client that received silence could not tell that from an older daemon.
+    pub fn reply_queue_state(&mut self, ctx: &ReplyContext, session_id: &str) {
+        let Some(event) = self.queue_state(session_id) else { return };
+        self.reply(ctx, DaemonEvent::QueueState(event));
+    }
+
+    fn queue_state(&self, session_id: &str) -> Option<QueueState> {
+        let session = self.sessions.get(session_id)?;
+        Some(QueueState {
             r#type: QueueState::TYPE.to_string(),
             session_id: session_id.to_string(),
-            entries,
-        }));
+            entries: session
+                .queued()
+                .iter()
+                .map(|message| QueueEntry {
+                    id: message.id.clone(),
+                    user_id: message.user_id.clone(),
+                    name: message.name.clone(),
+                    text: message.text.clone(),
+                    at: message.at.clone(),
+                })
+                .collect(),
+        })
     }
 
     /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.

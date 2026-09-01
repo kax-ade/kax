@@ -344,6 +344,47 @@ async fn flush_interrupts_the_running_turn_and_then_sends() {
     h.manager.stop_all().await;
 }
 
+/// **A flush that arrives late must not deliver into a turn that has since started.**
+///
+/// `run_due_flushes` takes a list and awaits each send, so an armed session can wait behind another
+/// one — and in that window it can be sent to and start working again. Delivering then would be the
+/// mid-turn send this whole feature exists to prevent. The fence is a re-check inside `flush_queue`,
+/// and it is driven here through the only lever a test has on that ordering: arm the flush, put the
+/// session back to work, and require that nothing was sent. Found by an independent review.
+#[tokio::test]
+async fn a_late_flush_does_not_deliver_into_a_turn_that_started_meanwhile() {
+    let (h, agent) = busy().await;
+    let ctx = quiet_ctx("c-1", Some(("u-1", "Ann")));
+    h.manager.handle(queued("late"), &ctx).await;
+    h.settle().await;
+
+    // The turn ends and immediately something starts a new one, which is what the agent doing
+    // anything at all after a settle looks like.
+    end_turn(&h, &agent).await;
+    // The queue went on the settle, which is the ordinary path — so re-queue and re-run work to
+    // reach the state the guard is about: armed, then busy again.
+    h.out.clear();
+    agent.push(NormalizedEvent::new(EventKind::AssistantText, json!({ "text": "off again" })));
+    h.settle().await;
+    h.manager.handle(queued("later still"), &ctx).await;
+    h.settle().await;
+
+    let before = sent(&h).len();
+    // A flush armed for this session while it is running: `flush_queue` must decline. Reached
+    // through `testing::flush_queue_now`, because every public route either arms from idle or
+    // interrupts first — see that function.
+    cadre_daemon::testing::flush_queue_now(&h.manager, SESSION).await;
+    h.settle().await;
+
+    assert_eq!(sent(&h).len(), before, "a running turn must not be sent into");
+    assert_eq!(
+        queue_now(&h.out),
+        vec!["later still".to_string()],
+        "and the queue is left intact for the settle that will arm it again"
+    );
+    h.manager.stop_all().await;
+}
+
 // ------------------------------------------------------------------ refusals and edits
 
 /// The cap refuses loudly. Dropping the oldest instead would delete something somebody is still

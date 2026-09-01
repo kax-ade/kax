@@ -185,7 +185,9 @@ function idOf(data: Record<string, unknown>): string | undefined {
  * belongs to the turn before — which is what the scrollback is for. **No `state_update` at all is
  * `idle`**, covering two real cases and not a bug: a daemon older than the event, and a mirrored
  * conversation, which deliberately publishes no state because a re-read transcript is not a running
- * session. Reaching the turn's `user_message` without having found an edge is that same nothing.
+ * session. **A `user_message` no longer stops this scan** — see the comment at the loop: the edge is
+ * published after the *first* prompt of a turn, so a turn carrying two (concurrent senders, or a
+ * queue flush) put a prompt below its own edge and the strip read `idle` while the agent worked.
  *
  * **Forwards, over that turn**, to find the call still in flight — the newest `tool_call` with no
  * matching `tool_result`. Forwards specifically so the pairing is the one `convert.ts` does:
@@ -205,9 +207,11 @@ function idOf(data: Record<string, unknown>): string | undefined {
  * `convert.ts` folds a thinking *message* with. Neither invents detail: "the agent is busy and has
  * not said what with" is a true statement and the honest one to make.
  *
- * So the passes cost one turn's events however long the session is — with one honest exception: a
- * transcript that carries neither an edge nor a `user_message` anywhere (an assistant-only archive)
- * has no boundary to find and is walked to the start, once per change, to answer `idle`.
+ * The forward pass costs one turn's events however long the session is. The backward one does too
+ * whenever an edge exists, and is walked to the start when none does — a mirror, an assistant-only
+ * archive, or a daemon older than `state_update` — to answer `idle`. That walk is over the array the
+ * pane has already windowed (see {@link WINDOW_STEP}), and it is the price of not stopping at a
+ * prompt, which is what made a multi-prompt turn read as idle.
  */
 export function sessionActivity(events: readonly SessionEventMsg[]): SessionActivity {
   let state: string | undefined;
@@ -225,9 +229,25 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
       start = i + 1;
       break;
     }
-    // The prompt that opened this turn, reached with no edge above it. Nothing has announced a
-    // turn, so there is nothing to say about one.
-    if (kind === "user_message") break;
+    /*
+      **A `user_message` used to stop this scan, and that was wrong whenever a turn had more than
+      one prompt in it.**
+
+      The rule it encoded — "the prompt that opened this turn, reached with no edge above it, so
+      nothing has announced a turn" — assumes one `user_message` per turn. Two break it, because the
+      daemon's edge is published after the *first* one: `user_message`, `state_update(running)`,
+      `user_message`. Scanning back from the end then hit the second prompt and gave up, so the strip
+      read `idle` for the whole of a turn that was plainly running.
+
+      Reachable on `main` already, whenever two people send at once, and reachable *every time* once
+      a queue flush delivers a batch (design 2026-09-01) — which is what made it worth fixing rather
+      than noting. Found by an independent review of that change.
+
+      The cost of scanning past prompts is bounded and was already accepted: a transcript carrying no
+      `state_update` at all — a mirror, or a daemon older than the event — is now walked to the start
+      to answer `idle`, which is the same walk the header already documents for an assistant-only
+      archive, over an array the pane has already windowed.
+    */
   }
 
   if (state === undefined || state === "idle") return { kind: "idle" };

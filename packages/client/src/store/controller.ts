@@ -1037,6 +1037,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * affordance they see for a refused send rather than a second kind of notice.
    */
   function returnQueuedDrafts(): void {
+    // **The rendered queue goes with the shadow, and forgetting this was a real defect.** These
+    // entries are what *this connection* last heard; a restarted daemon broadcasts no empty
+    // `queue.state` for a queue it has forgotten, so leaving them on screen would show messages
+    // that no longer exist anywhere — beside the composer draft this function has just restored,
+    // i.e. the same text twice. Found by an independent review.
+    store.getState().clearQueues();
     for (const [sessionId, texts] of queuedShadow) {
       if (texts.length === 0) continue;
       store.getState().setSendFailure(sessionId, {
