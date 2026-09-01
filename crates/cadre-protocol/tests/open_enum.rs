@@ -175,6 +175,11 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // make a newer daemon's whole `machine.providers.result` unparseable to an older client, plus
     // `SearchAuthor` and `SearchHas` from `session.search` — the author classes a person filters by
     // and the payload shapes `has:` names, both of which are lists that grow, and a hit carrying a
-    // member an older client has never heard of must still render as a hit.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 14);
+    // member an older client has never heard of must still render as a hit, plus the four the
+    // automation engine adds: `GoalStatus` and `LoopStatus` because a vendor-sourced row carries
+    // whatever state that vendor invented next, `AutomationSource` because an unknown source must
+    // survive to be rendered read-only rather than vanish into `None` and be mistaken for one CADRE
+    // owns, and `AutomationOrigin` because a turn nobody typed must still say *something* about
+    // where it came from even when the reader predates the reason.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 18);
 }

@@ -128,6 +128,19 @@
     "ServerNotification|item/completed|result": {
       "present": false
     },
+    "ServerNotification|item/plan/delta|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "delta",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    "ServerNotification|item/plan/delta|result": {
+      "present": false
+    },
     "ServerNotification|item/started|params": {
       "alternatives": 1,
       "present": true,
@@ -160,6 +173,18 @@
       ]
     },
     "ServerNotification|turn/completed|result": {
+      "present": false
+    },
+    "ServerNotification|turn/plan/updated|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "plan",
+        "threadId",
+        "turnId"
+      ]
+    },
+    "ServerNotification|turn/plan/updated|result": {
       "present": false
     },
     "ServerNotification|turn/started|params": {
@@ -517,12 +542,20 @@
         "string"
       ]
     },
+    "ServerNotification|turn/plan/updated|params|plan": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
     "ServerRequest|applyPatchApproval|result|decision": {
       "present": true,
       "stringValues": [
         "abort",
         "approved",
         "approved_for_session",
+        "approved_mcp_policy_amendment",
         "timed_out"
       ],
       "types": [
@@ -543,6 +576,7 @@
         "abort",
         "approved",
         "approved_for_session",
+        "approved_mcp_policy_amendment",
         "timed_out"
       ],
       "types": [
@@ -607,7 +641,7 @@
       ]
     }
   },
-  "recordedAgainst": "codex-cli 0.147.0",
+  "recordedAgainst": "codex-cli 0.149.1",
   "unionMethods": {
     "ClientNotification": [
       "initialized"
@@ -717,10 +751,14 @@
       "thread/deleted",
       "thread/unarchived",
       "thread/closed",
+      "thread/reverted",
       "skills/changed",
       "thread/name/updated",
       "thread/goal/updated",
       "thread/goal/cleared",
+      "thread/queue/changed",
+      "project/changed",
+      "thread/project/updated",
       "thread/environment/connected",
       "thread/environment/disconnected",
       "thread/settings/updated",
@@ -734,6 +772,7 @@
       "item/started",
       "item/autoApprovalReview/started",
       "item/autoApprovalReview/completed",
+      "autoApprovalReview/strictReviewRequired",
       "item/completed",
       "item/agentMessage/delta",
       "item/plan/delta",

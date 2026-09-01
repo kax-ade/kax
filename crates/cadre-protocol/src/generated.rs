@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["FsDenialReason", "InjectedSpanKind", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "ModeRefusalReason", "ModelHarvestOutcome", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "ProviderAuthMode", "SearchAuthor", "SearchHas", "SessionActivityState", "StopReason", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -489,6 +489,174 @@ pub struct AuthVerifyResponsePrincipal {
     pub kind: PrincipalKind,
 }
 
+/// `#/$defs/AutomationOrigin`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AutomationOrigin {
+    /// `goal_continuation`
+    GoalContinuation,
+    /// `loop_fire`
+    LoopFire,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl AutomationOrigin {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::GoalContinuation => "goal_continuation",
+            Self::LoopFire => "loop_fire",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for AutomationOrigin {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "goal_continuation" => Self::GoalContinuation,
+            "loop_fire" => Self::LoopFire,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for AutomationOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for AutomationOrigin {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AutomationOrigin {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/AutomationSource`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AutomationSource {
+    /// `cadre`
+    Cadre,
+    /// `vendor`
+    Vendor,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl AutomationSource {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["cadre", "vendor"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Cadre => "cadre",
+            Self::Vendor => "vendor",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for AutomationSource {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "cadre" => Self::Cadre,
+            "vendor" => Self::Vendor,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for AutomationSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for AutomationSource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AutomationSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
 /// `#/$defs/BinaryEnvelope`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -700,6 +868,14 @@ pub enum ClientCommand {
     SessionRename(SessionRename),
     /// `type`: `session.setDone`
     SessionSetDone(SessionSetDone),
+    /// `type`: `session.goal.set`
+    SessionGoalSet(SessionGoalSet),
+    /// `type`: `session.goal.setStatus`
+    SessionGoalSetStatus(SessionGoalSetStatus),
+    /// `type`: `session.loop.set`
+    SessionLoopSet(SessionLoopSet),
+    /// `type`: `session.loop.setStatus`
+    SessionLoopSetStatus(SessionLoopSetStatus),
     /// `type`: `turn.acquire`
     TurnAcquire(TurnAcquire),
     /// `type`: `turn.release`
@@ -861,6 +1037,18 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.setDone") => serde_json::from_value(value)
                 .map(Self::SessionSetDone)
+                .map_err(D::Error::custom),
+            Some("session.goal.set") => serde_json::from_value(value)
+                .map(Self::SessionGoalSet)
+                .map_err(D::Error::custom),
+            Some("session.goal.setStatus") => serde_json::from_value(value)
+                .map(Self::SessionGoalSetStatus)
+                .map_err(D::Error::custom),
+            Some("session.loop.set") => serde_json::from_value(value)
+                .map(Self::SessionLoopSet)
+                .map_err(D::Error::custom),
+            Some("session.loop.setStatus") => serde_json::from_value(value)
+                .map(Self::SessionLoopSetStatus)
                 .map_err(D::Error::custom),
             Some("turn.acquire") => serde_json::from_value(value)
                 .map(Self::TurnAcquire)
@@ -1701,6 +1889,10 @@ pub enum EventKind {
     UsageUpdate,
     #[serde(rename = "state_update")]
     StateUpdate,
+    #[serde(rename = "goal")]
+    Goal,
+    #[serde(rename = "loop")]
+    Loop,
 }
 
 /// `#/$defs/FileEntryStatus`
@@ -2269,6 +2461,151 @@ impl FsWriteFileResult {
     pub const TYPE: &'static str = "fs.writeFile.result";
 }
 
+/// `#/$defs/GoalCheck`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GoalCheck {
+    pub at: Timestamp,
+    pub met: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reason: Option<String>,
+}
+
+/// `#/$defs/GoalData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GoalData {
+    #[serde(rename = "adoptedFrom", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub adopted_from: Option<AutomationSource>,
+    #[serde(rename = "elapsedMs")]
+    pub elapsed_ms: i64,
+    #[serde(rename = "lastCheck", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub last_check: Option<GoalCheck>,
+    #[serde(rename = "maxTurns", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_turns: Option<i64>,
+    pub objective: String,
+    #[serde(rename = "setBy", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub set_by: Option<UserId>,
+    pub source: AutomationSource,
+    pub status: GoalStatus,
+    #[serde(rename = "statusDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub status_detail: Option<String>,
+    #[serde(rename = "tokenBudget", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub token_budget: Option<i64>,
+    #[serde(rename = "tokensUsed")]
+    pub tokens_used: i64,
+    pub turns: i64,
+}
+
+/// `#/$defs/GoalStatus`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GoalStatus {
+    /// `active`
+    Active,
+    /// `paused`
+    Paused,
+    /// `achieved`
+    Achieved,
+    /// `failed`
+    Failed,
+    /// `cleared`
+    Cleared,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl GoalStatus {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["active", "paused", "achieved", "failed", "cleared"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Achieved => "achieved",
+            Self::Failed => "failed",
+            Self::Cleared => "cleared",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for GoalStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "active" => Self::Active,
+            "paused" => Self::Paused,
+            "achieved" => Self::Achieved,
+            "failed" => Self::Failed,
+            "cleared" => Self::Cleared,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for GoalStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for GoalStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for GoalStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/GoalStatusRequest`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum GoalStatusRequest {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "cleared")]
+    Cleared,
+}
+
 /// `#/$defs/IceServer`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -2505,6 +2842,197 @@ pub struct LoginResponse {
 pub struct LogoutRequest {
     #[serde(rename = "refreshToken")]
     pub refresh_token: String,
+}
+
+/// `#/$defs/LoopData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LoopData {
+    pub fires: i64,
+    #[serde(rename = "lastFireAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub last_fire_at: Option<Timestamp>,
+    #[serde(rename = "maxFires", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_fires: Option<i64>,
+    #[serde(rename = "nextFireAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub next_fire_at: Option<Timestamp>,
+    pub prompt: String,
+    pub schedule: LoopSchedule,
+    #[serde(rename = "setBy", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub set_by: Option<UserId>,
+    pub source: AutomationSource,
+    pub status: LoopStatus,
+}
+
+/// `#/$defs/LoopSchedule`
+///
+/// Dispatched on `mode`. `#[serde(untagged)]` would be the obvious
+/// mapping and is the wrong one: its arms are tried in order and unknown keys are
+/// ignored, so a narrower message deserialises as a wider sibling. The
+/// `Deserialize` impl below reads `mode` once and matches it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum LoopSchedule {
+    /// `mode`: `interval`
+    LoopScheduleInterval(LoopScheduleInterval),
+    /// `mode`: `dynamic`
+    LoopScheduleDynamic(LoopScheduleDynamic),
+}
+
+impl<'de> serde::Deserialize<'de> for LoopSchedule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let tag = match value.get("mode") {
+            None => None,
+            Some(serde_json::Value::String(tag)) => Some(tag.as_str()),
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "LoopSchedule: `mode` must be a string, got {other}"
+                )))
+            }
+        };
+        match tag {
+            Some("interval") => serde_json::from_value(value)
+                .map(Self::LoopScheduleInterval)
+                .map_err(D::Error::custom),
+            Some("dynamic") => serde_json::from_value(value)
+                .map(Self::LoopScheduleDynamic)
+                .map_err(D::Error::custom),
+            Some(other) => Err(D::Error::custom(format!(
+                "LoopSchedule: unknown `mode` {other:?}"
+            ))),
+            None => Err(D::Error::custom("LoopSchedule: missing string `mode`")),
+        }
+    }
+}
+
+/// `#/$defs/LoopScheduleDynamic`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LoopScheduleDynamic {
+    #[serde(rename = "delaySeconds")]
+    pub delay_seconds: i64,
+    pub mode: String,
+}
+
+impl LoopScheduleDynamic {
+    /// The value the artifact pins `mode` to.
+    pub const MODE: &'static str = "dynamic";
+}
+
+/// `#/$defs/LoopScheduleInterval`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LoopScheduleInterval {
+    pub cron: String,
+    pub mode: String,
+}
+
+impl LoopScheduleInterval {
+    /// The value the artifact pins `mode` to.
+    pub const MODE: &'static str = "interval";
+}
+
+/// `#/$defs/LoopStatus`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LoopStatus {
+    /// `active`
+    Active,
+    /// `paused`
+    Paused,
+    /// `cleared`
+    Cleared,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl LoopStatus {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["active", "paused", "cleared"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Cleared => "cleared",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for LoopStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "active" => Self::Active,
+            "paused" => Self::Paused,
+            "cleared" => Self::Cleared,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for LoopStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for LoopStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LoopStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/LoopStatusRequest`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum LoopStatusRequest {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "cleared")]
+    Cleared,
 }
 
 /// `#/$defs/MachineAccess`
@@ -5313,6 +5841,46 @@ impl SessionForkEvent {
     pub const TYPE: &'static str = "session.fork";
 }
 
+/// `#/$defs/SessionGoalSet`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionGoalSet {
+    #[serde(rename = "maxTurns", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_turns: Option<i64>,
+    pub objective: String,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "tokenBudget", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub token_budget: Option<i64>,
+    pub r#type: String,
+}
+
+impl SessionGoalSet {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.goal.set";
+}
+
+/// `#/$defs/SessionGoalSetStatus`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionGoalSetStatus {
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub status: GoalStatusRequest,
+    pub r#type: String,
+}
+
+impl SessionGoalSetStatus {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.goal.setStatus";
+}
+
 /// `#/$defs/SessionHistoryCmd`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -5513,6 +6081,45 @@ pub struct SessionListResult {
 impl SessionListResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.list.result";
+}
+
+/// `#/$defs/SessionLoopSet`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionLoopSet {
+    #[serde(rename = "maxFires", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub max_fires: Option<i64>,
+    pub prompt: String,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub schedule: LoopSchedule,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionLoopSet {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.loop.set";
+}
+
+/// `#/$defs/SessionLoopSetStatus`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionLoopSetStatus {
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub status: LoopStatusRequest,
+    pub r#type: String,
+}
+
+impl SessionLoopSetStatus {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.loop.setStatus";
 }
 
 /// `#/$defs/SessionMode`
@@ -7117,6 +7724,8 @@ pub struct UserMessageData {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mentions: Option<Vec<MentionRef>>,
     pub name: DisplayName,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub origin: Option<AutomationOrigin>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,

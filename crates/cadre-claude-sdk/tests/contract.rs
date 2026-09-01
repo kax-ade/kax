@@ -366,6 +366,37 @@ fn gating_tools_adds_the_stdio_permission_prompt_tool() {
     assert!(!ungated.iter().any(|a| a == "--permission-prompt-tool"));
 }
 
+/// Withheld tools go out as one `--disallowedTools` followed by one argv entry each, because the
+/// flag is declared variadic (`--disallowedTools, --disallowed-tools <tools...>`).
+///
+/// Two entries rather than a comma-joined one, and that is the part worth pinning: a comma-joined
+/// value would be read as a *single tool named* `CronCreate,ScheduleWakeup`, which matches nothing.
+/// Nothing would error — the CLI would simply withhold no tool and the model would keep its
+/// scheduler, which is the silent version of the failure this flag exists to prevent.
+#[test]
+fn withheld_tools_go_out_as_one_variadic_flag() {
+    let args = ClaudeOptions::new("/nonexistent/claude")
+        .disallowed_tools(["CronCreate", "ScheduleWakeup"])
+        .build_args();
+    let at = args.iter().position(|a| a == "--disallowedTools").expect("flag present");
+    assert_eq!(&args[at + 1..at + 3], ["CronCreate", "ScheduleWakeup"], "got {args:?}");
+    assert!(
+        !args.iter().any(|a| a.contains(',')),
+        "must not be comma-joined: the CLI would read one tool with a comma in its name: {args:?}"
+    );
+}
+
+/// The flag is **absent** when nothing is withheld, rather than present and empty.
+///
+/// `--disallowedTools` with no values is a variadic flag whose value list would swallow the next
+/// flag, so an empty list must omit it entirely — the same trap `--setting-sources` has, reached
+/// from the opposite direction.
+#[test]
+fn no_withheld_tools_means_no_flag_at_all() {
+    let args = ClaudeOptions::new("/nonexistent/claude").build_args();
+    assert!(!args.iter().any(|a| a.starts_with("--disallowedTools")), "got {args:?}");
+}
+
 /// The empty setting-source list has to be expressible, because it is the only way to keep a
 /// machine's `~/.claude/settings.json` out of a session — and this machine's carries
 /// `"defaultMode": "bypassPermissions"`, under which the CLI approved a `Write` itself and never

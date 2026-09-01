@@ -662,6 +662,22 @@
       ],
       "additionalProperties": false
     },
+    "AutomationOrigin": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "goal_continuation",
+        "loop_fire"
+      ]
+    },
+    "AutomationSource": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "cadre",
+        "vendor"
+      ]
+    },
     "BinaryEnvelope": {
       "type": "object",
       "properties": {
@@ -1027,6 +1043,18 @@
         },
         {
           "$ref": "#/$defs/SessionSetDone"
+        },
+        {
+          "$ref": "#/$defs/SessionGoalSet"
+        },
+        {
+          "$ref": "#/$defs/SessionGoalSetStatus"
+        },
+        {
+          "$ref": "#/$defs/SessionLoopSet"
+        },
+        {
+          "$ref": "#/$defs/SessionLoopSetStatus"
         },
         {
           "$ref": "#/$defs/TurnAcquire"
@@ -1917,7 +1945,9 @@
         "plan",
         "agent_thought_chunk",
         "usage_update",
-        "state_update"
+        "state_update",
+        "goal",
+        "loop"
       ]
     },
     "FileEntryStatus": {
@@ -2608,6 +2638,99 @@
       ],
       "additionalProperties": false
     },
+    "GoalCheck": {
+      "type": "object",
+      "properties": {
+        "met": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "met",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "GoalData": {
+      "type": "object",
+      "properties": {
+        "objective": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GoalStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationSource"
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokensUsed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "elapsedMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokenBudget": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "maxTurns": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "lastCheck": {
+          "$ref": "#/$defs/GoalCheck"
+        },
+        "statusDetail": {
+          "type": "string"
+        },
+        "adoptedFrom": {
+          "$ref": "#/$defs/AutomationSource"
+        },
+        "setBy": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "objective",
+        "status",
+        "source",
+        "turns",
+        "tokensUsed",
+        "elapsedMs"
+      ],
+      "additionalProperties": false
+    },
+    "GoalStatus": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "active",
+        "paused",
+        "achieved",
+        "failed",
+        "cleared"
+      ]
+    },
+    "GoalStatusRequest": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused",
+        "cleared"
+      ]
+    },
     "IceServer": {
       "type": "object",
       "properties": {
@@ -2838,6 +2961,111 @@
         "refreshToken"
       ],
       "additionalProperties": false
+    },
+    "LoopData": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/LoopStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationSource"
+        },
+        "schedule": {
+          "$ref": "#/$defs/LoopSchedule"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "fires": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastFireAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "nextFireAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "maxFires": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "setBy": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "status",
+        "source",
+        "schedule",
+        "prompt",
+        "fires"
+      ],
+      "additionalProperties": false
+    },
+    "LoopSchedule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoopScheduleInterval"
+        },
+        {
+          "$ref": "#/$defs/LoopScheduleDynamic"
+        }
+      ]
+    },
+    "LoopScheduleDynamic": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "const": "dynamic"
+        },
+        "delaySeconds": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "mode",
+        "delaySeconds"
+      ],
+      "additionalProperties": false
+    },
+    "LoopScheduleInterval": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "const": "interval"
+        },
+        "cron": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "mode",
+        "cron"
+      ],
+      "additionalProperties": false
+    },
+    "LoopStatus": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "active",
+        "paused",
+        "cleared"
+      ]
+    },
+    "LoopStatusRequest": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused",
+        "cleared"
+      ]
     },
     "MachineAccess": {
       "type": "object",
@@ -5788,6 +6016,64 @@
       ],
       "additionalProperties": false
     },
+    "SessionGoalSet": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.goal.set"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "objective": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "tokenBudget": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "maxTurns": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "objective"
+      ],
+      "additionalProperties": false
+    },
+    "SessionGoalSetStatus": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.goal.setStatus"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "status": {
+          "$ref": "#/$defs/GoalStatusRequest"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "status"
+      ],
+      "additionalProperties": false
+    },
     "SessionHistoryCmd": {
       "type": "object",
       "properties": {
@@ -6061,6 +6347,64 @@
       "required": [
         "type",
         "sessions"
+      ],
+      "additionalProperties": false
+    },
+    "SessionLoopSet": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.loop.set"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "schedule": {
+          "$ref": "#/$defs/LoopSchedule"
+        },
+        "maxFires": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "prompt",
+        "schedule"
+      ],
+      "additionalProperties": false
+    },
+    "SessionLoopSetStatus": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.loop.setStatus"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "status": {
+          "$ref": "#/$defs/LoopStatusRequest"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "status"
       ],
       "additionalProperties": false
     },
@@ -7782,6 +8126,9 @@
           "items": {
             "$ref": "#/$defs/MentionRef"
           }
+        },
+        "origin": {
+          "$ref": "#/$defs/AutomationOrigin"
         }
       },
       "required": [

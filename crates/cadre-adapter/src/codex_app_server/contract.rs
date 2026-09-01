@@ -16,7 +16,7 @@
 //!
 //! 1. **[`CONTRACT`]** — what CADRE claims about the protocol: which methods it speaks, in which
 //!    direction, and which field paths it depends on.
-//! 2. **The snapshot** (`tests/fixtures/codex-schema/0.147.0.json`) — [`CONTRACT`]'s claims
+//! 2. **The snapshot** (`tests/fixtures/codex-schema/snapshot.json`) — [`CONTRACT`]'s claims
 //!    evaluated against a real `generate-json-schema` run, checked in. `tests/codex_contract.rs`
 //!    re-evaluates [`CONTRACT`] against it on every `cargo test`, with **no `codex` installed**.
 //!    This is the CI gate. It cannot detect vendor drift — a frozen file never changes — but it
@@ -36,8 +36,11 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.147.0`, the build on the development machine. **CI obtains no `codex` at all.**
-//!    `@openai/codex@0.147.0` *is* installable on a runner (an 11 KiB wrapper plus a
+//!    `codex-cli 0.149.1`, the build on the development machine — re-recorded from `0.147.0` when
+//!    the plan notifications were modelled. The refresh was **purely additive**: the whole diff was
+//!    45 inserted lines and not one deletion, so two minor versions of vendor movement changed
+//!    nothing CADRE already claimed. **CI obtains no `codex` at all.**
+//!    `@openai/codex@0.149.1` *is* installable on a runner (an 11 KiB wrapper plus a
 //!    platform-specific optional dependency), so this is a choice and not a limitation: pinning the
 //!    generator in CI would download a binary on every run to reproduce, byte for byte, a file
 //!    already in the repository. The checked-in snapshot is that reproduction, so CI compares
@@ -131,7 +134,7 @@
 /// Bump this **and regenerate the snapshot** together; a stale string here is worse than none,
 /// because it makes an old measurement look current. Same rule, same wording, as
 /// [`cadre_claude_sdk::wire::RECORDED_AGAINST`].
-pub const RECORDED_AGAINST: &str = "codex-cli 0.147.0";
+pub const RECORDED_AGAINST: &str = "codex-cli 0.149.1";
 
 /// The exact command that produces the schema this crate is checked against.
 ///
@@ -549,6 +552,54 @@ pub const CONTRACT: &[MethodSpec] = &[
                dropped too, so the bug would be invisible.",
     },
     MethodSpec {
+        method: "turn/plan/updated",
+        role: Role::ServerNotification,
+        // `Inferred`: read out of the shipped binary's type table — `struct
+        // TurnPlanUpdatedNotification with 4 elements`, `struct PlanItemArg with 2 elements`, and
+        // the `plan`/`explanation`/`step`/`status` field names — but not yet seen on this machine's
+        // wire, because reaching it needs a live Codex turn in which the model calls `update_plan`.
+        // Promote to `Recorded` when a live test or a captured payload exercises it.
+        provenance: Provenance::Inferred,
+        claims: &[Claim::reads(
+            At::Params,
+            "plan",
+            Shape::Array,
+            "normalize.rs::turn_plan_updated",
+        )],
+        note: "The Codex checklist, which CADRE dropped entirely until now — the data was on the \
+               wire and this match arm was missing, so a Codex session showed no plan while Claude \
+               and every ACP agent showed one.\n\
+               \n\
+               **`plan.step` and `plan.status` are read and cannot be claimed here**, and that is a \
+               limit of this gate rather than a gap in the reading. `resolve_path` walks \
+               `properties` only and never steps into an array's `items`, so a path inside a list \
+               element resolves to `present: false` — claiming them produced three \
+               `SchemaMissing` findings against a schema that plainly has them. So the array is \
+               claimed and its element shape is fenced by `normalize.rs`'s own tests instead, \
+               including one asserting the `inProgress` rename specifically.\n\
+               \n\
+               That rename is the thing to know if this ever drifts: `TurnPlanStepStatus` is \
+               `pending | inProgress | completed` and `PlanEntryStatus` is ACP's `in_progress`, so \
+               the normalizer translates. A vendor rename would land in an open enum and draw as \
+               nothing — a running step shown as not started, silently.\n\
+               \n\
+               `explanation` is deliberately unread: `PlanData` carries entries only, and widening \
+               the vocabulary for a field one of three providers sends is the vendor bulge the \
+               projection exists to avoid.",
+    },
+    MethodSpec {
+        method: "item/plan/delta",
+        role: Role::ServerNotification,
+        provenance: Provenance::Inferred,
+        claims: &[],
+        note: "Dropped on purpose, and claimed for the reason `item/agentMessage/delta` is: the \
+               drop depends on the name still being this one. The stakes are higher here, though. \
+               A `plan` event is a replacement, so a delta rendered as one would not read as \
+               'nothing changed' but as 'the plan is now just this' — i.e. as the agent having \
+               abandoned every other step. Renaming it would send each fragment to the \
+               unknown-method branch, which drops it too, so that failure would be silent.",
+    },
+    MethodSpec {
         method: "error",
         role: Role::ServerNotification,
         provenance: Provenance::Recorded,
@@ -866,7 +917,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 147, 0))
+            Some(crate::version::Version::new(0, 149, 1))
         );
     }
 }
