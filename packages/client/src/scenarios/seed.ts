@@ -398,9 +398,15 @@ export function transcriptSample(): SeedTranscriptEvent[] {
  * - **A short round.** Prompt, one call, an answer. Its header says how long it took and offers the
  *   fold; there is barely anything behind it, which is the case that proves a quiet header is not
  *   noise.
- * - **A long round with a run of six calls and a failure in it.** This is the shape the whole feature
- *   exists for: folded it is one line, and its nav dot is `destructive`. Two consecutive runs, split
- *   by the agent saying something, so the grouping's boundary rule is visible.
+ * - **A long round with a run of six calls and a failed one among them.** This is the shape the whole
+ *   feature exists for: folded it is one line. Two consecutive runs, split by the agent saying
+ *   something, so the grouping's boundary rule is visible.
+ *
+ *   It is also the case that proved the old header wrong. A `Bash` call in it errors, the agent
+ *   notices, retries from the right directory and finishes — so the round *ended* `done`, and the
+ *   header used to announce "something failed" over it anyway. Its lifecycle edge says `end_turn`
+ *   below, its header says `done`, and its nav dot is no longer `destructive`. The failure is still
+ *   reported where it is true: on the tool run that contains it.
  * - **A round that ends on a tool call.** No trailing text, so it has no answer to show and falls
  *   back to its summary alone — the case the design chose deliberately over inventing one.
  *
@@ -417,6 +423,10 @@ export function roundsTranscriptSample(): SeedTranscriptEvent[] {
     { kind: "tool_call", data: { toolCallId: "r1-a", name: "Read", input: { file_path: "packages/client/src/components/AppShell.tsx" } }, ts: at(1, 4) },
     { kind: "tool_result", data: { toolCallId: "r1-a", output: "export function AppShell() {\n  return (\n    <div className=\"flex\">" }, ts: at(1, 9) },
     { kind: "assistant_text", data: { text: "In `AppShell`, and the chat list is the only region that scrolls." }, ts: at(1, 12) },
+    // The lifecycle edge that closes the round, which is where its header's `done` comes from. A
+    // fixture without one is not wrong — an older archive has none either — but it exercises only
+    // the "this build cannot tell" branch, and the whole point of the round header is the other one.
+    { kind: "state_update", data: { state: "idle", stopReason: "end_turn" }, ts: at(1, 13) },
 
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Good. Run the suite against it and fix whatever it finds." }, ts: at(2) },
     { kind: "tool_call", data: { toolCallId: "r2-a", name: "Bash", input: { command: "pnpm --filter @cadre/client test" } }, ts: at(2, 6) },
@@ -440,9 +450,54 @@ export function roundsTranscriptSample(): SeedTranscriptEvent[] {
       },
       ts: at(9, 34),
     },
+    // `end_turn` over a round that contains a failed `Bash` call, which is the whole argument for
+    // reading the outcome off the wire instead of inferring it from the calls. See the header note.
+    { kind: "state_update", data: { state: "idle", stopReason: "end_turn" }, ts: at(9, 35) },
 
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Now check the Rust side too." }, ts: at(11) },
     { kind: "tool_call", data: { toolCallId: "r3-a", name: "Bash", input: { command: "cargo test --workspace --locked" } }, ts: at(11, 3) },
+  ];
+}
+
+/**
+ * The three words a round can end on, one round each.
+ *
+ * Its own fixture rather than more rounds bolted onto {@link roundsTranscriptSample}, because that
+ * one is about the *chrome* — folds, runs, sticky headers — and this is about a single word on each
+ * header. Mixing them would make both shots harder to read for no gain.
+ *
+ * Every round here carries an errored tool call, and that is the design of the fixture rather than an
+ * accident: it is what makes the three headers differ **only** by the lifecycle edge under them. The
+ * header used to infer its verdict from those calls and so read the same on all three.
+ *
+ * - `end_turn` → **done**. The agent hit a failing step, worked round it, finished.
+ * - `cancelled` → **cancelled**. Somebody pressed stop mid-run.
+ * - `_error` → **failed**. The agent itself reported that it broke.
+ */
+export function roundOutcomesTranscriptSample(): SeedTranscriptEvent[] {
+  const at = (minutes: number, seconds = 0): string =>
+    new Date(Date.UTC(2026, 7, 31, 14, minutes, seconds)).toISOString();
+  /** One round: a prompt, a call that fails, a reply, and the edge that closes it. */
+  const round = (n: number, prompt: string, reply: string, stopReason: string): SeedTranscriptEvent[] => [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: prompt }, ts: at(n * 4) },
+    {
+      kind: "tool_call",
+      data: { toolCallId: `o${n}-a`, name: "Bash", input: { command: "cargo test --workspace" } },
+      ts: at(n * 4, 5),
+    },
+    {
+      kind: "tool_result",
+      data: { toolCallId: `o${n}-a`, output: "error: could not compile `cadre-protocol`", isError: true },
+      ts: at(n * 4, 41),
+    },
+    { kind: "assistant_text", data: { text: reply }, ts: at(n * 4 + 1, 12) },
+    { kind: "state_update", data: { state: "idle", stopReason }, ts: at(n * 4 + 1, 13) },
+  ];
+  return [
+    { kind: "status", data: { phase: "session started" }, ts: at(0) },
+    ...round(1, "Build the workspace.", "The generated file was stale; regenerated and it compiles.", "end_turn"),
+    ...round(2, "Now run the whole suite.", "Starting the run — this takes about a minute.", "cancelled"),
+    ...round(3, "Try again on the release profile.", "I cannot continue: the toolchain is not installed.", "_error"),
   ];
 }
 
@@ -490,6 +545,39 @@ export function tallRoundsTranscriptSample(): SeedTranscriptEvent[] {
         ts: at(i * 5 + 2, 30),
       },
     ]).flat(),
+    /*
+      **A last round with enough work in it to push its own header off the screen.**
+
+      This is the fixture for "opening a disclosure does not move the row you clicked", and that
+      defect only exists where the viewport is pinned to the **end**: expanding a round in the middle
+      of a scrollback inserts content below the header and moves nothing, so a test posed there passes
+      whether or not the compensation exists (measured — it did, and proved nothing).
+
+      At the end, the viewport's stick-to-bottom re-pins and carries the header up by however much
+      was revealed. Which is why the round needs *height*: the correction has to scroll down by what
+      the expansion added, and the six rounds above each reveal a single row — about 25px, less than
+      the header itself — so there was never enough new content to hold anything still with. Eight
+      calls is comfortably past that.
+    */
+    {
+      kind: "user_message" as const,
+      data: { userId: "gui-scenario", name: "You", text: "Now sweep the whole directory." },
+      ts: at(31),
+    },
+    ...Array.from({ length: 8 }, (_, i) => [
+      {
+        kind: "tool_call" as const,
+        data: { toolCallId: `sweep-${i}`, name: "Read", input: { file_path: `packages/client/src/sweep-${i}.tsx` } },
+        ts: at(31, i * 2 + 1),
+      },
+      {
+        kind: "tool_result" as const,
+        data: { toolCallId: `sweep-${i}`, output: `sweep ${i}: ${40 + i} lines, nothing to change` },
+        ts: at(31, i * 2 + 2),
+      },
+    ]).flat(),
+    { kind: "assistant_text" as const, data: { text: paragraph(7) }, ts: at(32, 30) },
+    { kind: "state_update" as const, data: { state: "idle", stopReason: "end_turn" }, ts: at(32, 31) },
   ];
 }
 
@@ -589,7 +677,7 @@ export function foreignMentionTranscriptSample(): SeedTranscriptEvent[] {
 export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
   return [
     { kind: "status", data: { phase: "session started" } },
-    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why is the relay dropping frames after a reconnect?" } },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "Ada", text: "Why is the relay dropping frames after a reconnect?" } },
     {
       kind: "assistant_text",
       data: {
@@ -617,7 +705,11 @@ export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
     { kind: "status", data: { phase: "thinking", detail: "Two fixes: ack after the flush callback, or keep a pending window and re-send on resume." } },
     { kind: "status", data: { phase: "thinking", detail: "Acking after the flush is smaller, but it still loses anything the socket accepted and never wrote." } },
     { kind: "status", data: { phase: "thinking", detail: "So the pending window is the honest one: hold the frame until the peer says it has it." } },
-    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Take the second one." } },
+    // **A real name, not "You".** The reader's own turns are labelled now that the side no longer
+    // says whose they are, and a fixture calling the reader "You" would show the one label that
+    // reads differently in their transcript than in Bea's. This shot is about two people; both of
+    // them need a name a third person would recognise.
+    { kind: "user_message", data: { userId: "gui-scenario", name: "Ada", text: "Take the second one." } },
     { kind: "assistant_text", data: { text: "Moving the acknowledgement behind a pending window, then." } },
   ];
 }
