@@ -295,7 +295,7 @@ describe("MachineSection's view controls", () => {
   it("keeps the permission glyph on the row when the machine folds", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
-    act(() => store.getState().setMachineAccess(new Map([["m-1", "write"]])));
+    act(() => store.getState().setMachineAccess([{ machineId: "m-1", permission: "write" }]));
     renderSection(store);
     // Guard: on screen to begin with, so its presence below is not a test that never had it.
     expect(screen.queryByLabelText(GLYPH)).not.toBeNull();

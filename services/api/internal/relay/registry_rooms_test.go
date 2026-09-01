@@ -22,17 +22,26 @@ func TestVisibilityRoomsAreEquivalentToTheLattice(t *testing.T) {
 	// Every shape the machine scope can take, each reachable by a different user: an owner, a
 	// sharee with no workspace at all, a member of the machine's workspace, a member of a
 	// *different* workspace, and a stranger. The last two are the ones a room bug shows up in.
+	//
+	// `m-unshared` is the sharing switch's entry, and it carries **both** derived relationships at
+	// once -- a workspace whose member is `u-viewer`, and an explicit share to `u-sharee`. The gate
+	// closes both, so the equivalence this test asserts is what keeps `machineRooms` from
+	// broadcasting a machine's id, name and liveness to two people the lattice refuses every read
+	// to. Nothing here had to be told about sharing: the assertion calls the real lattice.
 	fixture := Fixture{
 		Machines: []FixtureMachine{
-			{ID: "m-personal", OwnerUserID: "u-owner"},
-			{ID: "m-ws", OwnerUserID: "u-owner", WorkspaceID: "ws-1"},
-			{ID: "m-other-ws", OwnerUserID: "u-other-owner", WorkspaceID: "ws-2"},
+			{ID: "m-personal", OwnerUserID: "u-owner", Shared: true},
+			{ID: "m-ws", OwnerUserID: "u-owner", WorkspaceID: "ws-1", Shared: true},
+			{ID: "m-other-ws", OwnerUserID: "u-other-owner", WorkspaceID: "ws-2", Shared: true},
+			{ID: "m-unshared", OwnerUserID: "u-owner", WorkspaceID: "ws-1"},
 		},
 		Shares: []FixtureShare{
 			{MachineID: "m-personal", UserID: "u-sharee", Role: ShareCollaborator},
 			// A share whose role is outside the vocabulary. The lattice keys on row *presence*, so
 			// this still grants -- and the room must still be joined.
 			{MachineID: "m-other-ws", UserID: "u-odd", Role: "something-else"},
+			// A grant the switch overrules. See the note on `m-unshared` above.
+			{MachineID: "m-unshared", UserID: "u-sharee", Role: ShareCollaborator},
 		},
 		WorkspaceMembers: []FixtureMember{
 			{WorkspaceID: "ws-1", UserID: "u-viewer", Role: RoleViewer},

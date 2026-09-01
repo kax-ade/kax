@@ -6,6 +6,7 @@ import { NotOwnerError } from "../../relay/shares.js";
 import {
   readMachinePermissions,
   writeMachineRoleGrid,
+  writeMachineSharing,
   writeMachineUserPermission,
   type MachinePermissions,
 } from "../../relay/permissions.js";
@@ -136,6 +137,50 @@ export function PermissionsSection({
           {error}
         </p>
       ) : null}
+
+      {/*
+        **Sharing sits above the grid, and the layout says so.**
+
+        First on the page, because it is the precondition for everything under it: while it is off the
+        relay resolves `none` for everybody but the owner *before* it reads a single row of the grid,
+        so the controls below are inert. That relationship is only legible if the two are on one page
+        — which is why this is a block here rather than a fifth entry on the settings rail.
+
+        It is deliberately not a fourth permission value. See
+        `services/api/migrations/00011_machine_sharing.sql` for why the switch is a boolean on the
+        machine row instead of something `MaxPermission` could raise.
+      */}
+      <section className="grid gap-2">
+        <h3 className="text-sm font-medium">{t("machine.sharing.heading")}</h3>
+        <p className="text-xs text-muted-foreground">
+          {t("machine.sharing.lead", { machine: machineName })}
+        </p>
+        <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5">
+          <input
+            type="checkbox"
+            checked={permissions.shared}
+            disabled={busy}
+            onChange={(event) =>
+              void run(() =>
+                writeMachineSharing(
+                  server.relayUrl,
+                  { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+                  machineId,
+                  event.target.checked,
+                  fetchImpl,
+                ),
+              )
+            }
+          />
+          <span className="text-sm">{t("machine.sharing.label")}</span>
+        </label>
+        {/* The consequence, spelled out beside the control -- the same reason the people list prints
+            `effective` next to each grant. "Not shared" alone does not tell an owner that the roles
+            below have stopped applying, and that is the whole of what the switch does. */}
+        <p className="text-xs text-muted-foreground">
+          {t(permissions.shared ? "machine.sharing.on" : "machine.sharing.off")}
+        </p>
+      </section>
 
       <section className="grid gap-2">
         <h3 className="text-sm font-medium">{t("machine.permissions.rolesHeading")}</h3>

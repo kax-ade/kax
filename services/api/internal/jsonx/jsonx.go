@@ -135,6 +135,21 @@ func OptionalBool(members Members, name string) (*bool, bool) {
 	return value, true
 }
 
+// RequiredBool reads a `z.boolean()` member that has no default: absent, `null` and anything that
+// is not a boolean are all schema failures.
+//
+// The distinction from OptionalBool is the whole reason this exists rather than a call site testing
+// its pointer. A `z.boolean()` body member whose absence read as `false` would turn a malformed
+// request into a *revocation* on the one route where `false` takes access away, and a call site that
+// has to remember to test both the pointer and the ok is a call site that will one day test one.
+func RequiredBool(members Members, name string) (bool, bool) {
+	value, ok := OptionalBool(members, name)
+	if !ok || value == nil {
+		return false, false
+	}
+	return *value, true
+}
+
 // RequiredArray reads a `z.array(...)` member that has no default: absent, `null` and anything
 // that is not an array are all schema failures. The elements stay encoded, because an array of
 // objects has to be read member by member too.

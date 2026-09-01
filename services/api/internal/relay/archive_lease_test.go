@@ -31,7 +31,7 @@ type leaseFixture struct {
 func newLeaseFixture(t *testing.T, archiveMachine *string) *leaseFixture {
 	t.Helper()
 	store := NewFixtureStore(Fixture{
-		Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+		Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}},
 		Sessions: []FixtureSession{{ID: "s-1", MachineID: "m-1"}},
 	})
 	fixture := &leaseFixture{

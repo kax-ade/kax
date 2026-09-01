@@ -60,6 +60,12 @@ type FixtureMachine struct {
 	// LastSeenAt is RFC 3339. Anything else is left at the zero instant rather than refusing the
 	// document, because this field feeds a display string and nothing decides anything from it.
 	LastSeenAt string `json:"lastSeenAt,omitempty"`
+	// Shared is the sharing switch, and it is **omitempty with a false zero** deliberately: a
+	// fixture that does not mention it declares a machine nobody but its owner can reach, which is
+	// the state the column defaults to and the state every existing machine is in after
+	// `00011_machine_sharing.sql`. A fixture exercising the workspace or share legs of the lattice
+	// has to say `"shared": true`, the same way the product requires an owner to say it.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // FixtureUser is a user as the machine routes and a derived share see them.
@@ -164,13 +170,22 @@ func LoadFixtureStore(path string) (*FixtureStore, error) {
 	return NewFixtureStore(fixture), nil
 }
 
+// FindMachine answers from the document, except for `shared`, which prefers whatever
+// `PUT /machines/{id}/sharing` last wrote -- for the reason the share and grid reads go through the
+// registry: a switch flipped by a route must be visible to the very next read, and a store answering
+// from a frozen copy of the fixture would keep reporting the old visibility while every route test
+// passed.
 func (s *FixtureStore) FindMachine(_ context.Context, machineID string) (Machine, error) {
 	for _, machine := range s.fixture.Machines {
 		if machine.ID == machineID {
 			lastSeenAt, _ := time.Parse(time.RFC3339, machine.LastSeenAt)
+			shared := machine.Shared
+			if written, ok := s.registry.machineShared(machine.ID); ok {
+				shared = written
+			}
 			return Machine{
 				ID: machine.ID, OwnerUserID: machine.OwnerUserID, WorkspaceID: machine.WorkspaceID,
-				Name: machine.Name, LastSeenAt: lastSeenAt,
+				Name: machine.Name, LastSeenAt: lastSeenAt, Shared: shared,
 			}, nil
 		}
 	}
@@ -289,14 +304,17 @@ func (s *FixtureStore) ListMachinesForUser(ctx context.Context, userID string) (
 			return nil, err
 		}
 		owned := machine.OwnerUserID == userID
-		_, shared := s.registry.findShare(machine.ID, userID)
+		_, granted := s.registry.findShare(machine.ID, userID)
 		member := false
 		if machine.WorkspaceID != "" {
 			if _, err := s.FindWorkspaceMember(ctx, machine.WorkspaceID, userID); err == nil {
 				member = true
 			}
 		}
-		if owned || shared || member {
+		// The sharing switch guards the two derived legs and not ownership, exactly as the SQL
+		// spells it. See PostgresStore.ListMachinesForUser for why it is a term of the disjunction
+		// rather than a filter over its result.
+		if owned || (machine.Shared && (granted || member)) {
 			machines = append(machines, machine)
 		}
 	}

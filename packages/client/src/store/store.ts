@@ -3,6 +3,7 @@ import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client"
 import type {
   DaemonEventMsg,
   FileStatusEntry,
+  MachineAccess,
   MachineInfo,
   MachineModel,
   MachinePermission,
@@ -306,6 +307,8 @@ export interface SessionState {
   machines: Map<string, MachineRow>;
   /** See {@link RelayContext.machineAccess} - what this caller may do on each machine. */
   machineAccess: Map<string, MachinePermission>;
+  /** See {@link RelayContext.machineSharing} - which of *this user's own* machines are on offer. */
+  machineSharing: Map<string, boolean>;
   /** See {@link RelayContext.machineAccessStatus} - whether anybody has answered, and how it went. */
   machineAccessStatus: MachineAccessStatus;
   /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
@@ -743,8 +746,13 @@ export interface SessionState {
    * Record `GET /machines/access`. A whole-map replace, because the route answers with the whole
    * list and a merge would leave a machine the user just lost access to wearing its old badge
    * forever. See {@link RelayContext.machineAccess}.
+   *
+   * It takes the **rows**, not two maps, and derives both here: the answer carries one permission
+   * and one sharing state per machine, and a caller splitting them would be a second place that has
+   * to remember they came from one fetch. The whole-map replace argument applies to `sharing` twice
+   * over -- a machine whose owner just switched it off must not keep an unlocked padlock.
    */
-  setMachineAccess(access: Map<string, MachinePermission>, contextId?: ContextId): void;
+  setMachineAccess(rows: readonly MachineAccess[], contextId?: ContextId): void;
   /**
    * The **first** `GET /machines/access` for this context has been sent.
    *
@@ -2629,9 +2637,15 @@ export function createSessionStore(options: {
       set({ pinnedWorkspaces });
       saveSettings(currentSettings(get));
     },
-    setMachineAccess: (access, contextId) => {
+    setMachineAccess: (rows, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
-        ctx.machineAccess = access;
+        ctx.machineAccess = new Map(rows.map((row) => [row.machineId, row.permission]));
+        // Only the rows that carry the member, which is only the caller's own machines: the relay
+        // omits it for everybody else, and writing `false` for an absent one would put a padlock on
+        // a machine the reader cannot switch. See `RelayContext.machineSharing`.
+        ctx.machineSharing = new Map(
+          rows.flatMap((row) => (row.shared === undefined ? [] : [[row.machineId, row.shared] as const])),
+        );
         // The answer *is* the status. Set here rather than by a second call from the controller, so
         // there is no ordering in which a map has landed and the readers still think it has not.
         ctx.machineAccessStatus = "loaded";

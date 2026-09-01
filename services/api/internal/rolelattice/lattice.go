@@ -54,6 +54,10 @@
 //  4. **A missing row narrows nothing.** An unknown machine, project or workspace falls through
 //     to the remaining layers exactly as `machine?.ownerUserId` reads through a null, and ends at
 //     None.
+//  5. **The sharing switch gates the machine layer, and it is not one of its terms.** A machine
+//     that is not shared resolves to None for everybody but its owner, before the share, the grid
+//     and the membership are read at all. It is a boolean on the machine row rather than a
+//     permission value precisely so that nothing can union it upwards. See the machine layer.
 //
 // # Layer 1, the session layer, does not exist
 //
@@ -246,10 +250,15 @@ type Reader interface {
 	// Share reads an explicit machine share, verbatim: the column is free text, and ShareToRole
 	// is where the mapping lives. Normalising in a Reader would put the rule in two places.
 	Share(ctx context.Context, machineID, userID string) (role string, found bool, err error)
-	// Machine reads the two facts the machine layer needs. An empty workspaceID is "this machine
+	// Machine reads the three facts the machine layer needs. An empty workspaceID is "this machine
 	// belongs to no workspace", which must not be confused with membership of a workspace named
 	// "" -- so an implementation over a nullable column reports NULL as "".
-	Machine(ctx context.Context, machineID string) (ownerUserID, workspaceID string, found bool, err error)
+	//
+	// `shared` is the sharing switch, and it is read here rather than by a separate method because
+	// it qualifies this same row and must not be readable without it: a caller that could ask for
+	// the owner and forget the switch is a caller that resolves against a machine's grid while the
+	// machine is not on offer. See the note on Resolve's machine layer for what it gates.
+	Machine(ctx context.Context, machineID string) (ownerUserID, workspaceID string, shared bool, found bool, err error)
 	// MachineRoleGrid reads one machine's stored role grid, keyed by workspace role. A machine
 	// whose owner has never set one is an **empty map and a nil error**, not a failure: an absent
 	// row means DefaultGrid, and GridPermission is what applies that.
@@ -273,7 +282,7 @@ type Reader interface {
 // Resolve resolves a user's role over a scope. Most-specific-wins; None when no layer grants.
 func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (string, error) {
 	if scope.MachineID != "" {
-		ownerUserID, machineWorkspaceID, found, err := reader.Machine(ctx, scope.MachineID)
+		ownerUserID, machineWorkspaceID, shared, found, err := reader.Machine(ctx, scope.MachineID)
 		if err != nil {
 			return None, err
 		}
@@ -284,6 +293,29 @@ func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (st
 			// host with no way back. The daemon guards the same way round (`machine_role_for`).
 			if ownerUserID == userID {
 				return Owner, nil
+			}
+
+			// **The sharing switch, and it is a precondition rather than a term.**
+			//
+			// Second, so it precedes everything this layer would otherwise union: while a machine
+			// is not shared, the grid, the explicit share and the workspace membership are all
+			// irrelevant to everybody but the owner, and reading any of them would be asking who
+			// may use a machine that is not on offer. That is why the whole thing is one boolean on
+			// the machine row instead of a fifth value in the permission vocabulary -- a value
+			// would sit inside MaxRole, where it could be *raised* by a grant, and this cannot be.
+			//
+			// After ownership rather than before it, for the reason ownership is first at all: an
+			// owner must never be locked out of their own host, and an owner whose machine is not
+			// shared is the ordinary case rather than an edge one -- it is the state every machine
+			// starts in (`00011_machine_sharing.sql`).
+			//
+			// Returning here is also what gates every caller at once. `EffectiveRole` is what
+			// `GET /machines/access`, `/sessions`, `/keys`, `session.join` and the room
+			// decomposition all ask, so there is one edit rather than six -- and
+			// `internal/relay/registry_rooms_test.go` asserts the rooms equal
+			// `CanRead(EffectiveRole(...))` by *calling* it, which is what keeps them in step.
+			if !shared {
+				return None, nil
 			}
 
 			share, shareFound, err := reader.Share(ctx, scope.MachineID, userID)

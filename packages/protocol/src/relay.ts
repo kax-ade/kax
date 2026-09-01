@@ -672,8 +672,54 @@ export type MachineUserPermission = z.infer<typeof MachineUserPermission>;
 export const MachineAccess = z.object({
   machineId: MachineId,
   permission: MachinePermission,
+  /**
+   * **The sharing switch — absent for anybody but the machine's owner.**
+   *
+   * Sharing sits *above* the permission system rather than inside it: while it is `false`, the relay
+   * resolves `none` for everybody but the owner before it consults the grid, an explicit grant or
+   * workspace membership at all. So this is not a fourth permission and must never be unioned with
+   * one — see `services/api/migrations/00011_machine_sharing.sql` for why it is a boolean on the
+   * machine row instead of a value in {@link MachinePermission}.
+   *
+   * # Why it rides on this route
+   *
+   * "Is this machine mine, and is it on offer" is a per-caller fact, and this is already the
+   * per-caller readout every machine row fetches. `MachineInfo` is the wrong home for the reason
+   * stated above: it is the payload of the `registry.machine.online` / `offline` broadcasts.
+   *
+   * # Why absent rather than `false`
+   *
+   * A non-owner is told *nothing* about the switch, and both answers a boolean could give are
+   * statements the relay should not make: `false` would claim the machine is not shared, which is
+   * false of every machine a non-owner can see at all (they can only see shared ones), and `true`
+   * would advertise a setting they cannot change. So the relay **omits the member** — `*bool` with
+   * `omitempty`, which drops only `nil` and keeps a pointer to `false` — and `undefined` is what the
+   * desktop keys on to draw the permission glyph instead of the lock toggle.
+   *
+   * `.optional()` rather than `.nullable()` because that is this package's settled spelling for "the
+   * peer did not say" ({@link MachineModelsField}, `PathStyleField`), and because one absent state is
+   * better than two: a schema admitting both `null` and `undefined` for one meaning gives every
+   * reader a second case to get wrong. It also means a machine principal's synthetic self-row and a
+   * relay older than the field land on the same answer — no switch offered, which is the fail-closed
+   * direction.
+   */
+  shared: z.boolean().optional(),
 });
 export type MachineAccess = z.infer<typeof MachineAccess>;
+
+/**
+ * `PUT /machines/:id/sharing` — machine-owner-only.
+ *
+ * The target state rather than a toggle, and rather than two verbs (`/share`, `/unshare`): a client
+ * sending "the opposite of what I last saw" is a lost update against a second window, and naming the
+ * state makes the write idempotent. Writing the current value is accepted and announces nothing.
+ *
+ * Flat and required. The relay decodes bodies on this plane through `internal/jsonx` by name, and a
+ * missing member read as `false` would turn a malformed request into a revocation — so the Go side
+ * uses `jsonx.RequiredBool` and answers 400, never a silent default.
+ */
+export const MachineSharingRequest = z.object({ shared: z.boolean() });
+export type MachineSharingRequest = z.infer<typeof MachineSharingRequest>;
 
 /**
  * `GET /machines/access` — one row per machine, scoped exactly as `GET /machines` is, so the two can
@@ -686,6 +732,18 @@ export type MachineAccessResponse = z.infer<typeof MachineAccessResponse>;
 export const MachinePermissionsResponse = z.object({
   machineId: MachineId,
   workspaceId: z.string().nullable(),
+  /**
+   * The sharing switch. **Not** nullable, unlike its twin on {@link MachineAccess}: this route is
+   * owner-only, so the answer always exists and there is no "not yours" to express.
+   *
+   * It travels with the grid rather than on a route of its own because the settings page renders the
+   * two together and their relationship is what a reader needs to see — the grid is inert while the
+   * switch is off. A second fetch for one boolean would also open a window where the page shows a
+   * grid and does not yet know whether it applies.
+   *
+   * Defaulted to `false` for a relay older than the field, matching the column's own default.
+   */
+  shared: z.boolean().default(false),
   roles: MachineRoleGrid,
   users: z.array(MachineUserPermission),
 });

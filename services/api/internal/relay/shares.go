@@ -76,6 +76,20 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 	if err != nil {
 		return nil, err
 	}
+	// **An unshared machine has no roster**, and this is the enforcement rather than a shortcut.
+	//
+	// This set is what a daemon is told and what its own authorizer keys on, so returning empty here
+	// is what makes the daemon refuse a stranger rather than trusting the relay to have refused them
+	// first. The owner is absent from it either way -- a daemon seeds its owner grantee from
+	// `GET /machines/{id}/owner`, never from a share -- so there is nothing here to preserve for them.
+	//
+	// Being an early return rather than a term inside `admit` is also what makes the sharing route's
+	// announcement work: `announceDerivedSet` diffs the set from before the write against the one
+	// after, so switching sharing off produces a `share.revoked` for every user who had access, and
+	// switching it on re-announces every one of them, with no code of its own.
+	if !machine.Shared {
+		return []MachineShareInfo{}, nil
+	}
 	grid, err := store.MachineRoleGrid(ctx, machineID)
 	if err != nil {
 		return nil, err

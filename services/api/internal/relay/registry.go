@@ -1,8 +1,8 @@
 package relay
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -704,6 +704,46 @@ func (s *Server) entitledRecipients(
 			"machine", machineID, "error", err)
 		return allowed
 	}
+	/*
+	   **The sharing switch, repeated here because this function is a second derivation.**
+
+	   Everything else that answers "what may this user see of this machine" goes through
+	   `EffectiveRole`, which gates itself (see rolelattice's machine layer). This one walks the grid
+	   and the share by hand -- deliberately, per the doc above -- so the gate does not reach it, and
+	   an @-mention on an unshared machine would otherwise be persisted for a workspace member and
+	   announced into their `user:<id>` room carrying this machine's id and the session's. That is the
+	   leak the switch exists to close, arriving through the one door that does not ask the lattice.
+
+	   # Why it returns here rather than filtering inside the loop below
+
+	   Three things follow from the fact that on an unshared machine the owner is the *only* possible
+	   survivor, so nothing under this line can change the answer:
+
+	     - **The grid read is skipped.** It cannot affect the outcome, and skipping it is what makes
+	       the owner's own badges immune to a `MachineRoleGrid` failure -- which would otherwise
+	       return the empty `allowed` map, and an empty map is a *clear*. An owner losing their
+	       badges because a table they do not depend on could not be read is the "owner must never
+	       lose access" invariant failing on an unrelated outage. (Raised by an independent review.)
+	     - **One log line per machine, not one per rejected user.** `pending` is whatever the
+	       machine's daemon reported, so a per-user line here is a log volume an unshared machine's
+	       own traffic controls.
+	     - The share read below is skipped too, for the same reason: a grant cannot survive the gate.
+
+	   # The duplication is the defect underneath this line
+
+	   Replacing this walk with `CanRead(EffectiveRole(...))` is the real fix, and it is a change to
+	   what the mention filter *reads* rather than to what sharing means -- so it is not made here. A
+	   third rule that has to be remembered in two places is exactly how #164 happened, and this is
+	   the second place. `TestTheMentionFilterObeysTheSharingSwitch` is what makes that survivable.
+	*/
+	if !machine.Shared {
+		s.log.Info("relay: an unshared machine's mentions reach its owner alone", "machine", machineID)
+		if count, mentioned := pending[machine.OwnerUserID]; mentioned && machine.OwnerUserID != "" {
+			allowed[machine.OwnerUserID] = count
+		}
+		return allowed
+	}
+
 	grid, err := s.store.MachineRoleGrid(ctx, machineID)
 	if err != nil {
 		s.log.Warn("relay: could not read a role grid while filtering mention recipients",

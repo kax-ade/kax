@@ -176,7 +176,10 @@ func TestEffectiveRoleOverPostgres(t *testing.T) {
 	dbtest.SeedUser(t, dsn, "u-stranger", "Stranger", "")
 	dbtest.SeedWorkspace(t, dsn, "ws-1", "Core")
 	dbtest.SeedWorkspaceMember(t, dsn, "ws-1", "u-viewer", "viewer")
-	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "ws-1")
+	// Switched on: four of the five cases below are non-owners, and the sharing gate answers None
+	// for all of them before the share and the grid are read. See dbtest.SeedSharedMachine, and
+	// TestTheSharingSwitchGatesTheLatticeOverPostgres for the unshared half of the same world.
+	dbtest.SeedSharedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "ws-1")
 	dbtest.SeedShare(t, dsn, "m-1", "u-sharee", "collaborator")
 	// A role the vocabulary does not contain: legal in the schema, and it must grant read.
 	dbtest.SeedUser(t, dsn, "u-odd", "Odd", "")
@@ -373,8 +376,10 @@ func TestTheMachineSurfaceReadsItsTables(t *testing.T) {
 	dbtest.SeedWorkspace(t, dsn, "ws-1", "Core")
 	dbtest.SeedWorkspaceMember(t, dsn, "ws-1", "u-owner", "owner")
 	dbtest.SeedWorkspaceMember(t, dsn, "ws-1", "u-member", "member")
-	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "ws-1")
-	dbtest.SeedMachine(t, dsn, "m-personal", "pk-m-2", "laptop", "u-owner", "")
+	// Both switched on: this case asks which machines a *member* and a *sharee* can see, and an
+	// unshared machine is invisible to both however the shares read. See dbtest.SeedSharedMachine.
+	dbtest.SeedSharedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "ws-1")
+	dbtest.SeedSharedMachine(t, dsn, "m-personal", "pk-m-2", "laptop", "u-owner", "")
 	dbtest.SeedShare(t, dsn, "m-personal", "u-sharee", "observer")
 
 	shares, err := store.ListShares(ctx, "m-personal")

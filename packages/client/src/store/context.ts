@@ -149,6 +149,19 @@ export interface RelayContext {
    */
   machineAccess: Map<string, MachinePermission>;
   /**
+   * **Which of this user's own machines are shared**, from the same `GET /machines/access` answer.
+   *
+   * Only the machines the caller *owns* have an entry: the relay omits the member for anybody else,
+   * because the sharing switch is not theirs to see or set. So an absent machine means either "not
+   * yours" or "not asked yet", and both come to the same thing for the one reader there is — no
+   * toggle is drawn, and the permission glyph keeps the row.
+   *
+   * A second map rather than widening {@link RelayContext.machineAccess} to a record, because the
+   * two answer different questions and nearly every reader wants only the first. Filled by the same
+   * `setMachineAccess` call, so there is no ordering in which one has landed and the other has not.
+   */
+  machineSharing: Map<string, boolean>;
+  /**
    * How far `GET /machines/access` has got for this context. See {@link MachineAccessStatus}.
    *
    * Separate from the map because an empty map answers two different questions the same way, and
@@ -309,6 +322,8 @@ export interface ActiveProjection {
   machines: Map<string, MachineRow>;
   /** See {@link RelayContext.machineAccess}. */
   machineAccess: Map<string, MachinePermission>;
+  /** See {@link RelayContext.machineSharing}. */
+  machineSharing: Map<string, boolean>;
   /** See {@link RelayContext.machineAccessStatus}. */
   machineAccessStatus: MachineAccessStatus;
   /**
@@ -358,6 +373,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     worktreeFiles: new Map<string, FileStatusEntry[]>(),
     machines: new Map<string, MachineRow>(),
     machineAccess: new Map<string, MachinePermission>(),
+    machineSharing: new Map<string, boolean>(),
     machineAccessStatus: "unasked",
     presence: new Map<string, PresenceViewer[]>(),
     mentions: new Map<string, Record<string, number>>(),
@@ -383,6 +399,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       worktreeFiles: new Map<string, FileStatusEntry[]>(),
       machines: new Map<string, MachineRow>(),
       machineAccess: new Map<string, MachinePermission>(),
+      machineSharing: new Map<string, boolean>(),
       machineAccessStatus: "unasked",
       /*
         A context id with no context dials `daemonUrl` (`selectActiveEndpoint` says so), so it is
@@ -412,6 +429,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     worktreeFiles: context.worktreeFiles,
     machines: context.machines,
     machineAccess: context.machineAccess,
+    machineSharing: context.machineSharing,
     machineAccessStatus: context.machineAccessStatus,
     relayScoped: context.kind === "relay",
     presence: context.presence,

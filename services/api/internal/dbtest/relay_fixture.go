@@ -15,12 +15,42 @@ func CreateRelayTables(t *testing.T, dsn string) {
 // SeedMachine inserts one machine. An empty workspaceID stores NULL, which is what a personal
 // machine shared directly looks like -- and which the lattice must not confuse with membership
 // of a workspace named "".
+// It names **no column a later migration added**, and that is load-bearing rather than tidy:
+// `TestMigration00006KeepsTheOldestCheckoutOfEachDaemonProject` migrates to version 5 and seeds a
+// machine against that historical schema, so a seeder mentioning `"shared"` fails there with
+// `column "shared" of relation "Machine" does not exist`. Leaving the column out takes its default,
+// which is the value this helper wants anyway.
 func SeedMachine(t *testing.T, dsn, id, publicKey, name, ownerUserID, workspaceID string) {
 	t.Helper()
 	execFixture(t, dsn,
 		`INSERT INTO public."Machine" ("id", "publicKey", "name", "ownerUserId", "workspaceId")
 		 VALUES ($1, $2, $3, $4, $5)`,
 		"seed a machine", id, publicKey, name, ownerUserID, nullable(workspaceID))
+}
+
+// SeedSharedMachine seeds a machine with its sharing switch **on**: one that is on offer to the
+// people its workspace and its shares reach.
+//
+// # Why this is the sibling and SeedMachine is the default
+//
+// `shared` defaults to false in the column and there is no backfill
+// (`00011_machine_sharing.sql`), so a machine nobody has switched on is reachable by its owner
+// alone -- whatever the role grid or an explicit `Share` says. SeedMachine reproduces that, which
+// is the fail-closed direction: a case that seeds a plain machine and expects a member to reach it
+// fails loudly, where the reverse would let the gate be removed with every test still green.
+//
+// So a case that is about a *derived* leg -- a workspace role, an explicit share, the grid -- has to
+// say so by calling this. That is a sentence about what the case is testing rather than a parameter
+// forty call sites would have to carry for a property most of them never touch.
+//
+// This one *does* name the column, which is why it is a separate statement rather than a parameter
+// on the helper above: only a case that has migrated past 00011 can call it, and every caller has.
+func SeedSharedMachine(t *testing.T, dsn, id, publicKey, name, ownerUserID, workspaceID string) {
+	t.Helper()
+	execFixture(t, dsn,
+		`INSERT INTO public."Machine" ("id", "publicKey", "name", "ownerUserId", "workspaceId", "shared")
+		 VALUES ($1, $2, $3, $4, $5, true)`,
+		"seed a shared machine", id, publicKey, name, ownerUserID, nullable(workspaceID))
 }
 
 // SeedShare grants a user an explicit share on a machine. `role` is free text in the schema, so

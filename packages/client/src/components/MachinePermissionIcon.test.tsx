@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { accessRows } from "../test-support/machine-access.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
 
 /**
@@ -32,7 +33,7 @@ function mount(access?: Map<string, "none" | "read" | "write">) {
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
-  if (access !== undefined) store.getState().setMachineAccess(access, SERVER_ID);
+  if (access !== undefined) store.getState().setMachineAccess(accessRows(access), SERVER_ID);
   render(
     <AppProvider value={{ store, controller: {} as Controller }}>
       <MachinePermissionIcon machineId="m-1" />

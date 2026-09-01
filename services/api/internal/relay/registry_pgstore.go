@@ -535,6 +535,28 @@ func (s *PostgresRegistryStore) ReplaceMachineRoleGrid(ctx context.Context, mach
 	return nil
 }
 
+// SetMachineShared flips one machine's sharing switch.
+//
+// **The only write this relay makes to `public."Machine"`.** `touchMachine` was deliberately not
+// ported (see the RegistryStore contract for what this relay does and does not write to that table),
+// so a reader who expects the machine row to be read-only here is right about every column but this
+// one -- which exists precisely to be flipped from a settings page.
+//
+// No `RETURNING` and no rows-affected check. A machine id that matches nothing updates nothing and
+// reports success, which is correct rather than lax: `ownerOnly` has already read the row and proved
+// the caller owns it, so a zero here means the machine was deleted between the check and the write,
+// and there is no state left for the caller to be told about.
+func (s *PostgresRegistryStore) SetMachineShared(ctx context.Context, machineID string, shared bool) error {
+	_, err := s.writer.exec(ctx,
+		`UPDATE public."Machine" SET "shared" = $2 WHERE "id" = $1`,
+		machineID, shared,
+	)
+	if err != nil {
+		return fmt.Errorf("relay: writing the sharing switch of machine %q: %w", machineID, err)
+	}
+	return nil
+}
+
 // DeleteShare removes one explicit machine share and reports whether a row was there.
 //
 // Deleting nothing is not an error -- two owners revoking the same share is one end state -- but it
