@@ -13,6 +13,7 @@ import type {
   OrgCheckoutInfo,
   OrgEvent,
   OrgProjectNode,
+  OrgTree,
   OrgWorkspaceNode,
   ProjectInfo,
   ProviderAuthMode,
@@ -71,6 +72,7 @@ import {
 } from "../relay/org.js";
 import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess } from "../relay/permissions.js";
+import { machineRosterIsStale } from "../relay/registry.js";
 
 /**
  * One machine's whole Providers page, from one reading.
@@ -773,6 +775,17 @@ export const ORG_RETRY_MAX_MS = 5_000;
 export const ORG_TREE_UNAVAILABLE = "The workspace list could not be loaded";
 
 /**
+ * A tree's memberships, as one comparable string.
+ *
+ * Ids only, and **sorted**: this answers "did my membership change", which is the question the
+ * machine roster depends on. A rename or a new project is not that question, and the relay does not
+ * promise an order — `/org` sorting differently between two calls would otherwise read as a join.
+ */
+function workspaceIdsOf(tree: OrgTree): string {
+  return tree.workspaces.map((workspace) => workspace.workspaceId).sort().join("\n");
+}
+
+/**
  * Key-access failures are **logged and not shown**.
  *
  * They used to raise a workbench problem per machine -- "<name> has not been shared with you" --
@@ -1253,6 +1266,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let connectionExpected = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
+  /**
+   * Whether a dial is running *as* a redial right now. See {@link redialAfterFailure}, which is the
+   * only reader: `runReconnect` already arms the next window when its own dial settles, so a failed
+   * dial inside one must not arm a second.
+   */
+  let redialling = false;
   /** Set by {@link Controller.dispose}: nothing may dial, schedule or claim success afterwards. */
   let disposed = false;
 
@@ -1276,10 +1295,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function runReconnect(): Promise<void> {
     const dial = lastConnect;
     if (disposed || !dial) return;
+    redialling = true;
     try {
       await dial();
     } catch {
       // The dial already wrote its own outcome into the store; the retry below is the answer here.
+    } finally {
+      redialling = false;
     }
     // `connectionExpected` is set by a dial that worked. Still false means still down. A dial that
     // was superseded while it was away lands here too and may schedule - which is why
@@ -1484,6 +1506,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
+  /**
+   * The request stamp that orders `GET /org` answers per relay. See {@link refreshOrgTree}, and
+   * `machineAccessSeq` for the same rule on the fetch beside it.
+   */
+  const orgTreeSeq = new Map<string, number>();
+
   async function refreshOrgTree(): Promise<void> {
     const server = selectActiveServer(store.getState());
     if (!server) {
@@ -1495,10 +1523,51 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // `setOrgTree` defaults to the *current* active context, so a context switch during the
     // request filed a relay's workspaces under the local context - where the org sidebar would
     // then render for a daemon that has no org at all, and nothing would correct it.
+    //
+    /*
+      And a **newer answer for the same relay always wins**, which is `refreshMachineAccess`'s
+      `machineAccessSeq` rule applied to the tree beside it, for reasons that are if anything
+      stronger here.
+
+      Two refreshes of one relay are routinely in flight together - a connect, an inbound `org`
+      event, and every mutation below that awaits one - and nothing makes the network return them in
+      the order they were sent. The older reply landing second wrote its tree over the newer one, so
+      a workspace you had just joined *disappeared again* until something asked a third time. It also
+      defeated the membership comparison below: the late reply compares against the `before` it read
+      when it started, sees no change, and stays silent about a roster that has just been made stale.
+
+      Claimed before the first await, so the ordering is by request rather than by arrival.
+    */
+    const seq = (orgTreeSeq.get(server.serverId) ?? 0) + 1;
+    orgTreeSeq.set(server.serverId, seq);
     try {
+      // Read before the fetch lands, so what is compared below is the tree this refresh replaces
+      // rather than one a concurrent refresh may have written in the meantime.
+      const before = store.getState().contexts.get(server.serverId)?.org;
       const tree = await fetchOrgTree(server, fetchImpl);
+      // Superseded: a newer refresh of this relay is in flight or has already landed, and it owns
+      // the tree, the retry and the notice. `finally` still runs, so the access badge is refreshed
+      // either way - it is per-caller and has an ordering rule of its own.
+      if (disposed || orgTreeSeq.get(server.serverId) !== seq) return;
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
+      /*
+        A workspace arriving or leaving changes **which machines this user may see**, and nothing on
+        the wire says so: `GET /machines` answers the machines of the workspaces you are a member of,
+        and a `registry` event is only ever sent to somebody already entitled to hear it. So the
+        roster this client fetched at boot is the roster of whatever you were a member of *then* —
+        which on the first-join path is nothing at all, and is why a colleague's machine rendered as
+        a bare cuid until the app was restarted.
+
+        Compared rather than signalled unconditionally, because this function also runs on every
+        connect and every inbound `org` event, and a `GET /machines` per transcript-adjacent event is
+        a cost with nothing to show for it. `before === undefined` is the *first* tree for this
+        server, where the roster fetch is already in flight beside it and there is nothing to
+        correct.
+      */
+      if (before !== undefined && workspaceIdsOf(before) !== workspaceIdsOf(tree)) {
+        machineRosterIsStale();
+      }
       // Only by the relay in front of the user, for the reason `cancelOrgRetry` takes an owner one
       // line up: the problem is keyed by its `what` **globally**, so it describes whichever relay is
       // on screen. A `GET /org` still in flight when the user stepped onto another relay comes back
@@ -1518,8 +1587,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * cannot be told apart from a relay you have been given nothing on.
        *
        * A failed refresh is not evidence that the org is empty, so it no longer says so.
+       *
+       * Nor does a **superseded** failure arm anything: a newer refresh of this relay owns the
+       * retry, and letting a late refusal spend a window would report an outage that the request
+       * behind it may have already disproved.
        */
-      scheduleOrgRetry(server.serverId, error);
+      if (orgTreeSeq.get(server.serverId) === seq) scheduleOrgRetry(server.serverId, error);
     } finally {
       /*
         Same triggers as the tree, and deliberately *after* it: this is a badge as well as a gate,
@@ -2709,6 +2782,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // so `switchContext` left the app disconnected, on the new scope, showing no error and making
       // no attempt. It is a connection failure like any other and belongs in `setConnection`.
       const server = requireActiveServer();
+      // Before the dial, not after it - see `connectRelayFanoutActive`.
+      void refreshOrgTree();
       await engine.connectWith(new RelayTransportClient({
         relayUrl: server.relayUrl,
         machineId,
@@ -2725,10 +2800,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "client.hello", userId: server.userId, name: server.displayName });
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
-      void refreshOrgTree();
     } catch (err) {
       if (!isCurrent()) return;
       store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
+      redialAfterFailure(() => connectRelayMachine(machineId));
     }
   }
 
@@ -2739,6 +2814,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // Inside the try - see `connectRelayMachine`. This is the path `switchContext` takes when a
       // workspace is clicked, so the escaping throw was the one a user actually met.
       const server = requireActiveServer();
+      /*
+        **The workspace list is asked for before the dial, and not gated on it.**
+
+        `GET /org` is a plain authenticated HTTP call to the relay. It shares nothing with the
+        transport but the host name, so a socket that is slow to come up - or that never comes up at
+        all - is no reason to have no workspaces: the rail falls back to the pins, and a first-time
+        joiner has none, so what they saw was an empty rail on a network that was merely slow. This
+        line used to sit at the end of the success path, which made the whole sidebar conditional on
+        a WebRTC/socket handshake completing.
+
+        `void`, so the dial is not held up behind it either, and the two proceed together. A failure
+        here is retried on its own schedule (`scheduleOrgRetry`) and again by every redial below.
+      */
+      void refreshOrgTree();
       disposeFanoutReconciler();
       const pool = new MultiMachineTransport({
         relayUrl: server.relayUrl,
@@ -2764,13 +2853,39 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (failure) scheduleFanoutRetry(failure.retryAfter);
       });
       reconcileFanout();
-      void refreshOrgTree();
     } catch (err) {
       if (!isCurrent()) return;
       fanoutTransport = undefined;
       disposeFanoutReconciler();
       store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
+      redialAfterFailure(connectRelayFanoutActive);
     }
+  }
+
+  /**
+   * Come back to a relay dial that **never succeeded**.
+   *
+   * `scheduleReconnect` is armed from `lastConnect`, and `connectSucceeded` is the only thing that
+   * ever set it -- "remember what worked". So a dial that failed on its *first* attempt left nothing
+   * to remember and nothing to retry: the app sat in `error` for the life of the window, and the way
+   * out was to restart it or find something to click. That is precisely the boot case on a slow
+   * network, which is where it was reported from.
+   *
+   * Only for the relay shapes. A failed local dial is a daemon that is not running, and
+   * `LocalDaemonProvider`'s probe already reconnects the moment one appears -- a redial loop beside
+   * it would be a second answer to a question that has one.
+   *
+   * Deliberately *not* `connectSucceeded`: nothing succeeded, so the badge, the flush and the
+   * attempt counter must all stay where they are. This sets the redial target and arms the timer,
+   * and `scheduleReconnect` owns the backoff and the cap from there.
+   */
+  function redialAfterFailure(dial: () => Promise<void>): void {
+    if (disposed) return;
+    lastConnect = dial;
+    // `runReconnect` arms the next window itself once its dial settles, so arming here as well
+    // would spend two attempts' worth of backoff growth per cycle. Only a dial nobody is already
+    // looping over needs a timer from this side.
+    if (!redialling) scheduleReconnect();
   }
 
   async function disconnectEngine(): Promise<void> {

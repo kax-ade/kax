@@ -8,6 +8,7 @@ import {
   createController, keyAccessHandlers,
 } from "./controller.js";
 import { selectActiveServer, selectLocalMachineId } from "./context.js";
+import { onMachineRosterStale } from "../relay/registry.js";
 import type { Engine } from "../engine/engine.js";
 
 function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandMsg[]; connectWithCalls: SessionTransport[]; directDials: string[]; fire: (e: DaemonEventMsg) => void } {
@@ -1740,6 +1741,249 @@ describe("superseded connection attempts", () => {
         expect(calls.count).toBe(spent);
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  /*
+   * The first-join screen, and the three things that were wrong with it on a slow network.
+   *
+   * `GET /org` is plain authenticated HTTP and shares nothing with the transport but a host name, so
+   * gating it on the dial made an empty rail the symptom of a slow socket. And nothing redialled a
+   * dial that had never worked, so "slow" and "never" were the same outcome.
+   */
+  describe("a relay whose socket will not come up", () => {
+    const workspace = { workspaceId: "ws-1", name: "Core", role: "owner", createdAt: "2026-08-08T00:00:00.000Z" };
+
+    function relayFetch(workspaces: { workspaceId: string; name: string; role: string; createdAt: string }[]) {
+      return fakeRelayFetch({
+        "/org": () => ({ body: { workspaces: workspaces.map((w) => ({ ...w, projects: [] })) } }),
+        "/machines/access": () => ({ body: [] }),
+        "/invites/workspace/consume": () => ({ body: workspace }),
+      });
+    }
+
+    it("still lists the workspaces the relay says you have", async () => {
+      const store = createSessionStore();
+      const server = activateRelayServer(store);
+      const engine = fakeEngine(() => { throw new Error("relay unreachable"); });
+      const controller = createController(store, engine, {
+        fetchImpl: relayFetch([workspace]),
+        reconnect: { enabled: false },
+      });
+
+      await controller.connectRelayFanout();
+
+      expect(store.getState().connection).toBe("error");
+      // The fetch was started before the dial and is not awaited by it, so it lands a turn later.
+      await vi.waitFor(() =>
+        expect(store.getState().contexts.get(server.serverId)?.org?.workspaces.map((w) => w.workspaceId))
+          .toEqual(["ws-1"]));
+      controller.dispose?.();
+    });
+
+    it("comes back to a dial that never succeeded", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        let reachable = false;
+        const engine = fakeEngine(() => { if (!reachable) throw new Error("relay unreachable"); });
+        const controller = createController(store, engine, {
+          fetchImpl: relayFetch([workspace]),
+          reconnect: { baseMs: 10, maxMs: 10 },
+        });
+
+        await controller.connectRelayFanout();
+        // `lastConnect` used to be set only by a dial that *worked*, so there was nothing to redial
+        // and the app sat in `error` for the life of the window.
+        expect(store.getState().connection).toBe("reconnecting");
+
+        reachable = true;
+        await vi.advanceTimersByTimeAsync(10);
+
+        expect(store.getState().connection).toBe("connected");
+        expect(engine.connectWithCalls).toHaveLength(2);
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("spends one redial window per attempt, not two", async () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        activateRelayServer(store);
+        const engine = fakeEngine(() => { throw new Error("relay unreachable"); });
+        const controller = createController(store, engine, {
+          fetchImpl: relayFetch([workspace]),
+          reconnect: { baseMs: 10, maxMs: 10_000 },
+        });
+
+        await controller.connectRelayFanout();
+        // 10, then 20, then 40: a failed redial that armed a second window of its own would double
+        // the growth and the third dial would not have happened yet.
+        await vi.advanceTimersByTimeAsync(10);
+        await vi.advanceTimersByTimeAsync(20);
+        await vi.advanceTimersByTimeAsync(40);
+
+        expect(engine.connectWithCalls).toHaveLength(4);
+        controller.dispose?.();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  /*
+   * `GET /machines` answers the machines of the workspaces you are a *member* of, and a `registry`
+   * event is only ever sent to somebody already entitled to hear it. So joining a workspace changes
+   * the answer with nothing on the wire to say so, and the roster stayed as it was at boot - your own
+   * machine missing, everybody else's a bare cuid - until the app was restarted.
+   */
+  describe("a membership change and the machine roster", () => {
+    const workspace = { workspaceId: "ws-1", name: "Core", role: "member", createdAt: "2026-08-08T00:00:00.000Z" };
+
+    /** `/org` answers with no workspaces until `joined` is set. */
+    function orgThatGainsAWorkspace() {
+      const state = { joined: false };
+      const fetchImpl = fakeRelayFetch({
+        "/org": () => ({ body: { workspaces: state.joined ? [{ ...workspace, projects: [] }] : [] } }),
+        "/machines/access": () => ({ body: [] }),
+        "/invites/workspace/consume": () => {
+          state.joined = true;
+          return { body: workspace };
+        },
+      });
+      return { fetchImpl, state };
+    }
+
+    it("asks for the roster again when a workspace is joined", async () => {
+      const store = createSessionStore();
+      activateRelayServer(store);
+      const { fetchImpl } = orgThatGainsAWorkspace();
+      const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+      const asked = vi.fn();
+      const off = onMachineRosterStale(asked);
+      try {
+        // The first tree is the one the connect fetches. Nothing to correct: the roster fetch is in
+        // flight beside it.
+        await controller.connectRelayFanout();
+        await vi.waitFor(() => expect(store.getState().org).toBeDefined());
+        expect(asked).not.toHaveBeenCalled();
+
+        await controller.joinWorkspace("invite-code");
+
+        expect(asked).toHaveBeenCalledTimes(1);
+      } finally {
+        off();
+        controller.dispose?.();
+      }
+    });
+
+    /*
+     * Two `GET /org` in flight at once is routine - a connect, an inbound `org` event, and every
+     * mutation that awaits a refresh - and nothing makes the network answer them in order. The older
+     * reply landing second wrote its tree over the newer one, so a workspace you had just joined
+     * vanished again until something asked a third time; and because the late reply compares against
+     * the `before` it read when it *started*, it also stayed silent about the roster it had just made
+     * stale. Raised by an independent review.
+     */
+    it("keeps the newest workspace list when an older answer lands after it", async () => {
+      const store = createSessionStore();
+      const server = activateRelayServer(store);
+      const second = { ...workspace, workspaceId: "ws-2", name: "Second" };
+      /** The workspaces each `GET /org` answers with, by call number. */
+      const answers: Record<number, unknown[]> = {
+        1: [{ ...workspace, projects: [] }],
+        2: [{ ...workspace, projects: [] }],
+        3: [{ ...workspace, projects: [] }, { ...second, projects: [] }],
+      };
+      const gates: (() => void)[] = [];
+      let orgCalls = 0;
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith("/auth/challenge")) {
+          return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+        }
+        if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+        if (url.endsWith("/machines/access")) return { ok: true, status: 200, json: async () => [] };
+        if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+        if (url.endsWith("/org")) {
+          orgCalls += 1;
+          const which = orgCalls;
+          // Held, so the test decides which answer lands first.
+          return {
+            ok: true,
+            status: 200,
+            json: () => new Promise<unknown>((resolve) => {
+              gates.push(() => resolve({ workspaces: answers[which] }));
+            }),
+          };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }) as unknown as typeof fetch;
+      const controller = createController(store, fakeEngine(), {
+        fetchImpl,
+        reconnect: { enabled: false },
+        orgRetry: { enabled: false },
+      });
+      const workspaceIds = () =>
+        store.getState().contexts.get(server.serverId)?.org?.workspaces.map((w) => w.workspaceId);
+      const asked = vi.fn();
+      const off = onMachineRosterStale(asked);
+      try {
+        // A tree to begin with, so both refreshes below have a `before` to compare against - the
+        // first tree for a server deliberately signals nothing.
+        const seed = controller.createWorkspace("Core");
+        await vi.waitFor(() => expect(gates).toHaveLength(1));
+        gates.pop()!();
+        await seed;
+        expect(workspaceIds()).toEqual(["ws-1"]);
+        expect(asked).not.toHaveBeenCalled();
+
+        // Now two at once. The *newer* request is the one that sees the new membership, and its
+        // answer arrives first.
+        const older = controller.createWorkspace("Core");
+        const newer = controller.createWorkspace("Second");
+        await vi.waitFor(() => expect(gates).toHaveLength(2));
+        gates[1]!();
+        gates[0]!();
+        await Promise.all([older, newer]);
+
+        expect(workspaceIds()).toEqual(["ws-1", "ws-2"]);
+        // Told once, by the answer that actually changed the membership - and *not* a second time by
+        // the late one, which compares against a `before` that no longer describes anything.
+        expect(asked).toHaveBeenCalledTimes(1);
+      } finally {
+        off();
+        controller.dispose?.();
+      }
+    });
+
+    it("does not ask again when only the projects moved", async () => {
+      const store = createSessionStore();
+      activateRelayServer(store);
+      const fetchImpl = fakeRelayFetch({
+        "/org": () => ({ body: { workspaces: [{ ...workspace, projects: [] }] } }),
+        "/machines/access": () => ({ body: [] }),
+        "/workspaces/ws-1/projects": () => ({ body: { projectId: "p-1", name: "cadre", workspaceId: "ws-1" } }),
+      });
+      const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+      const asked = vi.fn();
+      const off = onMachineRosterStale(asked);
+      try {
+        await controller.connectRelayFanout();
+        await vi.waitFor(() => expect(store.getState().org).toBeDefined());
+
+        // A project is not a membership, and a `GET /machines` per org event would be a cost with
+        // nothing to show for it.
+        await controller.createOrgProject("ws-1", "cadre");
+
+        expect(asked).not.toHaveBeenCalled();
+      } finally {
+        off();
+        controller.dispose?.();
       }
     });
   });
