@@ -529,6 +529,10 @@ pub struct RelayModelsHost {
     inner: Arc<dyn cadre_forwarder::ForwarderHost>,
     store: Arc<ModelsStore>,
     advertised: AdvertisedModels,
+    /// Answers `machine.name.*` when set, under this host's role rule. Optional because a chain
+    /// built without one -- every test that does not exercise the setting -- must not have to
+    /// invent a state directory and an uplink broadcast to say so.
+    machine_name: Option<Arc<crate::machine_name::MachineNameStore>>,
     role_for: crate::projects::ProjectRoleResolver,
     now: cadre_daemon_support::projects::Clock,
 }
@@ -553,7 +557,21 @@ impl RelayModelsHost {
         role_for: crate::projects::ProjectRoleResolver,
         now: cadre_daemon_support::projects::Clock,
     ) -> Self {
-        Self { inner, store, advertised, role_for, now }
+        Self { inner, store, advertised, machine_name: None, role_for, now }
+    }
+
+    /// Also answer `machine.name.read` and `machine.name.write` over this binding.
+    ///
+    /// Separate from [`Self::new`] rather than a sixth argument, because every caller that does not
+    /// carry a state directory -- the tests -- would otherwise have to build a store and a broadcast
+    /// to pass a `None`.
+    #[must_use]
+    pub fn with_machine_name(
+        mut self,
+        store: Arc<crate::machine_name::MachineNameStore>,
+    ) -> Self {
+        self.machine_name = Some(store);
+        self
     }
 }
 
@@ -592,6 +610,17 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                 ) {
                     caller.reply(event);
                     return;
+                }
+                // The machine's own name, under the same role rule and in the same decorator, for
+                // the reason the Providers pair is below: a host of its own would be a second copy
+                // of this whole delegation.
+                if let Some(store) = &self.machine_name {
+                    if let Some(event) =
+                        crate::machine_name::answer(store, may_write, &*self.now, &command)
+                    {
+                        caller.reply(event);
+                        return;
+                    }
                 }
                 // The Providers page's pair, answered by the same decorator under the same role
                 // rule. A host of its own would be a second copy of this whole delegation and a
@@ -669,6 +698,18 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
 
     fn advertisement(&self) -> AdapterAdvertisement {
         self.inner.advertisement()
+    }
+
+    /// Read from the file on every call rather than cached, which is what makes a hello sent after
+    /// a hand edit of `config.json` carry the edited value. It is one small read per connect.
+    ///
+    /// Falls through when this host has no store, so a chain assembled without one is not silently
+    /// asserting that the machine has no name.
+    fn default_machine_name(&self) -> Option<String> {
+        match &self.machine_name {
+            Some(store) => store.read(),
+            None => self.inner.default_machine_name(),
+        }
     }
 
     fn emit_external_presence(&self, presence: cadre_protocol::generated::Presence) {

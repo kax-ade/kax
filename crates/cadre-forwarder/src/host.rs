@@ -126,6 +126,25 @@ pub trait ForwarderHost: Send + Sync {
         }
     }
 
+    /// What this machine calls itself, evaluated on every connect beside the advertisement.
+    ///
+    /// **A method of its own rather than a sixth field on [`AdapterAdvertisement`]**, because that
+    /// type answers one question — which vendors and models this box can run — and its own docs
+    /// spend four paragraphs on keeping the fields of that question apart. A display name is not an
+    /// answer to it, and `crate::models`-side consumers of the advertisement would have to carry a
+    /// field they never read.
+    ///
+    /// `None` means **"this daemon is not steering its name"**, which is what an unconfigured
+    /// operator and every host that does not override this both say. It is not "call me nothing":
+    /// the relay leaves the stored name exactly where it is, and reading the absence as "use the
+    /// hostname" would rename every machine enrolled with `cadre login --name`.
+    ///
+    /// Never `Some("")`; an empty name would render as a blank machine row. `cadred`'s
+    /// implementation reads `~/.cadre/config.json` and normalises a blank to `None`.
+    fn default_machine_name(&self) -> Option<String> {
+        None
+    }
+
     /// 0c: inject relay-merged presence into the local broadcast.
     fn emit_external_presence(&self, presence: Presence) {
         let _ = presence;

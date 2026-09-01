@@ -71,13 +71,13 @@ func newPostgresStore(reader IdentityReader) *PostgresStore {
 
 func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Machine, error) {
 	var machine Machine
-	var workspaceID sql.NullString
+	var workspaceID, nameOverride sql.NullString
 	err := s.reader.queryRow(ctx,
-		`SELECT "id", "ownerUserId", "workspaceId", "name", "lastSeenAt", "shared"
+		`SELECT "id", "ownerUserId", "workspaceId", "name", "nameOverride", "lastSeenAt", "shared"
 		   FROM public."Machine" WHERE "id" = $1`,
 		machineID,
-	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &machine.LastSeenAt,
-		&machine.Shared)
+	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &nameOverride,
+		&machine.LastSeenAt, &machine.Shared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: machine %q", ErrNotFound, machineID)
 	}
@@ -85,6 +85,7 @@ func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Mach
 		return Machine{}, fmt.Errorf("relay: reading machine %q: %w", machineID, err)
 	}
 	machine.WorkspaceID = workspaceID.String
+	machine.NameOverride = nameOverride.String
 	return machine, nil
 }
 
@@ -420,7 +421,7 @@ func (s *PostgresStore) ListWorkspaceMembers(ctx context.Context, workspaceID st
 // still draws, which is the picture the switch exists to remove.
 func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error) {
 	rows, err := s.reader.query(ctx,
-		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."lastSeenAt", m."shared"
+		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."nameOverride", m."lastSeenAt", m."shared"
 		   FROM public."Machine" m
 		   LEFT JOIN public."Share" s
 		     ON s."machineId" = m."id" AND s."userId" = $1
@@ -437,12 +438,13 @@ func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) 
 	machines := []Machine{}
 	for rows.Next() {
 		var machine Machine
-		var workspaceID sql.NullString
+		var workspaceID, nameOverride sql.NullString
 		if err := rows.Scan(&machine.ID, &machine.OwnerUserID, &workspaceID,
-			&machine.Name, &machine.LastSeenAt, &machine.Shared); err != nil {
+			&machine.Name, &nameOverride, &machine.LastSeenAt, &machine.Shared); err != nil {
 			return nil, fmt.Errorf("relay: reading a machine of user %q: %w", userID, err)
 		}
 		machine.WorkspaceID = workspaceID.String
+		machine.NameOverride = nameOverride.String
 		machines = append(machines, machine)
 	}
 	if err := rows.Err(); err != nil {

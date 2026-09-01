@@ -1448,6 +1448,39 @@ export const MachineModelsResult = z.object({
 export type MachineModelsResultMsg = z.infer<typeof MachineModelsResult>;
 
 /**
+ * The answer to `machine.name.read`, and to a `machine.name.write` that succeeded.
+ *
+ * A write is answered with the state *after* it, for the reason {@link MachineModelsResult} is: a
+ * client never re-reads to find out what it now has, and two clients editing one machine converge
+ * on what the daemon holds rather than on what each of them sent.
+ */
+export const MachineNameResult = z.object({
+  type: z.literal("machine.name.result"),
+  /** Echoed from the command, so a client can settle the promise it made. */
+  requestId: RequestId.optional(),
+  /**
+   * The configured default name, or `null` when this machine advertises none.
+   *
+   * Not `.min(1)`, for the reason {@link MachineInfo}'s `defaultName` is not: the daemon trims and
+   * drops a blank before it gets here, and refusing one at the boundary would fail the whole result
+   * -- costing the caller a ten-second timeout in place of a value that already reads as "unset".
+   */
+  name: z.string().nullable(),
+  /**
+   * What this box would be called if nothing were configured — the value `cadre login --name`
+   * defaults to.
+   *
+   * Carried so the editor can render the fallback as a placeholder without a second round trip, and
+   * so it says what would *actually* happen at the next enrolment rather than guessing from the
+   * client's own hostname, which on a remote machine is somebody else's.
+   */
+  hostname: z.string(),
+  /** What to send back as `expectedVersion` on the next write. See {@link MachineModelVersion}. */
+  version: z.string(),
+});
+export type MachineNameResultMsg = z.infer<typeof MachineNameResult>;
+
+/**
  * The answer to `machine.providers.read`, and to a `machine.providers.write` that succeeded.
  *
  * **Everything the Providers page renders, from one reading of the machine.** `providers` is the
@@ -1593,6 +1626,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
   MachineModelsResult,
+  // Additive, and safe to drop for the reason the discovery result is: an older client never sent
+  // the command that produces it.
+  MachineNameResult,
   MachineProvidersResult,
   // Additive: an older client drops what it cannot parse, which is exactly right here — it never
   // sent the command that produces this.

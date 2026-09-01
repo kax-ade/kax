@@ -222,6 +222,42 @@ export function isWritable(state: MachineWriteAccess): boolean {
 }
 
 /**
+ * **Whether this caller may administer a machine** -- today, rename it.
+ *
+ * A separate gate from {@link useMachineWritable}, and the difference is load-bearing rather than
+ * pedantic: the relay's rename route is `CanManage`, while `permission: "write"` is `CanWrite`. A
+ * workspace *member* is `write` and not `manage`, so reusing the writable gate here would offer
+ * them a Rename button whose every use is answered with a concealed 401.
+ *
+ * # The **first** fetch fails closed here, where `isWritable` fails open
+ *
+ * The asymmetry is deliberate and follows the same argument, applied to a different cost. Failing
+ * open for the duration of one request is right for the Providers and Folders panes, where the
+ * alternative is telling an owner they lack access on no evidence and the controls are the point of
+ * the page. Renaming is one field on a page full of other things, so a moment's delay costs
+ * nothing -- while an enabled-then-refused Rename button reads as a bug in the product rather than
+ * as a permission. The set is simply empty until the first answer arrives.
+ *
+ * **A later refresh is a different case, and this does not fail closed for it.** `machineManage` is
+ * replaced wholesale by the next answer and cleared by nothing, exactly as `machineAccess` beside it
+ * is -- so while a *re*-fetch is in flight the previous verdict still stands. That is the same trade
+ * `RelayContext.machineAccess` documents ("a fetch that fails is not evidence the answer changed"),
+ * and the residue is one refused PATCH for somebody whose role was revoked mid-session. An
+ * independent review read the doc above as claiming otherwise, which it did; the behaviour is the
+ * intended one and the sentence was the defect.
+ *
+ * A **local** context has no relay to rename against at all: the machine's name lives on a relay
+ * row, so there is nothing here to change. Nothing fills that context's set, so it reads as `false`
+ * -- an invariant rather than a check, and stated here because it is load-bearing.
+ *
+ * Like every gate in this file, this is an honest UI and not the enforcement. The relay still
+ * refuses; the point is not to offer it.
+ */
+export function useMachineManageable(machineId: string): boolean {
+  return useSessionState((s) => s.machineManage.has(machineId));
+}
+
+/**
  * The sentence above the controls, as its key, or `undefined` when the page has nothing to explain.
  *
  * Four sentences rather than one, because these are four different things to say. `read` and `none`

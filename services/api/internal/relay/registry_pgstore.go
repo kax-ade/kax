@@ -472,6 +472,51 @@ func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, machineID st
 	return nil
 }
 
+// SetMachineDefaultName records what a machine's daemon says it should be called.
+//
+// `AND "name" IS DISTINCT FROM $2` is what makes the boolean meaningful rather than decorative: an
+// uplink re-announces on every reconnect, and without the predicate each of those would report a
+// change and each change would be broadcast as a rename to everyone watching the machine.
+//
+// Nothing here touches `nameOverride`. A workspace that has renamed this machine keeps its name
+// while the default moves underneath it, which is the whole of the inherit-versus-override rule --
+// and it lives in the SQL rather than in the caller so that no future call site can forget it.
+func (s *PostgresRegistryStore) SetMachineDefaultName(ctx context.Context, machineID, name string) (bool, error) {
+	return s.setMachineNameColumn(ctx,
+		`UPDATE public."Machine" SET "name" = $2 WHERE "id" = $1 AND "name" IS DISTINCT FROM $2`,
+		machineID, name, "default name")
+}
+
+// SetMachineNameOverride sets or clears a workspace's own name for a machine.
+//
+// `NULLIF($2, ”)` is the clear: the column's CHECK forbids `”`, so an empty argument can only mean
+// "drop the override" and writing it as NULL is the one spelling the constraint admits.
+func (s *PostgresRegistryStore) SetMachineNameOverride(ctx context.Context, machineID, name string) (bool, error) {
+	return s.setMachineNameColumn(ctx,
+		`UPDATE public."Machine" SET "nameOverride" = NULLIF($2, '')
+		  WHERE "id" = $1 AND "nameOverride" IS DISTINCT FROM NULLIF($2, '')`,
+		machineID, name, "name override")
+}
+
+// setMachineNameColumn runs one of the two name updates above and reports whether a row changed.
+//
+// Shared because the two differ only in their statement, and the part that is easy to get wrong --
+// reading RowsAffected rather than assuming a successful exec changed something -- is the part they
+// have in common.
+func (s *PostgresRegistryStore) setMachineNameColumn(
+	ctx context.Context, statement, machineID, name, what string,
+) (bool, error) {
+	result, err := s.writer.exec(ctx, statement, machineID, name)
+	if err != nil {
+		return false, fmt.Errorf("relay: setting the %s of machine %q: %w", what, machineID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: setting the %s of machine %q: %w", what, machineID, err)
+	}
+	return affected > 0, nil
+}
+
 // UpsertShare writes one explicit machine share.
 //
 // `ON CONFLICT DO UPDATE SET "role"` is `upsertShare`'s `update: { role }`: the composite primary

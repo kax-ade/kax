@@ -506,6 +506,54 @@ func (s *Server) announceMachineOnline(ctx context.Context, machineID string) {
 	})
 }
 
+// announceMachineUpdated emits `registry.machine.updated` for one machine, to the same audience
+// `registry.machine.online` reaches.
+//
+// `online` is read from the live uplink set rather than asserted, which is the whole difference
+// between this event and that one: a rename says nothing about whether the machine is up, and a
+// hardcoded `true` here would resurrect an offline machine in every client's roster the moment
+// somebody renamed it.
+func (s *Server) announceMachineUpdated(ctx context.Context, machineID string) {
+	machine, err := s.store.FindMachine(ctx, machineID)
+	if err != nil {
+		s.log.Debug("relay: a machine changed with no readable identity row, so nobody was told",
+			"machine", machineID, "error", err)
+		return
+	}
+	s.broadcast(machineRooms(machine), registryMachineUpdated{
+		Type:    "registry.machine.updated",
+		Machine: toMachineInfo(machine, s.machines.advertisement(machineID), s.machines.online(machineID)),
+	})
+}
+
+// reconcileMachineDefaultName applies what a daemon says it should be called, and reports whether
+// anything changed.
+//
+// **A nil `advertised` is not a rename to nothing.** It is the state of every daemon whose operator
+// has configured no name, and of every daemon built before the field existed; both mean "I am not
+// steering my name", and the answer to that is to leave the stored default exactly where it is. The
+// alternative -- reading absence as "call me by my hostname" -- would rename every machine enrolled
+// with `--name` the first time an upgraded daemon connected.
+//
+// Only `Machine.name` moves. A workspace that has renamed this machine keeps its name while the
+// default changes underneath it; that is the inherit-versus-override rule, and it is enforced in
+// SetMachineDefaultName's statement rather than here.
+func (s *Server) reconcileMachineDefaultName(ctx context.Context, machineID string, advertised *string) bool {
+	if advertised == nil || *advertised == "" {
+		return false
+	}
+	changed, err := s.registry.SetMachineDefaultName(ctx, machineID, *advertised)
+	if err != nil {
+		// Best-effort, like the mention seed: a relay that cannot write this must still admit the
+		// uplink. The cost is a machine listed under its previous default until the next connect,
+		// which is strictly better than refusing the connection over a display string.
+		s.log.Warn("relay: could not record a machine's advertised name",
+			"machine", machineID, "error", err)
+		return false
+	}
+	return changed
+}
+
 // fenceOtherUplinks hands the terminal `machine.fenced` reason to every *other* uplink for this
 // machine id and closes them.
 //
@@ -575,6 +623,12 @@ func (s *Server) onUplink(ctx context.Context, conn *Conn, data []byte) {
 		s.upsertKeyGrant(ctx, machineID, message.Grant)
 	case UplinkMentionStateKind:
 		s.onUplinkMentionState(ctx, machineID, message)
+	case UplinkMachineNameKind:
+		// Announced only when something actually moved. A daemon is free to re-send this frame, and
+		// a broadcast per send would be a rename event for a name nobody changed.
+		if s.reconcileMachineDefaultName(ctx, machineID, message.DefaultName) {
+			s.announceMachineUpdated(ctx, machineID)
+		}
 	}
 }
 
@@ -904,5 +958,10 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 	// admit the uplink. A failure costs the badges their durability until the next reconnect, which
 	// is Phase 1's behaviour, not a regression below it.
 	s.seedUplinkMentions(ctx, conn, machineID)
+	// Before the announce, deliberately: the broadcast below reads the row, so reconciling first
+	// means a daemon that changed its name while it was disconnected is announced under the new one
+	// in a single event. Reconciling after would need a second event, and every client would see
+	// the machine flicker through its old name on every reconnect.
+	s.reconcileMachineDefaultName(ctx, machineID, message.DefaultName)
 	s.announceMachineOnline(ctx, machineID)
 }

@@ -633,6 +633,50 @@ export type MachineModelsWriteCmdMsg = z.infer<typeof MachineModelsWriteCmd>;
  * half is read on the same mount. `machine.models.read` stays exactly as it is for callers that
  * want the menu alone.
  */
+/**
+ * Read this machine's **default name** — the one it advertises to every relay it is bound to, and
+ * which every workspace that has not renamed it follows.
+ *
+ * Not folded into `daemon.info` for the reason {@link MachineModelsReadCmd} is not: this is the read
+ * half of a setting somebody is editing, so it has to be askable again after a write without
+ * re-identifying the process.
+ */
+export const MachineNameReadCmd = z.object({
+  type: z.literal("machine.name.read"),
+  /** Which machine to ask. Required, for the reason {@link MachineModelsReadCmd} gives. */
+  machineId: MachineId,
+  requestId: RequestId.optional(),
+});
+export type MachineNameReadCmdMsg = z.infer<typeof MachineNameReadCmd>;
+
+/**
+ * Set or clear this machine's default name.
+ *
+ * **`null` clears it, and clearing is not "revert to hostname".** A daemon with no configured name
+ * advertises none, which leaves every relay's stored default exactly where it is. Clearing means
+ * "stop steering", not "rename everything back" — see the design note on {@link MachineNameReadCmd}'s
+ * sibling in `relay.ts`, `UplinkMachineName`.
+ *
+ * An empty string is refused rather than read as `null`, so a cleared text box and a deliberate
+ * reset stay distinguishable.
+ */
+export const MachineNameWriteCmd = z.object({
+  type: z.literal("machine.name.write"),
+  /** Which machine to configure. See {@link MachineModelsReadCmd}. */
+  machineId: MachineId,
+  /** The new default name, or `null` to stop advertising one. */
+  name: z.string().min(1).nullable(),
+  /**
+   * The `version` that came with the value this write was computed from, with exactly the semantics
+   * {@link MachineModelsWriteCmd.expectedVersion} has: present means write only if the stored value
+   * is still the one that token describes, absent means write unconditionally, and a stale token
+   * whose write is a no-op is accepted so a relay retry does not raise a spurious conflict.
+   */
+  expectedVersion: z.string().min(1).optional(),
+  requestId: RequestId.optional(),
+});
+export type MachineNameWriteCmdMsg = z.infer<typeof MachineNameWriteCmd>;
+
 export const MachineProvidersReadCmd = z.object({
   type: z.literal("machine.providers.read"),
   /** Which machine to ask. Required, for the reason {@link MachineModelsReadCmd} gives. */
@@ -742,6 +786,10 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineModelsReadCmd,
   MachineModelsRefreshCmd,
   MachineModelsWriteCmd,
+  // Additive again: a daemon that predates a configurable name answers nothing, and the client
+  // hides the field rather than offering a setting that would silently do nothing.
+  MachineNameReadCmd,
+  MachineNameWriteCmd,
   // Additive for the same reason, and the failure mode is the same: a daemon that predates the
   // Providers page answers nothing, and the client's timeout is what says so.
   MachineProvidersReadCmd,

@@ -30,6 +30,14 @@ type FixtureRegistryStore struct {
 	// outcome of a claim (nil, nil) and not an error, and a fixture that answered every claim would
 	// hide the case where a daemon presents a lease for an identity nobody enrolled.
 	machines map[string]struct{}
+	// names is the mutable half of `public."Machine"`: the two name columns, seeded from the
+	// document and thereafter written by the uplink and the rename route.
+	//
+	// It lives on the *write* side with `sessions` and `shares`, and for the identical reason: a
+	// machine an uplink has just renamed must be listed under its new name by the very next
+	// `GET /machines`, and a FixtureStore answering renames from its own frozen document would let
+	// a rename test pass while every client kept seeing the old name.
+	names map[string]machineNames
 	// grants is keyed exactly as `KeyGrant`'s composite primary key is, `keyId` included -- so a
 	// rotation accumulates here for the same reason it accumulates in Postgres. A fixture that
 	// keyed on anything narrower would let a store bug that silently drops an epoch pass the
@@ -64,6 +72,11 @@ type FixtureRegistryStore struct {
 	mentionFrom map[mentionKey]string
 }
 
+// machineNames is the pair of name columns of one `public."Machine"` row. `override` empty is NULL,
+// the same spelling `Machine.NameOverride` uses, so the fixture cannot represent a state the column
+// forbids.
+type machineNames struct{ name, override string }
+
 // mentionKey is `Mention`'s primary key minus the user, which is the map's own key.
 type mentionKey struct{ machineID, sessionID string }
 
@@ -91,11 +104,15 @@ func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
 		sessions: make(map[string]RegistrySession, len(fixture.Sessions)),
 		fences:   make(map[string]MachineFence),
 		machines: make(map[string]struct{}, len(fixture.Machines)),
+		names:    make(map[string]machineNames, len(fixture.Machines)),
 		grants:   make(map[keyGrantKey]KeyGrant),
 		shares:   make(map[shareKey]ShareRole, len(fixture.Shares)),
 	}
 	for _, machine := range fixture.Machines {
 		store.machines[machine.ID] = struct{}{}
+		// The document carries only `name`, which is the enrolment state: a default, no override.
+		// A fixture that could declare an override would be describing a rename nothing performed.
+		store.names[machine.ID] = machineNames{name: machine.Name}
 	}
 	for _, share := range fixture.Shares {
 		store.shares[shareKey{machineID: share.MachineID, userID: share.UserID}] = share.Role
@@ -297,6 +314,53 @@ func (s *FixtureRegistryStore) listKeyGrants(machineID, granteeUserID string) []
 		return grants[i].Session() < grants[j].Session()
 	})
 	return grants
+}
+
+// SetMachineDefaultName records the daemon's advertised name, reporting whether it changed.
+//
+// The no-op check reproduces the SQL's `IS DISTINCT FROM` rather than approximating it, because that
+// predicate is what keeps a reconnect from looking like a rename -- a fixture that always reported
+// `true` would let a broadcast-on-every-hello bug through the whole conformance suite.
+//
+// A machine the document never declared is left alone and reports no change, matching an UPDATE that
+// matches no row rather than inventing one.
+func (s *FixtureRegistryStore) SetMachineDefaultName(_ context.Context, machineID, name string) (bool, error) {
+	return s.setNames(machineID, func(current machineNames) machineNames {
+		current.name = name
+		return current
+	})
+}
+
+// SetMachineNameOverride sets or clears the workspace's own name, reporting whether it changed.
+// Empty is the clear, exactly as `NULLIF($2, ”)` makes it in the SQL.
+func (s *FixtureRegistryStore) SetMachineNameOverride(_ context.Context, machineID, name string) (bool, error) {
+	return s.setNames(machineID, func(current machineNames) machineNames {
+		current.override = name
+		return current
+	})
+}
+
+func (s *FixtureRegistryStore) setNames(machineID string, apply func(machineNames) machineNames) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, known := s.names[machineID]
+	if !known {
+		return false, nil
+	}
+	updated := apply(current)
+	if updated == current {
+		return false, nil
+	}
+	s.names[machineID] = updated
+	return true, nil
+}
+
+// machineNamesFor is how FixtureStore reads the columns this side owns. See the `names` field.
+func (s *FixtureRegistryStore) machineNamesFor(machineID string) (machineNames, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names, known := s.names[machineID]
+	return names, known
 }
 
 // ReplaceMachineRoleGrid rewrites one machine's grid, copying the map so a caller that reuses its

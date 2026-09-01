@@ -15,9 +15,11 @@
 import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
 import type {
   MachineAccess,
+  MachineInfo,
   MachinePermission,
   MachinePermissionSetting,
   MachineRoleGrid,
+  MachineUpdateRequest,
   WorkspaceRole,
 } from "@cadre/protocol";
 import { relayFailure } from "./errors.js";
@@ -78,6 +80,34 @@ export async function readMachineAccess(
   });
   if (!res.ok) throw await relayFailure("reading what you may do on each machine", res);
   return (await res.json()) as MachineAccess[];
+}
+
+/**
+ * Name this machine within the caller's workspace, or drop the name so it follows its daemon again.
+ *
+ * `null` is the reset and `""` is a 400 — the relay refuses a blank rather than reading it as a
+ * revert, so that a typo and an intent stay different requests. See `MachineUpdateRequest`.
+ *
+ * 401 is {@link NotOwnerError} here, as it is for the editors below and unlike
+ * {@link readMachineAccess}: the route is gated, so a refusal is a state the pane renders rather
+ * than an error to surface. The relay's uniform 401 means this layer genuinely cannot tell "not
+ * permitted" from "no such machine", and the pane must not claim to.
+ *
+ * Returns the row *after* the write, so a caller never re-reads to find out what it now has.
+ */
+export async function renameMachine(
+  relayUrl: string, identity: RelayIdentity, machineId: string, name: string | null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MachineInfo> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/machines/${machineId}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name } satisfies MachineUpdateRequest),
+  });
+  if (res.status === 401) throw new NotOwnerError();
+  if (!res.ok) throw await relayFailure("renaming this machine", res);
+  return (await res.json()) as MachineInfo;
 }
 
 export async function readMachinePermissions(

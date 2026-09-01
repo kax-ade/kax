@@ -309,6 +309,8 @@ export interface SessionState {
   machineAccess: Map<string, MachinePermission>;
   /** See {@link RelayContext.machineSharing} - which of *this user's own* machines are on offer. */
   machineSharing: Map<string, boolean>;
+  /** See {@link RelayContext.machineManage} - which machines this caller may rename. */
+  machineManage: Set<string>;
   /** See {@link RelayContext.machineAccessStatus} - whether anybody has answered, and how it went. */
   machineAccessStatus: MachineAccessStatus;
   /** See {@link ActiveProjection.relayScoped} - whether the machines here are reached over a relay. */
@@ -952,10 +954,14 @@ function loadCollapsedMachines(value: unknown): Record<string, true> {
 /**
  * The context every window starts on, and the one whose machine row is a placeholder.
  *
- * Named because two rules turn on it now rather than one: which context a stray `setMachines` lands
- * in, and which remembered name is not worth keeping.
+ * Named because three rules turn on it now: which context a stray `setMachines` lands in, which
+ * remembered name is not worth keeping, and which roster holds *this box* — the one machine whose
+ * daemon the app's own settings may configure.
+ *
+ * Exported for the third of those. A second file spelling `"local"` for itself would be a duplicate
+ * of a constant whose whole point is that one place decides it.
  */
-const LOCAL_CONTEXT_ID = "local";
+export const LOCAL_CONTEXT_ID = "local";
 
 /**
  * The remembered names, minus the one entry that should never have been written.
@@ -2363,10 +2369,24 @@ export function createSessionStore(options: {
         return;
       }
     },
-    applyRegistryEvent: (event, contextId) =>
-      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+    applyRegistryEvent: (event, contextId) => {
+      const target = contextId ?? get().active.contextId;
+      get().patchContext(target, (ctx) => {
         switch (event.type) {
           case "registry.machine.online": {
+            ctx.machines.set(event.machine.machineId, event.machine);
+            break;
+          }
+          /*
+            A row changed without its liveness changing -- today, a rename.
+
+            Handled the same way as `.online` because the payload is the same `MachineInfo`, and
+            **separately** from it because that event asserts the machine is up as part of its
+            meaning. Folding the two would resurrect an offline machine in the roster every time
+            somebody renamed it; the relay sends the real `online` here, so replacing the row is
+            enough.
+          */
+          case "registry.machine.updated": {
             ctx.machines.set(event.machine.machineId, event.machine);
             break;
           }
@@ -2382,7 +2402,25 @@ export function createSessionStore(options: {
           default:
             break;
         }
-      }),
+      });
+      /*
+        Keep the sticky name cache in step with a rename, under exactly the guards `setMachines`
+        applies: never the local context, and never a name that says nothing.
+
+        Only for `.updated`, deliberately. A rename is the one event that makes the remembered name
+        *wrong* rather than merely old, and the remembered name is what a machine renders as once it
+        has dropped off the roster -- so without this, renaming a machine and then losing it would
+        put its old name back on screen. `.online` needs nothing here: it is followed by the roster
+        push that `setMachines` already records.
+      */
+      if (event.type !== "registry.machine.updated" || target === LOCAL_CONTEXT_ID) return;
+      const name = event.machine.name.trim();
+      if (!name || name === event.machine.machineId) return;
+      const known = get().machineNames;
+      if (known[event.machine.machineId] === name) return;
+      set({ machineNames: { ...known, [event.machine.machineId]: name } });
+      saveSettings(currentSettings(get));
+    },
     removeMachineSessions: (machineId, contextId) =>
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         const droppedSessionIds = [...ctx.sessions.values()]
@@ -2645,6 +2683,16 @@ export function createSessionStore(options: {
         // a machine the reader cannot switch. See `RelayContext.machineSharing`.
         ctx.machineSharing = new Map(
           rows.flatMap((row) => (row.shared === undefined ? [] : [[row.machineId, row.shared] as const])),
+        );
+        /*
+          Derived here rather than handed in beside the rows, and that is the whole reason this
+          setter takes the response: three projections of one answer cannot come apart if one call
+          makes all three. `?? false` is the compatibility read -- a relay too old to send the field
+          has no `PATCH /machines/{id}` either, so treating its silence as "may not" is what that
+          relay would actually do.
+        */
+        ctx.machineManage = new Set(
+          rows.flatMap((row) => ((row.manage ?? false) ? [row.machineId] : [])),
         );
         // The answer *is* the status. Set here rather than by a second call from the controller, so
         // there is no ordering in which a map has landed and the readers still think it has not.

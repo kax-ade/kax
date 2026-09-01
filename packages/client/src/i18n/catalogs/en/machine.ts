@@ -28,6 +28,41 @@ export const machine = {
      */
     backToWorkspace: "Workspace settings",
     /**
+     * The machine's identity: what this workspace calls it, over what its daemon advertises.
+     *
+     * "General" rather than "Name", because the section is the natural home for the next fact about
+     * the machine itself as opposed to a subsystem of it, and a rail entry renamed later is worse
+     * than one named for the shape it will keep.
+     */
+    general: "General",
+    nameLabel: "Name in this workspace",
+    nameAria: "machine name",
+    rename: "Rename",
+    renameAria: "rename machine",
+    renameSaved: "Renamed.",
+    renameErrorAria: "rename error",
+    /**
+     * Says who *may*, not merely that you may not: a disabled control with no addressee leaves the
+     * reader wondering whether it is broken. Matches the relay's actual gate, which is `CanManage`
+     * over the machine -- its owner and the workspace's managers -- and not `CanWrite`.
+     */
+    renameDenied: "Only the machine's owner and this workspace's admins can rename it.",
+    resetName: "Reset to default",
+    resetNameAria: "reset machine name to its default",
+    /**
+     * The three helper lines under the field, and the reason there are three.
+     *
+     * The inherit-versus-override rule is a promise about the *future* -- an un-renamed workspace
+     * moves when the machine's default moves -- and a reader can only be held to a promise the page
+     * states. So the line always names the default, and says which side of the rule you are on.
+     *
+     * The third is for a relay too old to send `defaultName`, which is also one with no rename
+     * route: it states the rule without inventing a value this build cannot know.
+     */
+    nameHintFollowing: "Following this machine's own name ({{default}}). Renaming here overrides it for this workspace only.",
+    nameHintOverridden: "This workspace's own name. The machine calls itself {{default}}; reset to follow it again.",
+    nameHintUnknown: "Renaming here changes what this workspace calls the machine, and nothing else.",
+    /**
      * The machine's own session-list order and horizon, which the row's `...` used to carry.
      * Named for what it changes -- what you see of this machine -- rather than "Chat list", which
      * would be naming another surface from inside this one.

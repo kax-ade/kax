@@ -988,6 +988,12 @@
           "$ref": "#/$defs/MachineModelsWriteCmd"
         },
         {
+          "$ref": "#/$defs/MachineNameReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineNameWriteCmd"
+        },
+        {
           "$ref": "#/$defs/MachineProvidersReadCmd"
         },
         {
@@ -1259,6 +1265,9 @@
         },
         {
           "$ref": "#/$defs/MachineModelsResult"
+        },
+        {
+          "$ref": "#/$defs/MachineNameResult"
         },
         {
           "$ref": "#/$defs/MachineProvidersResult"
@@ -3077,6 +3086,9 @@
         },
         "shared": {
           "type": "boolean"
+        },
+        "manage": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3159,6 +3171,12 @@
         },
         "name": {
           "type": "string"
+        },
+        "defaultName": {
+          "type": "string"
+        },
+        "nameOverridden": {
+          "type": "boolean"
         },
         "online": {
           "type": "boolean"
@@ -3453,6 +3471,93 @@
         "machineId",
         "vendor",
         "ids"
+      ],
+      "additionalProperties": true
+    },
+    "MachineNameReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.name.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": true
+    },
+    "MachineNameResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.name.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "hostname",
+        "version"
+      ],
+      "additionalProperties": true
+    },
+    "MachineNameWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.name.write"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "name"
       ],
       "additionalProperties": true
     },
@@ -3856,6 +3961,26 @@
       },
       "required": [
         "shared"
+      ],
+      "additionalProperties": true
+    },
+    "MachineUpdateRequest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name"
       ],
       "additionalProperties": true
     },
@@ -5490,6 +5615,9 @@
         },
         {
           "$ref": "#/$defs/RegistrySessionRemoved"
+        },
+        {
+          "$ref": "#/$defs/RegistryMachineUpdated"
         }
       ]
     },
@@ -5516,6 +5644,23 @@
         "type": {
           "type": "string",
           "const": "registry.machine.online"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineInfo"
+        }
+      },
+      "required": [
+        "type",
+        "machine"
+      ],
+      "additionalProperties": true
+    },
+    "RegistryMachineUpdated": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "registry.machine.updated"
         },
         "machine": {
           "$ref": "#/$defs/MachineInfo"
@@ -7938,6 +8083,10 @@
         "pathStyle": {
           "$ref": "#/$defs/PathStyleField"
         },
+        "defaultName": {
+          "type": "string",
+          "minLength": 1
+        },
         "fenceEpoch": {
           "$ref": "#/$defs/Shared_fenceEpoch"
         },
@@ -7965,6 +8114,31 @@
       "required": [
         "type",
         "grant"
+      ],
+      "additionalProperties": true
+    },
+    "UplinkMachineName": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "uplink.machine.name"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "name"
       ],
       "additionalProperties": true
     },
@@ -8015,6 +8189,9 @@
         },
         {
           "$ref": "#/$defs/UplinkMentionState"
+        },
+        {
+          "$ref": "#/$defs/UplinkMachineName"
         }
       ]
     },

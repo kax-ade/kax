@@ -151,6 +151,10 @@ pub struct DaemonHost {
     /// Answers the `machine.models.*` pair when set. Optional for the same reason `projects` is:
     /// the tests that only exercise `daemon.info` build a host with nothing else attached.
     models: Option<Arc<crate::models::ModelsStore>>,
+    /// Answers the `machine.name.*` pair when set. Optional like `models`, and absent means the
+    /// command falls through rather than being answered wrongly -- a daemon built without one
+    /// cannot say what this box is called, and its caller's timeout is what says so.
+    machine_name: Option<Arc<crate::machine_name::MachineNameStore>>,
     /// Re-harvests the vendor model lists for `machine.models.refresh`. Optional like `models`, and
     /// absent means the command is *refused* rather than answered from the memo — a refresh that
     /// silently returned the stale list would be indistinguishable from one that worked.
@@ -219,6 +223,7 @@ impl DaemonHost {
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             default_binding: DefaultBinding::unset(),
             models: None,
+            machine_name: None,
             search: None,
             history: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
@@ -240,6 +245,16 @@ impl DaemonHost {
     ) -> Self {
         self.models = Some(store);
         self.advertised_models = advertised;
+        self
+    }
+
+    /// Answer `machine.name.read` / `machine.name.write` from this store.
+    ///
+    /// The store carries the uplink broadcast with it, so a write over the local socket reaches
+    /// every relay this daemon is bound to without this host knowing any of them exist.
+    #[must_use]
+    pub fn with_machine_name(mut self, store: Arc<crate::machine_name::MachineNameStore>) -> Self {
+        self.machine_name = Some(store);
         self
     }
 
@@ -552,6 +567,21 @@ impl SessionHost for DaemonHost {
                     &*self.now,
                 ));
                 return;
+            }
+            // The machine's own name, gated the same way and for the same reason: the local socket
+            // is the person at the keyboard, so the write permit is unconditional here and the
+            // relay path applies the machine share role instead.
+            ClientCommand::MachineNameReadCmd(_) | ClientCommand::MachineNameWriteCmd(_) => {
+                if let Some(store) = &self.machine_name {
+                    if let Some(event) =
+                        crate::machine_name::answer(store, true, &*self.now, &command)
+                    {
+                        ctx.reply(&event);
+                        return;
+                    }
+                }
+                // No store attached: fall through rather than reply, exactly as the models pair
+                // does. A silent success would be worse than the caller's own timeout.
             }
             // The Providers page's own pair, gated the same way and for the same reason: the local
             // socket is the person at the keyboard, so the write permit is unconditional here and

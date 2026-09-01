@@ -77,26 +77,23 @@ fn not_signed_in_to_enroll(relay_url: &str, signed_in_to: Option<&str>) -> Strin
 /// This is the one place in the port with no TypeScript to copy, so it is a **judgement**: the
 /// value ends up as the machine's display name on the relay, and only the last fallback could
 /// differ from what Node would have said.
+/// What `--name` defaults to: the operator's configured machine name, or this box's hostname.
+///
+/// Enrolment and `machine.name.write` therefore agree about what "the default" is, which is the
+/// property that makes the setting worth having -- a box named once is named for every workspace it
+/// later joins, rather than only for the ones enrolled after somebody remembered `--name`.
+///
+/// The relay reads the enrolled value as the machine's *default* rather than as an override, so a
+/// `--name` given explicitly here is still followed by a later change to the setting. See
+/// `services/api/migrations/00011_machine_name_override.sql`.
+#[must_use]
+pub fn default_machine_name() -> String {
+    cadred::paths::read_machine_name(&cadred::paths::default_config_dir()).unwrap_or_else(hostname)
+}
+
 #[must_use]
 pub fn hostname() -> String {
-    if let Ok(name) = std::env::var("COMPUTERNAME") {
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    if let Ok(name) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
-        let name = name.trim();
-        if !name.is_empty() {
-            return name.to_string();
-        }
-    }
-    if let Ok(output) = std::process::Command::new("hostname").output() {
-        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    "localhost".to_string()
+    cadred::machine_name::hostname_fallback()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +154,7 @@ pub fn run_pair() -> u8 {
 }
 
 pub async fn run_login(args: &LoginArgs) -> u8 {
-    let parsed = match parse_login_args(args, &hostname()) {
+    let parsed = match parse_login_args(args, &default_machine_name()) {
         Ok(parsed) => parsed,
         Err(message) => return usage_refusal(&message),
     };

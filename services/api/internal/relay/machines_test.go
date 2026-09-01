@@ -253,6 +253,17 @@ func TestTheMachineRefusalsAreByteIdentical(t *testing.T) {
 		conceals         string
 	}{
 		{
+			// Not owner-only, unlike every other row here: the gate is `CanManage` over the machine.
+			// It conceals the same two facts regardless, and joins this table rather than asserting
+			// byte-identity in a file of its own -- one table is what keeps the routes from drifting.
+			name: "PATCH /machines/{id}", method: http.MethodPatch,
+			unknownPath:      "/machines/m-nope",
+			unauthorisedPath: "/machines/" + testMachine,
+			unknownBody:      map[string]any{"name": "renamed"},
+			unauthorisedBody: map[string]any{"name": "renamed"},
+			conceals:         "machine existence, and that workspace membership is not enough here",
+		},
+		{
 			name: "GET /machines/{id}/sessions", method: http.MethodGet,
 			unknownPath: "/machines/m-nope/sessions", unauthorisedPath: "/machines/" + testMachine + "/sessions",
 			conceals: "machine existence",

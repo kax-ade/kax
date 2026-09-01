@@ -207,6 +207,7 @@ const (
 	UplinkPresenceKind       UplinkKind = "uplink.presence"
 	UplinkKeyGrantKind       UplinkKind = "uplink.key.grant"
 	UplinkMentionStateKind   UplinkKind = "uplink.mention.state"
+	UplinkMachineNameKind    UplinkKind = "uplink.machine.name"
 )
 
 // UplinkMessage is the decoded union. One struct with the discriminant checked, like RoomRequest:
@@ -252,6 +253,14 @@ type UplinkMessage struct {
 	Pending map[string]int
 	// MentionFrom is who sent the message that caused the change; "" when not stated.
 	MentionFrom string
+	// DefaultName is the name the daemon advertises for itself, carried by Hello and by
+	// MachineName. **nil is not "no name"** -- it is "this daemon is not steering its name", which
+	// is what an unconfigured daemon and every daemon older than the field both say, and the relay
+	// answers by leaving the stored default alone.
+	//
+	// On a MachineName frame a non-nil pointer to `""` is impossible (the schema is
+	// `.min(1).nullable()`), so the pointer alone carries the whole distinction.
+	DefaultName *string
 }
 
 // KeyGrant is `packages/protocol/src/relay.ts`'s `KeyGrant`: one symmetric scope key, boxed from a
@@ -462,6 +471,22 @@ func DecodeUplinkMessage(data json.RawMessage) (UplinkMessage, error) {
 			message.MentionFrom = *from
 		}
 		return message, nil
+	case UplinkMachineNameKind:
+		// `z.string().min(1).nullable()`: required, and `null` is a real value meaning "stop
+		// steering". Absent is not the same thing and is refused -- a frame whose whole content is
+		// one member must carry it.
+		raw, present := members["name"]
+		if !present {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		if string(raw) == "null" {
+			return UplinkMessage{Kind: UplinkMachineNameKind}, nil
+		}
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil || name == "" {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		return UplinkMessage{Kind: UplinkMachineNameKind, DefaultName: &name}, nil
 	default:
 		return UplinkMessage{}, ErrMalformedPayload
 	}
@@ -644,6 +669,15 @@ func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error
 	}
 	message.FenceEpoch = epoch
 	message.WriterID = writerID
+
+	// `z.string().min(1).optional()`. Strict like every other optional member here: absent is fine,
+	// present-and-wrong fails the hello rather than being read as absent. `""` is present-and-wrong
+	// -- an empty default would render as a blank machine row.
+	defaultName, ok := optionalString(members, "defaultName", 1)
+	if !ok {
+		return UplinkMessage{}, ErrMalformedPayload
+	}
+	message.DefaultName = defaultName
 	return message, nil
 }
 
@@ -705,11 +739,21 @@ func decodeViewers(raw json.RawMessage) ([]PresenceViewer, error) {
 
 // MachineInfo is what a client is told about a machine.
 type MachineInfo struct {
-	MachineID    string   `json:"machineId"`
-	Name         string   `json:"name"`
-	Online       bool     `json:"online"`
-	LastSeenAt   string   `json:"lastSeenAt"`
-	Capabilities []Vendor `json:"capabilities"`
+	MachineID string `json:"machineId"`
+	// Name is the *effective* name -- `Machine.EffectiveName()`, not the `name` column. The relay
+	// resolves the override here so that no client has to know the rule.
+	Name string `json:"name"`
+	// DefaultName is the daemon's own advertised name, which every workspace that has not renamed
+	// this machine follows. Always sent, including when it equals Name: a UI that offers "reset to
+	// default" has to be able to say what the default *is*.
+	DefaultName string `json:"defaultName"`
+	// NameOverridden says whether Name is this workspace's choice rather than DefaultName. Sent
+	// unconditionally rather than `omitempty`, because `false` is a real answer here and dropping
+	// the key would make "not overridden" indistinguishable from "relay too old to know".
+	NameOverridden bool     `json:"nameOverridden"`
+	Online         bool     `json:"online"`
+	LastSeenAt     string   `json:"lastSeenAt"`
+	Capabilities   []Vendor `json:"capabilities"`
 	// Adapters is omitted entirely when the machine never advertised modes. Never `[]` in that
 	// case: `omitempty` on a nil slice drops the key, which is the only spelling that means "not
 	// advertised" identically on both implementations.
@@ -733,8 +777,12 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 	}
 	return MachineInfo{
 		MachineID: machine.ID,
-		Name:      machine.Name,
-		Online:    online,
+		// The one place the override is resolved. Every reader -- `GET /machines`,
+		// `registry.machine.online`, `registry.machine.updated` -- comes through here.
+		Name:           machine.EffectiveName(),
+		DefaultName:    machine.Name,
+		NameOverridden: machine.NameOverride != "",
+		Online:         online,
 		// UTC with a `Z` offset, which is what `new Date(ms).toISOString()` produces and what
 		// `Timestamp`'s `{offset:true}` requires. Millisecond precision, matching the column.
 		LastSeenAt:   machine.LastSeenAt.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
@@ -794,6 +842,13 @@ type registrySessionRemoved struct {
 }
 
 type registryMachineOnline struct {
+	Type    string      `json:"type"`
+	Machine MachineInfo `json:"machine"`
+}
+
+// registryMachineUpdated is `registry.machine.updated`: a machine's row changed without its
+// liveness changing. Same payload as the online event, different claim -- see the schema.
+type registryMachineUpdated struct {
 	Type    string      `json:"type"`
 	Machine MachineInfo `json:"machine"`
 }
