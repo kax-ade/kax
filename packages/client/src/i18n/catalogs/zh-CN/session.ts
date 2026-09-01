@@ -95,6 +95,7 @@ export const session = {
     collapseAria: "折叠 {{machine}}",
     expandAria: "展开 {{machine}}",
     sessionCountTitle: "{{count}} 个会话",
+    sessionCountLoading: "正在统计此机器上的会话…",
     machineMenuAria: "{{machine}} 的更多操作",
     sortByLabel: "排序方式",
     showLabel: "显示范围",

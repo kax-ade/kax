@@ -3450,3 +3450,146 @@ describe("what this caller may do on each machine", () => {
     expect(store.getState().contexts.get(server.serverId)?.machineAccessStatus).toBe("unasked");
   });
 });
+
+/**
+ * **Which machines we are still waiting on for a session list**, which is what a row needs before it
+ * can choose between a count and a spinner.
+ *
+ * The *answer* cannot be attributed from the frame itself: `session.list.result` with `sessions: []`
+ * names no machine anywhere in its payload, so a machine that answered with nothing and one that has
+ * not answered send identical bytes. `MultiMachineTransport.onMachineEvent` is what attributes it
+ * over a fan-out, and its own tests cover that channel.
+ *
+ * These cover the two transports with no channel of their own - where the *connection* is the
+ * attribution - and the lifecycle rule that stops a question outliving the connection that asked it.
+ */
+describe("machines with a session list outstanding", () => {
+  it("asks the local daemon, and settles on an empty answer", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+
+    await controller.connect();
+    // Asked as part of the handshake, so the row spins rather than claiming a zero.
+    expect(store.getState().awaitingSessionList.has("local")).toBe(true);
+
+    // The empty answer is the whole point: nothing in this frame names a machine.
+    engine.fire({ type: "session.list.result", sessions: [] });
+
+    expect(store.getState().awaitingSessionList.has("local")).toBe(false);
+    controller.dispose?.();
+  });
+
+  /*
+    And the answer settles the id the row actually carries. `daemon.info.result` renames the local row
+    from the `"local"` seed to the cuid it stamps its work with; an answer that settled only the seed
+    would leave the renamed row spinning for the life of the window.
+  */
+  it("settles the id the local row has adopted", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+    await controller.connect();
+
+    engine.fire({
+      type: "daemon.info.result",
+      machineId: "cm-adopted",
+      capabilities: ["claude"],
+      bindings: [],
+    } as unknown as DaemonInfoResultMsg);
+    // The question moved with the row's new name, so it is *still* outstanding - the answer has not
+    // arrived, and adoption is not an answer.
+    expect(store.getState().awaitingSessionList).toEqual(new Set(["cm-adopted"]));
+
+    engine.fire({ type: "session.list.result", sessions: [] });
+
+    expect(selectLocalMachineId(store.getState())).toBe("cm-adopted");
+    /*
+      Empty, not merely "the adopted id is gone". Settling only the new name would leave the `"local"`
+      seed waiting for an answer nothing will ever file under it - invisible on this roster of one,
+      and exactly the sort of leak that becomes a permanent spinner the first time an id is reused.
+    */
+    expect(store.getState().awaitingSessionList.size).toBe(0);
+    controller.dispose?.();
+  });
+
+  /*
+    A dial that never connected asked nothing, so nothing is outstanding.
+
+    `addMachine` resolves either way and declines outright for a machine inside its backoff window,
+    so the question is recorded optimistically before the call. `refusingRelay` fails every dial,
+    which is the production shape of "the pool could not ask" - and a row left waiting on a request
+    nobody made spins for as long as the window is open.
+  */
+  it("takes the question back when the dial never got as far as asking", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createSessionStore();
+      activateRelayServer(store);
+      // Every request refused, which is what makes every dial fail: the pool cannot get as far as
+      // sending `session.list` to anybody.
+      const refusing = vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+      const controller = createController(store, fakeEngine(), {
+        fetchImpl: refusing as unknown as typeof fetch,
+        reconnect: { enabled: false },
+        orgRetry: { enabled: false },
+      });
+      await controller.connectRelayFanout();
+      store.getState().setMachines([{
+        machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "",
+      }], selectActiveServer(store.getState())!.serverId);
+
+      // Settles the dial (challenge, verify) without moving the clock.
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(store.getState().machineDialFailures.has("m-1")).toBe(true);
+      expect(store.getState().awaitingSessionList.has("m-1")).toBe(false);
+      controller.dispose?.();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /* A single-machine relay dial needs no channel: the caller chose the machine. */
+  it("asks and settles the machine a single-machine dial was pointed at", async () => {
+    const store = createSessionStore();
+    activateRelayServer(store);
+    const engine = fakeEngine();
+    const fetchImpl = fakeRelayFetch({
+      "/org": () => ({ body: { workspaces: [] } }),
+      "/machines/access": () => ({ body: [] }),
+    });
+    const controller = createController(store, engine, { fetchImpl, reconnect: { enabled: false } });
+
+    await controller.connectRelay("m-1");
+    expect(store.getState().awaitingSessionList.has("m-1")).toBe(true);
+
+    engine.fire({ type: "session.list.result", sessions: [] });
+
+    expect(store.getState().awaitingSessionList.has("m-1")).toBe(false);
+    controller.dispose?.();
+  });
+
+  /*
+    A question belongs to the connection that asked it. Carried across a teardown it would spin every
+    row of the next connection from the moment it appeared, on questions nobody had asked it - and only
+    a fresh answer could clear that, which a machine that is never dialled will never send.
+  */
+  it("forgets every outstanding question when the connection goes", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+    await controller.connect();
+    expect(store.getState().awaitingSessionList.size).toBe(1);
+
+    await controller.disconnect();
+
+    expect(store.getState().awaitingSessionList.size).toBe(0);
+    controller.dispose?.();
+  });
+
+  /* Nothing is outstanding before anything asks: a fresh store never spins. */
+  it("has nothing outstanding on a store nobody has connected", () => {
+    expect(createSessionStore().getState().awaitingSessionList.size).toBe(0);
+  });
+});

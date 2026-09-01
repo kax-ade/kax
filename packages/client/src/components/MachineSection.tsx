@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { useT } from "../i18n/index.js";
+import { useSessionState } from "../react/context.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
 import { MachineNewChatButton } from "./MachineNewChatButton.js";
@@ -11,6 +12,41 @@ import { MachineStatusDot } from "./MachineRowMarks.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
+
+/**
+ * **Is this machine's session count still outstanding?**
+ *
+ * Read from the store here rather than threaded through `buildChatListModel`, which is the pattern
+ * the rest of this row already follows: `MachineStatusDot` takes a `machineId` and asks
+ * `useMachinePermission` itself. A per-machine fact that only one row needs does not belong in the
+ * pure model, and `ChatListInput` would have grown two more inputs to carry it.
+ *
+ * The store answers the first half -- `awaitingSessionList` holds the machines a session list has
+ * been asked of and not heard back from -- and it is a *positive* record, so a row is quiet unless
+ * something really asked. That is what keeps fixtures, scenarios and screenshots free of spinners
+ * without any of them having to say so.
+ *
+ * Three further rows never spin, and each `false` is a different statement:
+ *
+ * - the **enrol offer** (`pending`) has no machine to ask, so there is nothing outstanding;
+ * - a **synthetic off-roster** row (`!known`) was invented from sessions the client already holds -
+ *   nothing will ever answer for it, and it has its sessions by construction;
+ * - an **unreachable** one (a recorded dial failure) is a machine we could not *ask*. The dot
+ *   already says so in red, and a spinner beside it would read as progress where the pool is sitting
+ *   in a backoff.
+ *
+ * `online` is deliberately **not** among them. A machine can go offline with a question outstanding,
+ * and the honest reading of that is still "we asked and have not heard" -- `forgetMachine` settles
+ * the question when the pool actually drops it, which is the event that ends the wait.
+ */
+export function useMachineSessionsPending(
+  host: Pick<HostGroup, "machineId" | "online" | "known" | "pending">,
+): boolean {
+  const awaiting = useSessionState((s) => s.awaitingSessionList.has(host.machineId));
+  const unreachable = useSessionState((s) => s.machineDialFailures.has(host.machineId));
+  if (host.pending === true || !host.known || unreachable) return false;
+  return awaiting;
+}
 
 /**
  * One machine's block in the chat list: a header naming the box, and its sessions under it.
@@ -89,6 +125,7 @@ export function MachineSection({
   const t = useT();
   const { collapsed, toggle } = useMachineCollapse(host.machineId);
   const count = host.sessions.length;
+  const sessionsPending = useMachineSessionsPending(host);
   const thisMachineId = useThisMachineId();
   /**
    * Where the context menu is open, or `null`.
@@ -237,17 +274,49 @@ export function MachineSection({
             screen reader announcing a blank element between the name and the count would be reading
             out a margin. */}
         <span aria-hidden className="flex-1" />
-        {/* Only while folded, and only when there is something to count. A collapsed machine that
-            said nothing would be indistinguishable from an empty one, which is the whole thing a
-            fold is supposed to let you skip past safely. */}
-        {collapsed && count > 0 ? (
+        {/*
+          **Always**, folded or not, and including a bare zero.
+
+          It used to be folded-only, on the reasoning that a machine whose rows you can see does not
+          need to be told how many there are. True, and beside the point: the count is what makes the
+          row comparable to the rows *above and below* it, and a number that appears only in one
+          state cannot be scanned down a column. It also made the header's contents depend on a fold,
+          so the one place a reader looks for "how much is on this box" moved as they worked.
+
+          Zero is shown for the same reason, and it is a real answer here rather than an absence: a
+          machine in the workspace with nothing in the selected project is exactly the row somebody
+          is deciding whether to start work on.
+
+          One slot, two renderings, and the slot is what is load-bearing: `MachineSection.test.tsx`
+          pins the header's child order, so the spinner replaces the number *in place* rather than
+          appearing beside it - otherwise the `+` would slide under the cursor as an answer lands.
+
+          **The enrol offer is the one row with neither.** `pending` is a box that is not on the relay
+          yet, so it has no machine whose sessions could be counted: `host.sessions` is empty by
+          construction, and drawing "0 sessions" there would state a result about a machine that does
+          not exist. It gets no spinner either, for the same reason - there is nothing to ask.
+          (Raised by an independent review.)
+        */}
+        {host.pending === true ? null : sessionsPending ? (
+          /* Wrapped, not labelled directly: a lucide icon takes no `title`, and an `aria-label` on a
+             bare `<svg>` labels a node assistive tech may skip. The same span-around-glyph shape
+             `ThisMachineIcon` and `MachinePermissionIcon` use, for the reason they state. */
+          <span
+            role="img"
+            aria-label={t("session.chatList.sessionCountLoading")}
+            title={t("session.chatList.sessionCountLoading")}
+            className="inline-flex shrink-0 text-muted-foreground"
+          >
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+          </span>
+        ) : (
           <span
             className="shrink-0 tabular-nums"
             title={t("session.chatList.sessionCountTitle", { count: String(count) })}
           >
             {count}
           </span>
-        ) : null}
+        )}
         {/* Renders nothing until the relay has answered, which is why it needs no guard here: see its
             own note on why "not asked yet" must not be painted as a refusal. On the row rather than
             under it now, so the answer landing no longer changes the header's height. */}

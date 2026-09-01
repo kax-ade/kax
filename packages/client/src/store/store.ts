@@ -412,6 +412,36 @@ export interface SessionState {
    */
   machineDialFailures: Map<string, MachineDialFailure>;
   /**
+   * Machines this client has **asked** for a session list and not yet heard from.
+   *
+   * Beside {@link machineDialFailures} and global for its reason, word for word: this is what *this
+   * client* is waiting on, not what the registry says. It shares that field's lifecycle exactly --
+   * `disposeFanoutReconciler` clears both, because a pool being let go takes every question it asked
+   * with it and the next one starts from nothing outstanding.
+   *
+   * # Why the session map cannot answer this
+   *
+   * The same ambiguity `machineAccessStatus` exists to remove, one subsystem over: a machine with no
+   * sessions and a machine that has not replied both leave `sessions` with nothing under their id.
+   * The frames are byte-identical too -- `session.list.result` with `sessions: []` names no machine
+   * anywhere in its payload -- so the *answer* has to be attributed by the transport, which knows
+   * which subscription a frame arrived on. See `MultiMachineTransport.onMachineEvent`.
+   *
+   * # It records the question, not the absence of an answer
+   *
+   * The obvious shape is the mirror of this -- "machines that have answered" -- and it is wrong in a
+   * way worth recording, because the first draft of this feature used it. Absence then means
+   * "waiting", so **every** surface that puts a roster in the store has to remember to say that its
+   * machines have replied, or its rows spin forever: `scenarios/seed.ts`, four test harnesses, and
+   * every future call site. One missed writer is a permanent spinner over sessions that are sitting
+   * right there on screen.
+   *
+   * Recording the question inverts that. Nothing is outstanding unless something asked, so a seeded
+   * store, a fixture and a screenshot are all quiet by construction, and a missed writer costs the
+   * spinner rather than inventing one. The failure direction is the whole argument.
+   */
+  awaitingSessionList: Set<string>;
+  /**
    * Machines the relay has refused this user a decryption key for, keyed by `machineId`, holding
    * the relay's own words.
    *
@@ -540,6 +570,18 @@ export interface SessionState {
   setMachineKeyRefusal(machineId: string, reason?: string): void;
   /** Forget every unreachable machine - what tearing the pool down does. */
   clearMachineDialFailures(): void;
+  /**
+   * A session list has been asked of this machine. See {@link SessionState.awaitingSessionList}.
+   *
+   * Both of these are idempotent and cheap on a repeat: a reconnect re-asks and re-answers for every
+   * machine, and publishing a new Set for a fact already held would rebuild the chat list for
+   * nothing.
+   */
+  awaitSessionList(machineId: string): void;
+  /** That machine answered (or is gone). Nothing is outstanding for it any more. */
+  settleSessionList(machineId: string): void;
+  /** Nothing is outstanding at all - what tearing the pool down does, beside its dial failures. */
+  clearAwaitedSessionLists(): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
@@ -1841,6 +1883,7 @@ export function createSessionStore(options: {
     activeSessionId: undefined,
     sendFailures: new Map<string, SendFailure>(),
     machineDialFailures: new Map<string, MachineDialFailure>(),
+    awaitingSessionList: new Set<string>(),
     machineKeyRefusals: new Map<string, string>(),
     ptyIdle: new Map<string, boolean>(),
     queues: new Map<string, readonly QueueEntry[]>(),
@@ -1956,6 +1999,23 @@ export function createSessionStore(options: {
       return { machineDialFailures };
     }),
     clearMachineDialFailures: () => set((s) => (s.machineDialFailures.size === 0 ? s : { machineDialFailures: new Map() })),
+    awaitSessionList: (machineId) => set((s) => {
+      // The same no-needless-notification rule as `setMachineDialFailure` above, and for the same
+      // reason: these are written from the dial and from a transport callback, both of which repeat,
+      // and a fresh Set would invalidate every selector over it and rebuild the chat list for a fact
+      // we already held.
+      if (s.awaitingSessionList.has(machineId)) return s;
+      return { awaitingSessionList: new Set(s.awaitingSessionList).add(machineId) };
+    }),
+    settleSessionList: (machineId) => set((s) => {
+      if (!s.awaitingSessionList.has(machineId)) return s;
+      const awaitingSessionList = new Set(s.awaitingSessionList);
+      awaitingSessionList.delete(machineId);
+      return { awaitingSessionList };
+    }),
+    clearAwaitedSessionLists: () => set((s) => (
+      s.awaitingSessionList.size === 0 ? s : { awaitingSessionList: new Set() }
+    )),
     setMachineKeyRefusal: (machineId, reason) => set((s) => {
       if ((s.machineKeyRefusals.get(machineId) ?? undefined) === reason) return s;
       const machineKeyRefusals = new Map(s.machineKeyRefusals);
