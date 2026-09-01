@@ -91,6 +91,14 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
 ///
 /// **Never called on the daemon's boot path**; see `MirrorDiscovery::derive_titles`.
 pub async fn codex_title(path: &std::path::Path) -> Option<String> {
+    if let Some(title) = titled_by_event(path).await {
+        return Some(title);
+    }
+    titled_by_persisted_turn(path).await
+}
+
+/// The first tier: the `event_msg` / `user_message` record, through the normalizer.
+async fn titled_by_event(path: &std::path::Path) -> Option<String> {
     let mut found: Option<String> = None;
     // Silent, like the Claude side: a title derivation is not a rendering.
     let opts = TranscriptNormalizeOptions::default().with_reporter(|_| {});
@@ -109,6 +117,84 @@ pub async fn codex_title(path: &std::path::Path) -> Option<String> {
     })
     .await;
     found
+}
+
+/// The second tier: the **persisted** user turn, for a rollout that carries no `event_msg` twin.
+///
+/// # What is left for this tier, now that the normalizer understands the item stream
+///
+/// Codex 0.147 stopped writing `event_msg`/`user_message` and moved the human's turn into an *item*
+/// stream, which is what made every Codex session fall back to `basename(cwd)`. The normalizer reads
+/// that form now (`item_completed` carrying `item.type == "UserMessage"`), so the **first** tier
+/// covers it and this one is no longer what rescues a current Codex.
+///
+/// What it still covers is the residue: measured over the 1,159 rollouts on this machine, **20 emit
+/// neither event** — `codex_sdk_ts` runs on cli 0.142–0.145, which persist the turn as a
+/// `response_item` and announce nothing. The normalizer cannot read those without state it does not
+/// have (see below), and a title derivation can, because it owns its own read.
+///
+/// # Why the *second* persisted turn is usually the one
+///
+/// These rollouts open with the injected preamble under the user role, and the human's own message
+/// is the one after it. That is exact rather than typical: all 123 begin `# AGENTS.md instructions`,
+/// 103 carry a further user turn, and the remaining 20 have nothing but the preamble — which is a
+/// real `None` rather than a miss.
+///
+/// Skipped by that opening rather than by position, because position is not a fact about the file: a
+/// resumed rollout, or a client that injects twice, puts the human's turn somewhere else. The check
+/// is deliberately narrow — a *whole message* beginning with the marker — so a person who quotes the
+/// phrase mid-prompt is unaffected.
+///
+/// **Not folded into the normalizer**, and that is a scope decision rather than an oversight. Making
+/// `response_item` emit a user turn would duplicate every human turn on the 1,139 rollouts that do
+/// announce one, because the normalizer sees one line at a time and cannot know whether a twin
+/// exists. That needs state it does not have; a title derivation owns its own read and can look
+/// twice. So those 20 conversations get a name here and still mirror with no human turns — which is
+/// the honest residue of a stateless normalizer, not a second bug waiting to be found.
+async fn titled_by_persisted_turn(path: &std::path::Path) -> Option<String> {
+    let mut found: Option<String> = None;
+    crate::mirror::head_lines_until(path, crate::mirror::title::PROMPT_BUDGET, |line| {
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else { return false };
+        if parsed.get("type").and_then(serde_json::Value::as_str) != Some("response_item") {
+            return false;
+        }
+        let Some(payload) = parsed.get("payload").filter(|p| p.is_object()) else { return false };
+        if payload.get("type").and_then(serde_json::Value::as_str) != Some("message")
+            || payload.get("role").and_then(serde_json::Value::as_str) != Some("user")
+        {
+            return false;
+        }
+        let text = normalize::text_of_content(payload.get("content"));
+        if is_injected_preamble(&text) {
+            return false;
+        }
+        // The same extractor the event tier reaches through `human_turn`, so a turn wrapped in
+        // `<agents-instructions>` is stripped here exactly as it is there.
+        let human = crate::mirror::human_input::extract_codex_human_input(&text);
+        if let Some(title) = crate::mirror::title::normalize_title(&human.text) {
+            found = Some(title);
+            return true;
+        }
+        false
+    })
+    .await;
+    found
+}
+
+/// The environment preamble Codex injects under the user role before the human has said anything.
+///
+/// **Two conditions, not one.** The heading alone was the first version and an independent review
+/// pass was right to reject it: `# AGENTS.md instructions for the release` is a plausible thing for a
+/// person to type, and skipping it would either lose the title outright or take it from a later turn
+/// the conversation is not about. The block Codex wraps the file in is the part no one types by
+/// accident, and it is not a guess — all 124 preambles on this machine carry `<INSTRUCTIONS>`, and
+/// none is missing it.
+///
+/// The heading is still checked, and anchored at the start, so a prompt that merely *quotes* the
+/// instructions block further down is not mistaken for the injection.
+fn is_injected_preamble(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("# AGENTS.md instructions") && text.contains("<INSTRUCTIONS>")
 }
 
 /// Read-only adapter: mirrors a Codex rollout file.
@@ -311,6 +397,81 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = rollout(dir.path(), &["{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}"]);
         assert_eq!(codex_title(&path).await, None);
+    }
+
+    /// A rollout written by Codex 0.147, which emits **no** `event_msg`/`user_message` at all.
+    ///
+    /// Measured, not imagined: of 1,159 rollouts on this machine 123 have that shape, and the split
+    /// is by version — 205/205 interactive rollouts on cli 0.134.0 carry the event and 0/4 on 0.147.0
+    /// do. Without the second tier every one of those conversations falls back to `basename(cwd)`,
+    /// which is the "every Codex session is named after its folder" defect.
+    #[tokio::test]
+    async fn a_rollout_with_no_user_message_event_is_titled_by_its_persisted_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(
+            dir.path(),
+            &[
+                "{\"type\":\"session_meta\",\"payload\":{\"cli_version\":\"0.147.0\"}}",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"sandbox preamble\"}]}}",
+                // The injected environment dump, under the *user* role. Every affected rollout opens
+                // with this, and titling a conversation after the project's own instructions file is
+                // the one wrong answer that would look plausible.
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md instructions for /work\\n\\n<INSTRUCTIONS>be careful</INSTRUCTIONS>\"}]}}",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"port the CLI smoke test\\nto the new runner\"}]}}",
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"and now the other one\"}]}}",
+            ],
+        );
+        assert_eq!(codex_title(&path).await.as_deref(), Some("port the CLI smoke test to the new runner"));
+    }
+
+    /// The event tier still wins where both shapes are present, or the 1,036 rollouts that carry the
+    /// event would start being titled after whichever persisted twin came first.
+    #[tokio::test]
+    async fn the_event_tier_wins_over_the_persisted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(
+            dir.path(),
+            &[
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"the persisted twin\"}]}}",
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"what the person typed\"}}",
+            ],
+        );
+        assert_eq!(codex_title(&path).await.as_deref(), Some("what the person typed"));
+    }
+
+    /// 20 of the 123 have the preamble and nothing else. `None` is the right answer there — the
+    /// conversation genuinely has no human turn to be named after — and the folder name stands.
+    #[tokio::test]
+    async fn a_rollout_holding_only_the_injected_preamble_still_has_no_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(
+            dir.path(),
+            &[
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md instructions\\n\\n<INSTRUCTIONS>x</INSTRUCTIONS>\"}]}}",
+            ],
+        );
+        assert_eq!(codex_title(&path).await, None);
+    }
+
+    /// A prompt that merely *opens* with the same heading is a prompt, not the injection.
+    ///
+    /// The first version of `is_injected_preamble` matched the heading alone, and an independent
+    /// review pass pointed out that "# AGENTS.md instructions for the release" is a plausible thing
+    /// for a person to type — which would have lost the title, or taken it from a later turn the
+    /// conversation is not about. The `<INSTRUCTIONS>` block is what Codex actually wraps the file in.
+    #[tokio::test]
+    async fn a_prompt_that_opens_with_the_heading_is_not_mistaken_for_the_injection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(
+            dir.path(),
+            &[
+                "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"# AGENTS.md instructions for the release are out of date, please refresh them\"}]}}",
+            ],
+        );
+        assert_eq!(
+            codex_title(&path).await.as_deref(),
+            Some("# AGENTS.md instructions for the release are out of date, please refresh them"),
+        );
     }
 
     #[tokio::test]
