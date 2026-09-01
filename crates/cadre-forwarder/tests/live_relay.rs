@@ -81,8 +81,22 @@ const OWNER_FIRST_DEVICE: &str = "d-laptop";
 /// Their second, on another machine.
 const OWNER_SECOND_DEVICE: &str = "d-desktop";
 
+/// The world every case here runs against: one machine, one session on it, and one sharee.
+///
+/// `"shared": true` is **load-bearing and must stay**. The relay's sharing switch defaults to false
+/// and gates the machine layer of the role lattice above everything else in it, so on a machine
+/// nobody has switched on, `u-second`'s `collaborator` row grants nothing — the machine is reachable
+/// by its owner alone. Dropping this member does not make a case skip or error: it makes
+/// `join_machine` answer *false* for the sharee, and
+/// `a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay` says so in the one
+/// assertion whose job is to notice ("the sharee really is entitled to the machine room, or the
+/// negative below proves nothing"). That assertion is what caught the switch landing; it is worth
+/// the line it costs.
+///
+/// The ownership cases need nothing: ownership is resolved before the gate, so `u-owner` reaches
+/// `m-1` whatever this says. Only the *share* depends on it.
 const FIXTURE: &str = r#"{
-  "machines": [{ "id": "m-1", "ownerUserId": "u-owner" }],
+  "machines": [{ "id": "m-1", "ownerUserId": "u-owner", "shared": true }],
   "sessions": [{ "id": "s-1", "machineId": "m-1" }],
   "shares": [{ "machineId": "m-1", "userId": "u-second", "role": "collaborator" }],
   "users": [
