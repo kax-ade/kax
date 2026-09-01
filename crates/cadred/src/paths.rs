@@ -133,10 +133,34 @@ pub struct ModelsConfig {
     pub default: std::collections::BTreeMap<String, String>,
 }
 
+/// `~/.cadre/config.json`'s optional `machine` section — what this box calls itself.
+///
+/// ```json
+/// { "machine": { "name": "build box" } }
+/// ```
+///
+/// **Absent by default, and the absence is load-bearing.** A daemon with no configured name
+/// advertises none, and a relay that hears none leaves every machine's stored name exactly where it
+/// is. The alternative — treating "unconfigured" as "advertise the hostname" — would rename every
+/// machine that was enrolled with `cadre login --name` the first time an upgraded daemon connected.
+///
+/// `camelCase` for the reason [`MirrorConfig`] is: this is a file a user may already have on disk.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineConfig {
+    /// What to advertise. Absent means "do not steer"; see the type's own note.
+    ///
+    /// Never the empty string once it has been through [`set_machine_name`], which stores a trimmed
+    /// value or removes the key — a machine advertising `""` would render as a blank row.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct CadreConfig {
     mirror: Option<MirrorConfig>,
     models: Option<ModelsConfig>,
+    machine: Option<MachineConfig>,
 }
 
 /// Read the mirror section. A missing, unreadable or invalid file yields every default.
@@ -173,6 +197,114 @@ pub fn read_models_config(state_dir: &Path) -> ModelsConfig {
             ModelsConfig::default()
         }
     }
+}
+
+/// Read the configured machine name. A missing, unreadable or invalid file yields `None`.
+///
+/// `None` from a broken file is the safe direction here, unlike everywhere else in this module where
+/// it merely costs the user a setting: a daemon that cannot read its own config advertises no name,
+/// and a relay that hears no name changes nothing. The failure mode is "the setting appears
+/// unconfigured", never "every workspace is renamed to something the daemon guessed".
+///
+/// A blank or whitespace-only stored value reads as `None` for the same reason [`set_machine_name`]
+/// refuses to write one.
+#[must_use]
+pub fn read_machine_name(state_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(config_path(state_dir)).ok()?;
+    let config = match serde_json::from_str::<CadreConfig>(&raw) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!(
+                "[cadre] config.json is invalid ({err}) -- ignoring it and advertising no machine name"
+            );
+            return None;
+        }
+    };
+    let name = config.machine?.name?;
+    let trimmed = name.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+/// The token to send back as `expectedVersion` on the next write of the machine name.
+///
+/// A digest rather than a counter, for exactly the reasons [`custom_models_version`] gives: the file
+/// is hand-editable, CADRE is not its only writer, and the daemon that answers a write may not be
+/// the process that answered the read.
+///
+/// The discriminant byte distinguishes "no name" from any name, so a client holding the token for an
+/// unset setting cannot have it match a set one.
+#[must_use]
+pub fn machine_name_version(name: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    match name {
+        Some(name) => {
+            hasher.update([b's']);
+            hasher.update((name.len() as u64).to_le_bytes());
+            hasher.update(name.as_bytes());
+        }
+        None => hasher.update([b'n']),
+    }
+    hasher.finalize().iter().take(8).fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// Set or clear this machine's advertised name in `config.json`'s `machine` section.
+///
+/// Holds [`set_mirror_enabled`]'s three rules through the same [`patch_config`]: patch rather than
+/// re-serialise, absence rather than a written empty, refuse an unparseable file.
+///
+/// `name` is trimmed; a blank one is the same request as `None` and removes the key. That is the one
+/// place `""` and "unset" are deliberately the same thing here, and it is safe because the *command*
+/// distinguishes them — `MachineNameWriteCmd.name` is `.min(1).nullable()`, so a blank text box can
+/// never reach this as a value the caller meant.
+///
+/// `expected` behaves exactly as [`set_custom_models`]'s does, including the idempotence escape: a
+/// stale token whose write would change nothing is accepted, so a relay that delivers the same frame
+/// twice gets a success both times rather than a spurious conflict on the second.
+///
+/// # Errors
+///
+/// [`StaleModelList`] when `expected` no longer describes the stored value; `InvalidData` when the
+/// existing file is not a JSON object or its `machine` key is not one; the underlying `io::Error`
+/// when the file cannot be written.
+pub fn set_machine_name(
+    state_dir: &Path,
+    name: Option<&str>,
+    expected: Option<&str>,
+) -> std::io::Result<PathBuf> {
+    let next = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_string);
+    let expected = expected.map(str::to_string);
+    patch_config(state_dir, "machine", move |section| {
+        if let Some(expected) = expected {
+            // Read through `Value` rather than the typed struct, for the reason `read_custom_models`
+            // does: this check and the reader that produced the token must see the same bytes, and a
+            // typed parse of a section with an unrelated bad key would report a different state.
+            let current = section
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string);
+            // A write that changes nothing is not a conflict with anybody, least of all with its own
+            // first delivery.
+            if machine_name_version(current.as_deref()) != expected && current != next {
+                return Err(std::io::Error::other(StaleModelList));
+            }
+        }
+        match &next {
+            Some(name) => {
+                section.insert("name".to_string(), serde_json::Value::String(name.clone()));
+            }
+            None => {
+                section.remove("name");
+            }
+        }
+        Ok(())
+    })
 }
 
 /// `~/.cadre/providers.json` — the auth half of the Providers page.

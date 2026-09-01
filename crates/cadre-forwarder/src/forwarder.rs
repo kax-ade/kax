@@ -47,7 +47,8 @@ use cadre_protocol::generated::{
     RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
     SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
     RegistryMentionState,
-    UplinkKeyGrant, UplinkMentionState, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
+    UplinkKeyGrant, UplinkMachineName, UplinkMentionState, UplinkPresence, UplinkSessionUpsert,
+    Viewer, WriterLease,
 };
 use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
@@ -643,6 +644,29 @@ impl RelayForwarder {
         let forwarder = self.clone();
         tokio::spawn(async move { forwarder.serve(events).await });
         Ok(())
+    }
+
+    /// Tell the relay this machine's advertised name changed, without re-announcing anything else.
+    ///
+    /// # Why this is not a second [`Self::announce`]
+    ///
+    /// A hello re-claims the machine's writer lease. The relay's fence answers a claim it considers
+    /// superseded by dropping the hello **and closing the socket** — so a re-announce turns "the
+    /// operator renamed this box" into a live uplink disconnecting, which is a spectacular way to
+    /// lose a machine over a display string. A hello also re-seeds the session list and the mention
+    /// counters, none of which a rename has anything to say about.
+    ///
+    /// `None` is "the operator cleared the setting", which stops the steering rather than blanking
+    /// the name: the relay keeps the last default it was told, so an inheriting workspace still has
+    /// something to call this machine.
+    ///
+    /// Silent when this forwarder has no live client, which is correct and not a lost write: the
+    /// value lives in `config.json`, and the next connect carries it on the hello.
+    pub fn announce_machine_name(&self, name: Option<String>) {
+        self.uplink(&serde_json::json!(UplinkMachineName {
+            name,
+            r#type: UplinkMachineName::TYPE.to_owned(),
+        }));
     }
 
     /// Stop the uplink. Half-assembled transfers do not outlive it, and neither do data channels.
@@ -1341,6 +1365,15 @@ impl RelayForwarder {
             sessions,
             r#type: UplinkHello::TYPE.to_owned(),
             writer_id: lease.as_ref().map(|lease| lease.writer_id.clone()),
+            // Sent only when the operator configured one. `None` here means "not steering", and the
+            // relay answers it by leaving this machine's stored name alone -- see
+            // `ForwarderHost::default_machine_name` for why that asymmetry is the whole
+            // compatibility story.
+            //
+            // Carried on the hello rather than as a frame after it so that a name changed while
+            // this daemon was disconnected reaches the relay *before* it announces the machine
+            // online, and every client sees one event rather than the old name and then the new.
+            default_name: self.inner.host.default_machine_name(),
         }));
 
         for presence in self.inner.host.list_local_presence() {

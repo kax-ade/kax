@@ -183,9 +183,17 @@ func (s *FixtureStore) FindMachine(_ context.Context, machineID string) (Machine
 			if written, ok := s.registry.machineShared(machine.ID); ok {
 				shared = written
 			}
+			// The names come from the registry side too, and for the reason `shared` does: they are
+			// writable, and this store's whole point is that a write is visible to the very next
+			// read. See FixtureStore.Registry.
+			names, known := s.registry.machineNamesFor(machine.ID)
+			if !known {
+				names = machineNames{name: machine.Name}
+			}
 			return Machine{
 				ID: machine.ID, OwnerUserID: machine.OwnerUserID, WorkspaceID: machine.WorkspaceID,
-				Name: machine.Name, LastSeenAt: lastSeenAt, Shared: shared,
+				Name: names.name, NameOverride: names.override, LastSeenAt: lastSeenAt,
+				Shared: shared,
 			}, nil
 		}
 	}

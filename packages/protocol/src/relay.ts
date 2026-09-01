@@ -55,7 +55,28 @@ export type EnrollMachineRequest = z.infer<typeof EnrollMachineRequest>;
 // ---- registry (REST reads + socket events) ----
 export const MachineInfo = z.object({
   machineId: MachineId,
+  /**
+   * What to call this machine: the workspace's own name for it when one has been set, otherwise
+   * {@link MachineInfo.defaultName}. The relay resolves the fallback so that every reader agrees;
+   * a client that computed it itself would be a second answer to a question with one right one.
+   */
   name: z.string(),
+  /**
+   * The name this machine's daemon advertises for itself, which every workspace that has not
+   * renamed it follows. Absent means the relay predates the field; readers fall back to `name`.
+   *
+   * **Not `.min(1)`, deliberately.** An empty one is unreachable -- the relay sends the `name`
+   * column and nothing writes it blank -- and refusing it here would be the expensive way to be
+   * right: a client drops a `MachineInfo` that fails to parse, so the machine would disappear from
+   * the roster rather than render one empty parenthetical. Readers treat blank as absent.
+   */
+  defaultName: z.string().optional(),
+  /**
+   * Whether `name` is this workspace's own choice rather than {@link MachineInfo.defaultName}.
+   * Absent means the relay predates the field, which readers must treat as "not overridden" --
+   * the same thing they saw before a rename was possible at all.
+   */
+  nameOverridden: z.boolean().optional(),
   online: z.boolean(),
   lastSeenAt: Timestamp,
   capabilities: z.array(Vendor).default([]),
@@ -126,6 +147,14 @@ export type RegistrySession = z.infer<typeof RegistrySession>;
 
 export const RegistryMachineOnline = z.object({ type: z.literal("registry.machine.online"), machine: MachineInfo });
 export const RegistryMachineOffline = z.object({ type: z.literal("registry.machine.offline"), machineId: MachineId });
+/**
+ * A machine's row changed without its liveness changing -- today, only its name.
+ *
+ * Separate from {@link RegistryMachineOnline} because that event asserts `online: true` as part of
+ * its meaning, and a rename says nothing about whether the machine is up. `machine.online` here is
+ * the machine's real current state.
+ */
+export const RegistryMachineUpdated = z.object({ type: z.literal("registry.machine.updated"), machine: MachineInfo });
 export const RegistrySessionUpsert = z.object({ type: z.literal("registry.session.upsert"), session: RegistrySession });
 export const RegistrySessionRemoved = z.object({ type: z.literal("registry.session.removed"), sessionId: SessionId });
 
@@ -184,6 +213,9 @@ export const RegistryEvent = z.discriminatedUnion("type", [
   RegistryUserOnline,
   RegistryUserOffline,
   RegistryMachineOnline, RegistryMachineOffline, RegistrySessionUpsert, RegistrySessionRemoved,
+  // Additive: a client built before renames existed drops what it cannot parse and keeps showing
+  // the name it already had, which is exactly what it did when no rename was possible.
+  RegistryMachineUpdated,
 ]);
 export type RegistryEvent = z.infer<typeof RegistryEvent>;
 
@@ -273,8 +305,35 @@ export const UplinkHello = z.object({
    * {@link PathStyle}.
    */
   pathStyle: PathStyleField,
+  /**
+   * The name this daemon advertises for itself, which every workspace that has not renamed it
+   * follows. Sent **only when the operator configured one**; absent means "do not steer", and the
+   * relay leaves the stored default alone.
+   *
+   * That asymmetry is the whole backwards-compatibility story: were an unconfigured daemon to
+   * advertise its hostname instead, upgrading would silently rename every machine enrolled with
+   * `--name` back to the box's hostname.
+   */
+  defaultName: z.string().min(1).optional(),
 }).merge(WriterLeaseFields);
 export type UplinkHello = z.infer<typeof UplinkHello>;
+
+/**
+ * The daemon's advertised default name changed while its uplink was up.
+ *
+ * A separate frame rather than a second {@link UplinkHello} because a hello re-claims the machine
+ * fence, and losing that claim closes the socket -- renaming a machine must not be able to
+ * disconnect it. This frame touches nothing but the name.
+ *
+ * `name: null` means the operator cleared the setting. The relay stops being steered but keeps the
+ * last default it was told, so an inheriting workspace keeps a name rather than falling back to an
+ * id.
+ */
+export const UplinkMachineName = z.object({
+  type: z.literal("uplink.machine.name"),
+  name: z.string().min(1).nullable(),
+});
+export type UplinkMachineName = z.infer<typeof UplinkMachineName>;
 
 export const UplinkSessionUpsert = z.object({ type: z.literal("uplink.session.upsert"), session: RegistrySession });
 export type UplinkSessionUpsert = z.infer<typeof UplinkSessionUpsert>;
@@ -704,6 +763,22 @@ export const MachineAccess = z.object({
    * direction.
    */
   shared: z.boolean().optional(),
+  /**
+   * Whether the caller may *administer* this machine — today, rename it.
+   *
+   * A third field rather than a fourth value of {@link MachinePermission}, because it is not a
+   * higher rung of the same ladder: `permission` answers "what may this person do **with** the
+   * machine" and gates the daemon's own writes, while this answers "may they change **facts about**
+   * it". Widening the enum would silently reclassify every stored `write` grant.
+   *
+   * Derived from the same `EffectiveRole` the permission is, through the lattice's third predicate
+   * (`CanManage`) — not from ownership, not from a workspace role read separately. A client that
+   * computed it itself would be the second opinion `GET /machines/access` exists to prevent.
+   *
+   * Absent means a relay too old to say, which readers must treat as **false**: that relay has no
+   * `PATCH /machines/{id}` either, so offering the control would only produce a 401.
+   */
+  manage: z.boolean().optional(),
 });
 export type MachineAccess = z.infer<typeof MachineAccess>;
 
@@ -774,6 +849,16 @@ export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequest>;
 
 export const WorkspaceUpdateRequest = z.object({ name: z.string().min(1) });
 export type WorkspaceUpdateRequest = z.infer<typeof WorkspaceUpdateRequest>;
+
+/**
+ * `PATCH /machines/{id}` -- name this machine within the caller's workspace.
+ *
+ * `name: null` is the reset: it drops the workspace's override so the machine follows its daemon's
+ * advertised default again. An empty string is **not** a reset, it is a 400 -- a blank name is
+ * always a mistake, and reading one as "revert" would make a typo indistinguishable from an intent.
+ */
+export const MachineUpdateRequest = z.object({ name: z.string().min(1).nullable() });
+export type MachineUpdateRequest = z.infer<typeof MachineUpdateRequest>;
 
 export const WorkspaceMemberRequest = z.object({
   userId: UserId,
@@ -1336,5 +1421,8 @@ export const UplinkMessage = z.discriminatedUnion("type", [
   // Additive: a relay built before mentions existed drops what it cannot parse, and the badges
   // simply stay Phase 1's -- in-memory and per-daemon -- rather than the uplink being refused.
   UplinkMentionState,
+  // Additive for the same reason: a relay built before configurable names drops it, and the
+  // machine keeps whatever name it enrolled with until this daemon reconnects to a newer one.
+  UplinkMachineName,
 ]);
 export type UplinkMessage = z.infer<typeof UplinkMessage>;

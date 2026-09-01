@@ -71,7 +71,7 @@ import {
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
 } from "../relay/org.js";
 import { withRequestTimeout } from "../relay/timeout.js";
-import { readMachineAccess } from "../relay/permissions.js";
+import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 
 /**
@@ -83,6 +83,29 @@ import { machineRosterIsStale } from "../relay/registry.js";
  * present with a non-`ok` outcome means "one was tried and it failed". Collapsing the two is the
  * defect this field exists to fix, so a reader must keep them apart.
  */
+/**
+ * **What one machine calls itself**, as the daemon's own answer -- the *default* it advertises to
+ * every relay, not the name any particular workspace shows.
+ *
+ * The distinction is the whole feature: `MachineInfo.name` is what a workspace displays and may
+ * have overridden, while this is the value underneath it. A settings field that edited the wrong
+ * one would look right on the box you are sitting at and rename nothing anywhere else.
+ */
+export interface MachineNameSnapshot {
+  /** The configured default, or `null` when this machine advertises none. */
+  name: string | null;
+  /**
+   * What the machine would fall back to with nothing configured — the value `cadre login --name`
+   * defaults to.
+   *
+   * Carried so an editor can render the fallback as a placeholder. It is **the machine's** hostname
+   * and not the reader's, which on a remote machine is somebody else's box entirely.
+   */
+  hostname: string;
+  /** The compare-and-swap token to send back on the next write. See {@link MachineModelVersion}. */
+  version: string;
+}
+
 export interface MachineProvidersSnapshot {
   providers: readonly MachineProvider[];
   models: readonly MachineModel[];
@@ -442,6 +465,26 @@ export interface Controller {
    */
   readMachineModels(machineId: string): Promise<MachineModelsSnapshot>;
   /**
+   * Read one machine's configured default name.
+   *
+   * Rejects rather than hanging when the daemon predates the command, for the reason
+   * {@link readMachineModels} gives: it drops what it cannot parse and answers nothing, so the
+   * timeout is the only thing that distinguishes "not supported here" from "slow".
+   */
+  readMachineName(machineId: string): Promise<MachineNameSnapshot>;
+  /**
+   * Set or clear one machine's default name, and return the state after the write.
+   *
+   * `null` clears the setting, which stops the machine steering its name rather than putting every
+   * workspace back to its hostname — see the daemon's `machine_name` module for why absence has to
+   * mean that.
+   *
+   * `expectedVersion` is the token from the read this edit was computed from. Omitting it writes
+   * unconditionally; sending a stale one is refused *unless* the write would change nothing, so a
+   * relay redelivery is idempotent rather than a spurious conflict.
+   */
+  writeMachineName(machineId: string, name: string | null, expectedVersion?: string): Promise<MachineNameSnapshot>;
+  /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
    * and return the state afterwards.
    *
@@ -580,6 +623,19 @@ export interface Controller {
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
+  /**
+   * Name a machine within the active workspace, or pass `null` to drop the name so it follows its
+   * daemon's own default again.
+   *
+   * Resolves to nothing, like `renameWorkspace`: the relay answers with the row it wrote and also
+   * broadcasts `registry.machine.updated` to everyone who can see the machine — this client
+   * included — so applying the reply here as well would be a second write of one fact. What the
+   * caller needs back is whether it succeeded, which is the promise.
+   *
+   * A refusal arrives as `NotOwnerError` (the relay's uniform 401) or a `relayFailure`; both are
+   * for the caller to render, because only it knows what the user was trying to do.
+   */
+  renameMachine(machineId: string, name: string | null): Promise<void>;
   /**
    * Mint a single-use invite. **Does not refresh the org tree**, unlike every other write here: an
    * invite creates no workspace, project or membership, so a refetch would cost a round trip to
@@ -1802,8 +1858,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     try {
       const rows = await readMachineAccess(server.relayUrl, server, fetchImpl);
       if (disposed || machineAccessSeq.get(server.serverId) !== seq) return;
-      // The rows verbatim. The store derives both the permission map and the sharing map from them,
-      // so the two cannot land out of step; see `setMachineAccess`.
+      // The rows verbatim. The store derives the permission map, the sharing map and the manage set
+      // from them, so the three cannot land out of step; see `setMachineAccess`.
       store.getState().setMachineAccess(rows, server.serverId);
     } catch (error) {
       // Still not a notice and still not a retry of its own; see above. The map keeps whatever it
@@ -2180,6 +2236,58 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return true;
   }
 
+  /**
+   * The `machine.name` reads and writes in flight, by `requestId`.
+   *
+   * Its own map for the reason {@link pendingProviders} is: it settles on a different type, and one
+   * map holding two would need a discriminant nothing on the wire supplies.
+   */
+  const pendingName = new Map<string, Pending<MachineNameSnapshot>>();
+
+  /** Correlated strictly, with no positional fallback -- see {@link settleModels}. */
+  function settleName(requestId: string | undefined, snapshot: MachineNameSnapshot) {
+    if (requestId === undefined) return;
+    const entry = pendingName.get(requestId);
+    if (!entry) return;
+    pendingName.delete(requestId);
+    clearTimeout(entry.timer);
+    // Nothing goes onto the roster here. The machine's *relay* name is a different fact from its
+    // daemon's configured default, and the relay pushes the one the roster holds
+    // (`registry.machine.updated`) when this write moves it. Writing it here as well would be a
+    // second answer, and a wrong one for any workspace that has renamed the machine.
+    entry.resolve(snapshot);
+  }
+
+  /** A refused or failed `machine.name` command. See {@link failModels}. */
+  function failName(requestId: string, reason: string): boolean {
+    const entry = pendingName.get(requestId);
+    if (!entry) return false;
+    pendingName.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askName(
+    machineId: string,
+    what: string,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<MachineNameSnapshot> {
+    return new Promise<MachineNameSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingName.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingName.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingName.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   function askProviders(
     machineId: string,
     what: string,
@@ -2232,7 +2340,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function failPendingForMachine(machineId: string): void {
     const reason = `${machineId} left the machine pool before it answered`;
     const maps: Map<string, Pending<any>>[] =
-      [pendingAdd, pendingModels, pendingProviders, pendingDiscovery, pendingHistory];
+      [pendingAdd, pendingModels, pendingName, pendingProviders, pendingDiscovery, pendingHistory];
     for (const map of maps) {
       // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
       // defined behaviour for a `Map`, so this is not fixing a bug - it removes the need for the
@@ -2387,6 +2495,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "session.history.result") {
       settleHistory(event);
     }
+    if (event.type === "machine.name.result") {
+      settleName(event.requestId, {
+        name: event.name,
+        hostname: event.hostname,
+        version: event.version,
+      });
+    }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
         providers: event.providers,
@@ -2466,6 +2581,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         event.requestId !== undefined
         && (failModels(event.requestId, reason)
           || failProviders(event.requestId, reason)
+          // The machine-name pair rides the same sentinel and needs the same claim: unclaimed, its
+          // refusal would be filed as a version-control failure and take every pending folder
+          // registration down with it.
+          || failName(event.requestId, reason)
           // And the discovery command, which rides the same sentinel and needs the same claim:
           // every way an endpoint can decline arrives here, and unclaimed it would be filed as a
           // version-control failure and take every pending folder registration down with it.
@@ -3611,6 +3730,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
     },
+    readMachineName(machineId) {
+      return askName(machineId, `machine.name.read ${machineId}`, (requestId) => ({ type: "machine.name.read", machineId, requestId }));
+    },
+    writeMachineName(machineId, name, expectedVersion) {
+      return askName(machineId, `machine.name.write ${machineId}`, (requestId) => ({
+        type: "machine.name.write",
+        machineId,
+        name,
+        requestId,
+        // Spread rather than passed as `undefined`, for the reason `writeMachineModels` spreads its
+        // own: an explicit `undefined` serialises as `null`, which the daemon's `.min(1).optional()`
+        // refuses.
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
+      }));
+    },
     refreshMachineModels(machineId, vendor) {
       return askModels(
         machineId,
@@ -3781,6 +3915,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const server = requireActiveServer();
       await renameRelayWorkspace(server, workspaceId, name, fetchImpl);
       await refreshOrgTree();
+    },
+    async renameMachine(machineId, name) {
+      const server = requireActiveServer();
+      // `(relayUrl, identity)` rather than the `RelayUser` the org calls take: the machine plane's
+      // wrappers mint their own bearer. Same seam `refreshMachineAccess` uses, one file over.
+      await renameRelayMachine(server.relayUrl, server, machineId, name, fetchImpl);
+      // No refresh: the roster arrives by push. See the interface.
     },
     // No `refreshOrgTree`: see the interface. The tree does not carry invites.
     async createWorkspaceInvite(workspaceId, role) {

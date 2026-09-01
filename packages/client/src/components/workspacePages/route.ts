@@ -50,7 +50,7 @@ export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "mac
  * row's context menu because the `...` that used to open that menu is gone: the menu is a
  * mouse-and-keyboard accelerator now, and this is the route a touch reader has to it.
  */
-export type MachineSettingsSection = "view" | "folders" | "providers" | "permissions";
+export type MachineSettingsSection = "general" | "view" | "folders" | "providers" | "permissions";
 
 /** What every route carries, whichever page it names. */
 interface RouteCommon {

@@ -34,11 +34,6 @@ const ALLOWED: &[(&str, &str)] = &[
          would be a claim about a window this code does not create",
     ),
     (
-        "cadre-cli/src/verbs/login_verb.rs",
-        "the CLI is already running in the user's console; a flag that hides windows is for the \
-         daemon, which has none",
-    ),
-    (
         "cadre-cli/src/autostart/mod.rs",
         "carries the flag on its Windows path already; the second spawn is the unix `launchctl` \
          branch, which has no console to hide",

@@ -174,6 +174,18 @@ Enforcement is **idempotent reuse, not refusal**: enrolling again for a tuple th
 
 Finally, note that the repo uses "machine" in the *other* sense too, meaning the box: issue #203's "hold many accounts per machine" is about one computer, not one relay row. Renaming is deliberately not being done now; reading which sense is meant is the cost of that.
 
+#### What a machine is called (2026-09-02)
+
+The same asymmetry decides how naming works, because a name is wanted at both layers and they are not the same fact. A **box** has one name its operator picked; a **machine row** is per workspace, and two workspaces may reasonably disagree about what to call the same box. So there are two values and a rule joining them:
+
+- **The daemon's default** — `machine.name` in `~/.cadre/config.json`, absent by default, edited from the app's own settings or by hand. It is advertised on `uplink.hello`'s `defaultName` and, when it changes while the uplink is up, on an `uplink.machine.name` frame. That frame exists rather than a second hello because a hello re-claims the writer lease (§10.1.2) and losing that claim closes the socket — a rename must not be able to disconnect a machine.
+- **The workspace's override** — `Machine.nameOverride`, nullable, written by `PATCH /machines/{id}` and cleared by the same route with `{"name": null}`. Gated on `CanManage` over the machine scope rather than the owner-only rule the fence and share routes use: a workspace manager who can already rewrite everybody's access to a machine can name it.
+- **The effective name** is `COALESCE("nameOverride", name)`, resolved in `toMachineInfo` — the one place a `MachineInfo` is made — so `GET /machines`, `registry.machine.online` and the new `registry.machine.updated` cannot disagree. A workspace with no override **follows** the default and moves when it moves.
+
+**Absence is a value, and it is the whole of the compatibility story.** A daemon with nothing configured advertises no name, and the relay answers that by leaving the stored default exactly where it is. Reading the silence as "call me by my hostname" would rename every machine enrolled with `cadre login --name` the first time an upgraded daemon connected. Clearing the setting therefore means *stop steering*, not *undo*.
+
+`--name` at enrolment is consequently the machine's **initial default** rather than an override, and `cadre login`/`cadre machine add` default it to the configured value before falling back to the hostname — so a box named once is named for every workspace it later joins. See `docs/superpowers/specs/2026-09-02-machine-name-design.md`.
+
 ### 4.2 Agent Adapter Layer ("Adapter") — the "A" in CADRE
 
 Borrowed from clay's YOKE approach — speak the protocols natively rather than scraping a wrapped CLI:

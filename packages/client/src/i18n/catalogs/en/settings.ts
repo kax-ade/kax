@@ -46,6 +46,30 @@ export const settings = {
     applyOnNextConnect: "Changes apply on next connect.",
     displayName: "Display name",
     displayNameAria: "display name",
+    /**
+     * Says whose name it is, because the field directly below is a *machine's*.
+     *
+     * Two unqualified "name" boxes in one column is the pair a reader fills in the wrong order, and
+     * the cost of that mistake is asymmetric: a person's name is cosmetic, while a machine's is what
+     * every workspace calls the box.
+     */
+    displayNameHint: "Your own name, shown to the people you share machines with.",
+    machineName: "This machine's name",
+    machineNameAria: "default machine name",
+    machineNameSave: "Save",
+    machineNameSaveAria: "save default machine name",
+    machineNameSaved: "Saved.",
+    machineNameErrorAria: "machine name error",
+    /**
+     * Both halves of the rule, because each is surprising on its own.
+     *
+     * The first sentence is what makes the setting worth having -- one value, every workspace -- and
+     * the second is the one a reader would otherwise get wrong: clearing this stops the machine
+     * steering its name rather than putting every workspace back to the hostname. A Clear that
+     * quietly means "stop" is indistinguishable from one that means "undo" unless the page says.
+     */
+    machineNameHint:
+      "Used in every workspace that has not renamed this machine. Clearing it leaves those names as they are.",
     // Trailing colon included in the value, and the space that follows it left in the JSX, so the
     // rendered run stays byte-identical to the literal it replaced.
     status: "Status:",

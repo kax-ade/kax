@@ -191,6 +191,7 @@ pub mod history;
 pub mod host;
 pub mod http;
 pub mod lock;
+pub mod machine_name;
 pub mod mirror;
 #[cfg(test)]
 mod mirror_measure;
