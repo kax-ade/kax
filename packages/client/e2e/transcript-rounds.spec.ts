@@ -245,9 +245,17 @@ test.describe("transcript rounds", () => {
     const fourth = rounds(page).nth(3);
     const target = await fourth.evaluate((el) => (el as HTMLElement).offsetTop + 40);
     await viewport(page).evaluate((el, top) => { el.scrollTop = top; }, target);
-    await page.waitForTimeout(200);
-    const marked = await rail.locator("[data-round-dot-active]").getAttribute("data-round-dot");
-    expect(marked).toBe(await fourth.getAttribute("data-round"));
+    /*
+      **Polled, not slept for.** The marker moves when an `IntersectionObserver` fires, which is not
+      synchronous with the scroll and is not on any budget this test controls — so a fixed
+      `waitForTimeout(200)` is a bet on how loaded the machine is, and it lost once under the full
+      parallel suite while passing 3/3 alone. Polling asserts the same thing and waits exactly as long
+      as it has to.
+    */
+    const wanted = await fourth.getAttribute("data-round");
+    await expect
+      .poll(async () => rail.locator("[data-round-dot-active]").getAttribute("data-round-dot"))
+      .toBe(wanted);
   });
 
   test("remembers a round the reader opened, across a remount", async ({ page }) => {
