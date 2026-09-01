@@ -50,7 +50,7 @@ function openRaw(port: number): Promise<RawClient> {
   });
 }
 
-const INPUT: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [] };
+const INPUT: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false };
 
 describe("protocol version gate — direct WebSocket", () => {
   it("accepts a hello declaring the same version", async () => {
