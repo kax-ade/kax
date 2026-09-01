@@ -37,6 +37,8 @@ import {
   MachineFencedEvent,
   RelayViewerLeft,
   WriterLease,
+  MachineAccess,
+  MachineSharingRequest,
   MachineShareInfo,
   MachineShareRevoked,
   MachinePermission,
@@ -278,10 +280,51 @@ describe("relay schemas", () => {
         { userId: "u-4", displayName: "Dan", workspaceRole: "admin", grant: "none", effective: "none" },
       ],
     };
-    expect(MachinePermissionsResponse.parse(response)).toEqual(response);
+    // `shared` defaults, so a relay older than the field reads as "not shared" -- which is the
+    // column's own default and the fail-closed direction.
+    expect(MachinePermissionsResponse.parse(response)).toEqual({ ...response, shared: false });
+    expect(MachinePermissionsResponse.parse({ ...response, shared: true }).shared).toBe(true);
     // A machine in no workspace: the grid is inert but still present, so the pane can explain it.
     expect(MachinePermissionsResponse.parse({ ...response, workspaceId: null, users: [] }).workspaceId)
       .toBeNull();
+  });
+
+  /*
+    The sharing switch on the per-caller readout, where **absent is the load-bearing state.**
+
+    It is what the desktop keys on to decide whether to draw the owner's padlock or the permission
+    glyph, so the three ways of not having an answer have to arrive as one value: a non-owner's row
+    (the relay omits the member), a machine principal's synthetic self-row, and a relay older than
+    the field. `.optional()` rather than `.nullable()` is what makes that one value instead of two --
+    and an explicit `null` is refused rather than quietly read as absent, so a sender that means
+    "not yours" cannot pick a spelling this schema silently tolerates.
+
+    `false` must survive, which is the other half: it is the state every machine starts in and the
+    one an owner most needs to see, and it is exactly what an `omitempty` on a plain Go `bool` would
+    have erased.
+  */
+  it("reports the sharing switch to a machine's owner and omits it for everybody else", () => {
+    const row = { machineId: "m-1", permission: "read" as const };
+    expect(MachineAccess.parse(row).shared).toBeUndefined();
+    expect(MachineAccess.parse({ ...row, shared: false }).shared).toBe(false);
+    expect(MachineAccess.parse({ ...row, shared: true }).shared).toBe(true);
+    // Not a second spelling of absent, and not a permission value either.
+    expect(MachineAccess.safeParse({ ...row, shared: null }).success).toBe(false);
+    expect(MachineAccess.safeParse({ ...row, shared: "none" }).success).toBe(false);
+  });
+
+  /*
+    The write body: the **target state**, required.
+
+    Required rather than defaulted, and that is the whole of it: on this one route a missing member
+    read as `false` would turn a malformed request into a revocation. The Go side spells the same
+    bound as `jsonx.RequiredBool` and answers 400.
+  */
+  it("requires the target state on a sharing write", () => {
+    expect(MachineSharingRequest.parse({ shared: false })).toEqual({ shared: false });
+    for (const body of [{}, { shared: null }, { shared: "true" }, { shared: 1 }]) {
+      expect(MachineSharingRequest.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    }
   });
 });
 

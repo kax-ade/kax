@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 )
@@ -316,4 +317,126 @@ func TestAKeyGrantIsRefusedOnAnUnsharedMachine(t *testing.T) {
 		t.Errorf("the owner could not seal a grant to themselves: %d %s",
 			accepted.Status, accepted.Body)
 	}
+}
+
+// ---- POST /archives/{sessionId}/fork ----------------------------------------------------------
+
+// A fork must not land a session on an unshared machine.
+//
+// The second route that authorizes against a machine's **workspace** rather than the machine, and so
+// the second the lattice's gate cannot reach. It is the loudest of the two: a fork ends in a
+// `session.fork` frame on the target's uplink, which is a request to *run something there* -- so a
+// workspace member could have made a host whose owner had just switched sharing off resume a
+// conversation on it.
+//
+// `testAdmin` is the caller because they hold workspace `admin`, which is exactly the `CanWrite` the
+// route asks for: this case fails on the switch and on nothing else. The refusal shares its 403 with
+// the role failure, deliberately, so which of the two stopped the caller is not measurable.
+func TestAForkIsRefusedOntoAnUnsharedMachine(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	harness.createArchive(t, pointer(testMachine))
+	if err := harness.store.Registry().SetMachineShared(context.Background(), testMachine, false); err != nil {
+		t.Fatalf("SetMachineShared: %v", err)
+	}
+
+	fork := func(who, newSessionID string) int {
+		t.Helper()
+		status, _ := harness.call(t, http.MethodPost, "/archives/"+testSession+"/fork", who,
+			map[string]any{"targetMachineId": testMachine, "newSessionId": newSessionID, "cwd": "/repo"})
+		return status
+	}
+
+	if status := fork(testAdmin, "s-fork-admin"); status != http.StatusForbidden {
+		t.Errorf("a workspace admin forked onto an unshared machine: %d", status)
+	}
+	// The owner still may. They are the only person who can switch it back on, and refusing them
+	// would make the switch a one-way door out of their own archives.
+	if status := fork(testOwner, "s-fork-owner"); status != http.StatusOK {
+		t.Errorf("the machine's owner could not fork onto their own unshared machine: %d", status)
+	}
+	if forks := harness.emitter.seen("session.fork"); len(forks) != 1 {
+		t.Errorf("%d fork frames reached the uplink, want only the owner's: %+v", len(forks), forks)
+	}
+}
+
+// ---- the @-mention filter ---------------------------------------------------------------------
+
+// The mention filter obeys the switch, and it is the one place that had to be told twice.
+//
+// `entitledRecipients` walks the grid and the explicit share **by hand** rather than asking
+// `EffectiveRole` -- its own doc says so, deliberately -- so the gate in the lattice does not reach
+// it. Without the check there, an @-mention on an unshared machine is persisted for a workspace
+// member and announced into their `user:<id>` room carrying this machine's id and the session's,
+// which is the leak the switch exists to close arriving through the one door that does not ask.
+//
+// This case is what makes that duplication survivable: it fails if the second copy of the rule is
+// ever dropped, and it is why the comment there names itself as a second derivation.
+func TestTheMentionFilterObeysTheSharingSwitch(t *testing.T) {
+	t.Parallel()
+
+	// The workspace's admin holds `write` through the default grid, so on a shared machine they are
+	// a legitimate recipient -- which is what makes the unshared answer a *change* rather than a
+	// machine nobody could reach anyway.
+	pending := map[string]int{testOwner: 1, testAdmin: 2}
+
+	for _, testCase := range []struct {
+		shared bool
+		want   map[string]int
+	}{
+		{shared: true, want: map[string]int{testOwner: 1, testAdmin: 2}},
+		// The owner keeps their own badge: they are working on their own host, and the arm that
+		// admits them sits above the gate.
+		{shared: false, want: map[string]int{testOwner: 1}},
+	} {
+		fixture := machineFixture()
+		fixture.Machines[0].Shared = testCase.shared
+		harness := newHarness(t, fixture, nil)
+
+		allowed := harness.relay.entitledRecipients(context.Background(), testMachine, pending)
+		if len(allowed) != len(testCase.want) {
+			t.Fatalf("with shared=%v the filter allowed %v, want %v",
+				testCase.shared, allowed, testCase.want)
+		}
+		for userID, count := range testCase.want {
+			if allowed[userID] != count {
+				t.Errorf("with shared=%v, %s got %d mentions, want %d",
+					testCase.shared, userID, allowed[userID], count)
+			}
+		}
+	}
+}
+
+// An unshared machine's owner keeps their badges **even when the role grid cannot be read**.
+//
+// The gate returns before the grid read, which is what makes this true, and it is worth its own case
+// because the failure it prevents is silent and inverted: a `MachineRoleGrid` error returns the empty
+// `allowed` map, and an empty map is a *clear* rather than a no-op. So a table the owner's own
+// entitlement does not depend on could wipe their badges during an unrelated outage.
+//
+// Raised by an independent review of the fix above, which is the sort of thing a second pass is for:
+// the first version of that fix filtered inside the loop, below the grid read, and had this bug.
+func TestAnUnsharedMachinesOwnerKeepsMentionsThroughAGridFailure(t *testing.T) {
+	t.Parallel()
+
+	fixture := machineFixture()
+	fixture.Machines[0].Shared = false
+	harness := newHarness(t, fixture, nil)
+	// The store the server resolves against, with only the grid read broken.
+	harness.relay.store = brokenGridStore{Store: harness.relay.store}
+
+	allowed := harness.relay.entitledRecipients(context.Background(), testMachine,
+		map[string]int{testOwner: 3, testAdmin: 1})
+	if allowed[testOwner] != 3 {
+		t.Errorf("the owner's badge was cleared by a grid read failure: %v", allowed)
+	}
+	if _, leaked := allowed[testAdmin]; leaked {
+		t.Errorf("a workspace admin survived on an unshared machine: %v", allowed)
+	}
+}
+
+// brokenGridStore fails only `MachineRoleGrid`, so a case can assert what does not depend on it.
+type brokenGridStore struct{ Store }
+
+func (brokenGridStore) MachineRoleGrid(context.Context, string) (map[string]string, error) {
+	return nil, errors.New("the role policy table is unreadable")
 }

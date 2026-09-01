@@ -3378,6 +3378,32 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
 }
 
 /**
+ * The sharing padlock beside the permission glyph, so the substitution can be seen rather than
+ * described.
+ *
+ * The same three-machine fixture as {@link seedMachineAccessIcons}, and the comparison is the point:
+ * two of the rows are **this user's own** machines, so they wear the padlock the third does not.
+ *
+ * - **Studio** is owned and shared: `LockOpen`, and colleagues can reach it at whatever the grid says.
+ * - **Travel Laptop** is owned and *not* shared: `Lock`, which is the state every machine starts in
+ *   after `00011_machine_sharing.sql` and the one the shot exists to make visible.
+ * - **Shared Build Box** belongs to somebody else, so there is no switch to offer and the row keeps
+ *   `Keyboard` -- the permission glyph, unchanged.
+ *
+ * All three carry `permission: "write"` deliberately. On your own machine the relay always answers
+ * `write`, so the permission cannot be what distinguishes the rows; what does is whether the access
+ * row carried a `shared` member at all, which the relay sends to the owner alone.
+ */
+function seedMachineSharingPadlocks(store: StoreApi<SessionState>): void {
+  seedMachineAccessIcons(store);
+  store.getState().setMachineAccess([
+    { machineId: "machine-studio", permission: "write", shared: true },
+    { machineId: "machine-laptop", permission: "write", shared: false },
+    { machineId: "machine-lab", permission: "write" },
+  ], RELAY_USER.serverId);
+}
+
+/**
  * The machines you cannot use, **said rather than hidden**, and the checkout on one of them.
  *
  * Three rows, and each is a state the sidebar used to get wrong:
@@ -3640,6 +3666,9 @@ const shareFetch: typeof fetch = async (input, init) => {
     return jsonResponse({
       machineId: "machine-studio",
       workspaceId: "workspace-scenario",
+      // On, because the grid below it is only meaningful on a machine that is on offer -- which is
+      // what this shot is of. The off state has its own scenario.
+      shared: true,
       roles: { owner: "write", admin: "write", member: "read", viewer: "read" },
       users: [
         { userId: "user-bea", displayName: "Bea", workspaceRole: "member", grant: null, effective: "read" },
@@ -3652,7 +3681,24 @@ const shareFetch: typeof fetch = async (input, init) => {
   if (url.pathname === "/machines/machine-studio/shares" && method === "POST") {
     return jsonResponse({});
   }
+  if (url.pathname === "/machines/machine-studio/sharing" && method === "PUT") {
+    return jsonResponse({ ok: true });
+  }
   return jsonResponse({ error: "not found" }, 404);
+};
+
+/**
+ * {@link shareFetch} with the sharing switch **off**, for the shot of what that costs.
+ *
+ * Only the one member differs, and it is layered rather than copied so the people list and the grid
+ * below cannot drift between the two scenarios -- the shot is of the difference, and a second copy of
+ * the fixture would eventually stop being one.
+ */
+const unsharedFetch: typeof fetch = async (input, init) => {
+  const response = await shareFetch(input, init);
+  const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+  if (!new URL(rawUrl).pathname.endsWith("/permissions")) return response;
+  return jsonResponse({ ...(await response.json() as object), shared: false });
 };
 
 /**
@@ -10038,6 +10084,33 @@ export const SCENARIOS: Scenario[] = [
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
         scenarioDaemon(daemonBuiltAt(daemonRunning("app", true), STALE_ENGINE_BUILD)),
       );
+    },
+  },
+  {
+    id: "machine-sharing-off",
+    title: "Machine Sharing Off",
+    description: "The Sharing block with the switch off: what it costs, said above a grid that has stopped applying.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      activateServer(store);
+      seedMachines(store, MACHINES);
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full max-w-xl p-4">
+          <PermissionsSection machineId="machine-studio" machineName="Studio" fetchImpl={unsharedFetch} />
+        </div>,
+      );
+    },
+  },
+  {
+    id: "machine-sharing-padlocks",
+    title: "Machine Sharing Padlocks",
+    description: "Your own machines wear the sharing padlock where somebody else's wears the permission glyph: one shared, one not, one not yours.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
+      seedMachineSharingPadlocks(store);
+      return renderComponent(store, withoutRelayDial(controller), sidebarFrame());
     },
   },
   {

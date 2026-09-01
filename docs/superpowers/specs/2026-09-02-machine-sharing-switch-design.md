@@ -69,7 +69,12 @@ two implementations (`internal/relay/role.go`, `internal/org/lattice.go`). That 
 compile error at both adapters is how the second service is prevented from resolving against a
 column it forgot to read.
 
-### The five places the lattice does not reach
+### The seven places the lattice does not reach
+
+Six gates and one deliberate exemption. Items 4–6 were found by an audit *after* the lattice change
+was written and an independent Codex pass had reported no defects on the diff — the two routes that
+resolve a **workspace** scope, and the one function that walks the grid by hand, are exactly the
+places a gate in the lattice cannot see, and none of them was in the diff that was reviewed.
 
 1. **`ListMachinesForUser`** (both services, plus the fixture store) — the query *is* the
    authorization, per its own doc, so the disjunction gains the term:
@@ -82,11 +87,25 @@ column it forgot to read.
 3. **`machineRooms`** — an unshared machine addresses only `user:<ownerUserId>`, dropping
    `share:<machineId>` and `ws:<workspaceId>`. Registry liveness and session events stop reaching
    anyone else. Note the socket's *joined* rooms are deliberately left alone: gating the
-   addressing side is total and needs no sweep to converge.
-4. **`putKeyGrant`** — the one route that authorizes against the machine's **workspace** rather
-   than the machine, so the lattice change does not reach it. It gains its own check: while
-   unshared, both the caller and the grantee must be the owner.
-5. **`ownerOnly`** — deliberately *not* gated. `/owner`, `/fence`, `GET /shares` and the whole
+   addressing side is total and needs no sweep to converge. This is the only addressing function —
+   all three broadcast sites in `registry.go` call it.
+4. **`putKeyGrant`** — authorizes against the machine's **workspace** rather than the machine, so
+   the lattice change does not reach it. While unshared, both the caller and the grantee must be
+   the owner.
+5. **`POST /archives/{sessionId}/fork`** — the same shape and the more serious of the two: it
+   resolves `CanWrite` on the *target machine's workspace* and then emits `session.fork` on that
+   machine's uplink, which is a request to run something there. Without a gate a workspace member
+   could make a host whose owner had just switched sharing off resume a conversation on it. Refused
+   with the same 403 the role failure uses, so which of the two stopped the caller is not
+   measurable.
+6. **`entitledRecipients`** (the @-mention filter) — walks the grid and the explicit share **by
+   hand** rather than asking `EffectiveRole`, deliberately, per its own doc. So an @-mention on an
+   unshared machine would have been persisted for a workspace member and announced into their
+   `user:<id>` room carrying this machine's id and the session's. Gated after the owner arm, so an
+   owner working alone still gets their own badges. **The duplication is the defect underneath
+   that line** — the honest fix is for it to call the lattice, which is a change to what the
+   mention filter reads rather than to what sharing means, and is not made here.
+7. **`ownerOnly`** — deliberately *not* gated. `/owner`, `/fence`, `GET /shares` and the whole
    permissions editor are owner-only already, and the owner is exactly who must still be able to
    read and flip the switch.
 
@@ -182,3 +201,24 @@ if they are on one page. The section is already owner-only and already reads
   shared with.
 - **No per-workspace sharing.** A machine belongs to at most one workspace, so one boolean is the
   whole question. If a machine ever belongs to two, this becomes a set and the migration is a table.
+
+- **Archives stay workspace-scoped, and un-sharing is not retroactive.** Every archive route except
+  the fork authorizes on `RoleScope{WorkspaceID: …}`, so a colleague who could list and download an
+  archived session's ciphertext before the switch was thrown still can. Two reasons this is the
+  right boundary rather than a gap:
+
+  - It is **not fixable** for content anyway. Reading an archive needs a `KeyGrant` sealed to the
+    reader, and the relay cannot open a box already sealed to re-seal it — the same limit
+    `machineOwnerResponse` records for device revocation. A member who held a grant keeps it.
+  - It is a **different question**. The switch answers "may you reach my host"; an archive is
+    finished, shared work product that happened to run there. Retroactively hiding a colleague's
+    own past conversations because the host owner closed the door today is a product decision
+    nobody asked for, and it is the sort of thing that should be asked for explicitly.
+
+  What *is* gated is the fork, because that is not a read of the past — it starts a process.
+
+- **`entitledRecipients` remains a second derivation of machine access.** It now carries the
+  sharing gate as well as the grid and the share, which is three rules held in two places. That is
+  the shape of #164 and it should end with that function calling `EffectiveRole`; a test
+  (`TestTheMentionFilterObeysTheSharingSwitch`) fails if the second copy is dropped, which makes it
+  survivable rather than correct.

@@ -67,12 +67,18 @@ function relay(over: { writeStatus?: number } = {}) {
 const SHARE_LABEL = "Share this machine with your workspace";
 const STOP_LABEL = "Stop sharing this machine with your workspace";
 
-function mount(rows: MachineAccess[], controller: Partial<Controller> = {}) {
+/** A store on a relay context with these access rows already landed. */
+function mountStore(rows: MachineAccess[]) {
   const store = createSessionStore();
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
   store.getState().setMachineAccess(rows, SERVER_ID);
+  return store;
+}
+
+function mount(rows: MachineAccess[], controller: Partial<Controller> = {}) {
+  const store = mountStore(rows);
   render(
     <AppProvider value={{ store, controller: controller as Controller }}>
       <MachineAccessMark machineId="m-1" />
@@ -126,6 +132,30 @@ describe("MachineAccessMark", () => {
 
   it("gives the two states different labels, so they cannot be confused by a listener", () => {
     expect(SHARE_LABEL).not.toBe(STOP_LABEL);
+  });
+
+  /*
+    ...and different **glyphs**, which is the half a label cannot cover.
+
+    The padlock is 12px in a 287px sidebar, so "shared" and "not shared" have to be distinguishable by
+    shape to a reader who is looking rather than listening -- and `Lock`/`LockOpen` are close enough
+    that a wrong import, or a refactor that collapsed the ternary, would leave one icon serving both
+    states with the labels still switching correctly underneath it. Comparing the rendered SVG is what
+    catches that; asserting a specific path would only pin lucide's current artwork.
+  */
+  it("draws a different glyph for each state, not one icon with two labels", () => {
+    const svg = (rows: MachineAccess[]) => {
+      const { unmount } = render(
+        <AppProvider value={{ store: mountStore(rows), controller: {} as Controller }}>
+          <MachineAccessMark machineId="m-1" />
+        </AppProvider>,
+      );
+      const markup = document.querySelector("button svg")!.innerHTML;
+      unmount();
+      return markup;
+    };
+    expect(svg([{ machineId: "m-1", permission: "write", shared: true }]))
+      .not.toBe(svg([{ machineId: "m-1", permission: "write", shared: false }]));
   });
 
   /*
