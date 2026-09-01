@@ -609,7 +609,20 @@ export function SearchBar({
         {rows.length > 0 ? (
           <div
             data-cadre-search-popup
-            className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-border bg-popover shadow-md"
+            /*
+             * `bg-card` and `shadow-sm`, where every other dropdown in the app wears `bg-popover`
+             * and `shadow-md`. Not an oversight, and worth the inconsistency.
+             *
+             * `--popover` is a *lift* token rather than a light one: it is lighter than the card in
+             * dark (`#27272d` over `#16161c`) but darker in light (`#e5e5e7` under `#f7f7f8`).
+             * Those dropdowns float over a page, where a grey sheet reads as raised either way.
+             * This one is pinned four pixels under the query box, which is `bg-background` - white -
+             * so the same grey lands as a slab hanging off a white field rather than as the field's
+             * own list, and `shadow-md` under it doubles the effect. `--card` is lighter than
+             * `--popover` in light and still raised above the page in dark, so one token answers
+             * both themes without a `dark:` variant, which nothing else in this app uses.
+             */
+            className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-border bg-card shadow-sm"
           >
             {/* Discord's header row, and it earns its line: without it the filter list reads as a
                 completion for the word being typed rather than as the box's whole vocabulary. */}
