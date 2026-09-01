@@ -77,6 +77,15 @@ describe("GUI end-to-end through a real daemon", () => {
 
     // send input reaches the adapter
     controller.sendInput(sessionId, "hello");
+    /*
+      **`flushQueued` because this fixture's agent never finishes a turn.** A send while the
+      lifecycle says `running` now waits for the turn boundary (design 2026-09-01), and `FakeAdapter`
+      emits only its scripted events at start — so nothing will ever settle the turn the approval
+      flow above started and the message would wait for ever. This is the same "send it now" a person
+      would press, and it is a **no-op when nothing is queued**, so the line is correct whether or not
+      the session happened to be idle.
+    */
+    controller.flushQueued(sessionId);
     await waitFor(() => observed.sent().includes("hello"), "the input never reached the agent");
     expect(observed.sent()).toContain("hello");
     // The budget is for the *process*: a cold daemon start and a cargo no-op sit inside it, and

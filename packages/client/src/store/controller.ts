@@ -267,6 +267,22 @@ export interface Controller {
    */
   sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[]): void;
   /**
+   * Withdraw one of **your own** queued messages. Silent when it has already gone — a `remove`
+   * races the flush that would have delivered it, and the loser of that race is asking for
+   * something that has already happened.
+   */
+  removeQueued(sessionId: string, queuedId: string): void;
+  /** Withdraw everything **you** have queued on this session. */
+  clearQueued(sessionId: string): void;
+  /**
+   * Send the queue now: the daemon stops the turn in progress and then delivers it.
+   *
+   * The same gesture Claude binds to Enter on an empty composer and Codex to Esc. Deliberately not
+   * folded into {@link Controller.interrupt}: in a shared session one person's Stop must not fire
+   * another person's queued message.
+   */
+  flushQueued(sessionId: string): void;
+  /**
    * Subscribe to a session's **terminal bytes** (§7.2) and return the unsubscribe.
    *
    * Separate from {@link Controller.attach} because the two streams are separate on the wire and for
@@ -997,6 +1013,44 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const sentText = new Map<string, { sessionId: string; text: string }>();
   const MAX_REMEMBERED_SENDS = 64;
 
+  /**
+   * `sessionId` -> the texts **we** have queued that the daemon still holds.
+   *
+   * The anti-stranding half of the feature, and the reason a non-durable daemon-side queue is an
+   * acceptable design rather than a lossy one. A queue is out-of-band state: it is not a numbered
+   * event, so it does not survive a daemon restart or a mirror eviction, and the client is never
+   * told that it went. Without this, the composer would have cleared on send and the text would be
+   * gone — which is the failure the whole feature is designed against (openai/codex#37974).
+   *
+   * Kept in step by the `queue.state` ingest, so an entry that was *delivered* leaves here too and
+   * is never handed back. Only what a disconnect strands survives to reach
+   * {@link returnQueuedDrafts}.
+   */
+  const queuedShadow = new Map<string, string[]>();
+
+  /**
+   * Put anything we had queued back where the person can see it, and forget it.
+   *
+   * Called on every drop and every deliberate disconnect — the two moments the daemon's answer
+   * stops coming. It writes through the `sendFailures` slot, which is the mechanism that already
+   * exists for "this text left the composer and did not arrive", so a reader sees the same
+   * affordance they see for a refused send rather than a second kind of notice.
+   */
+  function returnQueuedDrafts(): void {
+    for (const [sessionId, texts] of queuedShadow) {
+      if (texts.length === 0) continue;
+      store.getState().setSendFailure(sessionId, {
+        sessionId,
+        what: translate("spawn.sendFailure.message"),
+        // Joined rather than one notice each: the slot is one per session (see `send`), and a queue
+        // is read as one thing anyway. Blank-line separated, matching how the daemon would have
+        // joined them for the agent.
+        draft: texts.join("\n\n"),
+      });
+    }
+    queuedShadow.clear();
+  }
+
   function rememberSentText(sessionId: string, clientMsgId: string, text: string): void {
     sentText.set(clientMsgId, { sessionId, text });
     while (sentText.size > MAX_REMEMBERED_SENDS) {
@@ -1029,9 +1083,40 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // `engine.send` has returned.
     rememberSentText(sessionId, clientMsgId, text);
     send(
-      { type: "session.input", sessionId, userId, text, clientMsgId, mentions: [...mentions] },
+      {
+        type: "session.input",
+        sessionId,
+        userId,
+        text,
+        clientMsgId,
+        mentions: [...mentions],
+        /**
+         * **Always true from this client**, which is what makes the composer behave the way both
+         * vendor CLIs do: typing while the agent works queues instead of interrupting.
+         *
+         * It is an upper bound on waiting, not a promise of it — an idle session sends through, and
+         * the daemon drains a queue in front of the next delivered message either way. A daemon that
+         * predates the field ignores it and behaves exactly as it does today.
+         */
+        queueWhenBusy: true,
+      },
       { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
     );
+  }
+
+  function removeQueued(sessionId: string, queuedId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.remove", sessionId, userId, queuedId });
+  }
+
+  function clearQueued(sessionId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.clear", sessionId, userId });
+  }
+
+  function flushQueued(sessionId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.flush", sessionId, userId });
   }
 
   /**
@@ -1351,6 +1436,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // batch dropped at the drop would leave a gap nothing asks for again.
     flushSessionEvents();
     store.getState().clearPtyState();
+    returnQueuedDrafts();
     forgetPresence();
     // The pool the engine has just let go must stop being fed. `reconcileFanout` is driven by a
     // store subscription, so without this a machine coming online during the backoff would be
@@ -2447,6 +2533,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      */
     if (event.type === "pty.activity") store.getState().setPtyIdle(event.sessionId, event.idle);
     /**
+     * The session's send queue, replaced wholesale.
+     *
+     * **Also where the shadow copy is reconciled.** An entry of ours that the daemon still holds is
+     * remembered; one it no longer holds was either delivered or removed, and either way we stop
+     * holding it. What that leaves behind is precisely the entries a *disconnect* strands, which
+     * {@link returnQueuedDrafts} then hands back to the composer.
+     */
+    if (event.type === "queue.state") {
+      store.getState().setQueue(event.sessionId, event.entries);
+      const mine = store.getState().userId;
+      queuedShadow.set(
+        event.sessionId,
+        event.entries.filter((entry) => entry.userId === mine).map((entry) => entry.text),
+      );
+      if (queuedShadow.get(event.sessionId)?.length === 0) queuedShadow.delete(event.sessionId);
+    }
+    /**
      * The binding's terminal size, which only a snapshot carries (§7.3).
      *
      * The **size**, not the bytes: I4 keeps PTY output out of the store and this respects that - a
@@ -2938,6 +3041,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     selectOnNextCreate = false;
     dropDraftlessSendFailures();
     store.getState().clearPtyState();
+    returnQueuedDrafts();
     /**
      * What the *departing* relay said about our keys is not news about the next one.
      *
@@ -3134,6 +3238,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "session.detach", sessionId });
     },
     sendInput,
+    removeQueued,
+    clearQueued,
+    flushQueued,
     ptyAttach(sessionId, listener) {
       // Its own engine subscription rather than a shared registry: `engine.onEvent` already
       // multicasts and survives a transport swap, so a per-view handler is the whole mechanism.

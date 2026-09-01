@@ -191,11 +191,30 @@ are ordinary delivered turns.
 - New `en` and `zh-CN` catalog keys, a scenario in `src/scenarios/registry.tsx`, and screenshots
   per `docs/gui-dev-framework.md`.
 
+## Two interactions found while implementing
+
+**A session wrongly stuck in `running` now swallows sends into a queue.** `lifecycle.rs` documents
+a real, non-self-correcting state: a background subagent emitting after a genuine `end_turn` moves
+the session back to `running`, and the settle that would clear it may never come. Its stated
+consolation was that "it recovers the moment they send anything" — and queueing removes exactly
+that recovery, because the send now waits instead of producing output. What replaces it is the
+strip: a stuck session is the one case where the queue is visibly non-empty, and "Stop and send" is
+one click and does precisely what the old accidental recovery did. Worth knowing rather than
+worth blocking on, and the reason the strip is not optional.
+
+**A `pty` session cannot accept into the queue but can inherit one.** The enqueue arm is gated on
+`!has_terminal`, so the only route is a T1 rebind out of `sdk` mode while messages were waiting —
+which settles with `rebound`, which this design holds. `ops.rs::input` therefore carries an
+inherited queue into the keystrokes with `queue::carry_line`, flattened with `¶` exactly as the
+@-mention carry is, and logs nothing (§7.2 R2 makes the tail the sole writer of a turn really typed
+into a CLI). Without it a mode change would strand a queue nobody connected to it.
+
 ## Scoped out, with reasons
 
 - **PTY mode.** The vendor TUI implements this feature natively, so CADRE queueing there would
   double-queue. `session.input` keeps writing through and no strip is shown. This also avoids
-  reworking `expect_user_message` attribution for a joined multi-author write.
+  reworking `expect_user_message` attribution for a joined multi-author write. An inherited queue is
+  still carried — see above.
 - **Codex's tool-call-boundary drain.** Unavailable: a mid-turn `turn/start` is refused and a
   mid-turn SDK send lands in the CLI's own queue. The idle edge is the only point that means the
   same thing on every adapter. CADRE's steering is therefore coarser than Codex's by one turn.
@@ -223,4 +242,19 @@ Every item below must fail without the change; break it, watch it go red, put it
   - an @-mention is held, not queued.
 - **`lifecycle.rs`** — a test that the flush's own `user_message` starts a turn, fencing the claim
   that no reducer change was needed.
-- **Client** — store ingest, strip render, the shadow-copy restore, and a small new e2e spec.
+- **Client** — store ingest, strip render, and the shadow-copy restore
+  (`controller.queue.test.ts`), plus a `session-queued-messages` scenario rendered to a screenshot.
+
+### Fixtures that had to change, and why that is the feature working
+
+Three daemon-backed suites went red on the first run, and none of them was a defect. `FakeAdapter`
+emits its scripted events once at start and never settles a turn, so a fixture whose script contains
+an `assistant_text` leaves the session `running` for the rest of its life — and a message sent into
+a session the lifecycle calls busy now waits. Two repairs, chosen per fixture:
+
+- `spawn-mode.spec.ts` scripts a **settle** after its greeting, because that is what a real agent
+  does and the fixture was unrealistic rather than inconvenient.
+- `e2e.test.ts`, `roles.e2e.test.ts` and `mentions.e2e.test.ts` call `flushQueued` after the sends
+  they assert on. It is the gesture a person would use and a **no-op when nothing is queued**, so it
+  keeps each test about what it was about — approvals, roles, held mentions — without making any of
+  them depend on the lifecycle state.

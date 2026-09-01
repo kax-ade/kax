@@ -4,11 +4,11 @@ import { encodeFrame, decodeClientFrame, decodeDaemonFrame } from "./frame.js";
 
 describe("frame codec", () => {
   it("round-trips a client command", () => {
-    // `mentions` is stated because the codec's own schema defaults it: this fixture is compared
-    // against the *decoded* value, so it has to be the decoded shape.
+    // `mentions` and `queueWhenBusy` are stated because the codec's own schema defaults them: this
+    // fixture is compared against the *decoded* value, so it has to be the decoded shape.
     const cmd: ClientCommandMsg = {
       type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1",
-      mentions: [],
+      mentions: [], queueWhenBusy: false,
     };
     const decoded = decodeClientFrame(encodeFrame(cmd));
     expect(decoded).toEqual(cmd);

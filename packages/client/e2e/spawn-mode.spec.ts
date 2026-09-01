@@ -160,7 +160,21 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
   const workspace = join(root, "cadre");
 
   daemon = await startDaemon({
-    fake: options.fake ?? { scripted: [{ kind: "assistant_text", data: { text: SDK_LINE } }], keepOpen: true },
+    /*
+      **The scripted greeting is followed by a settle**, and the second event is load-bearing rather
+      than tidiness. `assistant_text` classifies as `Start` (`cadre_protocol::lifecycle`), so a fake
+      that says something and then stops leaves the session `running` for the rest of its life —
+      which no real agent does, and which a client now behaves differently towards: a message typed
+      into a session the lifecycle calls busy waits for the turn boundary (design 2026-09-01). Without
+      the settle, the draft's first message would queue behind a turn that never ends.
+    */
+    fake: options.fake ?? {
+      scripted: [
+        { kind: "assistant_text", data: { text: SDK_LINE } },
+        { kind: "status", data: { phase: "result" } },
+      ],
+      keepOpen: true,
+    },
     ...(options.claudeUnresolvable === true ? { env: { CADRE_CLAUDE_PATH: join(root, "no-such-claude") } } : {}),
   });
   // The project the switcher offers, registered the way a user registers one. `vcs.kind` comes back
@@ -363,7 +377,15 @@ test("the typed message is delivered into the session the spawn created", async 
  */
 test("the provider chosen in the strip is the vendor the daemon spawns", async ({ page }) => {
   await bootAgainstRealDaemon(page, {
-    fake: { vendor: "codex", scripted: [{ kind: "assistant_text", data: { text: CODEX_LINE } }], keepOpen: true },
+    // Settled for the same reason the default above is.
+    fake: {
+      vendor: "codex",
+      scripted: [
+        { kind: "assistant_text", data: { text: CODEX_LINE } },
+        { kind: "status", data: { phase: "turn/completed" } },
+      ],
+      keepOpen: true,
+    },
     /*
       **This daemon cannot resolve `claude`, deliberately - it is the machine CI runs on.**
 

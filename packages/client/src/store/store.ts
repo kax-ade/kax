@@ -10,6 +10,7 @@ import type {
   OrgTree,
   PresenceViewer,
   ProjectInfo,
+  QueueEntry,
   RegistryEvent,
   SessionEventMsg,
   SessionSummary,
@@ -372,6 +373,21 @@ export interface SessionState {
    */
   ptyIdle: Map<string, boolean>;
   /**
+   * Per session, the messages waiting for the agent to reach a turn boundary.
+   *
+   * **The daemon's list, not this client's.** A queue is shared session state — a colleague's
+   * pending message is in here too — so it is replaced wholesale by each `queue.state` rather than
+   * merged with anything local. A session absent from the map has nothing queued, which is also
+   * what a daemon that predates queueing produces: it sends no `queue.state`, so the strip never
+   * appears and the composer keeps its old behaviour.
+   *
+   * Top-level and cleared on disconnect for exactly the reasons {@link SessionState.ptyIdle} is:
+   * this is what *this connection* last heard, and a queue that survived a reconnect would show
+   * messages a restarted daemon has already forgotten. What stops that being a loss is
+   * `queuedShadow` in `controller.ts`, which returns the text to the composer.
+   */
+  queues: Map<string, readonly QueueEntry[]>;
+  /**
    * Per session, the terminal size the last `pty.snapshot` reported - the *binding's* size (§7.3).
    *
    * Not on `SessionSummary`: the daemon flattens `mode`, `model` and `endpoint` onto the roster but
@@ -491,6 +507,15 @@ export interface SessionState {
   setSpawnFailure(failure?: SpawnFailure): void;
   /** Record a `pty.activity` edge for one session. See {@link SessionState.ptyIdle}. */
   setPtyIdle(sessionId: string, idle: boolean): void;
+  /**
+   * Replace one session's send queue with what the daemon just reported.
+   *
+   * A replace rather than a merge: `queue.state` is complete for the session, which is what lets an
+   * empty list clear the strip. See {@link SessionState.queues}.
+   */
+  setQueue(sessionId: string, entries: readonly QueueEntry[]): void;
+  /** Drop every queue — what a disconnect does, since these are one connection's news. */
+  clearQueues(): void;
   /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
   setPtySize(sessionId: string, size: { cols: number; rows: number }): void;
   /**
@@ -1818,6 +1843,7 @@ export function createSessionStore(options: {
     machineDialFailures: new Map<string, MachineDialFailure>(),
     machineKeyRefusals: new Map<string, string>(),
     ptyIdle: new Map<string, boolean>(),
+    queues: new Map<string, readonly QueueEntry[]>(),
     ptySize: new Map<string, { cols: number; rows: number }>(),
 
     setConnection: (state, error, contextId) => {
@@ -1880,6 +1906,25 @@ export function createSessionStore(options: {
       ptyIdle.set(sessionId, idle);
       return { ptyIdle };
     }),
+    setQueue: (sessionId, entries) => set((s) => {
+      const held = s.queues.get(sessionId);
+      // An empty list for a session that never had one is the common case on a daemon nobody has
+      // queued into, and writing it would publish a new Map identity per turn boundary.
+      if (held === undefined && entries.length === 0) return s;
+      // Value equality by id, so a re-broadcast of the same queue does not re-render the strip.
+      if (
+        held !== undefined &&
+        held.length === entries.length &&
+        held.every((entry, i) => entry.id === entries[i]?.id && entry.text === entries[i]?.text)
+      ) {
+        return s;
+      }
+      const queues = new Map(s.queues);
+      if (entries.length === 0) queues.delete(sessionId);
+      else queues.set(sessionId, entries);
+      return { queues };
+    }),
+    clearQueues: () => set((s) => (s.queues.size === 0 ? s : { queues: new Map() })),
     setPtySize: (sessionId, size) => set((s) => {
       const held = s.ptySize.get(sessionId);
       // Value equality, not identity: every snapshot carries a size, and the ordinary case is the same

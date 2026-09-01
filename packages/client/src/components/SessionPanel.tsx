@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { SessionEventMsg, SessionState } from "@cadre/protocol";
+import type { QueueEntry, SessionEventMsg, SessionState } from "@cadre/protocol";
 import { takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
@@ -19,6 +19,7 @@ import { useMentionCandidates } from "./transcript/mentionCandidates.js";
 import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
 import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
+import { QueueStrip } from "./transcript/QueueStrip.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
 import { sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
@@ -36,6 +37,8 @@ import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
+/** Shared, for the same reason {@link NO_EVENTS} is: a fresh `[]` per render defeats every memo below it. */
+const NO_QUEUE: readonly QueueEntry[] = [];
 
 /**
  * The vendor as a person would write it. `Vendor` is a wire enum (`claude`, `codex`), and "claude is
@@ -584,6 +587,13 @@ export function SessionPanel({
    * `insertBySeq` guarantees is what keeps a per-token render from re-scanning the turn.
    */
   const turnRunning = useMemo(() => sessionActivity(events).kind === "running", [events]);
+  /**
+   * What is waiting to be sent to this session's agent.
+   *
+   * A stable empty array for the common case, so a session with nothing queued does not hand
+   * `QueueStrip` a new `[]` per render and defeat its memo.
+   */
+  const queued = useSessionState((s) => s.queues.get(sessionId)) ?? NO_QUEUE;
   /**
    * Can a terminal exist for this session at all — which is not a state of the session and not a
    * question this pane used to ask.
@@ -1492,6 +1502,24 @@ export function SessionPanel({
               {t("session.sessionPanel.composerResumes", { vendor: vendorName })}
             </p>
           ) : null}
+          {/*
+            **Below the resume note and above the composer**, which is where a reader looks for
+            "what happens to what I type". It renders nothing at all when the queue is empty, so
+            the ordinary session pays no layout for it.
+
+            `turnRunning` decides only the send control's wording — see `QueueStrip`. `writable` is
+            the same boolean the composer and the model picker use, so an observer sees the queue
+            (it is part of the conversation) and can act on none of it.
+          */}
+          <QueueStrip
+            entries={queued}
+            userId={userId}
+            writable={writable}
+            busy={turnRunning}
+            onRemove={(queuedId) => controller.removeQueued(sessionId, queuedId)}
+            onClear={() => controller.clearQueued(sessionId)}
+            onFlush={() => controller.flushQueued(sessionId)}
+          />
           {/*
             The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing
             else - no text, and this prop was never passed outside the tests - so a user faced a

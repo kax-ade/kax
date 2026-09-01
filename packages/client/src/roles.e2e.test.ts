@@ -66,6 +66,15 @@ describe("roles end-to-end", () => {
 
     // Bob (collaborator) can send.
     bob.controller.sendInput(sessionId, "bob first");
+    /*
+      **`flushQueued` after every send in this file, because `FakeAdapter` never settles a turn.** A
+      send while the lifecycle says `running` waits for the turn boundary (design 2026-09-01), and
+      this fixture's agent emits only its scripted events at start — so the first delivered message
+      leaves the session `running` for ever and every later send would queue behind it. This is the
+      deliberate "send it now", and it is a no-op when nothing is queued, so it changes nothing about
+      what this test is checking: who is *allowed* to send.
+    */
+    bob.controller.flushQueued(sessionId);
     await waitFor(
       () => userMessages(bob.store, sessionId).some((e) => (e.event.data as { text?: string }).text === "bob first"),
       "a collaborator's message was not broadcast",
@@ -95,6 +104,7 @@ describe("roles end-to-end", () => {
     alice.controller.grantRole(sessionId, "u-b", "collaborator");
     await waitFor(() => roleOf(bob.store, sessionId, "u-b") === "collaborator", "the promotion never reached Bob");
     bob.controller.sendInput(sessionId, "bob again");
+    bob.controller.flushQueued(sessionId);
     await waitFor(
       () => userMessages(bob.store, sessionId).some((e) => (e.event.data as { text?: string }).text === "bob again"),
       "a re-promoted collaborator was still refused",

@@ -102,6 +102,14 @@ describe("@-mentions end-to-end", () => {
 
     // --- the flush: one turn, carrying both ---
     alice.controller.sendInput(sessionId, "ok, deploy to staging");
+    /*
+      **`flushQueued` because this fixture's agent never settles a turn.** A send while the lifecycle
+      says `running` now waits for the turn boundary (design 2026-09-01), and `FakeAdapter` emits only
+      its scripted events at start. It is a no-op when nothing is queued, so the two queues stay
+      independent here: the *held* exchange this test is about is drained by the message reaching the
+      agent, whichever route it took.
+    */
+    alice.controller.flushQueued(sessionId);
     await observed.waitFor(() => observed.sent().length === 1, "the flushing message never reached the agent");
 
     const [turn] = observed.sent();
@@ -116,6 +124,7 @@ describe("@-mentions end-to-end", () => {
 
     // And the queue is drained: a second plain message carries nothing.
     alice.controller.sendInput(sessionId, "and restart the workers");
+    alice.controller.flushQueued(sessionId);
     await observed.waitFor(() => observed.sent().length === 2, "the second message never arrived");
     expect(observed.sent()[1]).toBe("and restart the workers");
   }, DAEMON_TEST_TIMEOUT_MS);
