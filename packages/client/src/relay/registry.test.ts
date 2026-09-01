@@ -260,4 +260,101 @@ describe("relay registry client", () => {
       expect(h.socket.disconnect).toHaveBeenCalledTimes(2);
     });
   });
+
+  /*
+   * Asking again, which nothing could do until #546: `start` ran once per server, the socket carries
+   * only *changes*, and the relay never sends a change to somebody who was not entitled to hear it.
+   * So the roster a first-time joiner saw was the roster of the workspaces they belonged to at boot
+   * — none — with their own machine missing and everybody else's rendered as a bare id.
+   */
+  describe("refreshing the roster", () => {
+    it("fetches the snapshot again and republishes it, leaving the socket alone", async () => {
+      let calls = 0;
+      const h = harness({
+        machines: () => {
+          calls += 1;
+          return calls === 1
+            ? { ok: true, status: 200, json: async () => [] }
+            : { ok: true, status: 200, json: async () => [machineRow] };
+        },
+      });
+      await h.registry.start();
+      expect(h.machineBatches).toEqual([[]]);
+
+      await h.registry.refresh();
+
+      expect(h.machineBatches).toEqual([[], [{ ...machineRow, capabilities: [] }]]);
+      // One socket, still the one `start` opened: a refresh that re-ran `start` would tear down a
+      // working event stream to answer a question that needs one GET.
+      expect(h.socketFactory).toHaveBeenCalledTimes(1);
+      expect(h.socket.disconnect).not.toHaveBeenCalled();
+    });
+
+    it("rejects rather than emptying the roster when the relay refuses", async () => {
+      let calls = 0;
+      const h = harness({
+        machines: () => {
+          calls += 1;
+          return calls === 1
+            ? { ok: true, status: 200, json: async () => [machineRow] }
+            : { ok: false, status: 500, json: async () => ({}) };
+        },
+      });
+      await h.registry.start();
+
+      await expect(h.registry.refresh()).rejects.toThrow(/relay machine list failed: 500/);
+      // The roster it already had is still the best answer available, so nothing was published over
+      // it. The rejection is what puts the notice up.
+      expect(h.machineBatches).toEqual([[{ ...machineRow, capabilities: [] }]]);
+    });
+
+    /*
+     * Joining a workspace and enrolling this machine are one click apart and both ask, so two
+     * refreshes in flight is the ordinary case rather than a contrived one. The older answer landing
+     * second used to win, which puts the machine just enrolled back out of sight - the very defect
+     * `refresh` exists to fix, reintroduced by its own concurrency.
+     */
+    it("lets the newest refresh win, whatever order the answers arrive in", async () => {
+      const gates: (() => void)[] = [];
+      let calls = 0;
+      const h = harness({
+        machines: () => {
+          calls += 1;
+          if (calls === 1) return { ok: true, status: 200, json: async () => [] };
+          const which = calls;
+          return {
+            ok: true,
+            status: 200,
+            // Held until the test releases it, so the second request can answer first.
+            json: () => new Promise<unknown>((resolve) => {
+              gates.push(() => resolve(which === 2 ? [] : [machineRow]));
+            }),
+          };
+        },
+      });
+      await h.registry.start();
+
+      const first = h.registry.refresh();
+      const second = h.registry.refresh();
+      await vi.waitFor(() => expect(gates).toHaveLength(2));
+      // The newer answer lands first, the older one second.
+      gates[1]!();
+      gates[0]!();
+      await Promise.all([first, second]);
+
+      expect(h.machineBatches).toEqual([[], [{ ...machineRow, capabilities: [] }]]);
+    });
+
+    it("publishes nothing when the registry is stopped while it is away", async () => {
+      const h = harness();
+      await h.registry.start();
+      const before = h.machineBatches.length;
+
+      const pending = h.registry.refresh();
+      h.registry.stop();
+      await pending;
+
+      expect(h.machineBatches).toHaveLength(before);
+    });
+  });
 });

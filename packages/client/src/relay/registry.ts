@@ -47,7 +47,76 @@ export const MACHINE_LIST_UNAVAILABLE = "The machine list could not be loaded";
 
 export interface RelayRegistry {
   start(): Promise<void>;
+  /**
+   * Ask `/machines` again, **leaving the event socket alone**.
+   *
+   * The socket carries changes, not the roster: a machine that was enrolled, or a workspace whose
+   * machines this caller could not see a moment ago, produces no `registry` event addressed to
+   * somebody who was not entitled to hear about it yet. So the snapshot is the only thing that can
+   * answer "what can I see *now*", and until this existed nothing could ask twice — `start` was
+   * called once per server and the roster was frozen for the life of the window.
+   *
+   * That is two defects, both of them on the first-join path and both of them fixed by asking again:
+   *
+   * - **Your own machine is missing after you enrol it.** The relay mints the row during
+   *   `POST /enroll/machine`; this client had already fetched the roster and never asked again, so
+   *   the sidebar went on offering to enrol a box that was already enrolled.
+   * - **Everybody else's machine is a bare id.** `GET /machines` returns the machines of workspaces
+   *   you are a *member* of, and at boot you were a member of none. Every row then fell back to the
+   *   machine id, and the names only appeared on the next launch — which is what made this look like
+   *   a restart being required.
+   *
+   * Rejects like `start`, so a caller can put the same notice up. It does **not** retry internally:
+   * the roster this replaces is still on screen and still the best answer available, and the trigger
+   * (a membership change, an enrolment) will not repeat itself.
+   */
+  refresh(): Promise<void>;
   stop(): void;
+}
+
+/**
+ * Whoever is holding a registry, told that the roster it fetched may be out of date.
+ *
+ * A module-level signal rather than store state or a controller method, for the shape of the
+ * problem: the thing that *knows* the roster is stale is the controller (a workspace was joined) or
+ * a hook (this machine was enrolled), and the thing that can *do* something about it is an effect in
+ * `AppShell` that owns the registry for the active server. Neither can reach the other, and neither
+ * should have to — this is the same pattern `workbench/problems.ts` uses for the same reason.
+ *
+ * A listener that throws is not allowed to stop the others: this is a fan-out to independent
+ * subscribers, and in a test more than one shell can be mounted at once.
+ *
+ * **Deliberately not scoped to a server**, which an independent review asked about. Exactly one
+ * registry is mounted at a time - the effect that owns it is keyed on the *active* server - so the
+ * only thing a signal raised for a relay the user has since left can do is ask the relay they are on
+ * now for its roster. That is one idempotent GET, and it is the right answer rather than a wasted
+ * one: a switch is itself a moment when what this client may see has changed. Carrying a server id
+ * would buy nothing and would need the enrolment hook, which knows a relay url, to derive one.
+ */
+const staleListeners = new Set<() => void>();
+
+/** Subscribe to {@link machineRosterIsStale}. Returns the unsubscribe. */
+export function onMachineRosterStale(listener: () => void): () => void {
+  staleListeners.add(listener);
+  return () => staleListeners.delete(listener);
+}
+
+/**
+ * Something happened that can change which machines this user may see. Ask again.
+ *
+ * Callers: a workspace joined or left ({@link ../store/controller.ts}'s org refresh, which is where
+ * the membership change is observed) and this machine being enrolled
+ * (`daemon/useEnrolThisMachine.ts`). Both are moments when the relay's answer changes and nothing on
+ * the wire says so.
+ */
+export function machineRosterIsStale(): void {
+  for (const listener of [...staleListeners]) {
+    try {
+      listener();
+    } catch {
+      // A subscriber's problem, not this signal's.
+    }
+  }
 }
 
 export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistry {
@@ -67,6 +136,8 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
    * delivering registry events that nothing can ever disconnect.
    */
   let generation = 0;
+  /** Which {@link RelayRegistry.refresh} is allowed to publish. See its own note. */
+  let refreshSeq = 0;
   /** Wakes the default backoff early, so `stop` leaves neither a timer nor a pending promise. */
   let wakeBackoff: (() => void) | undefined;
   const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => {
@@ -169,6 +240,27 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           if (mine !== generation) return;
         }
       }
+    },
+    async refresh() {
+      // The **current** generation, not a new one: this must not supersede the `start` that owns the
+      // socket, and it must abandon if a later `start` or a `stop` happens while it is away. A fresh
+      // generation would be current by construction, which is no check at all — and it would leave
+      // the live socket's own loop abandoned.
+      const mine = generation;
+      /*
+        And a second stamp, because the generation cannot order two refreshes *within* one.
+
+        Two are easy to provoke and the sequence is the interesting one: joining a workspace and then
+        enrolling this machine are one click apart, and both ask. If the second answer arrives first
+        the first would overwrite it with a roster taken before the enrolment — putting the machine
+        the user has just added back out of sight, which is the defect this method exists to fix,
+        reintroduced by its own concurrency. Raised by an independent review.
+      */
+      const mineRefresh = ++refreshSeq;
+      const token = await authenticate();
+      const machines = await fetchSnapshot(token);
+      if (mine !== generation || mineRefresh !== refreshSeq) return;
+      options.onMachines(machines);
     },
     stop() {
       generation += 1;

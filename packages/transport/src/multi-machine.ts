@@ -592,7 +592,7 @@ export class MultiMachineTransport implements SessionTransport {
     } else if ("sessionId" in event && typeof event.sessionId === "string") {
       this.sessionMachine.set(event.sessionId, machineId);
     }
-    for (const handler of this.handlers) handler(event);
+    for (const handler of this.handlers) handler(attributeSummaries(machineId, event));
   }
 
   /**
@@ -625,4 +625,41 @@ export class MultiMachineTransport implements SessionTransport {
       // Best-effort cleanup; routing state is already gone.
     }
   }
+}
+
+/**
+ * The source machine, stamped over whatever a session summary claimed it was.
+ *
+ * The same rule as {@link MultiMachineTransport.forwardBinary}, applied to the field a summary
+ * carries rather than to a binary header: **attribution is something the pool knows**, and the
+ * subscription this event arrived on is bound to exactly one machine. A daemon's own claim is not
+ * evidence, and here it is regularly wrong rather than merely untrusted.
+ *
+ * `SessionSummary.machineId` is whatever `session.spawn` asked with -- `ops.rs` copies
+ * `command.machine_id` verbatim -- or, for a conversation the mirror discovered, the id the daemon
+ * fixed at *startup*. Both are `"local"` on the ordinary onboarding path: the app is running before
+ * the box is enrolled, so cadred is called `"local"` when it stamps, and the GUI says `"local"` when
+ * it spawns from the local context. Nothing restamps either afterwards. Those sessions still reach
+ * the relay -- they carry the daemon's default binding, which is picked up while it runs -- so every
+ * member of the workspace was handed a machine id no roster has ever named, and
+ * `groupSessionsByMachine` did the only thing it could with it: synthesize an off-roster machine
+ * called `local`, holding somebody else's conversations, on a workspace nobody put it in.
+ *
+ * Copied only when a value actually changes, so the common case (a spawn that named the right
+ * machine) allocates nothing.
+ */
+function attributeSummaries(machineId: string, event: DaemonEventMsg): DaemonEventMsg {
+  if (event.type === "session.list.result") {
+    if (event.sessions.every((session) => session.machineId === machineId)) return event;
+    return {
+      ...event,
+      sessions: event.sessions.map((session) =>
+        session.machineId === machineId ? session : { ...session, machineId }),
+    };
+  }
+  if (event.type === "session.lifecycle") {
+    if (event.summary.machineId === machineId) return event;
+    return { ...event, summary: { ...event.summary, machineId } };
+  }
+  return event;
 }

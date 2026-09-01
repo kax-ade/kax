@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 
 import { useController, useSessionState } from "../react/context.js";
+import { machineRosterIsStale } from "../relay/registry.js";
 import { selectActiveRelayUrl } from "../store/context.js";
 import type { PendingLocalMachine } from "../components/session-list.js";
 import { useLocalDaemonControls } from "./context.js";
@@ -134,10 +135,20 @@ export function useEnrolThisMachine(options: {
     */
     if (status !== null && status.state !== "running" && canOfferStart(status)) daemon.start();
 
-    // The roster is what turns the pending row into a real one, and it does not refresh itself: the
-    // relay has a new machine and this client has not asked since. The uplink's own handshake takes a
-    // beat longer than this call, so the row can appear offline for a moment before it goes green —
-    // a beat, where it used to be a restart.
+    /*
+      The roster is what turns the pending row into a real one, and it does not refresh itself: the
+      relay has a new machine and this client has not asked since. The uplink's own handshake takes a
+      beat longer than this call, so the row can appear offline for a moment before it goes green —
+      a beat, where it used to be a restart.
+
+      **`connectRelayFanout` is not what asks.** It redials the pool, which is what puts the new
+      machine's *sessions* on the wire; the roster is a `GET /machines` owned by the registry in
+      `AppShell`, and nothing in a redial touches it. This line used to be the whole of the claim
+      above, and the consequence was the defect it was written to prevent: you enrolled your own box,
+      the row never appeared, and the sidebar went on offering to enrol it until the app was
+      restarted. `machineRosterIsStale` is the half that was missing.
+    */
+    machineRosterIsStale();
     controller.connectRelayFanout();
     return { machineId: added.machineId };
   }, [daemon, controller, relayUrl, workspaceId, status]);
