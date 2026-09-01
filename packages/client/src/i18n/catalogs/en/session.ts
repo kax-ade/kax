@@ -219,6 +219,15 @@ export const session = {
     expandAria: "expand {{machine}}",
     sessionCountTitle: "{{count}} sessions",
     /**
+     * The spinner that stands where the count goes until the machine has answered.
+     *
+     * A sentence rather than "Loading", because it is the *accessible name of the number's slot* and
+     * a screen reader gets no other clue about what is loading. There is no visible text beside it -
+     * the glyph is the whole affordance - which is the same argument `MachinePermissionIcon` makes
+     * for labelling its own icon.
+     */
+    sessionCountLoading: "Counting sessions on this machine…",
+    /**
      * The machine row's context menu, worded exactly like the chat row's `...`.
      *
      * The two are the same affordance one level apart, and a reader who has learned "more actions

@@ -10311,6 +10311,31 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "chats-machine-counting",
+    title: "Chats - a machine still counting its sessions",
+    description:
+      "Two machines, one answer. `Studio Workstation` has replied to `session.list`, so its row shows "
+      + "a number; `Travel Laptop` has not, so the same slot holds a spinner. The distinction is the "
+      + "point: an empty reply and no reply at all arrive as identical frames, so a `0` on the second "
+      + "row would be a claim nobody has made. The offline `Offline Lab Box` shows a number rather "
+      + "than a spinner - nothing is outstanding for a machine that cannot answer until it returns.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, MACHINES);
+      for (const summary of bulkRoster(3)) seedSession(store, summary);
+      // One outstanding question, which is the whole scenario. A seeded store has none by
+      // construction (see `SessionState.awaitingSessionList`), so the loading state has to be asked
+      // for explicitly - which is exactly the asymmetry that keeps every other scenario quiet.
+      store.getState().awaitSessionList(MACHINES[1].machineId);
+      seedSession(store, claudeSession("session-laptop-1", "C:/work/cadre", {
+        machineId: MACHINES[1].machineId,
+        name: "Started before the list landed",
+        modifiedAt: minutesAgo(4),
+      }));
+      return renderComponent(store, controller, <ChatList onOpenSession={() => undefined} />);
+    },
+  },
+  {
     id: "chats-bulk-roster",
     title: "Chats - a roster the size of a real machine",
     description:

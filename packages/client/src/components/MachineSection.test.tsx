@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -235,22 +235,42 @@ describe("MachineSection - what the header says", () => {
   });
 
   /*
-    Expanded, the count goes: a machine whose rows you can see does not need to be told how many
-    there are. Everything else keeps its slot, so the `+` does not slide under the cursor when a fold
-    opens -- which is why the count is the innermost thing on the right and the `+` the outermost.
+    Expanded, the count **stays** - and that is the change (2026-09-01).
+
+    It used to disappear on the reasoning that a machine whose rows you can see does not need to be
+    told how many there are. True of one row read on its own, and wrong for the list: the count is
+    what makes a machine comparable to the machines above and below it, and a number present in only
+    one fold state cannot be scanned down a column. It also made the header's contents depend on the
+    fold, so the one place a reader looks for "how much is on this box" moved as they worked.
+
+    Everything else keeps its slot either way, which is what stops the `+` sliding under the cursor
+    when a fold opens - the reason the count is the innermost thing on the right and the `+` the
+    outermost.
   */
-  it("keeps the plus in the same slot when the count is gone", () => {
+  it("keeps the count in its slot whether folded or not", () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
-    const order = rowOrder(headerAndSiblings().header);
-    expect(order).toEqual([
+    expect(rowOrder(headerAndSiblings().header)).toEqual([
       "machine online",
       "settings for Studio",
       "collapse Studio",
       "spacer",
+      "1",
       "You can run and type here",
       "new chat on Studio",
       "menu anchor",
     ]);
+  });
+
+  /*
+    Zero is an answer, not an absence.
+
+    A machine in the workspace with nothing in the selected project is exactly the row somebody is
+    deciding whether to start work on, and a blank there is indistinguishable from a machine whose
+    count has not arrived - which is the ambiguity the spinner below exists to remove.
+  */
+  it("shows a zero for a machine with nothing in this project", () => {
+    mount(host({ sessions: [] }), new Map([["m-1", "write"]]));
+    expect(screen.getByTitle("0 sessions").textContent).toBe("0");
   });
 
   /*
@@ -439,6 +459,128 @@ describe("MachineSection - right-click is the rest of the row", () => {
     const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     headerAndSiblings().header.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
+  });
+});
+
+/**
+ * The count's slot while an answer is outstanding.
+ *
+ * `awaitingSessionList` is the store's record of the machines a session list has been *asked* of and
+ * not heard back from, and while a machine is in it the slot cannot honestly hold a `0`: `0` and "no
+ * answer yet" are different facts, and a row is read as though they were the same.
+ *
+ * The record is deliberately of the **question**, not of the answer - which is why every other case
+ * in this file needs no setup to show a number. See `SessionState.awaitingSessionList`.
+ */
+describe("MachineSection - the count while an answer is outstanding", () => {
+  const LOADING = "Counting sessions on this machine…";
+
+  /** Like `mount`, plus the one fact that makes this row's count outstanding. */
+  function mountAwaiting(group: HostGroup, over?: (store: ReturnType<typeof createSessionStore>) => void) {
+    const store = createSessionStore();
+    store.getState().addServer(RELAY_USER);
+    store.getState().ensureContextForServer(RELAY_USER);
+    store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+    store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID);
+    store.getState().setMachineCollapsed(group.machineId, false);
+    store.getState().awaitSessionList(group.machineId);
+    over?.(store);
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <MachineSection host={group}>
+          <li>a session row</li>
+        </MachineSection>
+      </AppProvider>,
+    );
+    return store;
+  }
+
+  it("spins in the number's place until the answer lands", () => {
+    const store = mountAwaiting(host({ sessions: [] }));
+    expect(screen.getByRole("img", { name: LOADING })).toBeTruthy();
+    // Nothing claims a count while it is unknown - a `0` here is the defect, not the fallback.
+    expect(screen.queryByTitle("0 sessions")).toBeNull();
+
+    act(() => { store.getState().settleSessionList("m-1"); });
+
+    expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
+    expect(screen.getByTitle("0 sessions").textContent).toBe("0");
+  });
+
+  /*
+    Nothing outstanding, nothing spinning - and this is the case that keeps every fixture, scenario
+    and screenshot quiet without any of them saying so. It is the whole reason the store records the
+    question rather than the answer.
+  */
+  it("shows the number when nothing has been asked", () => {
+    mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
+    expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
+    expect(screen.getByTitle("1 sessions").textContent).toBe("1");
+  });
+
+  /* One slot, so an answer landing cannot move the `+` under a cursor already on its way to it. */
+  it("occupies exactly the slot the number will take", () => {
+    mountAwaiting(host({ sessions: [] }));
+    expect(rowOrder(headerAndSiblings().header)).toEqual([
+      "machine online",
+      "settings for Studio",
+      "collapse Studio",
+      "spacer",
+      LOADING,
+      "You can run and type here",
+      "new chat on Studio",
+      "menu anchor",
+    ]);
+  });
+
+  it.each([
+    ["the enrol offer, which has no machine to ask", host({ pending: true, known: false })],
+    ["a synthetic off-roster row, which nothing will answer for", host({ known: false, sessions: [session("s-1")] })],
+  ] as const)("does not spin for %s", (_label, group) => {
+    mountAwaiting(group);
+    expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
+  });
+
+  /*
+    And the enrol offer draws **no number either**, which is the one row that opts out of "always".
+
+    It is a box that is not on the relay yet, so there is no machine whose sessions could be counted;
+    `host.sessions` is empty by construction and "0 sessions" would be a result stated about a machine
+    that does not exist. Raised by an independent review.
+  */
+  it("draws neither a count nor a spinner on the enrol offer", () => {
+    mountAwaiting(host({ pending: true, known: false }));
+    expect(screen.queryByTitle("0 sessions")).toBeNull();
+    expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
+  });
+
+  /*
+    An offline machine **does** keep spinning, which is the one arm of this rule that reads wrong at
+    first glance. A question asked before the machine dropped is still outstanding, and the event that
+    ends the wait is the pool letting the machine go (`forgetMachine` settles it) rather than the
+    registry's liveness flipping - so deciding this from `online` would clear the spinner while the
+    answer was genuinely still in flight.
+  */
+  it("keeps spinning for a machine that went offline with a question outstanding", () => {
+    mountAwaiting(host({ online: false }));
+    expect(screen.getByRole("img", { name: LOADING })).toBeTruthy();
+  });
+
+  /*
+    A machine we could not *ask* is not a machine we are waiting on. The dot already says unreachable
+    in red, and a spinner beside it would read as progress where the pool is in a backoff.
+  */
+  it("does not spin for a machine the pool cannot reach", () => {
+    mountAwaiting(host({ sessions: [] }), (store) => {
+      store.getState().setMachineDialFailure("m-1", {
+        machineId: "m-1",
+        attempts: 1,
+        reason: "machine.join denied",
+        retryAfter: Date.now() + 1_000,
+      });
+    });
+    expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
+    expect(screen.getByTitle("0 sessions").textContent).toBe("0");
   });
 });
 

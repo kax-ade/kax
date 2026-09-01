@@ -308,6 +308,46 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("m-a")!.sent.some((c) => c.type === "session.attach")).toBe(true);
   });
 
+  /*
+   * The channel that exists for the one frame nothing else can attribute: `session.list.result` with
+   * an empty `sessions` array names no machine anywhere, so "answered with nothing" and "has not
+   * answered" are byte-identical on `onEvent`. A reader deciding between a count and a spinner needs
+   * them told apart, and only the pool can do it.
+   */
+  it("names the source machine on an event whose payload names nobody", async () => {
+    const { transport, clients } = makeTransport();
+    const attributed: [string, string][] = [];
+    const unsubscribe = transport.onMachineEvent((machineId, event) => {
+      attributed.push([machineId, event.type]);
+    });
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+
+    clients.get("m-a")!.emit({ type: "session.list.result", sessions: [] });
+    clients.get("m-b")!.emit({ type: "session.list.result", sessions: [summary("s-b", "local")] });
+
+    expect(attributed).toEqual([
+      ["m-a", "session.list.result"],
+      ["m-b", "session.list.result"],
+    ]);
+
+    unsubscribe();
+    clients.get("m-a")!.emit({ type: "session.list.result", sessions: [] });
+    expect(attributed).toHaveLength(2);
+  });
+
+  it("hands the attributed channel the restamped event, not the raw one", async () => {
+    const { transport, clients } = makeTransport();
+    const seen: DaemonEventMsg[] = [];
+    transport.onMachineEvent((_machineId, event) => seen.push(event));
+    await transport.addMachine("m-a");
+
+    clients.get("m-a")!.emit({ type: "session.list.result", sessions: [summary("s-1", "local")] });
+
+    // Both channels must agree about whose sessions these are; two answers would be the defect.
+    expect(seen).toEqual([{ type: "session.list.result", sessions: [summary("s-1", "m-a")] }]);
+  });
+
   it("leaves an event alone when every summary already names its own machine", async () => {
     const { transport, clients } = makeTransport();
     const events: DaemonEventMsg[] = [];

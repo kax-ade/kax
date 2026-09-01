@@ -54,7 +54,7 @@ import {
 import { t as translate } from "../i18n/index.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
-import { selectActiveServer, type ActiveScope, type ContextId } from "./context.js";
+import { selectActiveServer, selectLocalMachineId, type ActiveScope, type ContextId } from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
   createCheckout as createRelayCheckout,
@@ -914,6 +914,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let fanoutUnsubscribe: (() => void) | undefined;
   /** Released with {@link fanoutUnsubscribe}: see {@link scheduleFanoutRetry}. */
   let fanoutDialUnsubscribe: (() => void) | undefined;
+  /**
+   * Released with {@link fanoutUnsubscribe}: the pool's attributed-event channel, which is the only
+   * place "this machine answered `session.list`" can be observed. See `listedMachines`.
+   */
+  let fanoutListUnsubscribe: (() => void) | undefined;
+  /**
+   * The machine a single-machine relay dial is bound to, or `undefined` on every other transport.
+   *
+   * `connectRelayMachine` connects to one machine over a bare `RelayTransportClient`, which has no
+   * per-machine channel to attribute an answer with -- but it does not need one, because the caller
+   * *chose* the machine. Recorded so `session.list.result` on that transport can be credited to it,
+   * and cleared by the teardown so it can never credit the next connection's answer to the last
+   * connection's machine.
+   */
+  let singleMachineDial: string | undefined;
   let fanoutRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let fanoutRetryAt: number | undefined;
   let orgRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1392,12 +1407,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     fanoutUnsubscribe = undefined;
     fanoutDialUnsubscribe?.();
     fanoutDialUnsubscribe = undefined;
+    fanoutListUnsubscribe?.();
+    fanoutListUnsubscribe = undefined;
     cancelFanoutRetry();
     pendingFanoutAdds.clear();
     // The unreachable set belongs to the pool being let go. Left behind, it would mark rows
     // unreachable for a transport that no longer exists - and the next pool starts from nothing
     // known, not from another pool's verdict.
     store.getState().clearMachineDialFailures();
+    /*
+      And the outstanding questions, for the same reason and in the same breath: "we have asked this
+      machine what it is running" is a fact about a connection, so it cannot outlive one. Left behind
+      it would spin every row of the next pool from the moment it appears, on questions nobody asked
+      it -- a spinner that only a fresh answer could clear, over a machine that may never be dialled.
+    */
+    store.getState().clearAwaitedSessionLists();
   }
 
   function cancelFanoutRetry(): void {
@@ -1463,6 +1487,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function forgetMachine(transport: MultiMachineTransport, machineId: string): void {
     transport.removeMachine(machineId);
     store.getState().setMachineKeyRefusal(machineId, undefined);
+    // And the question we will never get an answer to. A machine that comes back is dialled afresh
+    // and asked afresh; carrying the old question would make its row spin from the instant the
+    // registry calls it online again, before anything had asked it anything.
+    store.getState().settleSessionList(machineId);
     // And what this client was still waiting to hear from it. See `failPendingForMachine`.
     failPendingForMachine(machineId);
   }
@@ -1480,7 +1508,25 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // a second time from this side would only duplicate the rule, in the file that cannot enforce
       // it.
       pendingFanoutAdds.add(machine.machineId);
-      void transport.addMachine(machine.machineId).finally(() => pendingFanoutAdds.delete(machine.machineId));
+      /*
+        The question, recorded where it is asked. `addMachine` sends `session.list` to the machine the
+        moment its dial succeeds, so this is the point at which an answer becomes outstanding - and
+        recording it here rather than inside the pool keeps the fact in the store, which is where a
+        row can read it. See `SessionState.awaitingSessionList` for why the question is what is
+        recorded rather than the answer.
+
+        **Not for a machine inside its backoff window.** The pool declines that dial outright, so
+        nothing is asked and the question would stand until the connection was torn down. Read rather
+        than repaired afterwards: settling from this callback would write to the store from inside the
+        loop a store subscription drives, and that re-entry destabilised the fan-out suite when it was
+        tried. A machine with no standing failure is one `addMachine` will really dial.
+      */
+      if (!state.machineDialFailures.has(machine.machineId)) {
+        store.getState().awaitSessionList(machine.machineId);
+      }
+      void transport.addMachine(machine.machineId).finally(() => {
+        pendingFanoutAdds.delete(machine.machineId);
+      });
     }
     for (const machineId of connected) {
       const machine = state.machines.get(machineId);
@@ -2204,6 +2250,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().applyOrgEvent(maybeOrgEvent);
       void refreshOrgTree();
     }
+    /*
+      The answer, on the two transports that carry no attribution of their own.
+
+      The fan-out pool has `onMachineEvent` and is handled where it is built; these are the paths
+      with exactly one machine on the far side, where the connection *is* the attribution:
+
+      - the **local** context, whose roster is the one synthesized row (`selectLocalMachineId`, which
+        answers only when there is exactly one - so an unadopted or absent row marks nothing rather
+        than guessing);
+      - a **single-machine relay** dial, which knows the id it asked because it chose it.
+
+      Without this arm a row on either path would wait for an answer that had already arrived, and a
+      machine with no sessions would spin for the life of the window.
+    */
+    if (event.type === "session.list.result") {
+      const state = store.getState();
+      const single = singleMachineDial
+        ?? (state.contexts.get(state.active.contextId)?.kind === "local"
+          ? selectLocalMachineId(state)
+          : undefined);
+      if (single !== undefined) state.settleSessionList(single);
+    }
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
     }
@@ -2669,6 +2737,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         not dropped on the floor, taking the capabilities, models and path style with it.
       */
       if (local?.machines.has(LOCAL_MACHINE.machineId) === true || local?.machines.has(machineId) === true) {
+        /*
+          The outstanding question follows the row's new name.
+
+          `connectLocal` asks under the seed id, because that is what the row is called until this
+          result lands. Renaming the row without moving the question would leave `"local"` waiting
+          for an answer nothing will ever file under it, and the renamed row waiting for nothing --
+          so the spinner would stop at the moment of adoption rather than at the moment of the
+          answer. Raised by an independent review.
+        */
+        if (machineId !== LOCAL_MACHINE.machineId
+          && store.getState().awaitingSessionList.has(LOCAL_MACHINE.machineId)) {
+          store.getState().settleSessionList(LOCAL_MACHINE.machineId);
+          store.getState().awaitSessionList(machineId);
+        }
         store.getState().setMachines([{
           ...LOCAL_MACHINE,
           machineId,
@@ -2706,6 +2788,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let connectGeneration = 0;
   function beginConnectAttempt(): () => boolean {
     const mine = ++connectGeneration;
+    /*
+      Cleared here, at the one choke point every dial passes through, rather than in each teardown.
+
+      `connectRelayFanout` is called *without* a teardown first - `useEnrolThisMachine` does exactly
+      that to pick up a newly enrolled machine - so a `singleMachineDial` left over from an earlier
+      `connectRelayMachine` would survive into the fan-out, where every machine's answer would also
+      settle that stale id. Whichever path claims this next sets it again after its own await.
+      (Raised by an independent review.)
+    */
+    singleMachineDial = undefined;
     // A dial in progress is not a live connection, and the engine announces "disconnected" from
     // inside a failed `connectWith` - so this has to be false before that can be heard, or a
     // failed dial would schedule a redial of its own on top of the one that started it.
@@ -2747,6 +2839,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       setConnection("connected");
       store.getState().setMachines([LOCAL_MACHINE], "local");
       store.getState().setTransportMode(engine.transportInfo());
+      // Asked, so the one row here spins until the daemon answers. Under the seed id, which is what
+      // the row carries until `daemon.info.result` adopts a cuid - and the answer normally lands
+      // first, so this is the id that gets settled.
+      store.getState().awaitSessionList(LOCAL_MACHINE.machineId);
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
       /**
@@ -2795,6 +2891,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }));
       if (!isCurrent()) return;
       connectSucceeded(() => connectRelayMachine(machineId));
+      // See `singleMachineDial`: this transport's answers belong to the machine it was pointed at.
+      singleMachineDial = machineId;
+      store.getState().awaitSessionList(machineId);
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
       engine.send({ type: "client.hello", userId: server.userId, name: server.displayName });
@@ -2850,7 +2949,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // above a machine whose every command was being dropped.
       fanoutDialUnsubscribe = pool.onMachineDialChange(({ machineId, failure }) => {
         store.getState().setMachineDialFailure(machineId, failure);
-        if (failure) scheduleFanoutRetry(failure.retryAfter);
+        if (failure) {
+          /*
+            A dial that failed never got as far as asking, so the question `reconcileFanout` recorded
+            optimistically is not outstanding - nothing will ever answer it.
+
+            Settled **here** rather than in the reconciler's own `finally`, which is where it belongs
+            on a first reading and where it must not go: that callback runs inside the loop a store
+            subscription drives, and a write from it re-enters the loop for a machine that is still
+            online and still unconnected. Measured, not feared - the fan-out block's worker died
+            partway through the file with the settle in that position, and completed without it.
+            This site is already a store writer for the same event, so it costs no new publish.
+          */
+          store.getState().settleSessionList(machineId);
+          scheduleFanoutRetry(failure.retryAfter);
+        }
+      });
+      /*
+        Which machines have said what they are running, from the one channel that can tell.
+
+        `engine.onEvent` cannot: an empty `session.list.result` names no machine, so the ordinary
+        stream carries "answered with nothing" and "not answered yet" as identical frames. The pool
+        knows, because the subscription is per machine. See `SessionState.listedMachines`.
+      */
+      fanoutListUnsubscribe = pool.onMachineEvent((machineId, event) => {
+        if (event.type === "session.list.result") store.getState().settleSessionList(machineId);
       });
       reconcileFanout();
     } catch (err) {
@@ -2952,6 +3075,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     forgetPresence();
     disposeFanoutReconciler();
     fanoutTransport = undefined;
+    // See `singleMachineDial`. Cleared here rather than only on the next dial, so an answer arriving
+    // after the teardown cannot be credited to a machine this controller is no longer talking to.
+    singleMachineDial = undefined;
     // The workspace list belonged to the connection being let go. A retry timer for it would fire
     // against a controller with no active relay, where `refreshOrgTree` can only clear the tree -
     // and it would outlive the connection that armed it.
