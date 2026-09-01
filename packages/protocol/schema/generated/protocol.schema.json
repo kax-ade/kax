@@ -3086,6 +3086,9 @@
         },
         "shared": {
           "type": "boolean"
+        },
+        "manage": {
+          "type": "boolean"
         }
       },
       "required": [

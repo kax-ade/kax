@@ -3058,6 +3058,8 @@ pub enum LoopStatusRequest {
 pub struct MachineAccess {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub manage: Option<bool>,
     pub permission: MachinePermission,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub shared: Option<bool>,

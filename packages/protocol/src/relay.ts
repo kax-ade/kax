@@ -758,6 +758,22 @@ export const MachineAccess = z.object({
    * direction.
    */
   shared: z.boolean().optional(),
+  /**
+   * Whether the caller may *administer* this machine — today, rename it.
+   *
+   * A third field rather than a fourth value of {@link MachinePermission}, because it is not a
+   * higher rung of the same ladder: `permission` answers "what may this person do **with** the
+   * machine" and gates the daemon's own writes, while this answers "may they change **facts about**
+   * it". Widening the enum would silently reclassify every stored `write` grant.
+   *
+   * Derived from the same `EffectiveRole` the permission is, through the lattice's third predicate
+   * (`CanManage`) — not from ownership, not from a workspace role read separately. A client that
+   * computed it itself would be the second opinion `GET /machines/access` exists to prevent.
+   *
+   * Absent means a relay too old to say, which readers must treat as **false**: that relay has no
+   * `PATCH /machines/{id}` either, so offering the control would only produce a 401.
+   */
+  manage: z.boolean().optional(),
 });
 export type MachineAccess = z.infer<typeof MachineAccess>;
 

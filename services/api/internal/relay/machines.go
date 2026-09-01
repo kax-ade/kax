@@ -467,9 +467,9 @@ func (m *MachineRoutes) renameMachine(w http.ResponseWriter, r *http.Request, pr
 //
 // # It must not become a fourth opinion about access
 //
-// The permission is derived from `EffectiveRole` and nothing else, through the same two predicates
+// The permission is derived from `EffectiveRole` and nothing else, through the same three predicates
 // the enforcement paths use -- `CanWrite` gates the daemon's writes, `CanRead` gates `/sessions` and
-// `/keys`. It deliberately does *not* re-read the grid, union the sections, or consult
+// `/keys`, and `CanManage` gates `PATCH /machines/{id}`. It deliberately does *not* re-read the grid, union the sections, or consult
 // `computeMachineShares`: that would be a second derivation of one answer, which is #164 and the
 // blank-pane bug both. If this route ever disagrees with what the user can actually do, the bug is
 // that somebody enforced something without asking the lattice.
@@ -489,6 +489,8 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 			m.storeFailure(w, err, "a machine principal's own row")
 			return
 		}
+		// `Manage` stays false: a machine may act on its own behalf, but naming itself is the
+		// operator's decision and travels on the uplink, not through this plane.
 		writeJSON(w, http.StatusOK, []MachineAccess{{MachineID: principal.ID, Permission: PermissionWrite}})
 		return
 	}
@@ -505,7 +507,12 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 			m.storeFailure(w, err, "the role behind a machine's access")
 			return
 		}
-		row := MachineAccess{MachineID: machine.ID, Permission: permissionOfRole(role)}
+		row := MachineAccess{
+			MachineID: machine.ID, Permission: permissionOfRole(role),
+			// The same resolved role, through the same predicate `renameMachine` enforces with, so
+			// the button a client offers and the answer it gets cannot disagree.
+			Manage: CanManage(role),
+		}
 		// The switch, for the one caller it belongs to. See MachineAccess.Shared.
 		if machine.OwnerUserID == principal.ID {
 			shared := machine.Shared
@@ -547,6 +554,11 @@ type MachineAccess struct {
 	// (`packages/protocol/src/relay.ts`) spells the other side as `z.boolean().optional()`, which is
 	// this package's settled shape for "the peer did not say".
 	Shared *bool `json:"shared,omitempty"`
+	// Manage is sent unconditionally rather than `omitempty`, unlike `Shared` above and for the
+	// opposite reason: `false` is a real answer every caller is entitled to, so dropping the key
+	// would make "you may not administer this machine" indistinguishable from "this relay is too old
+	// to say" -- which readers must also treat as false, but for a different reason.
+	Manage bool `json:"manage"`
 }
 
 // permissionOfRole projects a resolved role onto the policy vocabulary.

@@ -3371,7 +3371,9 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
   // What `GET /machines/access` would have answered. Seeded directly rather than through a fetch
   // seam, because the shot is of the badge and not of the round trip that fills it.
   store.getState().setMachineAccess([
-    { machineId: "machine-studio", permission: "write" },
+    // Manageable, which is what makes the rename field live in the General scenarios:
+    // `write` alone is not enough, because the relay gates a rename on `CanManage`.
+    { machineId: "machine-studio", permission: "write", manage: true },
     { machineId: "machine-laptop", permission: "read" },
     { machineId: "machine-lab", permission: "none" },
   ], RELAY_USER.serverId);
@@ -3504,7 +3506,8 @@ function seedOffRosterSessionMachine(store: StoreApi<SessionState>): void {
   seedSession(store, claudeSession("chat-off-roster", "C:/work/cadre", {
     machineId: "DESKTOP-2ULEA0L", vendor: "codex", name: "Rebuild the ingest index", startedAt: minutesAgo(23), lastSeq: 3,
   }));
-  store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write" }], RELAY_USER.serverId);
+  store.getState().setMachineAccess(
+    [{ machineId: "machine-studio", permission: "write", manage: true }], RELAY_USER.serverId);
 }
 
 /**

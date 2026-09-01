@@ -162,6 +162,18 @@ export interface RelayContext {
    */
   machineSharing: Map<string, boolean>;
   /**
+   * The machine ids this caller may **administer** — today, rename.
+   *
+   * A set beside the permission map rather than a fourth value in it, for the reason the schema
+   * gives: `permission` says what you may do *with* a machine and this says whether you may change
+   * facts *about* it, and the two are not rungs of one ladder. A machine absent from this set is
+   * one the relay did not say `manage` for, which includes every relay too old to have the field —
+   * and such a relay has no rename route either, so refusing is right in both cases.
+   *
+   * Filled by the same fetch and cleared by nothing, exactly as the map beside it.
+   */
+  machineManage: Set<string>;
+  /**
    * How far `GET /machines/access` has got for this context. See {@link MachineAccessStatus}.
    *
    * Separate from the map because an empty map answers two different questions the same way, and
@@ -324,6 +336,8 @@ export interface ActiveProjection {
   machineAccess: Map<string, MachinePermission>;
   /** See {@link RelayContext.machineSharing}. */
   machineSharing: Map<string, boolean>;
+  /** See {@link RelayContext.machineManage}. */
+  machineManage: Set<string>;
   /** See {@link RelayContext.machineAccessStatus}. */
   machineAccessStatus: MachineAccessStatus;
   /**
@@ -374,6 +388,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     machines: new Map<string, MachineRow>(),
     machineAccess: new Map<string, MachinePermission>(),
     machineSharing: new Map<string, boolean>(),
+    machineManage: new Set<string>(),
     machineAccessStatus: "unasked",
     presence: new Map<string, PresenceViewer[]>(),
     mentions: new Map<string, Record<string, number>>(),
@@ -400,6 +415,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       machines: new Map<string, MachineRow>(),
       machineAccess: new Map<string, MachinePermission>(),
       machineSharing: new Map<string, boolean>(),
+      machineManage: new Set<string>(),
       machineAccessStatus: "unasked",
       /*
         A context id with no context dials `daemonUrl` (`selectActiveEndpoint` says so), so it is
@@ -430,6 +446,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     machines: context.machines,
     machineAccess: context.machineAccess,
     machineSharing: context.machineSharing,
+    machineManage: context.machineManage,
     machineAccessStatus: context.machineAccessStatus,
     relayScoped: context.kind === "relay",
     presence: context.presence,

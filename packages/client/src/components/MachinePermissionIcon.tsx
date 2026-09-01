@@ -222,6 +222,33 @@ export function isWritable(state: MachineWriteAccess): boolean {
 }
 
 /**
+ * **Whether this caller may administer a machine** -- today, rename it.
+ *
+ * A separate gate from {@link useMachineWritable}, and the difference is load-bearing rather than
+ * pedantic: the relay's rename route is `CanManage`, while `permission: "write"` is `CanWrite`. A
+ * workspace *member* is `write` and not `manage`, so reusing the writable gate here would offer
+ * them a Rename button whose every use is answered with a concealed 401.
+ *
+ * # `checking` fails closed here, where `isWritable` fails open
+ *
+ * The asymmetry is deliberate and follows the same argument, applied to a different cost. Failing
+ * open for the duration of one request is right for the Providers and Folders panes, where the
+ * alternative is telling an owner they lack access on no evidence and the controls are the point of
+ * the page. Renaming is one field on a page full of other things, so a moment's delay costs
+ * nothing -- while an enabled-then-refused Rename button reads as a bug in the product rather than
+ * as a permission. The set simply does not contain the machine until an answer arrives.
+ *
+ * A **local** context has no relay to rename against at all: the machine's name lives on a relay
+ * row, so there is nothing here to change. That reads as `false` rather than as an oversight.
+ *
+ * Like every gate in this file, this is an honest UI and not the enforcement. The relay still
+ * refuses; the point is not to offer it.
+ */
+export function useMachineManageable(machineId: string): boolean {
+  return useSessionState((s) => s.machineManage.has(machineId));
+}
+
+/**
  * The sentence above the controls, as its key, or `undefined` when the page has nothing to explain.
  *
  * Four sentences rather than one, because these are four different things to say. `read` and `none`

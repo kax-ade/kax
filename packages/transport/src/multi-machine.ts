@@ -291,6 +291,12 @@ export class MultiMachineTransport implements SessionTransport {
       // return several answers a caller could not attribute.
       case "machine.providers.read":
       case "machine.providers.write":
+      // The machine-name pair, for the same two reasons and with a sharper edge on the first: a
+      // broadcast write would give **every** machine in the pool the one name meant for one of
+      // them, and since a name is what a person picks a machine out of a list by, the result would
+      // be a fleet nobody can address.
+      case "machine.name.read":
+      case "machine.name.write":
       // And discovery, where broadcasting would be worse than either: it would make **every**
       // machine in the pool spend its own credential on an outbound request nobody asked it for.
       // Addressed, for that reason before the attribution one.
