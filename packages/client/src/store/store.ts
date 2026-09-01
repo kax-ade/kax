@@ -954,10 +954,14 @@ function loadCollapsedMachines(value: unknown): Record<string, true> {
 /**
  * The context every window starts on, and the one whose machine row is a placeholder.
  *
- * Named because two rules turn on it now rather than one: which context a stray `setMachines` lands
- * in, and which remembered name is not worth keeping.
+ * Named because three rules turn on it now: which context a stray `setMachines` lands in, which
+ * remembered name is not worth keeping, and which roster holds *this box* — the one machine whose
+ * daemon the app's own settings may configure.
+ *
+ * Exported for the third of those. A second file spelling `"local"` for itself would be a duplicate
+ * of a constant whose whole point is that one place decides it.
  */
-const LOCAL_CONTEXT_ID = "local";
+export const LOCAL_CONTEXT_ID = "local";
 
 /**
  * The remembered names, minus the one entry that should never have been written.

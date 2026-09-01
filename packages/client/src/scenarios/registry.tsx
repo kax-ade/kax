@@ -7959,6 +7959,68 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-general",
+    title: "Machine Settings — general, following the default",
+    description:
+      "A machine nobody has renamed here: the field holds the name its daemon advertises, the helper "
+      + "line says it is being followed, and there is no Reset to offer.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      seedMachines(store, [
+        machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows", {
+          defaultName: "Studio Workstation", nameOverridden: false,
+        }),
+      ]);
+      store.getState().setMachineAccess(
+        new Map([["machine-studio", "write"]]),
+        new Set(["machine-studio"]),
+      );
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+    },
+  },
+  {
+    id: "machine-settings-general-renamed",
+    title: "Machine Settings — general, renamed here",
+    description:
+      "The override state: the workspace's own name in the field, the machine's own name named in "
+      + "the helper line, and Reset to default beside Rename.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      seedMachines(store, [
+        machine("machine-studio", "The loud one", true, ["claude", "codex"], "windows", {
+          defaultName: "Studio Workstation", nameOverridden: true,
+        }),
+      ]);
+      store.getState().setMachineAccess(
+        new Map([["machine-studio", "write"]]),
+        new Set(["machine-studio"]),
+      );
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+    },
+  },
+  {
+    id: "machine-settings-general-read-only",
+    title: "Machine Settings — general, no permission to rename",
+    description:
+      "A workspace member: `write` on the machine and not `manage`, so the field and the button are "
+      + "disabled rather than offered and then refused.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      seedMachines(store, [
+        machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows", {
+          defaultName: "Studio Workstation", nameOverridden: false,
+        }),
+      ]);
+      // `write` beside an empty manage set is the state this scenario exists for: the two gates
+      // genuinely disagree for a plain member, and every other section on this page stays editable.
+      store.getState().setMachineAccess(new Map([["machine-studio", "write"]]), new Set<string>());
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+    },
+  },
+  {
     id: "machine-settings-view",
     title: "Machine Settings — view",
     description:
@@ -8763,6 +8825,32 @@ export const SCENARIOS: Scenario[] = [
       activateServer(store);
       store.getState().setTransportMode({ mode: "relay", relayOnly: true });
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-connection-machine-name",
+    title: "Settings - Connection, this machine's name",
+    description:
+      "The daemon-side default, which every workspace that has not renamed the box follows. Beside "
+      + "the display name, which is the person's - the pair the help text exists to keep apart.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      store.getState().setTransportMode({ mode: "direct" });
+      // Unset, so the field photographs its placeholder — the hostname the daemon reports for
+      // itself, which is the value `cadre login --name` would default to.
+      const scenarioController: Controller = {
+        ...controller,
+        async readMachineName() {
+          return { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
+        },
+      };
+      return renderComponent(
+        store,
+        scenarioController,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
     },
   },
   /**

@@ -3,6 +3,7 @@ import { ChevronLeft } from "lucide-react";
 import type { Vendor } from "@cadre/protocol";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
+import { GeneralSection } from "../machine/GeneralSection.js";
 import { LocalFoldersSection } from "../machine/LocalFoldersSection.js";
 import { ProvidersSection } from "../machine/ProvidersSection.js";
 import { PermissionsSection } from "../machine/PermissionsSection.js";
@@ -14,6 +15,9 @@ import { openWorkspacePage, type MachineSettingsRoute, type MachineSettingsSecti
  * resolving the text here would translate it once at import and pin the rail to the launch language.
  */
 const SECTIONS = [
+  // First, because it is the machine's identity rather than a subsystem of it -- and because it is
+  // where somebody who opened this page to find out what a machine is called will look.
+  { id: "general", labelKey: "machine.settings.general" },
   { id: "view", labelKey: "machine.settings.view" },
   { id: "folders", labelKey: "machine.settings.folders" },
   { id: "providers", labelKey: "machine.settings.providers" },
@@ -216,6 +220,13 @@ export function MachineSettingsPage({
           </span>
         </div>
         <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
+          {/*
+            Always cheap to mount: it reads the roster this window already holds and sends no
+            command, unlike the three lazy sections below.
+          */}
+          {current.id === "general" ? (
+            <GeneralSection machineId={machineId} machineName={machineName} />
+          ) : null}
           {current.id === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
           {current.id === "folders" ? (
             <LocalFoldersSection machineId={machineId} machineName={machineName} />

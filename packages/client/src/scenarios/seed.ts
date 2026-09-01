@@ -162,6 +162,15 @@ export function machine(
    * Omit it to fixture the machine that has not said - a daemon older than the field.
    */
   pathStyle?: PathStyle,
+  /**
+   * The name fields beyond the one on screen: what the machine's daemon advertises for itself, and
+   * whether `name` is this workspace's own choice over it.
+   *
+   * Omitted fixtures a relay that predates configurable names, which is the state every existing
+   * scenario is describing and must keep describing -- `defaultName` absent is what the General
+   * section renders its "we cannot say what the default is" line for.
+   */
+  names?: { defaultName?: string; nameOverridden?: boolean },
 ): MachineInfo {
   return {
     machineId: id,
@@ -170,6 +179,8 @@ export function machine(
     lastSeenAt: FIXED_NOW,
     capabilities,
     ...(pathStyle === undefined ? {} : { pathStyle }),
+    ...(names?.defaultName === undefined ? {} : { defaultName: names.defaultName }),
+    ...(names?.nameOverridden === undefined ? {} : { nameOverridden: names.nameOverridden }),
   };
 }
 
