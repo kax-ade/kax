@@ -810,13 +810,13 @@ export type LoopStatusRequest = z.infer<typeof LoopStatusRequest>;
 /**
  * How a loop decides when to fire next.
  *
- * `interval` is a cron the user set. `dynamic` is the agent pacing itself — it asks for the next
+ * `interval` is a period the user set. `dynamic` is the agent pacing itself — it asks for the next
  * delay at the end of each turn, which is the mode that suits waiting on something whose timing
  * nobody knows in advance.
  *
  * **A discriminated union rather than a `mode` beside two optional fields**, and that is the whole
- * point of the shape. The two payloads are mutually exclusive, and the alternative — `cron?` and
- * `delaySeconds?` plus a cross-field refinement — puts that rule somewhere only a runtime parse can
+ * point of the shape. The two payloads are mutually exclusive, and the alternative — `everySeconds?`
+ * and `delaySeconds?` plus a cross-field refinement — puts that rule somewhere only a runtime parse can
  * see it. Here it is in the type: TypeScript rejects both-or-neither at the call site, the emitted
  * JSON Schema carries it as a `oneOf`, and the generated Rust gets an enum with a payload instead of
  * two `Option`s and a comment asking the reader to trust the daemon. A refinement also cannot be a
@@ -830,8 +830,29 @@ export type LoopStatusRequest = z.infer<typeof LoopStatusRequest>;
 // generator has no name to give. See schema/unions.test.ts.
 export const LoopScheduleInterval = z.object({
   mode: z.literal("interval"),
-  /** 5-field cron, evaluated in the *machine's* local zone, not the caller's. */
-  cron: z.string().min(1),
+  /**
+   * How long to wait between fires. Clamped by the engine to `[60, 86_400]`.
+   *
+   * **A duration and not a cron expression**, which is a narrowing worth stating because the obvious
+   * design is a cron and Claude's own `/loop` uses one internally. Three reasons:
+   *
+   * - It is what the feature is actually asked for. `/loop 5m <prompt>` is a *period*; the cron in
+   *   Claude's implementation is a translation of one — a step expression over the minute field —
+   *   rather than anything a user typed. (Not quoted literally here: a cron step contains the
+   *   sequence that closes a block comment, which is how this paragraph broke the build once.)
+   * - A cron is evaluated in a **zone**, and this engine lives in a daemon that restarts, spans
+   *   machines, and serves clients in other zones. "Every weekday at 09:00" then has to survive DST,
+   *   a daemon that was down at 09:00, and a viewer who is not in the daemon's zone — three classes
+   *   of bug a period does not have.
+   * - It costs a dependency. There is no cron parser in this workspace, and a hand-rolled one is
+   *   another thing to get subtly wrong.
+   *
+   * So calendar scheduling is **deliberately out of scope**: a loop repeats within a working
+   * session, and "run the nightly check at 02:00" is a scheduled task, which is a different feature
+   * with a different owner. If it is ever wanted, it arrives as a third `mode` rather than by
+   * reinterpreting this field.
+   */
+  everySeconds: z.number().int().positive(),
 });
 export const LoopScheduleDynamic = z.object({
   mode: z.literal("dynamic"),
@@ -860,9 +881,10 @@ export type LoopSchedule = z.infer<typeof LoopSchedule>;
 /**
  * The `data` of a `loop` event — the whole schedule, every time.
  *
- * `nextFireAt` is computed by the daemon rather than by each client, because a cron expression is
- * evaluated in the *machine's* local zone and a client may sit in another one. Two clients deriving
- * "next in 22s" from the same cron string would disagree by hours, and both would be sure.
+ * `nextFireAt` is computed by the daemon rather than by each client, because only the daemon knows
+ * when the last fire actually happened — a fire is skipped when the session is mid-turn, so the
+ * period alone does not determine the next one. Two clients deriving it from `everySeconds` would
+ * disagree with each other and with the engine, and all three would be sure.
  */
 export const LoopData = z.object({
   status: LoopStatus,

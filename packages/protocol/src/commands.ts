@@ -416,7 +416,7 @@ export type SessionGoalSetStatusMsg = z.infer<typeof SessionGoalSetStatus>;
  *
  * Replaces any existing loop, for the same reason a goal does.
  *
- * The cadence is a {@link LoopSchedule}: a cron is the user choosing it, a delay is the agent
+ * The cadence is a {@link LoopSchedule}: a period is the user choosing it, a delay is the agent
  * choosing it, and the union makes both-or-neither unrepresentable rather than merely rejected.
  */
 export const SessionLoopSet = z.object({

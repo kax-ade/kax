@@ -256,6 +256,17 @@ export interface Controller {
    * A non-delivery also writes the usual `SendFailureNotice` for the session.
    */
   setSessionDone(sessionId: string, done: boolean): boolean;
+  /**
+   * Pause, resume or clear the session's loop.
+   *
+   * **States the target status** rather than naming an action, for the reason `setSessionDone` does:
+   * it crosses a relay, and a retried pause/resume toggle lands on the opposite of what was asked.
+   *
+   * Fire-and-forget for the same reason too — the daemon answers success by publishing a `loop`
+   * event every viewer gets, and a refusal (a resume while another process holds the session)
+   * through the ordinary session-error channel the transcript already renders.
+   */
+  setLoopStatus(sessionId: string, status: "active" | "paused" | "cleared"): boolean;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
   /**
@@ -3218,6 +3229,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           failure: () => ({
             sessionId,
             what: translate(done ? "spawn.sendFailure.markDone" : "spawn.sendFailure.notDone"),
+          }),
+        },
+      );
+    },
+    setLoopStatus(sessionId, status) {
+      return send(
+        { type: "session.loop.setStatus", sessionId, status },
+        // Textless, like `setSessionDone`: none of the user's typing is in this, so it must not
+        // displace a failed message still holding the only copy of what somebody wrote.
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: translate("spawn.sendFailure.loopStatus"),
           }),
         },
       );

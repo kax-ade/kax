@@ -60,6 +60,40 @@ enforcement beyond the per-goal token budget. Reimplementing Claude's `CronCreat
 **Non-goal, explicitly.** Bit-identical parity with either vendor CLI. Where CADRE's semantics differ,
 they are documented, not hidden.
 
+### 3.1 Amendment: wrapping the vendors was reconsidered and rejected again
+
+The alternative — wrap Claude's and Codex's native goal, wrap Claude's native loop, and build only
+for ACP — was put properly on the table after this spec was written, and reviewed independently. It
+was rejected, but two of the objections in §2 were **overstated** and are corrected here rather than
+left standing:
+
+- **M2 defeats "Claude emits nothing structured".** Bare `/goal` is a local command costing $0 and 0
+  turns, so CADRE can query real vendor goal state for free after every turn. §7.2 previously
+  inferred achievement from a turn ending with no injection; the query is better and is now the
+  primary route there.
+- **M6 is emulable.** Claude has no pause/resume, but a wrapper could `clear` and re-set from an
+  objective it kept — so "no pause on Claude" was never the blocker it was presented as.
+
+What actually decided it, once those two fell away:
+
+1. **A wrapper is more total work, not less.** ACP has neither feature (M12, M16), so the engine has
+   to exist regardless; wrapping is then two adapters *plus* an engine. Deferring ACP defers the
+   work, it does not remove it.
+2. **The cost saving is mostly illusory.** Claude's evaluator is a model call in the user's own
+   session, billed to the same account. The saving is real only on Codex, where the *working model*
+   self-certifies (M14) — and that saving exists precisely because the grading is weaker.
+3. **"Achieved" would mean different things per provider.** An independent grader (M3) and a model
+   marking its own homework (M14) are not the same claim, and one strip rendering both as
+   `✔ Goal achieved` would flatten that.
+4. **For loop specifically, wrapping contradicts §16**, which is already decided and implemented:
+   Claude's `/loop` *is* `CronCreate`, so wrapping it means handing back the tool §16 withholds.
+
+The independent review reached the same conclusion and added one finding worth recording as
+**conditional**: if CADRE ever does drive a vendor-owned engine, `source` stops predicting
+"can I control this" and must split into `owner` + `driver` + explicit capabilities. Under this
+design it does not apply — `source: "vendor"` only ever appears on a mirrored session, which is
+read-only by definition — so the field stays a sound control gate and the split is not made.
+
 ## 4. Architecture
 
 ```
@@ -215,8 +249,14 @@ and never when the session is `occupied` (§11).
 
 Two modes, mirroring what Claude's skill offers, with CADRE's own lifecycle:
 
-- **`interval`** — a 5-field cron in machine-local time. Fires only while the session is idle; a fire
-  that lands mid-turn is skipped, not queued, so a slow turn cannot build a backlog.
+- **`interval`** — a **period**, not a cron. `/loop 5m` is a duration; the cron in Claude's own
+  implementation is a translation of one. A period also has no zone, which matters for an engine in a
+  daemon that restarts and serves clients in other zones — "every weekday at 09:00" would need DST, a
+  daemon that was down at 09:00, and a viewer elsewhere all answered. Calendar scheduling is
+  deliberately out of scope and would arrive as a third mode, not by reinterpreting this one.
+  Clamped to `[60, 86_400]`. Fires only while the session is idle; a fire that lands mid-turn is
+  skipped, not queued, so a slow turn cannot build a backlog — but it is remembered as *overdue*, so
+  the next idle fires at once instead of waiting another full period.
 - **`dynamic`** — the agent chooses its own next delay, clamped to `[60, 3600]` seconds.
 
 Each fire injects the stored prompt as a turn with `origin: "loop_fire"` and increments `fires`.

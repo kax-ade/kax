@@ -29,6 +29,7 @@ use cadre_protocol::lifecycle::{LifecycleInput, Operation};
 use serde_json::{json, Value};
 
 use crate::adapter::{AgentSession, ApprovalDecider, Decision, StartedAgent};
+use crate::automation::Automation;
 use crate::contact_channel::ApprovalContext;
 use crate::manager::{Deps, Inner, ReplyContext};
 use crate::session::{
@@ -238,6 +239,37 @@ pub(crate) struct Escalation {
     pub cancel_timer: crate::manager::Cancel,
 }
 
+/// One session's automation, plus the handle that disarms its pending fire.
+///
+/// The cancel handle is the half that is easy to leave out and expensive to omit. Every path that
+/// stops a loop — pause, clear, replacement, losing the session, the session ending — has to disarm
+/// the timer as well as change the status, or a fire lands afterwards against a loop that says it is
+/// not running. The engine would refuse it ([`Automation::on_fire`] checks the status), so the bug
+/// would not inject a turn; it would leak a timer per pause, and on a session paused and resumed all
+/// afternoon that is a slow accumulation nothing ever reports.
+pub(crate) struct ArmedAutomation {
+    pub automation: Automation,
+    /// `Some` while a fire is pending. Firing clears it; so does every stop path.
+    pub cancel_fire: Option<crate::manager::Cancel>,
+    /// When the armed fire is due, RFC 3339, for `nextFireAt` on the event.
+    pub next_fire_at: Option<String>,
+}
+
+impl ArmedAutomation {
+    fn new(automation: Automation) -> Self {
+        Self { automation, cancel_fire: None, next_fire_at: None }
+    }
+
+    /// Disarm whatever is pending. Idempotent, and safe to call on a timer that already fired —
+    /// `Cancel`'s contract says so.
+    fn disarm(&mut self) {
+        if let Some(cancel) = self.cancel_fire.take() {
+            cancel();
+        }
+        self.next_fire_at = None;
+    }
+}
+
 /// Insertion-ordered map.
 ///
 /// Not a convenience: presence lists viewers in the order their connections attached and
@@ -366,6 +398,13 @@ pub(crate) struct State {
     /// emits one event per open id and their order is the order they were asked in.
     pub pending_requests: HashMap<String, Vec<String>>,
     pub escalations: HashMap<String, Escalation>,
+    /// sessionId → its standing automation, and the timer arming its next loop fire.
+    ///
+    /// **On `State` rather than on `Session`, deliberately.** A rebind replaces the `Session` object
+    /// while the *conversation* continues (§4.2), so a loop stored on the session would be silently
+    /// discarded by the one operation whose whole point is that the conversation survives it. Keyed
+    /// by session id, which is what every other cross-binding map here is keyed by.
+    pub automation: HashMap<String, ArmedAutomation>,
 
     pub connections: OrderedMap<Connection>,
     /// sessionId → userId → role. Only explicit grants are stored; absence falls through to the
@@ -567,6 +606,7 @@ impl State {
             resolved: HashMap::new(),
             pending_requests: HashMap::new(),
             escalations: HashMap::new(),
+            automation: HashMap::new(),
             connections: OrderedMap::default(),
             roles: HashMap::new(),
             default_roles: HashMap::new(),
@@ -1527,6 +1567,15 @@ impl State {
         self.arm_queue_flush(session_id, update);
         let data = serde_json::to_value(update).expect("StateUpdateData serializes");
         self.emit_in_stream(session_id, EventKind::StateUpdate, data);
+        // **The turn-end hook.** A turn just settled, so this is the moment the engine may arm its
+        // next fire — see `arm_if_idle` for why idle is the only such moment.
+        //
+        // After the edge and not before: `arm_if_idle` publishes a `loop` event of its own, and a
+        // `nextFireAt` numbered ahead of the `state_update` that made it possible would tell a
+        // replaying client the fire was scheduled before the turn it waited for had finished.
+        if update.state == SessionActivityState::Idle {
+            self.arm_if_idle(session_id);
+        }
     }
 
     /// Note that this edge released the send queue. See [`Self::flush_due`].
@@ -1985,6 +2034,116 @@ impl State {
     }
 
     // ------------------------------------------------------------ escalation
+
+    /* ---------------------------------------------------------------- *
+     * Standing automation
+     * ---------------------------------------------------------------- */
+
+    /// Install or replace a session's loop, disarm anything pending, and publish the new state.
+    pub fn set_loop(&mut self, session_id: &str, next: crate::automation::Loop) {
+        let entry = self
+            .automation
+            .entry(session_id.to_string())
+            .or_insert_with(|| ArmedAutomation::new(Automation::default()));
+        entry.disarm();
+        entry.automation.set_loop(next);
+        self.publish_loop(session_id);
+        // Armed here as well as on idle, because a loop set on an *already idle* session would
+        // otherwise wait for a turn to end that is never going to start. That is the common case:
+        // somebody types `/loop 5m …` into a session that is sitting still.
+        self.arm_if_idle(session_id);
+    }
+
+    /// Ask for a status. Returns whether it was allowed — see [`Automation::request_status`].
+    pub fn request_loop_status(
+        &mut self,
+        session_id: &str,
+        want: crate::automation::LoopStatus,
+    ) -> bool {
+        let Some(entry) = self.automation.get_mut(session_id) else { return false };
+        if !entry.automation.request_status(want) {
+            return false;
+        }
+        entry.disarm();
+        self.publish_loop(session_id);
+        self.arm_if_idle(session_id);
+        true
+    }
+
+    /// The engine stopped owning this session, or owns it again. Pauses, never resumes.
+    pub fn automation_ownership_changed(&mut self, session_id: &str, ours: bool) {
+        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        let moved = if ours {
+            entry.automation.regained_session()
+        } else {
+            let moved = entry.automation.lost_session();
+            if moved {
+                entry.disarm();
+            }
+            moved
+        };
+        if moved {
+            self.publish_loop(session_id);
+        }
+    }
+
+    /// Forget a session's automation entirely. Called when the conversation itself ends.
+    pub fn drop_automation(&mut self, session_id: &str) {
+        if let Some(mut entry) = self.automation.remove(session_id) {
+            entry.disarm();
+        }
+    }
+
+    /// Arm the next fire if the engine wants one and the session is idle.
+    ///
+    /// Idle is checked *here* rather than inside the engine because "is this session mid-turn" is a
+    /// fact about the daemon's lifecycle machine, not about the loop, and the engine is deliberately
+    /// free of anything it cannot see in its own arguments.
+    fn arm_if_idle(&mut self, session_id: &str) {
+        if self.session_is_busy(session_id) {
+            return;
+        }
+        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        let crate::automation::Action::Arm(delay) = entry.automation.on_idle() else { return };
+        let due = self.now_plus(delay);
+        let me = self.me.clone();
+        let id = session_id.to_string();
+        let cancel = self.deps.timers.schedule(
+            delay,
+            Box::new(move || {
+                let Some(inner) = me.upgrade() else { return };
+                tokio::spawn(async move { inner.fire_loop(id).await });
+            }),
+        );
+        let Some(entry) = self.automation.get_mut(session_id) else { return };
+        entry.cancel_fire = Some(cancel);
+        entry.next_fire_at = Some(due);
+        self.publish_loop(session_id);
+    }
+
+    /// Whether a turn is in flight. Anything but `idle` counts, including `requires_action`: a
+    /// session waiting on a human is not a session to inject a second turn into.
+    pub fn session_is_busy(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .is_some_and(|s| *s.lifecycle.state() != SessionActivityState::Idle)
+    }
+
+    /// Put the loop's whole state on the session's numbered stream.
+    pub fn publish_loop(&mut self, session_id: &str) {
+        let Some(entry) = self.automation.get(session_id) else { return };
+        let Some(l) = entry.automation.loop_.as_ref() else { return };
+        let data = l.to_event_data(entry.next_fire_at.as_deref());
+        self.emit_in_stream(session_id, EventKind::Loop, data);
+    }
+
+    fn now_plus(&self, delay: std::time::Duration) -> String {
+        let secs = i64::try_from(delay.as_secs()).unwrap_or(i64::MAX);
+        let base = chrono::DateTime::parse_from_rfc3339(&self.now())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        (base + chrono::Duration::seconds(secs)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
 
     fn schedule_escalation(
         &mut self,

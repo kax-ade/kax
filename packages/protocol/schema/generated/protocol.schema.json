@@ -3038,14 +3038,14 @@
           "type": "string",
           "const": "interval"
         },
-        "cron": {
-          "type": "string",
-          "minLength": 1
+        "everySeconds": {
+          "type": "integer",
+          "exclusiveMinimum": 0
         }
       },
       "required": [
         "mode",
-        "cron"
+        "everySeconds"
       ],
       "additionalProperties": true
     },

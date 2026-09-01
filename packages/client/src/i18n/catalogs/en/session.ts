@@ -557,6 +557,29 @@ export const session = {
     agentFailed: "failed",
   },
 
+  /**
+   * Standing automation — a loop, and later a goal. Its own section rather than a member of `agent`
+   * above, because it is not the agent's: `agent.board*` describes what the model decided to do, and
+   * this describes a standing instruction somebody gave the session.
+   */
+  automation: {
+    durationMinutesOnly: "{{minutes}}m",
+    durationHoursOnly: "{{hours}}h",
+    loopAria: "the session's loop",
+    loop: "Loop",
+    every: "every {{duration}}",
+    /** Dynamic mode before the agent has chosen a delay: it fires as soon as the session is idle. */
+    selfPaced: "self-paced",
+    selfPacedEvery: "self-paced, next in {{duration}}",
+    fired_one: "fired {{count}}×",
+    fired_other: "fired {{count}}×",
+    firedOf: "fired {{count}}/{{max}}×",
+    setBy: "· set by {{who}}",
+    pause: "Pause the loop",
+    resume: "Resume the loop",
+    stop: "Stop the loop",
+  },
+
   transcript: {
     /**
      * The header on a run of the model's reasoning. Deliberately *not* `agent.thinking`, which is

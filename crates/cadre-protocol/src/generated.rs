@@ -2927,7 +2927,8 @@ impl LoopScheduleDynamic {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoopScheduleInterval {
-    pub cron: String,
+    #[serde(rename = "everySeconds")]
+    pub every_seconds: i64,
     pub mode: String,
 }
 
