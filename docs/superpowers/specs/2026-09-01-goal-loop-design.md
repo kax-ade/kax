@@ -379,7 +379,9 @@ carrying `origin`; budget exceeded → `failed` with no evaluator call; evaluato
 two errors → `failed`; goal and loop both active → exactly one injection per turn end, goal winning;
 `occupied` → both auto-paused; boot with a persisted active goal → restored paused; take-over of a
 Codex thread → `SetThreadGoalStatus(paused)` before the first turn. Codex normalizer:
-`turn/plan/updated` → a `plan` event; `item/plan/delta` → nothing.
+`turn/plan/updated` → a `plan` event; `item/plan/delta` → nothing. `ClaudeOptions` argv contains
+`--disallowedTools CronCreate ScheduleWakeup` (§16) — assert on the argv, since an option that stops
+being passed is otherwise a silent regression that only shows up as a stray unattended turn.
 
 **TypeScript (`pnpm test`)** — `AutomationStrip` for each status including `source: "vendor"`
 (no controls) and budget present/absent; `splitRounds` and `agentBoard` over a transcript whose turns
@@ -402,19 +404,58 @@ schema or the GUI will behave like the old code.
 | A vague objective loops forever | `maxTurns`; the `/goal` help text says conditions must be checkable; the strip shows every `lastCheck.reason`, so churn is visible rather than silent |
 | Divergence from vendor CLI behaviour | accepted and documented; §2 records exactly what each vendor does so the difference is auditable |
 | A human opens the same session in the vendor CLI directly | §11.2 auto-pauses on `occupied` |
+| A model schedules its own turns, outside the engine | the vendor scheduler is disallowed (§16); creation is CADRE's monopoly |
+| A project's pre-existing durable cron fires inside a CADRE session | §11.1 step 3 surfaces it; `CronList`/`CronDelete` stay available so it can be cancelled from inside |
 | Evaluator inherits a compromised transcript and is steered | it is a separate session that only judges and runs no tools; its output is confined to `met` and a reason string, and the reason is rendered as text |
 
-## 16. Open question
+## 16. The vendor scheduler: disallowed
 
-**Is Claude's `CronCreate` reachable in a CADRE-driven session, and should it be?** The scheduler tools
-are in the SDK tool list (M7), so a model can schedule its own turns inside a session whose loop CADRE
-believes it owns. Options: leave it (a model-initiated loop is not the same thing as a user's), or
-disallow the tool in CADRE-driven sessions. Needs a decision before implementation; it does not change
-any structure above.
+**Decision.** A CADRE-driven Claude session is spawned with
+`--disallowedTools CronCreate ScheduleWakeup`. `CronList` and `CronDelete` stay.
+
+This needs plumbing that does not exist yet: `cadre-claude-sdk`'s `ClaudeOptions` has no
+`disallowed_tools` field (it sets `permission_mode` only), so one is added and passed through.
+
+Three further measurements decided this:
+
+| # | Claim | How it was measured |
+|---|---|---|
+| M14 | `CronCreate` is **auto-allowed** — CADRE's permission gate never sees it | run with the default permission mode and no `--dangerously-skip-permissions`: the call succeeded and `permission_denials` was `[]` |
+| M15 | A model can write scheduled work into the user's repo | the tool result offers `durable`, which persists to `.claude/scheduled_tasks.json` and, per its own contract, resumes automatically on the next launch |
+| M16 | `--disallowedTools` removes them cleanly | `init.tools` no longer lists them and the model answered *"I can't: the `CronCreate` tool isn't available in this session"* |
+
+Why disallow rather than leave it:
+
+1. **Uniformity, which is the requirement.** Codex and ACP have no scheduler (M11, M12). Leaving
+   Claude's would make Claude sessions structurally different in precisely the way this design exists
+   to remove — a second, parallel loop mechanism on one provider only.
+2. **It cannot be governed at all.** By M14 the existing `can_use_tool` gate does not see it, so there
+   is no lighter-touch option — no approval prompt, no per-call decision. It is allow-everything or
+   nothing.
+3. **It escapes the session.** By M15 a model can leave automation behind in the user's own repo that
+   outlives the CADRE session, resurrects in the human's own `claude`, and was never visible in CADRE.
+4. **§5 already settled the same argument.** Forwarding `/goal` to the vendor was rejected because one
+   session would then have two independent continuation engines. A model-scheduled cron is that same
+   hole reached by a different door.
+5. **The failure is graceful** (M16), which is what makes 1–4 affordable.
+
+`CronList` and `CronDelete` are kept deliberately: a project may already hold durable jobs that
+auto-resume, and those should remain inspectable and cancellable from inside the session. Only
+*creation* becomes CADRE's monopoly.
+
+**Residual, not closed by this.** Pre-existing durable jobs still fire in a CADRE-spawned session;
+disallowing creation does not retract what is already on disk. §11.1 step 3 surfaces them and CADRE
+does not edit that file, because it is the human's.
+
+**Follow-up, out of scope here.** The right long-term answer is to expose CADRE's own loop to the model
+as a governed tool, so "check CI every five minutes" still works and lands in the engine of §6.3
+instead of the vendor's. That is a separate spec; nothing above depends on it.
 
 ## 17. Implementation order
 
-1. Protocol: `GoalData`, `LoopData`, `origin`, the ops. Regenerate Rust and Go.
+1. Protocol: `GoalData`, `LoopData`, `origin`, the ops. Regenerate Rust and Go. Add
+   `disallowed_tools` to `ClaudeOptions` and pass `CronCreate ScheduleWakeup` (§16) — it belongs in
+   step 1 because every later step assumes CADRE is the only scheduler in the session.
 2. Codex plan normalization (§8) — smallest, independently useful, and it makes the plan row real on
    all three providers.
 3. The loop engine (§6.3). No evaluator, so it lands and proves the injection path, `origin`, the
