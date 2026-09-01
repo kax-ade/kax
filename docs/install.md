@@ -35,11 +35,13 @@ Four limits worth knowing before you go looking for it:
   build would refuse to start on almost every distro this project claims to support.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
-- **Auto-update is built; no release has been cut yet.** `release.yml` produces signed
-  installers and the `latest.json` feed the app polls, publishing both to
-  [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) under a
-  rolling `latest` tag. The signing key exists and its secrets are set; what is missing
-  is a first run. A build made without `CADRE_UPDATE_FEED_URL` and
+- **Auto-update is live.** `release.yml` produces signed installers and the `latest.json`
+  feed the app polls, publishing both to
+  [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) under **two**
+  tags every time: `v<version>`, which is kept forever so any past build stays
+  downloadable, and a rolling `latest`, which mirrors the newest. Download from the
+  version tag; `latest` exists because the feed URL is compiled into clients that have
+  already shipped and so can never move. A build made without `CADRE_UPDATE_FEED_URL` and
   `CADRE_UPDATE_PUBKEY` — which is every build outside that workflow, including yours —
   has its updater switched off entirely and contacts nothing.
 
