@@ -32,6 +32,7 @@ fn input(session_id: &str, text: &str) -> ClientCommand {
         text: text.to_string(),
         client_msg_id: "m-1".to_string(),
         mentions: vec![],
+        queue_when_busy: false,
     })
 }
 

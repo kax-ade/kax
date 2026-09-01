@@ -15,7 +15,20 @@ use crate::adapter::{
     ApprovalDecider, ApprovalScope, Decision, NormalizedEvent, SpawnOptions, StartedAgent,
 };
 use crate::liveness::LivenessProbe;
-use crate::manager::{Cancel, Timers};
+use crate::manager::{Cancel, SessionManager, Timers};
+
+/// Run a send-queue flush directly, bypassing the two things that normally trigger one.
+///
+/// **The one hook here that is not a double**, and it exists for a race no command can reach: the
+/// guard inside `flush_queue` refuses to deliver into a turn that started *after* the flush was
+/// armed, and every public route to a flush either arms it from an idle session (`end_turn`) or
+/// interrupts first (`session.queue.flush`). Without this the guard could only be reasoned about.
+///
+/// Not a production path and not called by one — `SessionManager` keeps `flush_queue` crate-private
+/// precisely so that arming stays the daemon's decision.
+pub async fn flush_queue_now(manager: &SessionManager, session_id: &str) {
+    manager.flush_queue(session_id).await;
+}
 
 /// A queue an adapter pushes events into and the manager's pump drains.
 ///

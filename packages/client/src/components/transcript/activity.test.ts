@@ -276,4 +276,44 @@ describe("sessionActivity - the current thought", () => {
     expect(thoughtText.length).toBe(120);
     expect(thoughtText.endsWith("…")).toBe(true);
   });
+
+  /**
+   * **A turn can contain more than one prompt, and the edge follows the first of them.**
+   *
+   * The daemon publishes `running` when it ingests a prompt and never re-announces it, so a turn
+   * carrying two `user_message`s puts the second one *below* its own edge. A backward scan that
+   * stopped at a prompt therefore reported `idle` about a session that was plainly working.
+   *
+   * Two ways to reach it, and the second is why this is fenced: two people sending at once, which
+   * has always been possible; and a send queue flushing a batch, which makes it the ordinary case.
+   */
+  it("still finds the turn when a second prompt sits below the edge", () => {
+    const activity = sessionActivity([
+      evt(1, "user_message", { text: "check the win path" }),
+      running(2),
+      evt(3, "user_message", { text: "and add a test" }),
+      call(4, "t-1", "Read", { file_path: "/tmp/a.ts" }),
+    ]);
+    expect(activity).toMatchObject({ kind: "running", verb: "reading", target: "a.ts" });
+  });
+
+  /** …and the settle still wins over the prompts above it, so a finished batch shows nothing. */
+  it("shows nothing after a multi-prompt turn settles", () => {
+    expect(
+      sessionActivity([
+        evt(1, "user_message", { text: "one" }),
+        running(2),
+        evt(3, "user_message", { text: "two" }),
+        evt(4, "assistant_text", { text: "done" }),
+        idle(5),
+      ]),
+    ).toEqual({ kind: "idle" });
+  });
+
+  /** A prompt with no edge anywhere is still nothing — the mirror case the scan must not invent. */
+  it("shows nothing for prompts with no edge anywhere", () => {
+    expect(
+      sessionActivity([evt(1, "user_message", { text: "one" }), evt(2, "user_message", { text: "two" })]),
+    ).toEqual({ kind: "idle" });
+  });
 });

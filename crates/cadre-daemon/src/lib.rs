@@ -167,6 +167,7 @@ pub mod testing;
 mod mentions;
 mod ops;
 mod pty_ops;
+mod queue;
 mod rebind;
 mod session;
 mod state;

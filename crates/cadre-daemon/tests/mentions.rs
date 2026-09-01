@@ -27,6 +27,7 @@ fn input(user: (&str, &str), text: &str, msg_id: &str, mentions: Vec<MentionRef>
         text: text.to_string(),
         client_msg_id: msg_id.to_string(),
         mentions,
+        queue_when_busy: false,
     })
 }
 

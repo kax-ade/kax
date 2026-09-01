@@ -17,11 +17,13 @@ use std::time::Duration;
 use cadre_protocol::binding::redact_endpoint;
 use cadre_protocol::generated::{
     ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
-    DaemonEvent, EventKind, McpServerConfig, MentionState, PermissionWithdrawalCause,
+    DaemonEvent, EventKind, InjectedSpanKind, McpServerConfig, MentionState,
+    PermissionWithdrawalCause,
     PermissionWithdrawnData,
-    Presence, PresenceViewer, Role, SessionEvent, SessionEventEvent, SessionLifecycle,
+    Presence, PresenceViewer, QueueEntry, QueueState, Role, SessionActivityState, SessionEvent,
+    SessionEventEvent, SessionLifecycle,
     SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
-    SessionStatus, SessionSummary, StateUpdateData, Turn, Vendor, Viewer,
+    SessionStatus, SessionSummary, StateUpdateData, StopReason, Turn, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::{LifecycleInput, Operation};
 use serde_json::{json, Value};
@@ -30,7 +32,8 @@ use crate::adapter::{AgentSession, ApprovalDecider, Decision, StartedAgent};
 use crate::contact_channel::ApprovalContext;
 use crate::manager::{Deps, Inner, ReplyContext};
 use crate::session::{
-    approval_resolved_json, parse_ms, permission_withdrawn_json, Buffered, Session, SessionOptions,
+    approval_resolved_json, parse_ms, permission_withdrawn_json, Buffered, QueuedMessage, Session,
+    SessionOptions,
 };
 
 /// Out-of-band events carry this seq rather than 0.
@@ -322,6 +325,15 @@ pub(crate) struct State {
     pub live_mirror_cap_warned: bool,
     pub mirror_resume_ids: HashMap<String, String>,
 
+    /// Sessions whose send queue an `end_turn` settle has just made deliverable.
+    ///
+    /// **Parked rather than acted on**, for the rule at the top of this file: a flush emits events
+    /// and awaits `AgentSession::send`, and this file may do neither. The pump takes the list the
+    /// moment it drops the state guard (`spawn_pump`), which is also what makes the flush safe
+    /// against a race with an ordinary send — both re-read the queue under the lock, and whichever
+    /// arrives second finds it already empty and does nothing.
+    pub flush_due: Vec<String>,
+
     pub session_bindings: HashMap<String, String>,
     /// What a resting conversation has been *asked* to come back as, until something wakes it.
     ///
@@ -546,6 +558,7 @@ impl State {
             mirror_tick: 0,
             live_mirror_cap_warned: false,
             mirror_resume_ids: HashMap::new(),
+            flush_due: Vec::new(),
             session_bindings: HashMap::new(),
             pending_rebind: HashMap::new(),
             origins: HashMap::new(),
@@ -1285,9 +1298,23 @@ impl State {
             while let Some(item) = events.next().await {
                 let Some(inner) = me.upgrade() else { return };
                 match item {
-                    Ok(event) => inner.with_state(|state| {
-                        state.on_agent_event(&session_id, epoch, event);
-                    }),
+                    Ok(event) => {
+                        // **The one place a queue flush is dispatched from**, and it is here rather
+                        // than in `with_state` for two reasons. The `end_turn` settle originates
+                        // only in an adapter's `status { phase: result | turn/completed }`, so this
+                        // task sees every one of them; and this task is already `async`, where
+                        // `with_state`'s own callers include a PTY reader thread with no runtime to
+                        // spawn onto.
+                        inner.with_state(|state| {
+                            state.on_agent_event(&session_id, epoch, event);
+                        });
+                        // Awaited, not spawned: two flushes of one session must not overlap, and
+                        // the next event of the stream can wait for a send this stream's own
+                        // settle asked for.
+                        crate::manager::SessionManager { inner: Arc::clone(&inner) }
+                            .run_due_flushes()
+                            .await;
+                    }
                     Err(err) => {
                         status = SessionStatus::Error;
                         inner.with_state(|state| {
@@ -1497,8 +1524,125 @@ impl State {
     /// `emit_in_stream` rather than `emit_session_event`, so a session `stop` has already parked in
     /// [`Self::closing`] is covered — settling a session is precisely what stopping it does.
     fn publish_state(&mut self, session_id: &str, update: &StateUpdateData) {
+        self.arm_queue_flush(session_id, update);
         let data = serde_json::to_value(update).expect("StateUpdateData serializes");
         self.emit_in_stream(session_id, EventKind::StateUpdate, data);
+    }
+
+    /// Note that this edge released the send queue. See [`Self::flush_due`].
+    ///
+    /// # Why `end_turn` and nothing else
+    ///
+    /// Six reasons settle a turn and only one of them means the agent finished what it was asked.
+    /// `cancelled` is a person pressing Stop, and firing their colleague's queued follow-up one tick
+    /// later is the opposite of what a Stop asks for — `session.queue.flush` is how somebody says
+    /// they *did* mean that, which is the same gesture Claude binds to empty-Enter and Codex to Esc.
+    /// `exited`, `stopped` and `rebound` have no agent to deliver to, or a new one that has not
+    /// started.
+    ///
+    /// **`error` is the load-bearing exclusion.** At codex-cli 0.147 a retryable turn failure
+    /// arrives as an `error` carrying `willRetry`, the normalizer drops that flag, and
+    /// `cadre_protocol::lifecycle` therefore settles a turn that is about to resume on its own —
+    /// see its `EventKind::Error` arm, which says so. Flushing there would fire a queued prompt into
+    /// a session mid-retry, which is both a wasted turn and a second thing to go wrong. The queue
+    /// stays visible instead, and the person who queued it decides.
+    fn arm_queue_flush(&mut self, session_id: &str, update: &StateUpdateData) {
+        if update.state != SessionActivityState::Idle
+            || update.stop_reason != Some(StopReason::EndTurn)
+        {
+            return;
+        }
+        // Nothing waiting is the ordinary case, and it must add no work: this runs on every turn
+        // boundary of every session.
+        if !self.stream_session_mut(session_id).is_some_and(|s| !s.queued().is_empty()) {
+            return;
+        }
+        // Deduplicated because two edges could in principle arm the same session before the pump
+        // drains the list, and a flush that ran twice would be a second empty `send`.
+        if !self.flush_due.iter().any(|id| id == session_id) {
+            self.flush_due.push(session_id.to_string());
+        }
+    }
+
+    /// Take the sessions armed since the last call. The pump's half of [`Self::flush_due`].
+    pub fn take_flush_due(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.flush_due)
+    }
+
+    /// Log a drained queue's messages, and return what they contribute to the turn.
+    ///
+    /// **One `user_message` per queued message, never one merged event.** Three people's
+    /// instructions folded into a single bubble attributed to whoever typed last would be a false
+    /// record of who said what, and the whole point of a shared queue is that several people can
+    /// fill it.
+    ///
+    /// The returned string is what those messages add to `AgentSession::send`. It is not
+    /// `text.join(..)`: see [`crate::queue::compose`] for when a label is added and why.
+    ///
+    /// Each event's `fullText` is **that message's** contribution to the send rather than the whole
+    /// send. Several events map onto one `send` here, which is new — every other producer is one to
+    /// one — so the field is read as "what the model received *for this message*", which is the
+    /// only reading under which each event stays a true statement about its own author.
+    pub fn emit_queued(&mut self, session_id: &str, queued: &[QueuedMessage]) -> String {
+        if queued.is_empty() {
+            return String::new();
+        }
+        let (composed, joined) = crate::queue::compose(queued);
+        for (message, part) in queued.iter().zip(&composed) {
+            let mut data = json!({
+                "userId": message.user_id, "name": message.name, "text": part.text,
+            });
+            if let Some(chars) = part.injected_chars() {
+                data["fullText"] = json!(part.sent);
+                data["injected"] = json!([{
+                    "kind": InjectedSpanKind::QueuedAttribution.as_str(),
+                    "chars": chars,
+                }]);
+            }
+            self.emit_session_event(session_id, EventKind::UserMessage, data);
+        }
+        joined
+    }
+
+    /// Publish this session's send queue. No-op when the session is gone.
+    ///
+    /// **Emitted on every change including when it empties**, which is what tells a client's strip
+    /// to disappear. Broadcast rather than replied, exactly like `mention.state`: a queue is shared
+    /// conversation state, and a colleague who could not see a pending message would be surprised
+    /// by a turn nobody appeared to send.
+    pub fn emit_queue_state(&mut self, session_id: &str) {
+        let Some(event) = self.queue_state(session_id) else { return };
+        self.emit(DaemonEvent::QueueState(event));
+    }
+
+    /// The same payload, to one connection. What an attach replays; see `ops::attach`.
+    ///
+    /// **Sent even when the queue is empty**, unlike the broadcast, and the asymmetry is deliberate:
+    /// a broadcast fires on a *change* and an empty one is how the strip is cleared, while this
+    /// answers a question ("what is waiting?") whose honest answer is sometimes "nothing" — and a
+    /// reconnecting client that received silence could not tell that from an older daemon.
+    pub fn reply_queue_state(&mut self, ctx: &ReplyContext, session_id: &str) {
+        let Some(event) = self.queue_state(session_id) else { return };
+        self.reply(ctx, DaemonEvent::QueueState(event));
+    }
+
+    fn queue_state(&self, session_id: &str) -> Option<QueueState> {
+        let session = self.sessions.get(session_id)?;
+        Some(QueueState {
+            r#type: QueueState::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            entries: session
+                .queued()
+                .iter()
+                .map(|message| QueueEntry {
+                    id: message.id.clone(),
+                    user_id: message.user_id.clone(),
+                    name: message.name.clone(),
+                    text: message.text.clone(),
+                    at: message.at.clone(),
+                })
+                .collect(),
+        })
     }
 
     /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.

@@ -678,6 +678,12 @@ pub enum ClientCommand {
     SessionInterrupt(SessionInterrupt),
     /// `type`: `session.input`
     SessionInput(SessionInput),
+    /// `type`: `session.queue.remove`
+    SessionQueueRemove(SessionQueueRemove),
+    /// `type`: `session.queue.clear`
+    SessionQueueClear(SessionQueueClear),
+    /// `type`: `session.queue.flush`
+    SessionQueueFlush(SessionQueueFlush),
     /// `type`: `permission.decision`
     PermissionDecision(PermissionDecision),
     /// `type`: `session.list`
@@ -822,6 +828,15 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
+                .map_err(D::Error::custom),
+            Some("session.queue.remove") => serde_json::from_value(value)
+                .map(Self::SessionQueueRemove)
+                .map_err(D::Error::custom),
+            Some("session.queue.clear") => serde_json::from_value(value)
+                .map(Self::SessionQueueClear)
+                .map_err(D::Error::custom),
+            Some("session.queue.flush") => serde_json::from_value(value)
+                .map(Self::SessionQueueFlush)
                 .map_err(D::Error::custom),
             Some("permission.decision") => serde_json::from_value(value)
                 .map(Self::PermissionDecision)
@@ -1046,6 +1061,8 @@ pub enum DaemonEvent {
     Presence(Presence),
     /// `type`: `mention.state`
     MentionState(MentionState),
+    /// `type`: `queue.state`
+    QueueState(QueueState),
     /// `type`: `turn`
     Turn(Turn),
     /// `type`: `pty.snapshot`
@@ -1151,6 +1168,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("mention.state") => serde_json::from_value(value)
                 .map(Self::MentionState)
+                .map_err(D::Error::custom),
+            Some("queue.state") => serde_json::from_value(value)
+                .map(Self::QueueState)
                 .map_err(D::Error::custom),
             Some("turn") => serde_json::from_value(value)
                 .map(Self::Turn)
@@ -2303,6 +2323,8 @@ pub enum InjectedSpanKind {
     AgentsInstructions,
     /// `human_side_conversation`
     HumanSideConversation,
+    /// `queued_attribution`
+    QueuedAttribution,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -2315,7 +2337,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -2328,6 +2350,7 @@ impl InjectedSpanKind {
             Self::Interrupted => "interrupted",
             Self::AgentsInstructions => "agents_instructions",
             Self::HumanSideConversation => "human_side_conversation",
+            Self::QueuedAttribution => "queued_attribution",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -2349,6 +2372,7 @@ impl From<String> for InjectedSpanKind {
             "interrupted" => Self::Interrupted,
             "agents_instructions" => Self::AgentsInstructions,
             "human_side_conversation" => Self::HumanSideConversation,
+            "queued_attribution" => Self::QueuedAttribution,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -4276,6 +4300,38 @@ impl<'de> serde::Deserialize<'de> for PtyTarget {
     }
 }
 
+/// `#/$defs/QueueEntry`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QueueEntry {
+    pub at: Timestamp,
+    pub id: QueuedMessageId,
+    pub name: DisplayName,
+    pub text: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+/// `#/$defs/QueueState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QueueState {
+    pub entries: Vec<QueueEntry>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl QueueState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "queue.state";
+}
+
+/// `#/$defs/QueuedMessageId`
+pub type QueuedMessageId = String;
+
 /// `#/$defs/RebindActor`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -5340,6 +5396,8 @@ pub struct SessionInput {
     pub client_msg_id: ClientMsgId,
     #[serde(default = "default_session_input_mentions")]
     pub mentions: Vec<MentionRef>,
+    #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
+    pub queue_when_busy: bool,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub text: String,
@@ -5494,6 +5552,59 @@ pub enum SessionOccupantKind {
     Process,
     #[serde(rename = "unnamed")]
     Unnamed,
+}
+
+/// `#/$defs/SessionQueueClear`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueClear {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueClear {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.clear";
+}
+
+/// `#/$defs/SessionQueueFlush`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueFlush {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueFlush {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.flush";
+}
+
+/// `#/$defs/SessionQueueRemove`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueRemove {
+    #[serde(rename = "queuedId")]
+    pub queued_id: QueuedMessageId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueRemove {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.remove";
 }
 
 /// `#/$defs/SessionRebind`
@@ -7523,6 +7634,11 @@ fn default_session_input_mentions() -> Vec<MentionRef> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
 }
 
+/// `SessionInput.queueWhenBusy`'s `default` in the artifact: `false`.
+fn default_session_input_queue_when_busy() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
 /// `SessionRebind.acceptTier`'s `default` in the artifact: `"T0"`.
 fn default_session_rebind_accept_tier() -> RebindTier {
     serde_json::from_str("\"T0\"").expect("artifact default parses as its own field type")
@@ -7595,6 +7711,7 @@ mod default_selfcheck {
         let _ = super::default_registry_session_state();
         let _ = super::default_session_attach_from_seq();
         let _ = super::default_session_input_mentions();
+        let _ = super::default_session_input_queue_when_busy();
         let _ = super::default_session_rebind_accept_tier();
         let _ = super::default_session_rebind_interrupt();
         let _ = super::default_session_spawn_args();

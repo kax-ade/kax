@@ -21,6 +21,7 @@ import {
   MachineId,
   RequestId,
   ClientMsgId,
+  QueuedMessageId,
   DisplayName,
   Role,
   ProjectId,
@@ -162,8 +163,71 @@ export const SessionInput = z.object({
    * Defaulted, so every client built before this field existed keeps sending exactly what it sent.
    */
   mentions: z.array(MentionRef).default([]),
+  /**
+   * Whether this message may wait for a turn boundary instead of being sent into a running turn.
+   *
+   * `true` asks the daemon to **queue** the message when the session is `running` or
+   * `requires_action`, and to release it at the next `end_turn` — the behaviour both vendor CLIs
+   * implement natively. `false`, which is the default and therefore what every existing caller
+   * keeps meaning, hands it to the agent immediately whatever the agent is doing.
+   *
+   * **Opt-in rather than a daemon-wide policy**, for one reason worth stating: a client that does
+   * not render {@link QueueState} would show nothing at all between the send and the flush, so a
+   * message would appear to vanish. Making the queue something a client asks for is what keeps an
+   * older client's behaviour exactly what it was.
+   *
+   * It is an *upper bound on waiting*, not a guarantee of it: an idle session sends through, and a
+   * queue is drained by the next delivered message as well as by the turn boundary. See
+   * `docs/superpowers/specs/2026-09-01-message-queueing-design.md`.
+   */
+  queueWhenBusy: z.boolean().default(false),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
+
+/**
+ * Drop one of **your own** queued messages.
+ *
+ * Own, rather than anyone's: a queued message is a thing a person is waiting to say, and removing
+ * a colleague's is both invisible to them and unnecessary — the queue drains on its own. The turn
+ * lease arbitrates writing; it has nothing to say about withdrawing something already accepted.
+ *
+ * Silent when the id is unknown. A `remove` races the flush that would have delivered it, and the
+ * loser of that race asked for something that has already happened.
+ */
+export const SessionQueueRemove = z.object({
+  type: z.literal("session.queue.remove"),
+  sessionId: SessionId,
+  userId: UserId,
+  queuedId: QueuedMessageId,
+});
+export type SessionQueueRemoveMsg = z.infer<typeof SessionQueueRemove>;
+
+/** Drop every message **you** have queued on this session. Silent when you have none. */
+export const SessionQueueClear = z.object({
+  type: z.literal("session.queue.clear"),
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type SessionQueueClearMsg = z.infer<typeof SessionQueueClear>;
+
+/**
+ * Send the queue **now**: interrupt the turn in progress, then deliver everything queued.
+ *
+ * This is the gesture both vendor CLIs already have — Claude binds it to Enter on an empty
+ * composer (`input_send_queued_now`, which calls `interruptRunningTurn` first), Codex to Esc
+ * ("press esc to interrupt and send immediately"). It is deliberately **not** a flag on
+ * {@link SessionInterrupt}: an interrupt with nothing queued must keep meaning exactly what it
+ * means today, and in a shared session one person's Stop must not fire another's queued message.
+ *
+ * The interrupt is skipped when nothing is running, so this is also how a queue held by a
+ * `cancelled` or `error` settle is released.
+ */
+export const SessionQueueFlush = z.object({
+  type: z.literal("session.queue.flush"),
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type SessionQueueFlushMsg = z.infer<typeof SessionQueueFlush>;
 
 export const PermissionDecision = z.object({
   type: z.literal("permission.decision"),
@@ -618,6 +682,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // `state_update` back learns the turn was not stopped here.
   SessionInterrupt,
   SessionInput,
+  // Additive: a daemon that predates them drops what it cannot parse, and a client whose
+  // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.
+  SessionQueueRemove,
+  SessionQueueClear,
+  SessionQueueFlush,
   PermissionDecision,
   SessionList,
   SessionAttach,

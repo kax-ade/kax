@@ -795,6 +795,9 @@ impl SessionManager {
             }
             ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
             ClientCommand::SessionInterrupt(cmd) => self.interrupt(cmd, ctx).await,
+            ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx),
+            ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx),
+            ClientCommand::SessionQueueFlush(cmd) => self.queue_flush(cmd, ctx).await,
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
             ClientCommand::SessionList(_) => {
                 let sessions = self.inner.with_state(State::publishable_all);
@@ -886,6 +889,11 @@ impl SessionManager {
             // that decided.
             _ => {}
         }
+        // A command that settled a turn may have released a send queue. Almost always a no-op —
+        // only an `end_turn` arms one and only an adapter produces those — and drained here anyway
+        // so that "wherever it can be armed, it is drained" holds without depending on which paths
+        // those are. See `Ops::run_due_flushes`.
+        self.run_due_flushes().await;
     }
 
     // ------------------------------------------------------------ accessors

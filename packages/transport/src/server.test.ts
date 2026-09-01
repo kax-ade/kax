@@ -34,9 +34,9 @@ function openClient(port: number): Promise<WebSocket> {
   });
 }
 
-// `mentions: []` because every assertion below compares this against what the *host received*, i.e.
-// the decoded command, and the schema defaults the field on parse.
-const INPUT: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [] };
+// `mentions: []` and `queueWhenBusy: false` because every assertion below compares this against
+// what the *host received*, i.e. the decoded command, and the schema defaults both on parse.
+const INPUT: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false };
 const EVENT: DaemonEventMsg = { type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-08T10:00:00Z", event: { kind: "assistant_text", data: { text: "ok" } } };
 
 describe("TransportServer", () => {
