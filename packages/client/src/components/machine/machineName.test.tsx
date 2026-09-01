@@ -36,10 +36,7 @@ function mount(row: MachineInfo, manage: boolean) {
   store.getState().setMachines([row]);
   // `write` in both cases: the point is that the *manage* set is what moves, so a test that also
   // varied the permission would not be measuring the split.
-  store.getState().setMachineAccess(
-    new Map([[row.machineId, "write"]]),
-    manage ? new Set([row.machineId]) : new Set<string>(),
-  );
+  store.getState().setMachineAccess([{ machineId: row.machineId, permission: "write", manage }]);
   const controller = { renameMachine: vi.fn(async () => {}) } as unknown as Controller;
   render(
     <AppProvider value={{ store, controller }}>
@@ -189,7 +186,7 @@ describe("machine settings, general", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().setMachines([machineRow({ defaultName: "Studio", nameOverridden: false })]);
-    store.getState().setMachineAccess(new Map([["m-1", "write"]]), new Set(["m-1"]));
+    store.getState().setMachineAccess([{ machineId: "m-1", permission: "write", manage: true }]);
     const controller = {
       renameMachine: vi.fn(async () => { throw new Error("that name is taken"); }),
     } as unknown as Controller;

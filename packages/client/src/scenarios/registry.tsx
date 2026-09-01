@@ -7972,10 +7972,7 @@ export const SCENARIOS: Scenario[] = [
           defaultName: "Studio Workstation", nameOverridden: false,
         }),
       ]);
-      store.getState().setMachineAccess(
-        new Map([["machine-studio", "write"]]),
-        new Set(["machine-studio"]),
-      );
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
       return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
@@ -7993,10 +7990,7 @@ export const SCENARIOS: Scenario[] = [
           defaultName: "Studio Workstation", nameOverridden: true,
         }),
       ]);
-      store.getState().setMachineAccess(
-        new Map([["machine-studio", "write"]]),
-        new Set(["machine-studio"]),
-      );
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
       return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
@@ -8016,7 +8010,9 @@ export const SCENARIOS: Scenario[] = [
       ]);
       // `write` beside an empty manage set is the state this scenario exists for: the two gates
       // genuinely disagree for a plain member, and every other section on this page stays editable.
-      store.getState().setMachineAccess(new Map([["machine-studio", "write"]]), new Set<string>());
+      // `write` with no `manage` is the state this scenario exists for: the two gates genuinely
+      // disagree for a plain member, and every other section on this page stays editable.
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write" }]);
       return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
