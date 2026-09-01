@@ -10,11 +10,14 @@ import (
 	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/services/api/internal/jsonx"
 )
 
-// The machine control plane: the last ten HTTP routes the TypeScript relay served alone.
+// The machine control plane: the last ten HTTP routes the TypeScript relay served alone, plus the
+// rename the TypeScript relay never had.
 //
 //	GET    /machines                            the machines this caller has any relationship with
+//	PATCH  /machines/{id}                       name this machine within the caller's workspace
 //	GET    /machines/{id}/sessions              a machine's sessions
 //	GET    /machines/{id}/keys                  the caller's own key grants on a machine
 //	POST   /machines/{id}/key-grants            deposit a boxed scope key for a grantee
@@ -94,10 +97,15 @@ type shareWriter interface {
 	DeleteShare(ctx context.Context, machineID, userID string) (bool, error)
 	ReplaceMachineRoleGrid(ctx context.Context, machineID string, grid map[Role]Permission) error
 	UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error
-	// SetMachineShared flips the sharing switch. The **only** write this relay makes to
+	// SetMachineShared flips the sharing switch. One of the writes this relay makes to
 	// `public."Machine"` -- `touchMachine` is deliberately not ported (see RegistryStore) -- and it
 	// is here rather than there because the route that calls it is this pane's.
 	SetMachineShared(ctx context.Context, machineID string, shared bool) error
+	// SetMachineNameOverride is `PATCH /machines/{id}`'s write, here for the reason above: the route
+	// that calls it is this plane's. It is on this interface rather than on a new one because both
+	// writers are `*PostgresRegistryStore`, and a second interface over one implementation would
+	// only be a second thing to wire.
+	SetMachineNameOverride(ctx context.Context, machineID, name string) (bool, error)
 }
 
 // machineLiveness is what a `MachineInfo` needs beyond the row: whether the machine is connected and
@@ -125,6 +133,21 @@ type uplinkAnnouncer interface {
 	emitToUplink(machineID, name string, payload any)
 }
 
+// rosterAnnouncer republishes a machine's row to everybody who can see it, after this plane has
+// changed it.
+//
+// Nil is legal and means the change is not broadcast -- a plane mounted without a Server, which is
+// what a REST-only test harness is. The write still lands and the next `GET /machines` reports it;
+// what a nil costs is the push, not the change.
+//
+// It is `*Server` in production, filled in by MachinePlane for the reason Liveness is: a broadcast
+// that used a different room map from the one `registry.machine.online` uses would deliver a rename
+// to a different audience than the machine's own liveness, and the two disagreeing is how somebody
+// ends up seeing a machine they should not.
+type rosterAnnouncer interface {
+	announceMachineUpdated(ctx context.Context, machineID string)
+}
+
 type machineDeps struct {
 	Store    Store
 	Sessions sessionReader
@@ -134,9 +157,11 @@ type machineDeps struct {
 	Verifier Verifier
 	Liveness machineLiveness
 	Announce uplinkAnnouncer
-	Ice      IceConfig
-	Logger   *slog.Logger
-	NowFunc  func() time.Time
+	// Roster is nil when nothing can broadcast from here. See rosterAnnouncer.
+	Roster  rosterAnnouncer
+	Ice     IceConfig
+	Logger  *slog.Logger
+	NowFunc func() time.Time
 }
 
 // MachineConfig is what NewMachineRoutes needs. Announce and Logger are optional; everything else is
@@ -152,8 +177,10 @@ type MachineConfig struct {
 	Liveness machineLiveness
 	// Announce is nil when nothing can reach a daemon from here. See uplinkAnnouncer.
 	Announce uplinkAnnouncer
-	Ice      IceConfig
-	Logger   *slog.Logger
+	// Roster is nil when nothing can broadcast a changed row from here. See rosterAnnouncer.
+	Roster rosterAnnouncer
+	Ice    IceConfig
+	Logger *slog.Logger
 	// Now is a seam for tests, and it is the clock a TURN credential expires by.
 	Now func() time.Time
 }
@@ -186,14 +213,14 @@ func NewMachineRoutes(config MachineConfig) (*MachineRoutes, error) {
 	return &MachineRoutes{deps: &machineDeps{
 		Store: config.Store, Sessions: config.Sessions, Grants: config.Grants,
 		Fences: config.Fences, Writes: config.Writes, Verifier: config.Verifier,
-		Liveness: config.Liveness, Announce: config.Announce, Ice: config.Ice,
+		Liveness: config.Liveness, Announce: config.Announce, Roster: config.Roster, Ice: config.Ice,
 		Logger: logger, NowFunc: now,
 	}}, nil
 }
 
 func (m *MachineRoutes) now() time.Time { return m.deps.NowFunc() }
 
-// register mounts the ten routes.
+// register mounts the routes.
 //
 // Two gates, and which one a route gets is an authorization decision rather than a detail. `bearer`
 // is `readBearerPrincipal`: a daemon's machine token is admitted, because six of these routes exist
@@ -212,6 +239,7 @@ func (m *MachineRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /machines", bearer(m.listMachines))
 	// Two segments, so this cannot collide with `/machines/{id}/...`; and `GET /machines/{id}` is
 	// not a route, so no machine whose id is literally "access" can shadow it either.
+	mux.Handle("PATCH /machines/{id}", user(m.renameMachine))
 	mux.Handle("GET /machines/access", bearer(m.listAccess))
 	mux.Handle("GET /machines/{id}/sessions", bearer(m.listSessions))
 	mux.Handle("GET /machines/{id}/keys", user(m.listKeyGrants))
@@ -343,6 +371,86 @@ func (m *MachineRoutes) listMachines(w http.ResponseWriter, r *http.Request, pri
 
 func (m *MachineRoutes) toInfo(machine Machine) MachineInfo {
 	return toMachineInfo(machine, m.deps.Liveness.advertisement(machine.ID), m.deps.Liveness.online(machine.ID))
+}
+
+// ---- PATCH /machines/{id} ----
+
+// renameMachine sets or clears this workspace's own name for a machine.
+//
+// # Two operations, and `null` is the second one
+//
+// `{"name":"ci-01"}` overrides; `{"name":null}` drops the override so the machine follows its
+// daemon's advertised default again. `{"name":""}` is a 400 rather than a third spelling of the
+// reset: a blank name is always a mistake, and reading one as "revert" would make a typo
+// indistinguishable from an intent.
+//
+// # Why this is not `ownerOnly`
+//
+// Every other write on this plane is owner-only, and this one deliberately is not. A workspace
+// manager can already grant and revoke everybody's access to this machine through
+// `PUT /machines/{id}/permissions/roles`; withholding the ability to *name* it would be a smaller
+// power gated more tightly than a larger one. So the gate is `CanManage(EffectiveRole(...))` over
+// the machine scope, which admits the owner and the managers of its workspace and nobody else --
+// the lattice's own answer, rather than a fourth opinion about access (see listAccess).
+//
+// Authorization before body, as writeRoleGrid has it: somebody who may not rename this machine gets
+// the concealed 401, not a 400 that would confirm the machine exists.
+func (m *MachineRoutes) renameMachine(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	machineID := r.PathValue("id")
+	role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machineID})
+	if err != nil {
+		m.storeFailure(w, err, "a caller's role on a machine")
+		return
+	}
+	if !CanManage(role) {
+		conceal(w)
+		return
+	}
+
+	raw, ok := readMachineBody(w, r)
+	if !ok {
+		return
+	}
+	members, err := jsonx.Object(raw)
+	if err != nil {
+		refuseBody(w)
+		return
+	}
+	// `z.string().min(1).nullable()`, read by hand for the reason readMachineBody gives: struct tags
+	// match field names case-insensitively, so `{"name":null,"NAME":"x"}` would decode differently
+	// here than in zod.
+	value, present := members["name"]
+	if !present {
+		refuseBody(w)
+		return
+	}
+	override := ""
+	if string(value) != "null" {
+		if err := json.Unmarshal(value, &override); err != nil || override == "" {
+			refuseBody(w)
+			return
+		}
+	}
+
+	changed, err := m.deps.Writes.SetMachineNameOverride(ctx, machineID, override)
+	if err != nil {
+		m.storeFailure(w, err, "renaming a machine")
+		return
+	}
+	if changed && m.deps.Roster != nil {
+		m.deps.Roster.announceMachineUpdated(ctx, machineID)
+	}
+
+	// The row *after* the write, so the caller never re-reads to find out what it now has and two
+	// people renaming one machine converge on what the relay holds rather than on what each sent --
+	// the same contract `machine.models.result` has on the daemon side.
+	machine, err := m.deps.Store.FindMachine(ctx, machineID)
+	if err != nil {
+		m.storeFailure(w, err, "a machine row")
+		return
+	}
+	writeJSON(w, http.StatusOK, m.toInfo(machine))
 }
 
 // ---- GET /machines/access ----
@@ -942,6 +1050,7 @@ func readMachineBody(w http.ResponseWriter, r *http.Request) (json.RawMessage, b
 func (s *Server) MachinePlane(config MachineConfig) (*MachineRoutes, error) {
 	config.Liveness = s.machines
 	config.Announce = s
+	config.Roster = s
 	if config.Verifier == nil {
 		config.Verifier = s.verifier
 	}

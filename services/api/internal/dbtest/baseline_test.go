@@ -133,6 +133,12 @@ var columnsAddedAfterBaseline = map[string]string{
 	// offer at all. NOT NULL with a `false` default and deliberately no backfill, so every
 	// pre-existing row reads as "not shared" and every existing exposure ends on upgrade.
 	"Machine.shared": "migration 00011; whether this machine is on offer to anybody but its owner",
+	// Migration 00012. A workspace's own name for a machine, layered over the name its daemon
+	// advertises. Prisma had no equivalent because a machine's name was fixed at enrolment there --
+	// nothing in that relay could rename one. Nullable, and NULL is "follows the daemon", so every
+	// pre-existing row reads correctly without a backfill.
+	"Machine.nameOverride": "migration 00012; this workspace's own name for the machine, NULL when " +
+		"it follows the name the daemon advertises",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -151,6 +157,12 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// client can fetch, and an uncapped `bytea` is a 1 GB row waiting for a RAW file.
 	"User.User_avatar_all_or_none": "migration 00010; the avatar trio is set together or not at all",
 	"User.User_avatarData_size":    "migration 00010; caps a picture at the 256 KiB the route accepts",
+	// Migration 00012. Refuses exactly one thing no correct writer does: an empty override. The
+	// route already rejects a blank rename and spells the reset as NULL, so this cannot refuse a row
+	// any caller can construct -- it exists so the column cannot rot into a machine that renders as
+	// a blank row instead of falling back to its default.
+	"Machine.Machine_nameOverride_nonempty": "migration 00012; an override is a real name or it is " +
+		"NULL, never the empty string",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration

@@ -37,8 +37,18 @@ type Machine struct {
 	// WorkspaceID is empty when the machine belongs to no workspace, which is the common case
 	// for a personal machine shared directly.
 	WorkspaceID string
-	// Name is free text chosen at enrolment. Carried into `MachineInfo`.
+	// Name is the **default** this machine's daemon advertises: free text seeded at enrolment and
+	// kept in step by `uplink.hello`'s `defaultName` and the `uplink.machine.name` frame.
+	//
+	// It is not necessarily what anybody sees. `MachineInfo.name` is `EffectiveName()`, which
+	// prefers NameOverride; this field is what a workspace falls back to when it has not chosen.
 	Name string
+	// NameOverride is this workspace's own name for the machine, empty when it has not set one.
+	//
+	// Empty rather than a `*string` because the distinction a pointer would carry -- NULL versus
+	// `''` -- is one the column forbids (`Machine_nameOverride_nonempty`), so a pointer would only
+	// offer a second spelling of "no override" for every reader to get wrong.
+	NameOverride string
 	// Shared is the sharing switch: whether this machine is on offer to anybody but its owner.
 	//
 	// A precondition rather than a permission -- while it is false the role lattice answers `None`
@@ -49,6 +59,19 @@ type Machine struct {
 	// LastSeenAt is the machine's liveness half. **Read, never written**: `touchMachine` is not
 	// ported. See RegistryStore for what this relay does and does not write.
 	LastSeenAt time.Time
+}
+
+// EffectiveName is what to call this machine: the workspace's own name when it has one, otherwise
+// the default its daemon advertises.
+//
+// A method rather than a rule each reader applies, because there is exactly one right answer and a
+// second implementation of it is how one of them ends up wrong -- the same argument
+// `entitledRecipients` makes for sharing the permission resolution with `permission_routes.go`.
+func (m Machine) EffectiveName() string {
+	if m.NameOverride != "" {
+		return m.NameOverride
+	}
+	return m.Name
 }
 
 // Session is the subset of `public."Session"` the lattice reads. `session.join` needs exactly
@@ -275,9 +298,19 @@ type Store interface {
 //
 // # Exactly which tables this may touch
 //
-// `public."Session"`, `public."MachineFence"`, `public."KeyGrant"` and `public."Share"`. That is the
-// registry half of §10.1's split -- the half that stays with the relay -- and nothing else in this
-// service writes anything.
+// `public."Session"`, `public."MachineFence"`, `public."KeyGrant"`, `public."Share"` and **three named
+// columns of `public."Machine"`**: `name`, `nameOverride` and `shared`. That is the registry half of
+// §10.1's split -- the half that stays with the relay -- and nothing else in this service writes
+// anything.
+//
+// The three `Machine` columns are the exception to "the identity tables are cadre-api's", and they
+// are narrow on purpose: each is a *setting* rather than a fact about the machine's own state.
+// A machine's name is the one identity fact whose authoritative source is the *machine* -- it arrives
+// on the uplink, which only this service holds -- while the workspace's override and the sharing
+// switch are edited through `/machines/*`, which the prefix partition of spec §3 already puts here.
+// Splitting any of them across two services would mean routing a rename, or a share, by something
+// other than its prefix. Contrast `lastSeenAt` in "What is deliberately absent" below, which is
+// written nowhere in this service precisely because nothing here reads it back.
 //
 // `Share` is the newest and the one that has to answer to internal/org/writer.go, which puts the org
 // tables in the `identity` writer generation and lists the eight it covers. `Share` is not among
@@ -450,14 +483,35 @@ type RegistryStore interface {
 	// SetMachineShared flips a machine's sharing switch: whether it is on offer to anybody but its
 	// owner.
 	//
-	// The **only** write this interface makes to `public."Machine"`, which is otherwise read-only
-	// here -- `touchMachine` is deliberately not ported, per the note above. It is admitted because
-	// the column is a setting rather than a fact about the machine's own state: it is chosen by the
-	// owner from a settings page this relay serves, and nothing else in the system can write it.
+	// One of **three** named-column writes this interface makes to `public."Machine"`, which is
+	// otherwise read-only here -- `touchMachine` is deliberately not ported, per the note above. All
+	// three are admitted on the same ground: they are *settings* rather than facts about the
+	// machine's own state, chosen by somebody this relay serves a surface to, and nothing else in the
+	// system writes them. (The other two are the name pair below; this sentence said "only" until
+	// they arrived.)
 	//
 	// Idempotent, and no report of whether a row moved. The caller has already read the row through
 	// `ownerOnly`, so a zero-row update means the machine was deleted between the check and the
 	// write; and the route decides what to announce by re-deriving the share set rather than from
 	// this answer, exactly as the grid write does.
 	SetMachineShared(ctx context.Context, machineID string, shared bool) error
+	// SetMachineDefaultName records what a machine's daemon says it should be called, and reports
+	// whether the column changed.
+	//
+	// Called from the uplink -- on hello and on the `uplink.machine.name` frame -- and **only** when
+	// the daemon actually advertised a name. A daemon that advertises none is not saying "call me
+	// nothing", it is not steering, so its silence must leave the stored default where it is; the
+	// caller enforces that by not calling.
+	//
+	// The boolean is what keeps a reconnect quiet: a hello re-advertising the name already on the
+	// row must not produce a broadcast, or every reconnect would look like a rename.
+	SetMachineDefaultName(ctx context.Context, machineID, name string) (bool, error)
+	// SetMachineNameOverride sets or clears a workspace's own name for a machine, and reports
+	// whether the column changed.
+	//
+	// An empty `name` is the clear, which is the one place `""` and NULL are deliberately the same
+	// request: the column forbids `''` (`Machine_nameOverride_nonempty`), so there is no state for
+	// the two to disagree about. The route is what refuses a blank *rename* -- `MachineUpdateRequest`
+	// distinguishes `""` from `null` and this layer does not have to.
+	SetMachineNameOverride(ctx context.Context, machineID, name string) (bool, error)
 }
