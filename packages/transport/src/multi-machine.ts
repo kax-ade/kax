@@ -107,6 +107,8 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly unsubscribers = new Map<string, () => void>();
   private readonly sessionMachine = new Map<string, string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
+  /** {@link onMachineEvent}'s subscribers, which get the source machine beside the event. */
+  private readonly machineHandlers = new Set<(machineId: string, event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
   /**
@@ -412,6 +414,29 @@ export class MultiMachineTransport implements SessionTransport {
     return () => this.handlers.delete(handler);
   }
 
+  /**
+   * Every event, with **the machine it arrived from** beside it.
+   *
+   * Parity with the Rust pool's `on_machine_event` (`crates/cadre-forwarder/src/multi_machine.rs`),
+   * which `cadre ps` has always needed for the same reason a caller needs it here: the payload's own
+   * claim about which machine it describes is not evidence, and for some events there is no claim at
+   * all.
+   *
+   * That second case is the one this exists for. `session.list.result` with `sessions: []` names no
+   * machine anywhere in its payload, so "this machine answered and has nothing" and "this machine
+   * has not answered yet" arrive as *byte-identical* frames. A subscriber that wanted to tell them
+   * apart -- to draw a count rather than a spinner, say -- could not, and no amount of restamping
+   * fixes it, because there is nothing in an empty array to restamp. The attribution is only
+   * available here, where the subscription is bound to one machine.
+   *
+   * Delivered **after** {@link attributeSummaries}, so the two channels never disagree about whose
+   * sessions these are.
+   */
+  onMachineEvent(handler: (machineId: string, event: DaemonEventMsg) => void): () => void {
+    this.machineHandlers.add(handler);
+    return () => this.machineHandlers.delete(handler);
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     const clients = [...this.clients.values()];
@@ -592,7 +617,10 @@ export class MultiMachineTransport implements SessionTransport {
     } else if ("sessionId" in event && typeof event.sessionId === "string") {
       this.sessionMachine.set(event.sessionId, machineId);
     }
-    for (const handler of this.handlers) handler(attributeSummaries(machineId, event));
+    const attributed = attributeSummaries(machineId, event);
+    for (const handler of this.handlers) handler(attributed);
+    for (const handler of this.machineHandlers) handler(machineId, attributed);
+
   }
 
   /**
