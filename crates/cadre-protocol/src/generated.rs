@@ -830,6 +830,10 @@ pub enum ClientCommand {
     MachineModelsRefreshCmd(MachineModelsRefreshCmd),
     /// `type`: `machine.models.write`
     MachineModelsWriteCmd(MachineModelsWriteCmd),
+    /// `type`: `machine.name.read`
+    MachineNameReadCmd(MachineNameReadCmd),
+    /// `type`: `machine.name.write`
+    MachineNameWriteCmd(MachineNameWriteCmd),
     /// `type`: `machine.providers.read`
     MachineProvidersReadCmd(MachineProvidersReadCmd),
     /// `type`: `machine.providers.write`
@@ -980,6 +984,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.models.write") => serde_json::from_value(value)
                 .map(Self::MachineModelsWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.name.read") => serde_json::from_value(value)
+                .map(Self::MachineNameReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.name.write") => serde_json::from_value(value)
+                .map(Self::MachineNameWriteCmd)
                 .map_err(D::Error::custom),
             Some("machine.providers.read") => serde_json::from_value(value)
                 .map(Self::MachineProvidersReadCmd)
@@ -1235,6 +1245,8 @@ pub enum DaemonEvent {
     DaemonShutdownAck(DaemonShutdownAck),
     /// `type`: `machine.models.result`
     MachineModelsResult(MachineModelsResult),
+    /// `type`: `machine.name.result`
+    MachineNameResult(MachineNameResult),
     /// `type`: `machine.providers.result`
     MachineProvidersResult(MachineProvidersResult),
     /// `type`: `machine.providers.discovered`
@@ -1335,6 +1347,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.models.result") => serde_json::from_value(value)
                 .map(Self::MachineModelsResult)
+                .map_err(D::Error::custom),
+            Some("machine.name.result") => serde_json::from_value(value)
+                .map(Self::MachineNameResult)
                 .map_err(D::Error::custom),
             Some("machine.providers.result") => serde_json::from_value(value)
                 .map(Self::MachineProvidersResult)
@@ -3095,6 +3110,8 @@ pub struct MachineInfo {
     pub adapters: Option<MachineCapabilitiesField>,
     #[serde(default = "default_machine_info_capabilities")]
     pub capabilities: Vec<Vendor>,
+    #[serde(rename = "defaultName", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub default_name: Option<String>,
     #[serde(rename = "lastSeenAt")]
     pub last_seen_at: Timestamp,
     #[serde(rename = "machineId")]
@@ -3102,6 +3119,8 @@ pub struct MachineInfo {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub models: Option<MachineModelsField>,
     pub name: String,
+    #[serde(rename = "nameOverridden", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name_overridden: Option<bool>,
     pub online: bool,
     /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
     /// rejecting the enclosing message, matching zod. See `OPEN_ENUMS` in `codegen.rs`.
@@ -3260,6 +3279,63 @@ pub struct MachineModelsWriteCmd {
 impl MachineModelsWriteCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.models.write";
+}
+
+/// `#/$defs/MachineNameReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNameReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineNameReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.name.read";
+}
+
+/// `#/$defs/MachineNameResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNameResult {
+    pub hostname: String,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub name: Option<String>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    pub version: String,
+}
+
+impl MachineNameResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.name.result";
+}
+
+/// `#/$defs/MachineNameWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineNameWriteCmd {
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub name: Option<String>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineNameWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.name.write";
 }
 
 /// `#/$defs/MachineOwnerResponse`
@@ -3499,6 +3575,15 @@ pub struct MachineShareRevoked {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineSharingRequest {
     pub shared: bool,
+}
+
+/// `#/$defs/MachineUpdateRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineUpdateRequest {
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub name: Option<String>,
 }
 
 /// `#/$defs/MachineUserPermission`
@@ -5122,6 +5207,8 @@ pub enum RegistryEvent {
     RegistrySessionUpsert(RegistrySessionUpsert),
     /// `type`: `registry.session.removed`
     RegistrySessionRemoved(RegistrySessionRemoved),
+    /// `type`: `registry.machine.updated`
+    RegistryMachineUpdated(RegistryMachineUpdated),
 }
 
 impl<'de> serde::Deserialize<'de> for RegistryEvent {
@@ -5155,6 +5242,9 @@ impl<'de> serde::Deserialize<'de> for RegistryEvent {
                 .map_err(D::Error::custom),
             Some("registry.session.removed") => serde_json::from_value(value)
                 .map(Self::RegistrySessionRemoved)
+                .map_err(D::Error::custom),
+            Some("registry.machine.updated") => serde_json::from_value(value)
+                .map(Self::RegistryMachineUpdated)
                 .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "RegistryEvent: unknown `type` {other:?}"
@@ -5191,6 +5281,20 @@ pub struct RegistryMachineOnline {
 impl RegistryMachineOnline {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "registry.machine.online";
+}
+
+/// `#/$defs/RegistryMachineUpdated`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RegistryMachineUpdated {
+    pub machine: MachineInfo,
+    pub r#type: String,
+}
+
+impl RegistryMachineUpdated {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "registry.machine.updated";
 }
 
 /// `#/$defs/RegistryMentionState`
@@ -7541,6 +7645,8 @@ pub struct UplinkHello {
     pub adapters: Option<MachineCapabilitiesField>,
     #[serde(default = "default_uplink_hello_capabilities")]
     pub capabilities: Vec<Vendor>,
+    #[serde(rename = "defaultName", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub default_name: Option<String>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -7574,6 +7680,21 @@ pub struct UplinkKeyGrant {
 impl UplinkKeyGrant {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "uplink.key.grant";
+}
+
+/// `#/$defs/UplinkMachineName`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UplinkMachineName {
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub name: Option<String>,
+    pub r#type: String,
+}
+
+impl UplinkMachineName {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "uplink.machine.name";
 }
 
 /// `#/$defs/UplinkMentionState`
@@ -7615,6 +7736,8 @@ pub enum UplinkMessage {
     UplinkKeyGrant(UplinkKeyGrant),
     /// `type`: `uplink.mention.state`
     UplinkMentionState(UplinkMentionState),
+    /// `type`: `uplink.machine.name`
+    UplinkMachineName(UplinkMachineName),
 }
 
 impl<'de> serde::Deserialize<'de> for UplinkMessage {
@@ -7648,6 +7771,9 @@ impl<'de> serde::Deserialize<'de> for UplinkMessage {
                 .map_err(D::Error::custom),
             Some("uplink.mention.state") => serde_json::from_value(value)
                 .map(Self::UplinkMentionState)
+                .map_err(D::Error::custom),
+            Some("uplink.machine.name") => serde_json::from_value(value)
+                .map(Self::UplinkMachineName)
                 .map_err(D::Error::custom),
             Some(other) => Err(D::Error::custom(format!(
                 "UplinkMessage: unknown `type` {other:?}"
