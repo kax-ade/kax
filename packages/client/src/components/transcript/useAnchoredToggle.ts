@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 /**
  * Marks the transcript's scroll box, so anything inside it can find the box without knowing the
@@ -49,22 +49,73 @@ export interface AnchoredToggle<T extends HTMLElement> {
   hold: (act: () => void) => void;
 }
 
+/**
+ * A hold in progress: where to put the row back, when to stop trying, and how many frames running it
+ * has had nothing to do.
+ *
+ * **All three live in the ref, and that is the fix for a defect the first version had.** The state
+ * used to be locals inside the layout effect — which has no dependency array, so it re-runs on every
+ * render. A transcript re-renders per streamed token, so each of those cancelled the pending frame
+ * and started the budget again from zero: during a live round the hold never terminated, and it went
+ * on pinning the row for as long as output kept arriving. Carrying the progress across renders is
+ * what makes the bound real. Raised by a second independent review pass.
+ */
+interface Hold {
+  /** Offset from the viewport's top edge that the row must keep. */
+  offset: number;
+  /** `Date.now()` past which the hold gives up, whatever the render count has been. */
+  deadline: number;
+  /** Consecutive frames that needed no correction; two in a row ends the hold early. */
+  settled: number;
+}
+
 export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
   const ref = useRef<T>(null);
-  /** The offset to restore to, set by `hold` and consumed by the effect below. */
-  const want = useRef<number | undefined>(undefined);
+  /** The hold in flight, set by `hold` and consumed by the effect below. */
+  const want = useRef<Hold | undefined>(undefined);
+  /** Removes the give-up-on-input listeners; see `hold`. */
+  const release = useRef<(() => void) | undefined>(undefined);
+
+  const stop = useCallback(() => {
+    want.current = undefined;
+    release.current?.();
+    release.current = undefined;
+  }, []);
 
   const hold = useCallback((act: () => void) => {
     const offset = offsetInViewport(ref.current);
+    const viewport = viewportOf(ref.current);
     // `undefined` when the row is not inside a transcript viewport at all — a unit test rendering the
     // component bare, an archive view mid-mount. Nothing to hold it against, so the toggle is simply
     // itself, which is what this did before and is still correct.
-    want.current = offset;
+    if (offset === undefined || viewport === null) {
+      act();
+      return;
+    }
+    release.current?.();
+    want.current = { offset, deadline: Date.now() + HOLD_MS, settled: 0 };
+    /*
+      **Give up the moment the reader does something that means "I am scrolling".**
+
+      The runaway guard in {@link restore} is a coarse net — it only fires past a whole viewport of
+      drift — and a second review pass was right that a deliberate 100px wheel scroll sails under it,
+      so every frame of the hold would drag the reader back toward the row. A distance threshold
+      cannot tell a reader's scroll from the library's re-pin, because both are just a changed
+      `scrollTop`. *Input* can: the library's programmatic scroll raises none of these events.
+
+      `passive`, because these listeners never call `preventDefault` — they only stand the hold down.
+    */
+    const abandon = () => stop();
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const name of events) viewport.addEventListener(name, abandon, { passive: true });
+    release.current = () => {
+      for (const name of events) viewport.removeEventListener(name, abandon);
+    };
     act();
-  }, []);
+  }, [stop]);
 
   /*
-    **Deliberately no dependency array, and deliberately a short window rather than one correction.**
+    **Deliberately no dependency array, and deliberately a window rather than one correction.**
 
     No array, because the render that has to be corrected is whichever one the toggle produced, and
     this hook does not hold the state that changed — the caller does. The guard is `want.current`, so
@@ -76,29 +127,30 @@ export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
     which looks exactly like the bug this fixes. Measured at the end of a scrollback: one pass left
     25px of drift, which is the whole of what the expansion revealed.
 
-    So it holds the row for {@link HOLD_FRAMES} and stops as soon as two consecutive frames need no
-    correction — which on the common path (nothing else fighting for the scroll offset) is the second
-    frame. See {@link restore} for the escape hatch that keeps this from fighting the reader.
+    The window is bounded by a **clock** rather than by a frame count, and the progress lives in the
+    ref rather than in this closure — see {@link Hold} for the defect that cost.
   */
   useLayoutEffect(() => {
-    const target = want.current;
-    if (target === undefined) return undefined;
-    let frame = 0;
-    let settled = 0;
+    if (want.current === undefined) return undefined;
     let handle = 0;
     const step = () => {
-      const moved = restore(ref.current, target);
-      settled = moved ? 0 : settled + 1;
-      frame += 1;
-      if (settled >= 2 || frame >= HOLD_FRAMES || moved === undefined) {
-        want.current = undefined;
+      const held = want.current;
+      if (held === undefined) return;
+      const moved = restore(ref.current, held.offset);
+      held.settled = moved === true ? 0 : held.settled + 1;
+      if (moved === undefined || held.settled >= 2 || Date.now() >= held.deadline) {
+        stop();
         return;
       }
       handle = requestAnimationFrame(step);
     };
     step();
+    // Only the pending frame: the hold itself has to survive this render, or the budget restarts.
     return () => cancelAnimationFrame(handle);
   });
+
+  // A pane unmounted mid-hold must not leave listeners on a detached viewport.
+  useEffect(() => stop, [stop]);
 
   return { ref, hold };
 }
@@ -116,14 +168,18 @@ function offsetInViewport(row: HTMLElement | null): number | undefined {
 }
 
 /**
- * How long to hold the row, in frames.
+ * How long to hold the row, in milliseconds.
  *
  * Long enough to outlast the library's post-commit re-pin (one `MutationObserver` callback plus a
- * frame, measured at two to three), short enough that the whole window is under a fifth of a second —
- * so a reader who starts scrolling immediately after clicking meets it for a few frames at most, and
- * {@link restore}'s runaway guard covers even that.
+ * frame, measured at two to three frames), short enough that a reader who starts scrolling
+ * immediately after clicking meets it for a fraction of a second — and the input listeners in `hold`
+ * mean they do not meet it at all.
+ *
+ * **A clock, not a frame count**, which is the whole of the second review pass's first finding: the
+ * layout effect re-runs per render, and counting frames in that closure let a streaming transcript
+ * restart the budget indefinitely. Wall-clock time cannot be restarted by a re-render.
  */
-const HOLD_FRAMES = 10;
+const HOLD_MS = 200;
 
 /**
  * Put the row back where it was, and report whether that took any moving.

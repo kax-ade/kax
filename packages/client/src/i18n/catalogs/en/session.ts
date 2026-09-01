@@ -769,10 +769,15 @@ export const session = {
      * How the **round** ended, which is a different claim from {@link someFailed} above it.
      *
      * `someFailed` is still what a *tool run* says, and it is right there: some call in that burst
-     * errored. The round header used to borrow it, and that was the bug — an agent that greps a
-     * missing path, notices and finishes the job made a round that said "something failed" and had
-     * not. These three come off the wire (`state_update { state: "idle", stopReason }`) and describe
-     * the round itself.
+     * errored. The round header used to borrow it on every round, and that was the bug — an agent
+     * that greps a missing path, notices and finishes the job made a round that said "something
+     * failed" and had not. These three come off the wire (`state_update { state: "idle", stopReason
+     * }`) and describe the round itself.
+     *
+     * The header still falls back to `someFailed` for a transcript carrying **no** lifecycle edge at
+     * all — an archive from before those were recorded. There the old inference is the only signal
+     * there is, the row is drawn red on it, and a red row with no word on it is the exact defect
+     * `someFailed` exists to prevent.
      *
      * Three words out of nine wire reasons, because a header row is not where a reader learns the
      * difference between `max_tokens` and `end_turn` — see `roundOutcomeOf`. Lower case, because

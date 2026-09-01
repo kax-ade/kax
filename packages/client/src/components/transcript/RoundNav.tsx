@@ -171,7 +171,18 @@ export function RoundNav({
             aria-label={name}
             aria-current={active ? "true" : undefined}
             onClick={() => {
-              if (scrollToRound(viewportOf(frameRef.current), round.key)) return;
+              if (scrollToRound(viewportOf(frameRef.current), round.key)) {
+                /*
+                  Cancel a jump still waiting for its round to mount.
+
+                  Without this, "press an old dot, change your mind, press a mounted one" leaves the
+                  first target pending — and when it does mount, the effect above scrolls there,
+                  yanking the reader off the round they actually chose. A new navigation supersedes
+                  the previous one. Raised by a second independent review pass.
+                */
+                setPending(undefined);
+                return;
+              }
               // Above the window, so there is nothing to scroll to yet. Mount back to it and let the
               // effect above finish the jump on the commit that puts it in the document.
               onReveal(round.index);

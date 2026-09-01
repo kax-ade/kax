@@ -172,3 +172,54 @@ describe("a round's expansion", () => {
     expect(headers.every((el) => el.getAttribute("aria-expanded") === "true")).toBe(true);
   });
 });
+
+/**
+ * The words on the header row, and the one case that still borrows the old ones.
+ *
+ * These fixtures carry **no** `state_update`, which is what an archive written before lifecycle edges
+ * were recorded looks like — and it is the branch the round header degrades through, so it needs its
+ * own coverage rather than being the accident of a fixture that forgot something.
+ */
+describe("a round header with no lifecycle edge behind it", () => {
+  /** The same events, with the tool result turned into a failure. */
+  function withFailedCall(): SessionEventMsg[] {
+    const all = events();
+    all[2] = {
+      type: "session.event", sessionId: SESSION, seq: 2, ts: "2026-09-01T10:02:00.000Z",
+      event: { kind: "tool_result", data: { toolCallId: "t-1", output: "ENOENT", isError: true } },
+    };
+    return all;
+  }
+
+  function show(all: SessionEventMsg[]) {
+    return render(
+      <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
+        <TranscriptRuntimeProvider events={all} sessionId={SESSION}>
+          <TranscriptThread running={false} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+  }
+
+  /*
+    **The red must not be the whole statement.** `roundBroke` falls back to the tool-level inference
+    here, because it is the only signal such a transcript has, so the row is drawn `destructive`. A
+    reader who cannot see that colour then learns nothing at all — which is the defect the
+    `someFailed` wording was added for in the first place, and dropping it while keeping the colour
+    would have quietly reintroduced it. Raised by a second independent review pass.
+  */
+  it("keeps the failure in words, not only in the colour", () => {
+    const { container } = show(withFailedCall());
+    expect(container.querySelector(`[data-round="${ROUND_KEY}"][data-round-failed]`)).not.toBeNull();
+    expect(container.querySelector("[data-round-header]")?.textContent).toContain("something failed");
+  });
+
+  it("says nothing about the outcome of a round that merely has no edge", () => {
+    const { container } = show(events());
+    const row = container.querySelector("[data-round-header]")?.textContent ?? "";
+    expect(row).toContain("cooked for");
+    // No verdict invented from silence, and no leftover failure claim either.
+    expect(row).not.toContain("done");
+    expect(row).not.toContain("something failed");
+  });
+});

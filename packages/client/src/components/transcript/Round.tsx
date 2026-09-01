@@ -207,9 +207,22 @@ const OUTCOME_AT_KEY = {
  */
 function outcomeWord(tr: TFunction, locale: string, round: Round): string | undefined {
   const outcome = round.outcome;
-  // `unknown` included: this build has no word for what the session reported, and printing the raw
-  // wire value would put an untranslated string on the row. See `OUTCOME_KEY`.
-  if (outcome === undefined || outcome === "unknown") return undefined;
+  /*
+    **The old words survive for a transcript with no lifecycle edge at all**, and leaving them out
+    was a real regression a second review pass caught.
+
+    `roundBroke` still falls back to `Round.failed` there — it is the only signal such a transcript
+    has — so the row goes red. With no word beside it, that red is the *whole* statement, which is
+    precisely the defect `someFailed` was added to fix: a reader who cannot see the colour learns
+    nothing, and folded is the state where the error itself is off screen. So the fallback keeps its
+    sentence; what changed is that a round which *reported* an outcome never reaches this branch, and
+    a round that reported `done` is never called a failure.
+  */
+  if (outcome === undefined) return round.failed ? tr("session.round.someFailed") : undefined;
+  // `unknown`: this build has no word for what the session reported, and printing the raw wire value
+  // would put an untranslated string on the row. Nor may it borrow `someFailed` — the round ended,
+  // and "some call in it errored" is not an answer to how. See `OUTCOME_KEY`.
+  if (outcome === "unknown") return undefined;
   const at = round.endedAt === undefined ? Number.NaN : Date.parse(round.endedAt);
   if (Number.isNaN(at)) return tr(OUTCOME_KEY[outcome]);
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(at));
