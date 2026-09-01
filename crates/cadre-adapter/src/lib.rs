@@ -78,6 +78,7 @@ pub mod history;
 pub mod mirror;
 pub mod models;
 pub mod path_search;
+pub mod plan;
 pub mod pty;
 pub mod queue;
 pub mod search;

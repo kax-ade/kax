@@ -9,6 +9,9 @@ import { MentionRef } from "./mentions.js";
 import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
+// `events.ts` does not import this module, so this direction forms no cycle. The two request enums
+// live there beside the statuses they narrow, which is the only place the subset relation is visible.
+import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
@@ -363,6 +366,78 @@ export const SessionSetDone = z.object({
 });
 export type SessionSetDoneMsg = z.infer<typeof SessionSetDone>;
 
+/**
+ * Set the session's standing objective — `/goal <condition>`.
+ *
+ * **Replaces any goal already set**, which is what both vendor CLIs do and the only sane answer to
+ * "what does a second goal mean": a session pursuing two conditions at once has no defined stopping
+ * point. A caller wanting the old one back re-sends it.
+ *
+ * `objective` is capped at 4000 characters, the one vendor bound worth keeping — past that the
+ * evaluator is being handed a document rather than a condition, and a condition is what it can check.
+ *
+ * `tokenBudget` and `maxTurns` are this feature's only ceilings, and both are optional because a
+ * goal without either is what the vendor CLIs give you by default. Omitting both is legitimate and
+ * means "run until met", so a client that wants a guard has to ask for one.
+ *
+ * A *write*: refused for the observer role and requires the turn lease, through the same gate as
+ * {@link SessionInput}. See `docs/superpowers/specs/2026-09-01-goal-loop-design.md` §5.
+ */
+export const SessionGoalSet = z.object({
+  type: z.literal("session.goal.set"),
+  sessionId: SessionId,
+  objective: z.string().min(1).max(4000),
+  tokenBudget: z.number().int().positive().optional(),
+  maxTurns: z.number().int().positive().optional(),
+  requestId: RequestId.optional(),
+});
+export type SessionGoalSetMsg = z.infer<typeof SessionGoalSet>;
+
+/**
+ * Pause, resume or clear the goal — `/goal clear` and the strip's controls.
+ *
+ * **States the target status rather than naming an action**, for the reason {@link SessionSetDone}
+ * gives: this crosses a relay, and a retried `pause`/`resume` toggle lands on the opposite of what
+ * was asked. `status` is safe to send twice and safe to send from two clients.
+ *
+ * The type is {@link GoalStatusRequest}, not `GoalStatus`: `achieved` and `failed` are verdicts the
+ * engine mints and no client may claim one.
+ */
+export const SessionGoalSetStatus = z.object({
+  type: z.literal("session.goal.setStatus"),
+  sessionId: SessionId,
+  status: GoalStatusRequest,
+  requestId: RequestId.optional(),
+});
+export type SessionGoalSetStatusMsg = z.infer<typeof SessionGoalSetStatus>;
+
+/**
+ * Set the session's loop — `/loop <interval> <prompt>`, or `/loop <prompt>` to self-pace.
+ *
+ * Replaces any existing loop, for the same reason a goal does.
+ *
+ * The cadence is a {@link LoopSchedule}: a period is the user choosing it, a delay is the agent
+ * choosing it, and the union makes both-or-neither unrepresentable rather than merely rejected.
+ */
+export const SessionLoopSet = z.object({
+  type: z.literal("session.loop.set"),
+  sessionId: SessionId,
+  prompt: z.string().min(1).max(4000),
+  schedule: LoopSchedule,
+  maxFires: z.number().int().positive().optional(),
+  requestId: RequestId.optional(),
+});
+export type SessionLoopSetMsg = z.infer<typeof SessionLoopSet>;
+
+/** Pause, resume or clear the loop. States the target status, as {@link SessionGoalSetStatus} does. */
+export const SessionLoopSetStatus = z.object({
+  type: z.literal("session.loop.setStatus"),
+  sessionId: SessionId,
+  status: LoopStatusRequest,
+  requestId: RequestId.optional(),
+});
+export type SessionLoopSetStatusMsg = z.infer<typeof SessionLoopSetStatus>;
+
 export const TurnAcquire = z.object({
   type: z.literal("turn.acquire"),
   sessionId: SessionId,
@@ -695,6 +770,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionDetach,
   SessionRename,
   SessionSetDone,
+  // Additive: a daemon that predates them drops what it cannot parse, and a client that gets no
+  // `goal`/`loop` event back learns this machine's daemon has no automation engine.
+  SessionGoalSet,
+  SessionGoalSetStatus,
+  SessionLoopSet,
+  SessionLoopSetStatus,
   TurnAcquire,
   TurnRelease,
   RoleGrant,

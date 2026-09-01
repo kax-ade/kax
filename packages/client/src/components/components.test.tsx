@@ -71,6 +71,7 @@ function noopController(): Controller {
     openSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
+    setLoopStatus: vi.fn(() => true),
     sendInput: vi.fn(),
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),

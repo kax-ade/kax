@@ -108,8 +108,12 @@ export function openEnumMembers(schema: unknown): readonly string[] | undefined 
  * reconstructed by grepping is a list nobody reviews.
  */
 export const OPEN_ENUM_EXPORTS = [
+  "AutomationOrigin",
+  "AutomationSource",
   "FsDenialReason",
+  "GoalStatus",
   "InjectedSpanKind",
+  "LoopStatus",
   "ModeRefusalReason",
   "ModelHarvestOutcome",
   "PermissionWithdrawalCause",

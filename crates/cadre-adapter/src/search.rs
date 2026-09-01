@@ -1216,6 +1216,13 @@ pub fn author_of(kind: EventKind) -> SearchAuthor {
         | EventKind::PermissionWithdrawn
         | EventKind::BindingChanged
         | EventKind::UsageUpdate
+        // **`system`, even though a person chose the objective.** The event is the daemon
+        // *announcing* the state, not the act of setting it — and the engine re-publishes on every
+        // turn end as the counters move, so attributing a hundred announcements to whoever typed
+        // the goal once would fill their `from:me` with a sentence they wrote a single time. Who
+        // set it is recorded on the payload (`setBy`), where it belongs.
+        | EventKind::Goal
+        | EventKind::Loop
         | EventKind::StateUpdate => SearchAuthor::System,
     }
 }
@@ -1275,6 +1282,24 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
         // Only present under `raw_unknown_lines`, which this scan turns off — kept for the ring
         // driver, whose events come from a session that may have it on.
         EventKind::TranscriptLine => str_field(data, "raw").unwrap_or_default(),
+        // **Indexed, unlike the other system kinds, because these carry prose.** The rule this
+        // arm follows is `Plan`'s, not `UsageUpdate`'s: a goal's objective and a loop's prompt are
+        // sentences a person wrote and would later search for — *"which session was chasing the
+        // lint goal?"* — where a usage counter and a binding change carry no language at all. The
+        // evaluator's `reason` rides along for the same reason: it is the only record of why a goal
+        // kept going, and it is the thing someone reviewing a long run wants to find.
+        //
+        // These re-publish on every turn end, so one objective produces many identical hits. That
+        // is not new: `plan` is a replacement too and is indexed anyway, and following the
+        // established precedent beats inventing a second policy here.
+        EventKind::Goal => {
+            let objective = str_field(data, "objective").unwrap_or_default();
+            match data.get("lastCheck").and_then(|check| str_field(check, "reason")) {
+                Some(reason) => format!("{objective}\n{reason}"),
+                None => objective,
+            }
+        }
+        EventKind::Loop => str_field(data, "prompt").unwrap_or_default(),
         EventKind::ApprovalResolved
         | EventKind::PermissionWithdrawn
         | EventKind::BindingChanged

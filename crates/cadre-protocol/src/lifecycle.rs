@@ -652,6 +652,18 @@ impl Lifecycle {
             // **This machine's own output.** Ignored so that a host which loops its emitted events
             // back through the stream — which every adapter's sink does — cannot drive itself.
             EventKind::StateUpdate => (Trigger::Ignore, None),
+            // **Standing automation is a claim about the session, not work in it** — and this is
+            // the arm that keeps that true. The daemon publishes a `goal` the instant somebody
+            // sets one, long before any turn exists, so a `Start` here would report a session as
+            // `running` with nothing executing and nothing due to arrive that could settle it.
+            // Worse, the engine re-publishes on every turn end (the counters move), so each
+            // settle would be immediately undone by the event announcing it.
+            //
+            // The work these describe still starts the machine, by the ordinary route: the engine
+            // injects a real `user_message`, which the `Start` arm above already handles. That
+            // indirection is deliberate — the turn is what runs, and the state is only a note
+            // about why.
+            EventKind::Goal | EventKind::Loop => (Trigger::Ignore, None),
         }
     }
 

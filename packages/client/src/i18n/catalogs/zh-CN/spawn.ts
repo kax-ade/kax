@@ -94,6 +94,7 @@ export const spawn = {
     rename: "您的重命名未发送",
     markDone: "您的“标记为完成”未发送",
     notDone: "您的“取消完成”未发送",
+    loopStatus: "您对循环的更改未发送",
     keystrokes: "您的按键未发送",
     terminalSwitch: "您切换到终端的操作未发送",
     stop: "您的停止请求未发送",

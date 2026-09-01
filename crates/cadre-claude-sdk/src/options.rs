@@ -64,6 +64,31 @@ pub struct ClaudeOptions {
     /// observed coming back as `"permissionMode":"default"` on the `system/init` frame, so a
     /// caller must read the init frame rather than assume its own string survived.
     pub permission_mode: Option<String>,
+    /// `--disallowedTools`. Tools withheld from the session entirely — they never appear in the
+    /// `system/init` tool list, so the model does not try and then fail; it simply has no such tool.
+    ///
+    /// # Why this exists at all, when CADRE already gates tools
+    ///
+    /// Because the gate does not reach everything. `can_use_tool` only fires for calls the CLI
+    /// decides need permission, and the scheduler tools are **not** among them — measured on
+    /// 2026-09-01 with the default permission mode and no `--dangerously-skip-permissions`, a
+    /// `CronCreate` call succeeded outright and `permission_denials` came back empty. So for these
+    /// there is no per-call decision to route anywhere: it is withhold, or allow unconditionally.
+    ///
+    /// CADRE withholds `CronCreate` and `ScheduleWakeup`, and the reason is not tidiness. A session
+    /// whose model can schedule its own turns has a second scheduler that the daemon's automation
+    /// engine does not know about, cannot pause, does not persist, and never shows anyone — and
+    /// `codex` and ACP have no scheduler at all, so leaving Claude's would make one provider behave
+    /// differently in exactly the way the goal/loop design exists to prevent. Worse, the tool takes
+    /// a `durable` flag that writes `.claude/scheduled_tasks.json` into the user's own repo, where
+    /// it outlives the CADRE session and resurrects in their next `claude`.
+    ///
+    /// `CronList` and `CronDelete` are deliberately **not** withheld: a project may already hold
+    /// durable jobs that auto-resume, and those should stay inspectable and cancellable from inside
+    /// the session. Only *creation* is CADRE's monopoly.
+    ///
+    /// See `docs/superpowers/specs/2026-09-01-goal-loop-design.md` §16.
+    pub disallowed_tools: Vec<String>,
     /// Whether to route tool permissions through this process
     /// (`--permission-prompt-tool stdio`).
     ///
@@ -165,6 +190,11 @@ impl ClaudeOptions {
             fork_session: false,
             session_id: None,
             permission_mode: None,
+            // Empty by default, not the scheduler pair. This crate is a plain SDK wrapper and the
+            // policy belongs to whoever spawns a *CADRE* session — the daemon — so a caller that
+            // wants the vendor's scheduler (a test, a one-shot evaluator) is not fighting a default
+            // it never asked for.
+            disallowed_tools: Vec::new(),
             gate_tools: true,
             setting_sources: Some(Vec::new()),
             mcp_servers: None,
@@ -222,6 +252,17 @@ impl ClaudeOptions {
 
     pub fn permission_mode(mut self, mode: impl Into<String>) -> Self {
         self.permission_mode = Some(mode.into());
+        self
+    }
+
+    /// Withhold tools from the session — see [`ClaudeOptions::disallowed_tools`].
+    #[must_use]
+    pub fn disallowed_tools<I, S>(mut self, tools: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.disallowed_tools = tools.into_iter().map(Into::into).collect();
         self
     }
 
@@ -298,6 +339,11 @@ impl ClaudeOptions {
         if let Some(mode) = &self.permission_mode {
             args.push("--permission-mode".into());
             args.push(mode.clone());
+        }
+        if !self.disallowed_tools.is_empty() {
+            // Variadic: the flag takes `<tools...>`, so one entry per tool after a single flag.
+            args.push("--disallowedTools".into());
+            args.extend(self.disallowed_tools.iter().cloned());
         }
         if let Some(sources) = &self.setting_sources {
             // `--setting-sources=<v>` rather than two argv entries, because the empty list has to

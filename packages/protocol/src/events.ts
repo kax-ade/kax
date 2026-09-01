@@ -491,6 +491,19 @@ export const InjectedSpan = z.object({
 export type InjectedSpan = z.infer<typeof InjectedSpan>;
 
 /**
+ * Which piece of standing automation composed a turn — see {@link UserMessageData.origin}.
+ *
+ * A turn CADRE's automation composed is entirely machine-made, so the rule below — a wholly injected
+ * turn is reclassified to a `status` aside — would seem to catch it. It does not, deliberately.
+ * These are not notifications *about* the session; they are the prompt the model actually received
+ * and answered, and the round it opened is real work. Demoting them to asides would leave every
+ * automated round with no head, which is the defect this field exists to prevent. `origin` is what
+ * lets a client draw them as machine-authored without throwing the structure away.
+ */
+export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire"]);
+export type AutomationOrigin = z.infer<typeof AutomationOrigin>;
+
+/**
  * A human turn.
  *
  * `text` is what the person actually typed. That is not the same thing as what the model received:
@@ -506,6 +519,9 @@ export type InjectedSpan = z.infer<typeof InjectedSpan>;
  * A client renders `text` as the bubble and puts `fullText` behind a disclosure. A turn that was
  * *entirely* injected is not a `user_message` at all: the adapter reclassifies it to a `status`
  * aside, since a notification drawn as somebody's speech is the bug this exists to fix.
+ *
+ * A turn CADRE's own automation composed is an exception to that last rule, and {@link
+ * AutomationOrigin} says why.
  */
 export const UserMessageData = z.object({
   userId: UserId,
@@ -524,6 +540,21 @@ export const UserMessageData = z.object({
    * agent knows.
    */
   mentions: z.array(MentionRef).optional(),
+  /**
+   * What caused this turn to exist, when it was not a person typing. Absent means it was.
+   *
+   * **Not an {@link InjectedSpanKind}**, and the distinction is the whole reason this field exists
+   * rather than reusing that one. `injected` describes material *inside* a turn's text — `fullText`
+   * has it and `text` does not — and every member is a span you could highlight. This describes the
+   * turn's *origin*, and there is no span to point at: the engine composed the entire message.
+   *
+   * Load-bearing beyond attribution. `splitRounds` opens a round on a user message and `agentBoard`
+   * clears its sub-agents on one, so automation that starts turns *without* one — which is exactly
+   * what a vendor loop does — makes every firing pile into a single unbounded, headerless round and
+   * lets sub-agent rows accumulate forever. Emitting a real user message with an `origin` keeps both
+   * derivations working untouched and still lets a reader see the turn was not theirs.
+   */
+  origin: AutomationOrigin.optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
@@ -678,6 +709,195 @@ export const PlanData = z.object({
   entries: z.array(PlanEntry),
 });
 export type PlanData = z.infer<typeof PlanData>;
+
+/**
+ * Who is running a piece of standing automation, and therefore who may stop it.
+ *
+ * `cadre` is the engine in `cadred`; `vendor` is a goal belonging to a vendor CLI that CADRE is
+ * only *watching* — a mirrored session, where CADRE cannot drive anything. The distinction is not
+ * cosmetic: a `vendor` row renders with no controls at all, because offering a stop button for a
+ * loop CADRE does not own would be offering a button that cannot work.
+ *
+ * An open enum so a third source (a relay-side scheduler, say) degrades to unknown — and an unknown
+ * source must be treated as `vendor` is, i.e. read-only, which is the safe direction.
+ */
+export const AutomationSource = openEnum(["cadre", "vendor"]);
+export type AutomationSource = z.infer<typeof AutomationSource>;
+
+/**
+ * How far along a goal is.
+ *
+ * Five states, and the split between the first two and the last three is what a client renders on:
+ * `active` and `paused` are live and controllable, `achieved`/`failed`/`cleared` are terminal and
+ * the row becomes a summary of what happened.
+ *
+ * **Codex's five vendor states are not here**, and that is deliberate. `blocked`, `usageLimited` and
+ * `budgetLimited` all mean *active, and not currently progressing*, so they map to `active` plus a
+ * {@link GoalData.statusDetail}. Widening this enum to the union of every vendor's would make the
+ * common case — "is this thing running?" — require knowing all five of somebody else's names.
+ */
+export const GoalStatus = openEnum(["active", "paused", "achieved", "failed", "cleared"]);
+export type GoalStatus = z.infer<typeof GoalStatus>;
+
+/**
+ * The subset of {@link GoalStatus} a *client* may ask for.
+ *
+ * `achieved` and `failed` are verdicts and only the engine mints them. A client that could set
+ * `achieved` could file a goal as met without anything having been checked, which is the one write
+ * that would make the whole feature untrustworthy — the record would say a condition was satisfied
+ * when all that happened was somebody clicked.
+ */
+export const GoalStatusRequest = z.enum(["active", "paused", "cleared"]);
+export type GoalStatusRequest = z.infer<typeof GoalStatusRequest>;
+
+/** One verdict from the evaluator. `reason` is model output — render as text, never as markup. */
+export const GoalCheck = z.object({
+  met: z.boolean(),
+  reason: z.string().optional(),
+  at: Timestamp,
+});
+export type GoalCheck = z.infer<typeof GoalCheck>;
+
+/**
+ * The `data` of a `goal` event — the whole standing objective, every time.
+ *
+ * `turns`, `tokensUsed` and `elapsedMs` are counted by CADRE from events it already normalizes,
+ * rather than read from a vendor: only one of the three providers reports anything comparable, so
+ * counting is the only way all three can populate the same field.
+ *
+ * `tokenBudget` and `maxTurns` are optional because a goal without either is legitimate and is what
+ * both vendor CLIs offer by default. They are the only ceiling this feature has, which is why the
+ * engine checks them *before* spending an evaluator call.
+ */
+export const GoalData = z.object({
+  objective: z.string(),
+  status: GoalStatus,
+  source: AutomationSource,
+  turns: z.number().int().nonnegative(),
+  tokensUsed: z.number().int().nonnegative(),
+  elapsedMs: z.number().int().nonnegative(),
+  tokenBudget: z.number().int().positive().optional(),
+  maxTurns: z.number().int().positive().optional(),
+  lastCheck: GoalCheck.optional(),
+  /**
+   * A vendor state with no CADRE equivalent, carried verbatim for display — Codex's `blocked`,
+   * `usageLimited`, `budgetLimited`. A free string rather than an enum because CADRE neither
+   * produces nor interprets these; it only shows them beside a `status` of `active`.
+   */
+  statusDetail: z.string().optional(),
+  /** Set when this goal was adopted from a vendor's at take-over — see the design's §11.1. */
+  adoptedFrom: AutomationSource.optional(),
+  /** Who set it. Absent on a `vendor` goal, whose owner CADRE cannot know. */
+  setBy: UserId.optional(),
+});
+export type GoalData = z.infer<typeof GoalData>;
+
+/** How far along a loop is. No verdict states: a loop has nothing to judge. */
+export const LoopStatus = openEnum(["active", "paused", "cleared"]);
+export type LoopStatus = z.infer<typeof LoopStatus>;
+
+/**
+ * The subset of {@link LoopStatus} a client may ask for — which is all of it.
+ *
+ * A separate name anyway, rather than reusing `LoopStatus` in the command: the two are the same
+ * *today* only because a loop has no verdict, and a closed enum in the command is what keeps an
+ * engine-only state from becoming settable the moment one is added. It also keeps the goal and loop
+ * commands the same shape, which is worth more than the line it costs.
+ */
+export const LoopStatusRequest = z.enum(["active", "paused", "cleared"]);
+export type LoopStatusRequest = z.infer<typeof LoopStatusRequest>;
+
+/**
+ * How a loop decides when to fire next.
+ *
+ * `interval` is a period the user set. `dynamic` is the agent pacing itself — it asks for the next
+ * delay at the end of each turn, which is the mode that suits waiting on something whose timing
+ * nobody knows in advance.
+ *
+ * **A discriminated union rather than a `mode` beside two optional fields**, and that is the whole
+ * point of the shape. The two payloads are mutually exclusive, and the alternative — `everySeconds?`
+ * and `delaySeconds?` plus a cross-field refinement — puts that rule somewhere only a runtime parse can
+ * see it. Here it is in the type: TypeScript rejects both-or-neither at the call site, the emitted
+ * JSON Schema carries it as a `oneOf`, and the generated Rust gets an enum with a payload instead of
+ * two `Option`s and a comment asking the reader to trust the daemon. A refinement also cannot be a
+ * member of a `z.discriminatedUnion`, which is where the command carrying this ends up.
+ *
+ * (Spelling that construct out in prose here would trip `schema/fence.test.ts`, whose site scanner
+ * reads the source as text — hence the roundabout wording rather than the obvious one.)
+ */
+// One exported const per branch, as every other discriminated union here declares them: an
+// anonymous object literal inline in the union emits as an inline JSON Schema object, which a struct
+// generator has no name to give. See schema/unions.test.ts.
+export const LoopScheduleInterval = z.object({
+  mode: z.literal("interval"),
+  /**
+   * How long to wait between fires. Clamped by the engine to `[60, 86_400]`.
+   *
+   * **A duration and not a cron expression**, which is a narrowing worth stating because the obvious
+   * design is a cron and Claude's own `/loop` uses one internally. Three reasons:
+   *
+   * - It is what the feature is actually asked for. `/loop 5m <prompt>` is a *period*; the cron in
+   *   Claude's implementation is a translation of one — a step expression over the minute field —
+   *   rather than anything a user typed. (Not quoted literally here: a cron step contains the
+   *   sequence that closes a block comment, which is how this paragraph broke the build once.)
+   * - A cron is evaluated in a **zone**, and this engine lives in a daemon that restarts, spans
+   *   machines, and serves clients in other zones. "Every weekday at 09:00" then has to survive DST,
+   *   a daemon that was down at 09:00, and a viewer who is not in the daemon's zone — three classes
+   *   of bug a period does not have.
+   * - It costs a dependency. There is no cron parser in this workspace, and a hand-rolled one is
+   *   another thing to get subtly wrong.
+   *
+   * So calendar scheduling is **deliberately out of scope**: a loop repeats within a working
+   * session, and "run the nightly check at 02:00" is a scheduled task, which is a different feature
+   * with a different owner. If it is ever wanted, it arrives as a third `mode` rather than by
+   * reinterpreting this field.
+   */
+  everySeconds: z.number().int().positive(),
+});
+export const LoopScheduleDynamic = z.object({
+  mode: z.literal("dynamic"),
+  /**
+   * Seconds until the next fire — **optional, because in this mode nobody has chosen one yet.**
+   *
+   * That is the whole point of `dynamic`: the agent picks the delay at the end of each turn. So on
+   * the *command* that creates the loop there is no delay to state (the first fire is immediate),
+   * and on the first *event* there is none either. Requiring it here would force a client to invent
+   * a number the engine discards on the next turn.
+   *
+   * When present it means two different things by direction, and both are useful:
+   * - on a command — the initial delay, i.e. *start checking in ten minutes* rather than now;
+   * - on an event — the value the agent asked for **after** the engine's clamp, so a client shows
+   *   what will happen instead of what was requested.
+   *
+   * {@link LoopData.nextFireAt} is the authoritative answer to *when*, and it is always present on a
+   * live loop. This field is what a reader is told about the cadence, not how the daemon computes it.
+   */
+  delaySeconds: z.number().int().positive().optional(),
+});
+
+export const LoopSchedule = z.discriminatedUnion("mode", [LoopScheduleInterval, LoopScheduleDynamic]);
+export type LoopSchedule = z.infer<typeof LoopSchedule>;
+
+/**
+ * The `data` of a `loop` event — the whole schedule, every time.
+ *
+ * `nextFireAt` is computed by the daemon rather than by each client, because only the daemon knows
+ * when the last fire actually happened — a fire is skipped when the session is mid-turn, so the
+ * period alone does not determine the next one. Two clients deriving it from `everySeconds` would
+ * disagree with each other and with the engine, and all three would be sure.
+ */
+export const LoopData = z.object({
+  status: LoopStatus,
+  source: AutomationSource,
+  schedule: LoopSchedule,
+  prompt: z.string(),
+  fires: z.number().int().nonnegative(),
+  lastFireAt: Timestamp.optional(),
+  nextFireAt: Timestamp.optional(),
+  maxFires: z.number().int().positive().optional(),
+  setBy: UserId.optional(),
+});
+export type LoopData = z.infer<typeof LoopData>;
 
 /**
  * The `data` of an `agent_thought_chunk` event — a piece of the model's own reasoning.

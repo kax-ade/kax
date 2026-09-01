@@ -3,6 +3,7 @@
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
+use crate::plan::{camel_case_status, plan_entries};
 use crate::types::NormalizedEvent;
 
 #[must_use]
@@ -28,12 +29,48 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
         }
         "item/started" => item_started(params.get("item")),
         "item/completed" => item_completed(params.get("item")),
+        // The agent's checklist. Codex has emitted this all along and CADRE dropped it, so a Codex
+        // session showed no plan at all while Claude and every ACP agent showed one — the gap was
+        // in this match, not on the wire.
+        "turn/plan/updated" => turn_plan_updated(params),
+        // Dropped for the reason `item/agentMessage/delta` is, and here the reason is stronger. A
+        // `plan` event is a **replacement**: a reader takes the entries it is given as the whole
+        // plan. A delta that arrived without the base it amends would therefore not read as
+        // "nothing changed" but as "the plan is now these two steps", i.e. as the agent having
+        // abandoned everything else. `turn/plan/updated` carries the full list, so nothing is lost.
+        "item/plan/delta" => Vec::new(),
         // A method this build has never seen. Dropped rather than surfaced, matching the
         // TypeScript: the app-server stream carries per-token and per-frame chatter that is not
         // conversation, and a status per unknown method would flood a transcript. The transcript
         // mirror is the channel that reports unknowns, because there a dropped record is content.
         _ => Vec::new(),
     }
+}
+
+/// `turn/plan/updated` → a `plan` event.
+///
+/// The payload is `TurnPlanUpdatedNotification`: `plan` is a list of `PlanItemArg`, each `{step,
+/// status}`, beside an optional `explanation`. Read off the shipped binary rather than assumed —
+/// `struct PlanItemArg with 2 elements`, `struct TurnPlanUpdatedNotification with 4 elements`.
+///
+/// Every rule about *how* a checklist maps lives in [`crate::plan`], shared with the `TodoWrite`
+/// path — the two feed one event kind, and two nearly-identical mappings is how they come to
+/// disagree, which an independent review caught them already doing.
+///
+/// What is specific to Codex is only this: the text is under `step`, and the status needs the
+/// camelCase → snake_case rename ([`camel_case_status`]).
+///
+/// **`plan` absent or not an array yields nothing**, never `entries: []` — the protocol defines an
+/// empty list as *the plan is now empty*, so coercing a malformed payload into one would tell a
+/// reader the agent abandoned its checklist.
+///
+/// `explanation` is dropped: `PlanData` carries entries and nothing else, and the alternative —
+/// widening the protocol for a field one of three providers sends — is the kind of vendor bulge the
+/// vocabulary is meant to avoid. It is prose *about* the plan, and the plan is what this is.
+fn turn_plan_updated(params: &Value) -> Vec<NormalizedEvent> {
+    let Some(plan) = params.get("plan").and_then(Value::as_array) else { return Vec::new() };
+    let Some(entries) = plan_entries(plan, "step", camel_case_status) else { return Vec::new() };
+    vec![NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries }))]
 }
 
 fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
@@ -254,6 +291,130 @@ mod tests {
             }),
         );
         assert_eq!(events[0].data["message"], json!("HTTP 502"));
+    }
+
+    /// The gap this closed: a Codex session used to show no checklist at all.
+    #[test]
+    fn a_plan_update_becomes_a_plan_event() {
+        let events = normalize_app_server_notification(
+            "turn/plan/updated",
+            &json!({
+                "threadId": "t-1",
+                "turnId": "turn-1",
+                "explanation": "narrowing the search",
+                "plan": [
+                    { "step": "read the normalizer", "status": "completed" },
+                    // The vendor's camelCase spelling, which is what the schema says arrives.
+                    { "step": "wire the notification", "status": "inProgress" },
+                    { "step": "test it", "status": "pending" },
+                ],
+            }),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Plan);
+        assert_eq!(
+            events[0].data,
+            json!({ "entries": [
+                { "content": "read the normalizer", "priority": "medium", "status": "completed" },
+                { "content": "wire the notification", "priority": "medium", "status": "in_progress" },
+                { "content": "test it", "priority": "medium", "status": "pending" },
+            ] })
+        );
+    }
+
+    /// An empty `plan` is a *cleared* plan and must survive as one — `PlanData` defines it that way.
+    #[test]
+    fn an_empty_plan_is_a_cleared_plan_and_not_a_dropped_event() {
+        let events = normalize_app_server_notification("turn/plan/updated", &json!({ "plan": [] }));
+        assert_eq!(events.len(), 1, "an empty list means the plan is now empty; it is not nothing");
+        assert_eq!(events[0].data, json!({ "entries": [] }));
+    }
+
+    /// A malformed payload is **not** a cleared plan, which is the distinction the guard exists for:
+    /// emitting `entries: []` here would tell a reader the agent abandoned a checklist it still holds.
+    #[test]
+    fn a_plan_whose_items_are_unreadable_leaves_the_last_good_one_standing() {
+        assert!(
+            normalize_app_server_notification("turn/plan/updated", &json!({ "plan": [1, 2] }))
+                .is_empty()
+        );
+        assert!(
+            normalize_app_server_notification("turn/plan/updated", &json!({ "plan": "soon" }))
+                .is_empty()
+        );
+        assert!(normalize_app_server_notification("turn/plan/updated", &json!({})).is_empty());
+    }
+
+    /// **One bad step among good ones rejects the whole list**, and this is the case an independent
+    /// review found missing — the tests above only covered a list where *every* item was unreadable.
+    ///
+    /// Emitting the readable two would not lose the third: a `plan` is a replacement, so it would
+    /// publish a two-step plan and a reader would show the agent as having dropped a step it is still
+    /// working on. `crate::plan` owns the rule; this asserts the Codex path reaches it.
+    #[test]
+    fn one_unreadable_step_rejects_the_whole_plan_rather_than_shortening_it() {
+        let events = normalize_app_server_notification(
+            "turn/plan/updated",
+            &json!({ "plan": [
+                { "step": "first", "status": "completed" },
+                { "status": "pending" },
+                { "step": "third", "status": "pending" },
+            ] }),
+        );
+        assert!(
+            events.is_empty(),
+            "a partly-unreadable plan must publish nothing, not a shorter plan: {events:?}"
+        );
+    }
+
+    /// **The rename, on its own.** `TurnPlanStepStatus` is camelCase and `PlanEntryStatus` is ACP's
+    /// snake_case, so a passthrough would put `inProgress` into an open enum where it renders as
+    /// nothing — a running step drawn as *not started*, silently. The first version of this
+    /// normalizer matched `in_progress` and had exactly that bug; the schema is what caught it.
+    #[test]
+    fn the_vendors_camel_case_in_progress_is_renamed_not_passed_through() {
+        let events = normalize_app_server_notification(
+            "turn/plan/updated",
+            &json!({ "plan": [{ "step": "s", "status": "inProgress" }] }),
+        );
+        assert_eq!(
+            events[0].data,
+            json!({ "entries": [{ "content": "s", "priority": "medium", "status": "in_progress" }] })
+        );
+        // And the snake_case spelling is *not* accepted, because the vendor never sends it —
+        // accepting both would hide a future rename behind a fallback that still looks correct.
+        let snake = normalize_app_server_notification(
+            "turn/plan/updated",
+            &json!({ "plan": [{ "step": "s", "status": "in_progress" }] }),
+        );
+        assert_eq!(
+            snake[0].data,
+            json!({ "entries": [{ "content": "s", "priority": "medium", "status": "pending" }] })
+        );
+    }
+
+    /// An unrecognised status draws as `pending` rather than riding the open enum to a client that
+    /// has no glyph for it.
+    #[test]
+    fn an_unknown_step_status_degrades_to_pending() {
+        let events = normalize_app_server_notification(
+            "turn/plan/updated",
+            &json!({ "plan": [{ "step": "s", "status": "deferred_until_tuesday" }] }),
+        );
+        assert_eq!(
+            events[0].data,
+            json!({ "entries": [{ "content": "s", "priority": "medium", "status": "pending" }] })
+        );
+    }
+
+    /// A delta without its base would read as *the plan is now only this*, so it is dropped and the
+    /// full list on `turn/plan/updated` is the only thing that moves the board.
+    #[test]
+    fn a_plan_delta_is_dropped() {
+        assert!(
+            normalize_app_server_notification("item/plan/delta", &json!({ "delta": "read the" }))
+                .is_empty()
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
+import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
@@ -1417,6 +1418,18 @@ export function SessionPanel({
           so a session with no plan and nothing failed to send looks exactly as it did before either
           existed.
         */}
+        {/*
+          Above the board, which is above the composer: slowest-moving thing first. A loop outlives
+          any number of plans -- it is a standing instruction to the session, where the plan is the
+          model's own checklist for the work in front of it -- so it belongs further from the thing
+          you are typing into. Both render `null` when they have nothing to say.
+        */}
+        <AutomationStrip
+          events={events}
+          onPause={() => controller.setLoopStatus(sessionId, "paused")}
+          onResume={() => controller.setLoopStatus(sessionId, "active")}
+          onStop={() => controller.setLoopStatus(sessionId, "cleared")}
+        />
         <AgentBoard events={events} />
         <SendFailureNotice sessionId={sessionId} />
         {/*
