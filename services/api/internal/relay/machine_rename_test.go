@@ -148,19 +148,10 @@ func TestWhoMayRenameAMachine(t *testing.T) {
 	}
 }
 
-// A refused rename must be indistinguishable from one aimed at a machine that does not exist.
-func TestARefusedRenameIsByteIdenticalToAnUnknownMachine(t *testing.T) {
-	harness := newMachineHarness(t)
-	withRosterAnnouncer(harness)
-
-	somebodyElses := harness.call(t, http.MethodPatch, "/machines/"+testMachine, testStranger,
-		map[string]any{"name": "renamed"})
-	nonexistent := harness.call(t, http.MethodPatch, "/machines/no-such-machine", testStranger,
-		map[string]any{"name": "renamed"})
-	if somebodyElses != nonexistent {
-		t.Errorf("the two refusals differ:\n  other's = %+v\n  unknown = %+v", somebodyElses, nonexistent)
-	}
-}
+// Byte-identity of this route's refusals is asserted by `TestTheMachineRefusalsAreByteIdentical`,
+// which `PATCH /machines/{id}` is a row of -- and which covers the anonymous case as well as the
+// unknown-versus-unauthorised pair. Kept there rather than duplicated here so that the routes cannot
+// come to disagree about what a refusal looks like, which is the whole property.
 
 // An empty name is a 400, not a reset. Reading `""` as "revert" would make a typo and an intent the
 // same request.

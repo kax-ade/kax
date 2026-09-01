@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useController } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
@@ -32,11 +32,17 @@ import { Label } from "../ui/label.js";
  * It also fails **closed** while the access fetch is in flight, unlike the writable gate. See the
  * hook for why the asymmetry is deliberate.
  *
- * # The input is seeded on the machine, not on the name
+ * # The input follows the roster **unless the reader is typing**
  *
- * `workspace/GeneralSection` keys its re-seed on the workspace id for a reason that applies here
- * twice over: a rename broadcast now arrives by push (`registry.machine.updated`), so keying on the
- * name would let somebody else's rename wipe what this reader is halfway through typing.
+ * `workspace/GeneralSection` re-seeds on the workspace id alone, which protects in-progress typing
+ * by never following a remote rename at all. That is not good enough here, because a rename now
+ * arrives by push (`registry.machine.updated`): a field pinned to the name the page opened with
+ * would let somebody press Rename and silently put back the name a colleague had just changed.
+ *
+ * So the seed is conditional on a dirty flag rather than on the dependency list. Clean field follows
+ * the roster; dirty field is left alone; a successful write clears the flag, which is also what stops
+ * a Reset from leaving the discarded text on screen beside "Renamed.". All three were found by an
+ * independent review.
  */
 export function GeneralSection({ machineId, machineName }: { machineId: string; machineName: string }) {
   const t = useT();
@@ -49,41 +55,76 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
   */
   const machine = useSessionState((s) => s.machines.get(machineId));
   const current = machine?.name ?? machineName;
-  const defaultName = machine?.defaultName;
+  /*
+    Blank reads as absent, which is a defensive normalisation rather than a case the relay produces:
+    it only ever sends the `name` column, and nothing writes an empty one.
+
+    Handled **here** rather than by tightening `MachineInfo.defaultName` to `.min(1)`, and the
+    difference is not cosmetic. `relay/registry.ts` drops a `MachineInfo` that fails to parse
+    (`flatMap` -> `[]`) and silently discards a `RegistryEvent` that does -- so a stricter schema
+    would turn an empty parenthetical in one helper line into a machine that vanishes from the
+    roster. Raised by an independent review, which proposed the schema; the reader is the safe half.
+  */
+  const defaultName = machine?.defaultName === "" ? undefined : machine?.defaultName;
   const overridden = machine?.nameOverridden ?? false;
 
   const [name, setName] = useState(current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [saved, setSaved] = useState(false);
+  /** Has the reader edited the field since it was last seeded? See the header. */
+  const dirty = useRef(false);
+  /*
+    Which submission is the live one.
+
+    The page does not remount when the route moves to another machine, so without this a rename of
+    machine A that resolves after the reader has moved to B would write A's outcome -- "Renamed.", or
+    A's error -- onto B's section. The same guard `ProvidersSection` uses, for the same reason.
+  */
+  const generation = useRef(0);
 
   useEffect(() => {
+    dirty.current = false;
     setName(current);
     setError(undefined);
     setSaved(false);
-    // `current` is deliberately absent: see the header. A push that renames this machine must not
-    // discard a half-typed edit.
+    generation.current += 1;
+    // `current` is deliberately absent: this arm is the *machine* changing. The roster following is
+    // the effect below, which is conditional rather than unconditional.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [machineId]);
+
+  useEffect(() => {
+    // Only when the reader has nothing at stake. A dirty field is theirs until they save or leave.
+    if (!dirty.current) setName(current);
+  }, [current]);
 
   const trimmed = name.trim();
   const changed = trimmed !== "" && trimmed !== current;
 
   const submit = useCallback(
     async (next: string | null) => {
+      const mine = ++generation.current;
       setBusy(true);
       setError(undefined);
       setSaved(false);
       try {
         await controller.renameMachine(machineId, next);
+        if (generation.current !== mine) return;
+        // Clean again, so the roster's own answer seeds the field -- which is how a Reset stops
+        // showing the text it just discarded, and how a rename settles on what the relay stored
+        // rather than on what was typed.
+        dirty.current = false;
+        setName(next ?? current);
         setSaved(true);
       } catch (err: unknown) {
+        if (generation.current !== mine) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
+        if (generation.current === mine) setBusy(false);
       }
     },
-    [controller, machineId],
+    [controller, current, machineId],
   );
 
   return (
@@ -105,7 +146,10 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
             className="max-w-xs"
             value={name}
             disabled={!manageable || busy}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              dirty.current = true;
+              setName(event.target.value);
+            }}
           />
           <Button
             type="submit"

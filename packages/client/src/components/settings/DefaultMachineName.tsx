@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useController, useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useT } from "../../i18n/index.js";
@@ -55,14 +55,36 @@ export function DefaultMachineName() {
   const [error, setError] = useState<string | undefined>(undefined);
   const [saved, setSaved] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  /**
+   * Which read or write is the live one.
+   *
+   * The id this field addresses **does move**: the local row is seeded `"local"` and adopts the
+   * daemon's real id when `daemon.info.result` lands. It is the same box and the same file either
+   * side of that, so the CAS token stays valid across it -- but the guard costs nothing and means
+   * the invariant is enforced rather than argued. Found by an independent review, which read the
+   * transition as a machine change.
+   */
+  const generation = useRef(0);
+  /*
+    Re-read when the daemon restarts, not only when the id changes.
+
+    Without this, one failed read hides the field for the rest of the session: the effect's other
+    dependencies never change, so nothing would ask again. A daemon state transition is the signal
+    that asking again is worth it.
+  */
+  const daemonState = daemon.status?.state;
 
   useEffect(() => {
     if (machineId === undefined) return;
-    let live = true;
+    const mine = ++generation.current;
+    // Cleared first, so a stale value is never on screen beside a new machine's placeholder while
+    // its read is in flight -- and so a save cannot go out carrying the previous one's token.
+    setLoaded(false);
+    setVersion(undefined);
     void controller
       .readMachineName(machineId)
       .then((snapshot) => {
-        if (!live) return;
+        if (generation.current !== mine) return;
         setValue(snapshot.name ?? "");
         setHostname(snapshot.hostname);
         setVersion(snapshot.version);
@@ -71,22 +93,25 @@ export function DefaultMachineName() {
       /*
         A daemon too old to answer times out, and the field simply never appears. Silence is the
         right rendering: the setting genuinely does not exist on that daemon, and an enabled box
-        that saved nothing would be worse than no box.
+        that saved nothing would be worse than no box. A *transient* failure is not hidden for ever
+        -- see `daemonState` above.
       */
       .catch(() => undefined);
     return () => {
-      live = false;
+      generation.current += 1;
     };
-  }, [controller, machineId]);
+  }, [controller, machineId, daemonState]);
 
   const save = useCallback(
     async (next: string | null) => {
       if (machineId === undefined) return;
+      const mine = ++generation.current;
       setBusy(true);
       setError(undefined);
       setSaved(false);
       try {
         const snapshot = await controller.writeMachineName(machineId, next, version);
+        if (generation.current !== mine) return;
         setValue(snapshot.name ?? "");
         setHostname(snapshot.hostname);
         // The token from the answer describes the state the answer describes, which is what lets a
@@ -94,9 +119,10 @@ export function DefaultMachineName() {
         setVersion(snapshot.version);
         setSaved(true);
       } catch (err: unknown) {
+        if (generation.current !== mine) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusy(false);
+        if (generation.current === mine) setBusy(false);
       }
     },
     [controller, machineId, version],

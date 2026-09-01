@@ -43,9 +43,31 @@ pub type NameBroadcast = Arc<dyn Fn(Option<String>) + Send + Sync>;
 /// It moved here from `cadre_cli` when the daemon needed it: `cadre-cli` depends on `cadred` and not
 /// the other way round, and two hostname functions is two answers to one question.
 ///
+/// **Answered once per process and cached**, which is not an optimisation. On macOS neither of the
+/// cheap lookups applies, so every call would spawn `hostname` — and `machine.name.read` is answered
+/// on the daemon's request path, where `Command::output()` blocks with no timeout. [`prime`] pays
+/// that cost at startup so the request path only ever reads the cell. (Raised by an independent
+/// review, which found the spawn on the request path.)
+///
+/// A box does not rename itself under a running daemon in any way this value needs to notice, and a
+/// daemon restart re-reads it.
+///
 /// It is a *fallback* rather than a value this daemon advertises — see the module docs.
 #[must_use]
 pub fn hostname_fallback() -> String {
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED.get_or_init(probe_hostname).clone()
+}
+
+/// Fill [`hostname_fallback`]'s cache now, so no request path ever pays for the probe.
+///
+/// Called from `daemon.rs` during setup, where a blocking call is ordinary and expected. Idempotent,
+/// and harmless to skip -- a caller that does not prime simply pays once on the first read.
+pub fn prime() {
+    let _ = hostname_fallback();
+}
+
+fn probe_hostname() -> String {
     if let Ok(name) = std::env::var("COMPUTERNAME") {
         let trimmed = name.trim();
         if !trimmed.is_empty() {
@@ -94,6 +116,17 @@ pub fn hostname_fallback() -> String {
 pub struct MachineNameStore {
     state_dir: PathBuf,
     broadcast: NameBroadcast,
+    /// Serialises write-then-broadcast against itself, which `patch_config`'s lock cannot.
+    ///
+    /// That lock is released when the write returns, so two concurrent writers could interleave
+    /// their *broadcasts* in the opposite order to their writes: A stores `alpha`, B stores `beta`
+    /// and announces it, then A announces `alpha` -- leaving every relay advertising a name the disk
+    /// does not hold, until the next reconnect quietly put it back. Raised by an independent review.
+    ///
+    /// A second mutex rather than re-taking `lock_config_writes`, which is private to `paths` and
+    /// which `patch_config` already holds -- `std::sync::Mutex` is not reentrant, so taking it here
+    /// would deadlock on the first write.
+    announcing: std::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for MachineNameStore {
@@ -105,7 +138,7 @@ impl std::fmt::Debug for MachineNameStore {
 impl MachineNameStore {
     #[must_use]
     pub fn new(state_dir: &Path, broadcast: NameBroadcast) -> Self {
-        Self { state_dir: state_dir.to_path_buf(), broadcast }
+        Self { state_dir: state_dir.to_path_buf(), broadcast, announcing: std::sync::Mutex::new(()) }
     }
 
     /// The configured name, or `None` when this machine advertises none.
@@ -123,6 +156,13 @@ impl MachineNameStore {
     ///
     /// Whatever [`crate::paths::set_machine_name`] returns.
     pub fn write(&self, name: Option<&str>, expected: Option<&str>) -> std::io::Result<()> {
+        // Held across the write, the re-read and the announcement, so the order the uplinks are told
+        // in is the order the disk was written in. See the field.
+        //
+        // `unwrap_or_else` on the poison rather than a propagate, matching `lock_config_writes`: the
+        // guarded region holds no invariant across a panic, and refusing every later write because
+        // one panicked would be the worse outcome.
+        let _ordered = self.announcing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::paths::set_machine_name(&self.state_dir, name, expected)?;
         // Re-read rather than echo the argument: the file is what the uplinks must agree with, and
         // it is also what normalises a blank to `None`.

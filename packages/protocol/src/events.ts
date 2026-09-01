@@ -1458,7 +1458,13 @@ export const MachineNameResult = z.object({
   type: z.literal("machine.name.result"),
   /** Echoed from the command, so a client can settle the promise it made. */
   requestId: RequestId.optional(),
-  /** The configured default name, or `null` when this machine advertises none. */
+  /**
+   * The configured default name, or `null` when this machine advertises none.
+   *
+   * Not `.min(1)`, for the reason {@link MachineInfo}'s `defaultName` is not: the daemon trims and
+   * drops a blank before it gets here, and refusing one at the boundary would fail the whole result
+   * -- costing the caller a ten-second timeout in place of a value that already reads as "unset".
+   */
   name: z.string().nullable(),
   /**
    * What this box would be called if nothing were configured — the value `cadre login --name`

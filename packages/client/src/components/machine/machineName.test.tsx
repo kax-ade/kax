@@ -1,5 +1,5 @@
 import type { MachineInfo } from "@cadre/protocol";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -123,6 +123,65 @@ describe("machine settings, general", () => {
     mount(machineRow(), true);
     expect(screen.getByText(/changes what this workspace calls the machine, and nothing else/)).toBeTruthy();
     expect(screen.queryByText(/undefined/)).toBeNull();
+  });
+
+  /**
+   * A blank default reads as absent rather than as a name, so the helper line never renders an empty
+   * parenthetical. Fixed at the reader rather than by a stricter schema: a `MachineInfo` that fails
+   * to parse is dropped from the roster entirely, which is a far worse answer than one odd sentence.
+   */
+  it("treats a blank default as no default rather than naming nothing", () => {
+    mount(machineRow({ defaultName: "", nameOverridden: false }), true);
+    expect(screen.getByText(/changes what this workspace calls the machine, and nothing else/)).toBeTruthy();
+    expect(screen.queryByText(/\(\)/)).toBeNull();
+  });
+
+  /**
+   * A rename by somebody else reaches the open page — and a field pinned to the name the page opened
+   * with would let this reader press Rename and silently put the old one back. Found by an
+   * independent review.
+   */
+  it("follows a rename that arrives while the page is open", async () => {
+    const { store } = mount(machineRow({ defaultName: "Studio", nameOverridden: false }), true);
+
+    act(() => {
+      store.getState().applyRegistryEvent({
+        type: "registry.machine.updated",
+        machine: machineRow({ name: "The loud one", defaultName: "Studio", nameOverridden: true }),
+      });
+    });
+
+    await waitFor(() => { expect(nameField().value).toBe("The loud one"); });
+  });
+
+  /** But not over the reader's own typing, which is the reason the naive fix is not the seed list. */
+  it("leaves a half-typed name alone when somebody else's rename arrives", async () => {
+    const user = userEvent.setup();
+    const { store } = mount(machineRow({ defaultName: "Studio", nameOverridden: false }), true);
+
+    await user.clear(nameField());
+    await user.type(nameField(), "mine");
+    act(() => {
+      store.getState().applyRegistryEvent({
+        type: "registry.machine.updated",
+        machine: machineRow({ name: "theirs", defaultName: "Studio", nameOverridden: true }),
+      });
+    });
+
+    expect(nameField().value).toBe("mine");
+  });
+
+  /** Reset must not leave the text it just discarded on screen beside "Renamed.". */
+  it("clears typed text when the reset it discarded succeeds", async () => {
+    const user = userEvent.setup();
+    mount(machineRow({ name: "The loud one", defaultName: "Studio", nameOverridden: true }), true);
+
+    await user.clear(nameField());
+    await user.type(nameField(), "half typed");
+    await user.click(screen.getByLabelText("reset machine name to its default"));
+
+    await waitFor(() => { expect(screen.getByText("Renamed.")).toBeTruthy(); });
+    expect(nameField().value).not.toBe("half typed");
   });
 
   /** A failed rename is reported where the reader is looking, and does not claim success. */

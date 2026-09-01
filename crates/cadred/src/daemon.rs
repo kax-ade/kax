@@ -434,6 +434,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     */
     let uplinks_for_name: Arc<std::sync::OnceLock<std::sync::Weak<crate::bindings::BindingUplinks>>> =
         Arc::default();
+    // Pay for the hostname probe here, once, where blocking is ordinary -- rather than on the
+    // request path, where on macOS it is a `hostname` process per `machine.name.read`.
+    crate::machine_name::prime();
     let machine_name = Arc::new(crate::machine_name::MachineNameStore::new(&state_dir, {
         let cell = Arc::clone(&uplinks_for_name);
         Arc::new(move |name: Option<String>| {

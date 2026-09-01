@@ -64,6 +64,11 @@ export const MachineInfo = z.object({
   /**
    * The name this machine's daemon advertises for itself, which every workspace that has not
    * renamed it follows. Absent means the relay predates the field; readers fall back to `name`.
+   *
+   * **Not `.min(1)`, deliberately.** An empty one is unreachable -- the relay sends the `name`
+   * column and nothing writes it blank -- and refusing it here would be the expensive way to be
+   * right: a client drops a `MachineInfo` that fails to parse, so the machine would disappear from
+   * the roster rather than render one empty parenthetical. Readers treat blank as absent.
    */
   defaultName: z.string().optional(),
   /**

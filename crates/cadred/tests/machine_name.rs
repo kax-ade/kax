@@ -249,6 +249,62 @@ fn an_unrelated_command_is_not_answered_here() {
     assert!(answer(&store, true, &now, &unrelated).is_none());
 }
 
+/// **The order the uplinks are told in is the order the disk was written in.**
+///
+/// `patch_config`'s lock is released when the write returns, so without a second lock across
+/// write-read-announce two writers can interleave: A reads `alpha`, B writes `beta` and announces
+/// it, then A announces the `alpha` it read earlier -- leaving every relay advertising a name the
+/// disk does not hold, until the next reconnect quietly puts it back. Raised by an independent
+/// review.
+///
+/// # The sleep is the test, not a flake
+///
+/// The window is a few instructions wide, so eight threads racing eight fast writes reproduce
+/// nothing: measured green against the unlocked implementation five runs out of five, which is a
+/// test that would have shipped the bug. Widening it is the only way to observe the order at all.
+///
+/// So the announcement itself is slow, and the *first* writer's is much slower than the second's --
+/// which is exactly the shape a real fan-out has when one binding's socket is wedged. Unlocked, the
+/// slow writer wakes last and announces the name it read before the other one wrote; locked, the
+/// second writer cannot start until the first has finished announcing. Measured red without the
+/// lock and green with it.
+#[test]
+fn the_last_name_announced_is_the_one_on_disk() {
+    let dir = temp_dir("ordering");
+    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let recorder = Arc::clone(&seen);
+    let store = Arc::new(MachineNameStore::new(
+        &dir,
+        Arc::new(move |name: Option<String>| {
+            // The first writer holds the wire far longer than the second, so an unserialised pair
+            // records in the opposite order to the one it wrote in.
+            let hold = if name.as_deref() == Some("alpha") { 400 } else { 20 };
+            std::thread::sleep(std::time::Duration::from_millis(hold));
+            recorder.lock().expect("recorder").push(name);
+        }),
+    ));
+
+    let slow = {
+        let store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let _ = store.write(Some("alpha"), None);
+        })
+    };
+    // Long enough that `alpha` is definitely on disk and definitely mid-announcement, short enough
+    // that it is still announcing when this lands.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    store.write(Some("beta"), None).expect("second write");
+    slow.join().expect("writer panicked");
+
+    let announced = seen.lock().expect("recorder").clone();
+    assert_eq!(announced.len(), 2, "every write must announce exactly once");
+    assert_eq!(
+        announced.last().expect("at least one").as_deref(),
+        read_machine_name(&dir).as_deref(),
+        "the last announcement disagrees with the file, so every relay is left advertising a stale          name until its next reconnect: announced {announced:?}",
+    );
+}
+
 /// A failed write must not announce: the uplinks would advertise a name the disk never took, and
 /// the next reconnect would silently take it back.
 #[test]
