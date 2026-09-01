@@ -2,6 +2,7 @@ import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
+import { onMachineRosterStale } from "../relay/registry.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import type { DaemonStatus, MachineAdded } from "../platform/localDaemon.js";
@@ -235,6 +236,42 @@ describe("useEnrolThisMachine, the click", () => {
     expect(outcome).toEqual({ machineId: "m-this-box" });
     expect(daemon.addThisMachine).toHaveBeenCalledWith({ relayUrl: RELAY_URL, workspaceId: "ws-1" });
     expect(controller.connectRelayFanout).toHaveBeenCalled();
+  });
+
+  /*
+    The roster and the pool are two different things, and only one of them lists machines.
+
+    `connectRelayFanout` redials the pool, which is what puts the new machine's *sessions* on the
+    wire; the roster is a `GET /machines` owned by the registry, and no redial touches it. The
+    consequence of asking for only the first was the whole of the reported defect: you enrolled your
+    own box and the sidebar went on offering to enrol it, until the app was restarted.
+  */
+  it("asks for the machine roster again, which no redial does", async () => {
+    const daemon = controls();
+    const { seen } = mount(daemon);
+    const asked = vi.fn();
+    const off = onMachineRosterStale(asked);
+    try {
+      await act(async () => { await seen.current!.enrol(); });
+      expect(asked).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+    }
+  });
+
+  it("does not ask for the roster when the enrolment was refused", async () => {
+    const daemon = controls({
+      addThisMachine: vi.fn(async () => { throw new Error("refused"); }),
+    });
+    const { seen } = mount(daemon);
+    const asked = vi.fn();
+    const off = onMachineRosterStale(asked);
+    try {
+      await act(async () => { await seen.current!.enrol(); });
+      expect(asked).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
   });
 
   /*

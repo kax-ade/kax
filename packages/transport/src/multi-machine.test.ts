@@ -273,6 +273,54 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("m-b")!.sent).toEqual([{ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [] }]);
   });
 
+  /**
+   * The defect: every member of a workspace saw a machine called `local` holding somebody else's
+   * conversations. A daemon enrolled while it was already running goes on stamping its own work
+   * `"local"` -- and so does the GUI when it spawns from the local context -- while the binding it
+   * picked up at runtime publishes those sessions to the relay anyway. The claim is the daemon's;
+   * the truth is which subscription the event arrived on.
+   */
+  it("restamps a summary's machine with the machine that sent it", async () => {
+    const { transport, clients } = makeTransport();
+    const events: DaemonEventMsg[] = [];
+    transport.onEvent((event) => events.push(event));
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+
+    clients.get("m-a")!.emit({
+      type: "session.list.result",
+      sessions: [summary("s-mirrored", "local"), summary("s-spawned", "m-a")],
+    });
+    clients.get("m-b")!.emit({
+      type: "session.lifecycle",
+      sessionId: "s-new",
+      change: "created",
+      summary: summary("s-new", "local"),
+    });
+
+    expect(events).toEqual([
+      { type: "session.list.result", sessions: [summary("s-mirrored", "m-a"), summary("s-spawned", "m-a")] },
+      { type: "session.lifecycle", sessionId: "s-new", change: "created", summary: summary("s-new", "m-b") },
+    ]);
+    // And the route follows the same attribution, so a command for the restamped session reaches the
+    // machine that actually holds it rather than nothing at all.
+    transport.send({ type: "session.attach", sessionId: "s-mirrored", fromSeq: 0 });
+    expect(clients.get("m-a")!.sent.some((c) => c.type === "session.attach")).toBe(true);
+  });
+
+  it("leaves an event alone when every summary already names its own machine", async () => {
+    const { transport, clients } = makeTransport();
+    const events: DaemonEventMsg[] = [];
+    transport.onEvent((event) => events.push(event));
+    await transport.addMachine("m-a");
+
+    // Identity, not equality: the copy is what costs, and the common case must not pay it.
+    const listEvent: DaemonEventMsg = { type: "session.list.result", sessions: [summary("s-a", "m-a")] };
+    clients.get("m-a")!.emit(listEvent);
+
+    expect(events[0]).toBe(listEvent);
+  });
+
   it("swallows connect failures and leaves the pool consistent", async () => {
     const { transport, clients } = makeTransport(new Set(["denied"]));
     const events: DaemonEventMsg[] = [];

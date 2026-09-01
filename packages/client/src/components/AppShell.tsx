@@ -17,7 +17,7 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
-import { createRelayRegistry, MACHINE_LIST_UNAVAILABLE } from "../relay/registry.js";
+import { createRelayRegistry, MACHINE_LIST_UNAVAILABLE, onMachineRosterStale } from "../relay/registry.js";
 import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
 import { activeSessionEditor, draftPaneMachineId } from "../workbench/draftPane.js";
@@ -384,7 +384,28 @@ export function AppShell() {
         });
     };
     attempt();
+    /*
+     * And again whenever something has changed which machines this user may see — joining a
+     * workspace, or enrolling this box. See `onMachineRosterStale`: the snapshot is the only thing
+     * that carries the roster, so without this the first-join roster was whatever `/machines`
+     * answered before the user was a member of anything.
+     *
+     * `refresh` rather than `attempt`, so the live event socket is left alone: re-running `start`
+     * would tear it down and re-authenticate, and a dropped socket is a worse failure than a roster
+     * that is one fetch behind. A failed refresh keeps the roster it has and says so on the same
+     * notice as a failed start, with the same Retry.
+     */
+    const offStale = onMachineRosterStale(() => {
+      if (cancelledStart) return;
+      void registry.refresh().then(
+        () => { if (!cancelledStart) clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE); },
+        (error: unknown) => {
+          if (!cancelledStart) reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry: attempt });
+        },
+      );
+    });
     return () => {
+      offStale();
       cancelledStart = true;
       // The notice goes with the registry it belonged to: its Retry is now inert, and a dead button
       // over a relay the user has already left is worse than no notice at all.
