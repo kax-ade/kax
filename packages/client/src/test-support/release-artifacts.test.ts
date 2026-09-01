@@ -114,6 +114,23 @@ describe("the release uploads what each platform actually installs from", () => 
     expect(workflow).toMatch(/--base-url "\$base\/\$\{RELEASE_TAG\}"/);
   });
 
+  it("uploads both manifests under the basename latest.json", () => {
+    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
+
+    // **`gh release upload` names the asset after the file's basename.** v0.1.14 shipped an
+    // archive whose manifest was called `latest.versioned.json`, so `/download/v0.1.14/latest.json`
+    // 404'd — a release that looked completely healthy and whose feed could not be fetched at the
+    // one path anything would look for it at.
+    //
+    // Asserted as "every path handed to publish_to ends in /latest.json", which is the property
+    // that actually matters, rather than by naming the directory the fix happened to use.
+    const handed = [...workflow.matchAll(/publish_to "[^"]+" "[^"]+" (\S+)/g)].map((m) => m[1]);
+    expect(handed.length).toBe(2);
+    for (const manifest of handed) {
+      expect(manifest).toMatch(/\/latest\.json$/);
+    }
+  });
+
   it("offers the .AppImage itself as the Linux update, signed in place", () => {
     // Linux reuses one file for both roles, so the trap here is the reverse of the macOS one: the
     // `.sig` sits in the same directory and ends in a superset of the installer's name. A pattern

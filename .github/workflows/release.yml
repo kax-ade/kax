@@ -598,6 +598,12 @@ jobs:
       #
       # `update-manifest.mjs` always writes `<dir>/latest.json`, so this runs it twice and stashes
       # each result. The rolling one is restored last because the upload step reads it from there.
+      #
+      # **The archive's copy is stashed in its own directory rather than under another name**, and
+      # that is not tidiness: `gh release upload` names the asset after the file's basename, so a
+      # file called `latest.versioned.json` publishes an archive whose manifest is at
+      # `/download/v<version>/latest.versioned.json` and whose `/latest.json` is a 404. That is
+      # exactly what v0.1.14 shipped with. The directory keeps the basename right.
       - name: Compose the manifests
         shell: bash
         env:
@@ -606,9 +612,10 @@ jobs:
           set -euo pipefail
           base="https://github.com/${RELEASES_REPO}/releases/download"
 
+          mkdir -p "$RUNNER_TEMP"/versioned
           node packages/client/scripts/update-manifest.mjs \
             --version "$VERSION" --base-url "$base/v$VERSION" --dir artifacts > /dev/null
-          cp artifacts/latest.json "$RUNNER_TEMP"/latest.versioned.json
+          cp artifacts/latest.json "$RUNNER_TEMP"/versioned/latest.json
 
           node packages/client/scripts/update-manifest.mjs \
             --version "$VERSION" --base-url "$base/${RELEASE_TAG}" --dir artifacts \
@@ -672,7 +679,7 @@ jobs:
           # --- the archive -------------------------------------------------------------------
           # Re-running the same version overwrites its own assets (--clobber) rather than failing,
           # which is what makes a re-dispatch of a failed publish safe.
-          publish_to "v$version" "CADRE $version" "$RUNNER_TEMP"/latest.versioned.json
+          publish_to "v$version" "CADRE $version" "$RUNNER_TEMP"/versioned/latest.json
 
           # --- the alias ---------------------------------------------------------------------
           publish_to "$RELEASE_TAG" "CADRE $version (latest)" artifacts/latest.json
@@ -740,7 +747,7 @@ jobs:
             --dir artifacts \
             --out "$RUNNER_TEMP"/site \
             --template deploy/download-site \
-            --feed "$RUNNER_TEMP"/latest.versioned.json \
+            --feed "$RUNNER_TEMP"/versioned/latest.json \
             --site-base "$SITE_BASE" \
             --github-base "https://github.com/${RELEASES_REPO}/releases/download/v${version}" \
             | tee -a "$GITHUB_STEP_SUMMARY"
