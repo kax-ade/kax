@@ -157,8 +157,8 @@ func TestARevocationPublishedByTheApiReachesAConnectedDaemon(t *testing.T) {
 // deployment's daemons the membership of another's.
 func TestAShareReachesOnlyTheNamedMachinesUplink(t *testing.T) {
 	fixture := Fixture{Machines: []FixtureMachine{
-		{ID: testMachine, OwnerUserID: testOwner},
-		{ID: "m-other", OwnerUserID: testOwner},
+		{ID: testMachine, OwnerUserID: testOwner, Shared: true},
+		{ID: "m-other", OwnerUserID: testOwner, Shared: true},
 	}}
 	store := NewFixtureStore(fixture)
 	h := newOrgBusHarness(t, store, store.Registry())

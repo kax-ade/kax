@@ -83,7 +83,7 @@ func TestKeyGrantForAnotherMachineIsDropped(t *testing.T) {
 	t.Parallel()
 
 	fixture := testFixture()
-	fixture.Machines = append(fixture.Machines, FixtureMachine{ID: "m-victim", OwnerUserID: testOwner})
+	fixture.Machines = append(fixture.Machines, FixtureMachine{ID: "m-victim", OwnerUserID: testOwner, Shared: true})
 	h := newHarness(t, fixture, nil)
 
 	owner := h.dial(t)

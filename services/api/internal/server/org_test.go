@@ -85,7 +85,9 @@ func seedOrgWorld(t *testing.T, dsn string) {
 	dbtest.SeedWorkspaceMember(t, dsn, "w2", "u_stranger", "owner")
 	dbtest.SeedWorkspaceProject(t, dsn, "p2", "w2", "Project Two")
 
-	dbtest.SeedMachine(t, dsn, "m1", "pk-m1", "Machine One", "u_owner", "w1")
+	// Switched on, because this world's callers are workspace members reaching a machine somebody
+	// else owns -- see dbtest.SeedSharedMachine.
+	dbtest.SeedSharedMachine(t, dsn, "m1", "pk-m1", "Machine One", "u_owner", "w1")
 	dbtest.SeedCheckout(t, dsn, "c1", "p1", "m1", "/srv/one", "")
 
 	future := time.Now().Add(time.Hour)

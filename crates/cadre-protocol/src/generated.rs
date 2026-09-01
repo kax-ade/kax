@@ -3044,6 +3044,8 @@ pub struct MachineAccess {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub permission: MachinePermission,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub shared: Option<bool>,
 }
 
 /// `#/$defs/MachineAccessResponse`
@@ -3307,6 +3309,8 @@ pub struct MachinePermissionsResponse {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub roles: MachineRoleGrid,
+    #[serde(default = "default_machine_permissions_response_shared")]
+    pub shared: bool,
     pub users: Vec<MachineUserPermission>,
     #[serde(rename = "workspaceId", deserialize_with = "crate::serde_support::required_nullable")]
     pub workspace_id: Option<String>,
@@ -3487,6 +3491,14 @@ pub struct MachineShareRevoked {
     pub machine_id: MachineId,
     #[serde(rename = "userId")]
     pub user_id: UserId,
+}
+
+/// `#/$defs/MachineSharingRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineSharingRequest {
+    pub shared: bool,
 }
 
 /// `#/$defs/MachineUserPermission`
@@ -8194,6 +8206,11 @@ fn default_machine_info_capabilities() -> Vec<Vendor> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
 }
 
+/// `MachinePermissionsResponse.shared`'s `default` in the artifact: `false`.
+fn default_machine_permissions_response_shared() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
 /// `MachineProvider.profiles`'s `default` in the artifact: `[]`.
 fn default_machine_provider_profiles() -> Vec<ProviderProfile> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
@@ -8311,6 +8328,7 @@ mod default_selfcheck {
         let _ = super::default_auth_key_create_request_role();
         let _ = super::default_binding_changed_data_lost();
         let _ = super::default_machine_info_capabilities();
+        let _ = super::default_machine_permissions_response_shared();
         let _ = super::default_machine_provider_profiles();
         let _ = super::default_project_info_health();
         let _ = super::default_provider_profile_input_models();

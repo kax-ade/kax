@@ -26,6 +26,18 @@ export const machine: Catalog["machine"] = {
     noneBadge: "无权访问",
   },
 
+  sharing: {
+    startAria: "将这台机器共享给你的工作区",
+    stopAria: "停止将这台机器共享给你的工作区",
+
+    heading: "共享",
+    lead: "关闭时，除你之外没有人能看到或使用 {{machine}}——无论下面的角色如何设置。",
+    label: "共享这台机器",
+    off: "未共享。只有你能看到这台机器。",
+    on: "已共享。下面的角色决定每个人可以做什么。",
+    saveFailed: "无法保存共享设置：{{message}}",
+  },
+
   permissions: {
     lead: "谁可以使用 {{machine}}，以及可以做什么。",
     loading: "正在读取这台机器的权限……",

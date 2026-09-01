@@ -48,6 +48,13 @@ type Machine struct {
 	WorkspaceID sql.NullString
 	CreatedAt   time.Time
 	LastSeenAt  time.Time
+	// Shared is the sharing switch: whether this machine is on offer to anybody but its owner.
+	//
+	// A precondition for the role lattice rather than a term of it -- see
+	// `rolelattice.Resolve`'s machine layer, which returns None for every other user while this is
+	// false, before it reads the grid, the share or the membership. False for a machine that has
+	// never been switched on, which after `00011_machine_sharing.sql` is every machine.
+	Shared bool
 }
 
 // MachineForUser is a machine plus **the three inputs the role lattice needs**, joined.
@@ -81,12 +88,12 @@ type NewMachine struct {
 	WorkspaceID string
 }
 
-const machineColumns = `"id", "publicKey", "name", "ownerUserId", "workspaceId", "createdAt", "lastSeenAt"`
+const machineColumns = `"id", "publicKey", "name", "ownerUserId", "workspaceId", "createdAt", "lastSeenAt", "shared"`
 
 func scanMachine(row interface{ Scan(...any) error }) (Machine, error) {
 	var machine Machine
 	err := row.Scan(&machine.ID, &machine.PublicKey, &machine.Name, &machine.OwnerUserID,
-		&machine.WorkspaceID, &machine.CreatedAt, &machine.LastSeenAt)
+		&machine.WorkspaceID, &machine.CreatedAt, &machine.LastSeenAt, &machine.Shared)
 	return machine, err
 }
 
@@ -147,7 +154,8 @@ func (r *Repository) ListMachinesForUser(ctx context.Context, userID string) ([]
 		     ON s."machineId" = m."id" AND s."userId" = $1
 		   LEFT JOIN public."WorkspaceMember" w
 		     ON w."workspaceId" = m."workspaceId" AND w."userId" = $1
-		  WHERE m."ownerUserId" = $1 OR s."userId" IS NOT NULL OR w."userId" IS NOT NULL
+		  WHERE m."ownerUserId" = $1
+		     OR (m."shared" AND (s."userId" IS NOT NULL OR w."userId" IS NOT NULL))
 		  ORDER BY m."createdAt" ASC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("org: listing a user's machines: %w", err)
@@ -157,7 +165,8 @@ func (r *Repository) ListMachinesForUser(ctx context.Context, userID string) ([]
 		var row MachineForUser
 		if err := rows.Scan(&row.Machine.ID, &row.Machine.PublicKey, &row.Machine.Name,
 			&row.Machine.OwnerUserID, &row.Machine.WorkspaceID, &row.Machine.CreatedAt,
-			&row.Machine.LastSeenAt, &row.ShareRole, &row.WorkspaceRole); err != nil {
+			&row.Machine.LastSeenAt, &row.Machine.Shared, &row.ShareRole,
+			&row.WorkspaceRole); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("org: reading a machine: %w", err)
 		}

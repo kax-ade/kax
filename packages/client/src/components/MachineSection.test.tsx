@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { accessRows } from "../test-support/machine-access.js";
 import { MachineSection } from "./MachineSection.js";
 import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 import type { HostGroup } from "./session-list.js";
@@ -66,7 +67,7 @@ function mount(group: HostGroup, access?: Map<string, "none" | "read" | "write">
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
-  if (access !== undefined) store.getState().setMachineAccess(access, SERVER_ID);
+  if (access !== undefined) store.getState().setMachineAccess(accessRows(access), SERVER_ID);
   /*
     Explicitly unfolded, because the fold is *persisted*: `setMachineCollapsed` writes through
     `saveSettings`, and a fresh `createSessionStore()` hydrates from the same jsdom `localStorage` --
@@ -88,7 +89,7 @@ function collapsedStore() {
   store.getState().addServer(RELAY_USER);
   store.getState().ensureContextForServer(RELAY_USER);
   store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
-  store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID);
+  store.getState().setMachineAccess([{ machineId: "m-1", permission: "write" }], SERVER_ID);
   store.getState().setMachineCollapsed("m-1", true);
   return store;
 }
@@ -156,7 +157,7 @@ describe("MachineSection - the header is one row", () => {
     store.getState().addServer(RELAY_USER);
     store.getState().ensureContextForServer(RELAY_USER);
     store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
-    store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID);
+    store.getState().setMachineAccess([{ machineId: "m-1", permission: "write" }], SERVER_ID);
     store.getState().setMachineCollapsed("m-1", true);
     render(
       <AppProvider value={{ store, controller: {} as Controller }}>
@@ -481,7 +482,7 @@ describe("MachineSection - the count while an answer is outstanding", () => {
     store.getState().addServer(RELAY_USER);
     store.getState().ensureContextForServer(RELAY_USER);
     store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
-    store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID);
+    store.getState().setMachineAccess([{ machineId: "m-1", permission: "write" }], SERVER_ID);
     store.getState().setMachineCollapsed(group.machineId, false);
     store.getState().awaitSessionList(group.machineId);
     over?.(store);

@@ -3370,11 +3370,11 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
   store.getState().setActiveProjectKey("org:org-project-fresh");
   // What `GET /machines/access` would have answered. Seeded directly rather than through a fetch
   // seam, because the shot is of the badge and not of the round trip that fills it.
-  store.getState().setMachineAccess(new Map([
-    ["machine-studio", "write"],
-    ["machine-laptop", "read"],
-    ["machine-lab", "none"],
-  ]), RELAY_USER.serverId);
+  store.getState().setMachineAccess([
+    { machineId: "machine-studio", permission: "write" },
+    { machineId: "machine-laptop", permission: "read" },
+    { machineId: "machine-lab", permission: "none" },
+  ], RELAY_USER.serverId);
 }
 
 /**
@@ -3422,11 +3422,11 @@ function seedNoAccessMachines(store: StoreApi<SessionState>): void {
   store.getState().setActiveProjectKey("org:org-project-cadre");
   // What `GET /machines/access` would have answered. Seeded directly, like `seedMachineAccessIcons`:
   // the shot is of the row, not of the round trip that fills it.
-  store.getState().setMachineAccess(new Map([
-    ["machine-studio", "write"],
-    ["machine-shared", "none"],
-    ["machine-lab", "none"],
-  ]), RELAY_USER.serverId);
+  store.getState().setMachineAccess([
+    { machineId: "machine-studio", permission: "write" },
+    { machineId: "machine-shared", permission: "none" },
+    { machineId: "machine-lab", permission: "none" },
+  ], RELAY_USER.serverId);
 }
 
 /**
@@ -3478,7 +3478,7 @@ function seedOffRosterSessionMachine(store: StoreApi<SessionState>): void {
   seedSession(store, claudeSession("chat-off-roster", "C:/work/cadre", {
     machineId: "DESKTOP-2ULEA0L", vendor: "codex", name: "Rebuild the ingest index", startedAt: minutesAgo(23), lastSeq: 3,
   }));
-  store.getState().setMachineAccess(new Map([["machine-studio", "write"]]), RELAY_USER.serverId);
+  store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write" }], RELAY_USER.serverId);
 }
 
 /**
@@ -8233,7 +8233,7 @@ export const SCENARIOS: Scenario[] = [
       // The relay's answer for this caller. `read` rather than `none` deliberately: it is the state
       // that used to be indistinguishable from `write` here, because every control was live and only
       // the daemon's refusal told you otherwise.
-      store.getState().setMachineAccess(new Map([["machine-studio", "read"]]));
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "read" }]);
       return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
     },
   },
@@ -8244,7 +8244,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      store.getState().setMachineAccess(new Map([["machine-studio", "read"]]));
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "read" }]);
       return renderComponent(
         store,
         {

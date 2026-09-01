@@ -201,7 +201,7 @@ describe("machine settings, when the relay has not answered", () => {
 
   /* A relay that answered `write` is the ordinary case and keeps working. */
   it("leaves a machine the relay says is writable alone", () => {
-    mount("relay", (store) => { store.getState().setMachineAccess(new Map([["m-1", "write"]]), SERVER_ID); });
+    mount("relay", (store) => { store.getState().setMachineAccess([{ machineId: "m-1", permission: "write" }], SERVER_ID); });
     expect(disabled("stop tracking C:/work/cadre")).toBe(false);
     expect(screen.queryByText(UNKNOWN)).toBeNull();
     expect(screen.queryByText(CHECKING)).toBeNull();
@@ -215,7 +215,7 @@ describe("machine settings, when the relay has not answered", () => {
     which `relay/permissions.ts` forbids; guessing `write` is the bug this file exists for.
   */
   it("locks a machine missing from an answer that did land", () => {
-    mount("relay", (store) => { store.getState().setMachineAccess(new Map([["m-other", "write"]]), SERVER_ID); });
+    mount("relay", (store) => { store.getState().setMachineAccess([{ machineId: "m-other", permission: "write" }], SERVER_ID); });
     expect(disabled("stop tracking C:/work/cadre")).toBe(true);
     expect(screen.getByText(UNKNOWN)).toBeTruthy();
   });

@@ -111,13 +111,13 @@ func (l latticeReader) Share(ctx context.Context, machineID, userID string) (str
 	return string(share), true, nil
 }
 
-func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, error) {
+func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, error) {
 	machine, err := l.reader.FindMachine(ctx, machineID)
 	if errors.Is(err, ErrNotFound) {
-		return "", "", false, nil
+		return "", "", false, false, nil
 	}
 	if err != nil {
-		return "", "", false, err
+		return "", "", false, false, err
 	}
 	// NULL and "" are both "no workspace" to the lattice; the column distinguishes them and the
 	// resolver must not, or a personal machine would be resolved against a workspace named "".
@@ -125,7 +125,7 @@ func (l latticeReader) Machine(ctx context.Context, machineID string) (string, s
 	if machine.WorkspaceID.Valid {
 		workspaceID = machine.WorkspaceID.String
 	}
-	return machine.OwnerUserID, workspaceID, true, nil
+	return machine.OwnerUserID, workspaceID, machine.Shared, true, nil
 }
 
 // MachineRoleGrid has no absent-row arm: a grid is a set of rows, so "no grid" is an empty map and

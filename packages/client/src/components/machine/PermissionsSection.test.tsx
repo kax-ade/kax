@@ -31,6 +31,10 @@ const server = {
 const permissions = {
   machineId: "m-1",
   workspaceId: "w-1",
+  // The sharing switch, on. Every existing case below is about the grid and the people list, which
+  // only mean anything on a machine that *is* on offer -- so this is the state they were written
+  // against, now said out loud. The off case is its own test.
+  shared: true,
   roles: { owner: "write", admin: "write", member: "read", viewer: "read" },
   users: [
     { userId: "u-2", displayName: "Bea", workspaceRole: "member", grant: null, effective: "read" },
@@ -89,6 +93,47 @@ describe("machine permissions section", () => {
     expect(screen.getByText("→ No access")).toBeTruthy();
     // Somebody holding a grant without being a member of the workspace says so.
     expect(screen.getByText("not in this workspace")).toBeTruthy();
+  });
+
+  /*
+    The sharing switch: the control, its consequence, and the write.
+
+    Three assertions in one case because they are one story -- and the consequence line is the point
+    of it. "Not shared" alone does not tell an owner that the grid below has stopped applying, and
+    that is the whole of what the switch does; the grid is left *enabled* deliberately, so an owner
+    can set the roles up before turning sharing on rather than being forced into two passes.
+  */
+  it("renders the sharing switch with what its state means, and writes the target state", async () => {
+    const { fetchImpl, calls } = relay();
+    renderSection(fetchImpl);
+    const toggle = await screen.findByLabelText("Share this machine");
+
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText("Shared. The roles below decide what each person may do.")).toBeTruthy();
+
+    await userEvent.click(toggle);
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]!.method).toBe("PUT");
+    // Its own path, **not** under `/permissions/`: sharing is the precondition for the permission
+    // system rather than a part of it, and a nested route would read as a fourth thing the grid
+    // governs.
+    expect(calls[0]!.url).toBe("http://relay.test/machines/m-1/sharing");
+    expect(calls[0]!.body).toEqual({ shared: false });
+  });
+
+  // The off state says what it costs, in terms of people rather than of permissions -- which is the
+  // question an owner is actually asking, and the one the grid below cannot answer.
+  it("says that nobody else can see an unshared machine", async () => {
+    const { fetchImpl } = relay({ permissions: { ...permissions, shared: false } });
+    renderSection(fetchImpl);
+
+    const toggle = await screen.findByLabelText("Share this machine");
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText("Not shared. Only you can see this machine.")).toBeTruthy();
+    // The grid stays usable, so the roles can be set before the switch is thrown.
+    expect((screen.getByLabelText("permission for the member role") as HTMLSelectElement).disabled)
+      .toBe(false);
   });
 
   it("sends the whole grid when one role changes", async () => {

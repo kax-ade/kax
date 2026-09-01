@@ -16,8 +16,8 @@ import (
 func sharesFixture() *FixtureStore {
 	return NewFixtureStore(Fixture{
 		Machines: []FixtureMachine{
-			{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace},
-			{ID: "m-personal", OwnerUserID: testOwner},
+			{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Shared: true},
+			{ID: "m-personal", OwnerUserID: testOwner, Shared: true},
 		},
 		WorkspaceMembers: []FixtureMember{
 			{WorkspaceID: testWorkspace, UserID: testOwner, Role: RoleOwner},

@@ -126,6 +126,13 @@ var columnsAddedAfterBaseline = map[string]string{
 	"User.avatarData":    "migration 00010; the profile picture bytes",
 	"User.avatarMime":    "migration 00010; the Content-Type the picture is served under",
 	"User.avatarVersion": "migration 00010; hex SHA-256 of avatarData, the cache key clients fetch by",
+	// Migration 00011. The sharing switch: whether a machine is on offer to anybody but its owner.
+	// Prisma had no equivalent because there was no such question there -- a machine in a workspace
+	// was reachable by its members the moment it enrolled, and the only instrument for taking that
+	// back was the role grid, which answers "who may do what here" and presupposes the machine is on
+	// offer at all. NOT NULL with a `false` default and deliberately no backfill, so every
+	// pre-existing row reads as "not shared" and every existing exposure ends on upgrade.
+	"Machine.shared": "migration 00011; whether this machine is on offer to anybody but its owner",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most

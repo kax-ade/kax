@@ -37,6 +37,14 @@ export interface MachinePermissions {
   machineId: string;
   /** `null` for a machine in no workspace, whose grid is inert. */
   workspaceId: string | null;
+  /**
+   * The sharing switch — whether this machine is on offer to anybody but its owner.
+   *
+   * Not optional here, unlike on `MachineAccess`: this response comes from an owner-only route, so
+   * the answer always exists. The grid below it is inert while this is `false`, which is why the two
+   * arrive together.
+   */
+  shared: boolean;
   roles: MachineRoleGrid;
   users: MachineUserPermission[];
 }
@@ -103,6 +111,36 @@ export async function writeMachineRoleGrid(
   });
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure("saving the role permissions", res);
+}
+
+/**
+ * Flip the sharing switch: whether this machine is on offer to anybody but its owner.
+ *
+ * Owner-only, so 401 is {@link NotOwnerError} like the two grid writes beside it rather than a bad
+ * token — the relay conceals "not the owner", "no such machine" and "expired" behind one 401 so that
+ * machine ids cannot be enumerated, and this layer genuinely cannot say which it was.
+ *
+ * The **target state** travels, not a toggle: a client sending "the opposite of what I last saw"
+ * loses an update against a second window, and naming the state makes the write idempotent. Writing
+ * the value it already has is accepted and announces nothing.
+ *
+ * Nothing here is optimistic. The two callers re-read after this resolves — the settings section
+ * through its own reload, the row toggle through `controller.refreshMachineAccess()` — which is
+ * `PermissionsSection`'s standing rule: a refused change must not linger on screen as though it had
+ * applied.
+ */
+export async function writeMachineSharing(
+  relayUrl: string, identity: RelayIdentity, machineId: string, shared: boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/machines/${machineId}/sharing`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ shared }),
+  });
+  if (res.status === 401) throw new NotOwnerError();
+  if (!res.ok) throw await relayFailure(shared ? "sharing this machine" : "un-sharing this machine", res);
 }
 
 /** Set or clear one person's grant. `inherit` removes the row and lets the grid answer. */

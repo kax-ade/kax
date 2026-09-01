@@ -29,8 +29,8 @@ const (
 func registryFixture() Fixture {
 	return Fixture{
 		Machines: []FixtureMachine{
-			{ID: testMachine, OwnerUserID: testOwner, Name: "dev-box", LastSeenAt: "2026-08-15T10:00:00Z"},
-			{ID: testWorkspaceMachine, OwnerUserID: "u-other", WorkspaceID: "ws-1", Name: "ws-box"},
+			{ID: testMachine, OwnerUserID: testOwner, Name: "dev-box", LastSeenAt: "2026-08-15T10:00:00Z", Shared: true},
+			{ID: testWorkspaceMachine, OwnerUserID: "u-other", WorkspaceID: "ws-1", Name: "ws-box", Shared: true},
 		},
 		Sessions: []FixtureSession{
 			{ID: testSession, MachineID: testMachine},

@@ -47,10 +47,18 @@ type machinePermissionUser struct {
 }
 
 type machinePermissionsResponse struct {
-	MachineID   string                  `json:"machineId"`
-	WorkspaceID *string                 `json:"workspaceId"`
-	Roles       map[string]string       `json:"roles"`
-	Users       []machinePermissionUser `json:"users"`
+	MachineID   string  `json:"machineId"`
+	WorkspaceID *string `json:"workspaceId"`
+	// Shared is the sharing switch. **Not** a pointer, unlike its twin on MachineAccess: this route
+	// is owner-only, so the answer always exists and there is no "not yours" to express.
+	//
+	// It travels with the grid rather than on a route of its own because the settings page renders
+	// the two together and the relationship between them is the thing a reader needs to see -- the
+	// grid below the switch is inert while the switch is off. A second fetch for one boolean would
+	// also open a window where the page shows a grid and does not yet know whether it applies.
+	Shared bool                    `json:"shared"`
+	Roles  map[string]string       `json:"roles"`
+	Users  []machinePermissionUser `json:"users"`
 }
 
 func (m *MachineRoutes) readPermissions(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
@@ -76,6 +84,7 @@ func (m *MachineRoutes) readPermissions(w http.ResponseWriter, r *http.Request, 
 
 	response := machinePermissionsResponse{
 		MachineID: machine.ID,
+		Shared:    machine.Shared,
 		Roles:     make(map[string]string, len(GridRoles)),
 		Users:     []machinePermissionUser{},
 	}
@@ -301,6 +310,72 @@ func (m *MachineRoutes) writeUserPermission(w http.ResponseWriter, r *http.Reque
 // permissionInherit is the fourth value of the user write, and the only one that is not a
 // Permission: it removes the row rather than storing one.
 const permissionInherit = "inherit"
+
+// ---- PUT /machines/{id}/sharing ----
+
+// writeSharing flips the machine's sharing switch.
+//
+// # Machine-owner-only, and this is the route that most needs to be
+//
+// Same `ownerOnly` predicate as everything else on this page, and here a workspace admin is not
+// merely insufficient but exactly the party the switch exists to hold off: the whole point is that
+// whether a host is on offer to a workspace is the host owner's decision rather than the workspace
+// administrator's. The concealed 401 means a non-owner cannot even learn the machine exists.
+//
+// # The announcement is `writeRoleGrid`'s, with no code of its own
+//
+// Derive, write, diff. `computeMachineShares` returns an empty set for an unshared machine, so
+// switching off emits `share.revoked` for every user who had access and switching on re-emits
+// `share` for each of them -- and it does so through the same diff `sharesweep.go` performs on its
+// tick, which is what keeps the live signal and the reconciliation from converging on two different
+// answers. A daemon needs no new frame and no new field to honour this.
+//
+// # The body is `{"shared": true|false}`
+//
+// A boolean member rather than a bare `true`/`false` document or two verbs (`/share`, `/unshare`),
+// because the client sets a state it read: a toggle that sends "the opposite of what I last saw" is
+// a lost-update against a second window, and naming the target state makes the write idempotent.
+// Read through `jsonx` like every other body on this plane -- `encoding/json` matches member names
+// case-insensitively, and on these routes that difference is a privilege level (issue #105).
+//
+// Writing the value it already has is accepted and does the work anyway: `announceDerivedSet` finds
+// no difference and announces nothing, so the cost is two derivations and the caller is spared a
+// conflict it cannot act on.
+func (m *MachineRoutes) writeSharing(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	// Authorization first, body second -- the order the two permission writes hold, so a non-owner
+	// sending a malformed body gets the concealed 401 rather than a 400 confirming the machine exists.
+	machine, ok := m.ownerOnly(w, r, principal)
+	if !ok {
+		return
+	}
+	raw, ok := readMachineBody(w, r)
+	if !ok {
+		return
+	}
+	members, err := jsonx.Object(raw)
+	if err != nil {
+		refuseBody(w)
+		return
+	}
+	shared, ok := jsonx.RequiredBool(members, "shared")
+	if !ok {
+		refuseBody(w)
+		return
+	}
+
+	before, err := computeMachineShares(ctx, m.deps.Store, machine.ID)
+	if err != nil {
+		m.storeFailure(w, err, "a machine's derived shares")
+		return
+	}
+	if err := m.deps.Writes.SetMachineShared(ctx, machine.ID, shared); err != nil {
+		m.storeFailure(w, err, "writing a machine's sharing switch")
+		return
+	}
+	m.announceDerivedSet(ctx, machine, before)
+	writeJSON(w, http.StatusOK, machineOK)
+}
 
 // announceDerivedSet tells a machine's daemon what changed, by re-deriving and diffing.
 //

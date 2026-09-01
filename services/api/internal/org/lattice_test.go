@@ -42,8 +42,11 @@ func latticeWorld(t *testing.T, f *fixture) {
 	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Project One")
 	dbtest.SeedProjectMember(t, f.dsn, "p1", "u_member", "admin")
 	dbtest.SeedProjectMember(t, f.dsn, "p1", "u_admin", "viewer")
-	dbtest.SeedMachine(t, f.dsn, "m1", "pk-m1", "Machine One", "u_owner", "w1")
-	dbtest.SeedMachine(t, f.dsn, "m2", "pk-m2", "Machine Two", "u_owner", "")
+	// Both switched on: every machine case in this file asks what somebody *other* than the owner
+	// resolves to, and an unshared machine answers None for all of them before the grid, the share
+	// or the membership is read. See dbtest.SeedSharedMachine.
+	dbtest.SeedSharedMachine(t, f.dsn, "m1", "pk-m1", "Machine One", "u_owner", "w1")
+	dbtest.SeedSharedMachine(t, f.dsn, "m2", "pk-m2", "Machine Two", "u_owner", "")
 	dbtest.SeedShare(t, f.dsn, "m2", "u_stranger", "collaborator")
 }
 

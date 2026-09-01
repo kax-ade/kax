@@ -272,7 +272,7 @@ func TestVisibilitySweepLeavesAttachmentRoomsAlone(t *testing.T) {
 	t.Parallel()
 
 	fixture := Fixture{
-		Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner"}},
+		Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", Shared: true}},
 		Sessions: []FixtureSession{{ID: "s-1", MachineID: "m-1"}},
 	}
 	store := newMutableStore(fixture)
