@@ -165,9 +165,14 @@ describe("SessionPanel", () => {
    * The ownership rule for a mirrored session, exercised where the facts live.
    *
    * A mirrored transcript records no identity for whoever typed, so its human turns arrive with no
-   * author at all. What decides the side is the session: untracked, on the machine this GUI
-   * runs on was typed by the reader. `items-end` is the alignment `UserMessage` gives a turn it
-   * considers the reader's.
+   * author at all. What decides ownership is the session: untracked, on the machine this GUI runs
+   * on, was typed by the reader.
+   *
+   * **Read off the fill, not off the side.** These assertions used to be `items-end` versus
+   * `items-start`, and that stopped distinguishing anything when every human turn moved to the right
+   * — a side check now passes for both answers, so it would have gone on reporting green over a
+   * broken ownership rule. `bg-primary` is the reader's own turn; `bg-primary/25` is somebody
+   * else's. See `TranscriptUserText`.
    */
   function mirrorTurn(store: ReturnType<typeof createSessionStore>, machineId: string) {
     store.getState().applyEvent({
@@ -180,9 +185,10 @@ describe("SessionPanel", () => {
     });
   }
 
-  function sideOf(text: string): string {
-    const node = screen.getByText(text).closest<HTMLElement>("[class*='items-']");
-    if (!node) throw new Error(`no aligned turn wrapper around ${text}`);
+  /** The bubble's own box — the one carrying the fill that says whose turn this is. */
+  function fillOf(text: string): string {
+    const node = screen.getByText(text).closest<HTMLElement>('[data-turn="user"]');
+    if (!node) throw new Error(`no user bubble around ${text}`);
     return node.className;
   }
 
@@ -191,15 +197,16 @@ describe("SessionPanel", () => {
     store.getState().setMachines([{ machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" }]);
     mirrorTurn(store, "studio");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(sideOf("ship it")).toContain("items-end");
+    expect(fillOf("ship it")).toContain("bg-primary");
+    expect(fillOf("ship it")).not.toContain("bg-primary/25");
   });
 
-  it("leaves it on the left when the mirror is another machine's", () => {
+  it("does not claim it when the mirror is another machine's", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" }]);
     mirrorTurn(store, "laptop");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(sideOf("ship it")).toContain("items-start");
+    expect(fillOf("ship it")).toContain("bg-primary/25");
   });
 
   /**
@@ -215,7 +222,7 @@ describe("SessionPanel", () => {
     ]);
     mirrorTurn(store, "studio");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(sideOf("ship it")).toContain("items-start");
+    expect(fillOf("ship it")).toContain("bg-primary/25");
   });
 
   /**

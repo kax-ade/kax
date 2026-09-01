@@ -147,8 +147,10 @@ test.describe("transcript rounds", () => {
     await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "true");
     // Present tense, which is the most useful thing the header says: a reader scanning a long
     // transcript is looking for the round that has not finished.
-    await expect(headerOf(live)).toContainText("running for");
-    await expect(headerOf(rounds(page).first())).toContainText("ran for");
+    await expect(headerOf(live)).toContainText("cooking for");
+    await expect(headerOf(rounds(page).first())).toContainText("cooked for");
+    // No verdict on a live round: "cooking for 12s, done" would contradict itself.
+    await expect(headerOf(live)).not.toContainText("done");
   });
 
   test("draws one tool call as one line until it is opened", async ({ page }) => {
@@ -163,20 +165,49 @@ test.describe("transcript rounds", () => {
     expect(opened.height).toBeGreaterThan(closed.height);
   });
 
-  test("marks the round a call failed in, in the header and on the rail", async ({ page }) => {
+  /**
+   * **A failed step is not a failed round**, which is the inversion this assertion records.
+   *
+   * It used to read the other way: the second round contains a `Bash` call that errors, and the
+   * header marked the whole round `destructive` for it. But the agent notices, retries from the right
+   * directory and finishes — the round ends `end_turn` — so the loudest word on the row was being
+   * spent on rounds that went fine, which is how a reader learns to ignore it.
+   *
+   * The failure is still reported where it is true: on the tool run that contains the call. Both
+   * halves are asserted here, because a change that simply stopped tracking errors would satisfy the
+   * first on its own.
+   */
+  test("does not mark a round that recovered from a failed call", async ({ page }) => {
     await gotoScenario(page, "session-rounds");
-    const failed = rounds(page).nth(1);
-    await expect(failed).toHaveAttribute("data-round-failed", "");
-    // The two other rounds succeeded, so the mark is a claim about this one rather than about all.
-    await expect(rounds(page).first()).not.toHaveAttribute("data-round-failed", "");
+    const recovered = rounds(page).nth(1);
+    await expect(recovered).not.toHaveAttribute("data-round-failed", "");
+    await expect(headerOf(recovered)).toContainText("done");
+    await expect(headerOf(recovered)).not.toContainText("something failed");
+
+    // ...and the run inside it still says so, once the round is open.
+    await headerOf(recovered).locator("button").click();
+    await expect(recovered.locator("[data-tool-run]").filter({ hasText: "something failed" })).toHaveCount(1);
+  });
+
+  test("marks a round the agent itself reported broken, in the header and on the rail", async ({ page }) => {
+    await gotoScenario(page, "session-round-outcomes");
+    // Three rounds, one per verdict, each containing an identical failed call — so the only thing
+    // that can make them differ is the lifecycle edge the header reads.
+    await expect(headerOf(rounds(page).nth(0))).toContainText("done");
+    await expect(headerOf(rounds(page).nth(1))).toContainText("cancelled");
+    await expect(headerOf(rounds(page).nth(2))).toContainText("failed");
+    await expect(rounds(page).nth(0)).not.toHaveAttribute("data-round-failed", "");
+    await expect(rounds(page).nth(1)).not.toHaveAttribute("data-round-failed", "");
+    await expect(rounds(page).nth(2)).toHaveAttribute("data-round-failed", "");
   });
 
   test("puts one dot on the rail per prompt, and jumps to the round when it is clicked", async ({ page }) => {
     await gotoScenario(page, "session-rounds-tall");
     const rail = page.locator("[data-round-nav]");
     await expect(rail).toBeVisible();
-    // Six prompts in the fixture. The opening `status` event is not a round and must not get a dot.
-    await expect(rail.locator("[data-round-dot]")).toHaveCount(6);
+    // Seven prompts in the fixture — six paragraph rounds and the eight-call sweep the anchored-toggle
+    // spec needs. The opening `status` event is not a round and must not get a dot.
+    await expect(rail.locator("[data-round-dot]")).toHaveCount(7);
 
     /*
       Parked at the top first, and that is not tidying: a live transcript mounts scrolled to the

@@ -55,6 +55,22 @@ function turnFor(text: string): HTMLElement {
   return root;
 }
 
+/**
+ * The disclosure on a **tool call**, as opposed to the one on the run that contains it.
+ *
+ * `getByRole("button", { name: /Read/ })` used to be unambiguous and is not any more: every call is
+ * nested under a `ToolRun` header now, including a run of one, and that header names its tools —
+ * `Tool use: Read · 1 tool call`. So the accessible name matches twice and the query throws.
+ *
+ * Scoped by `data-tool-call`, which is the handle that exists for exactly this and is what the
+ * component's own comment says to reach for. See `ToolRun.tsx` for why a lone call is a run.
+ */
+function callHeader(container: HTMLElement, toolName: string): HTMLElement {
+  const button = container.querySelector<HTMLElement>(`[data-tool-call="${toolName}"] button`);
+  if (!button) throw new Error(`no disclosure on the ${toolName} call`);
+  return button;
+}
+
 /** Every turn's speaker, in document order, whether or not it is drawn on screen. */
 function allSpeakers(): string[] {
   return [...document.querySelectorAll("[data-turn-speaker]")].map((el) => el.textContent ?? "");
@@ -419,15 +435,29 @@ describe("transcript rendering", () => {
    * turns go right and filled, everybody else's go left, named, and in a different bubble. The
    * author itself still comes from `metadata.custom`, which nothing but this renderer reads.
    */
-  it("puts the reader's own turn on the right with no name label", () => {
+  /**
+   * **Every human turn is on the right, and it is named.**
+   *
+   * This used to assert the opposite for the reader's own turn ("on the right with *no* name
+   * label"), because the side was the attribution: mine right, everyone else left. That could not
+   * survive a session with more than two participants in it. "Left" meant another person, an
+   * unattributed human *and* the agent all at once, so position — the one cue a reader takes in
+   * without reading — distinguished nothing. It says exactly one thing now: right is a human.
+   *
+   * Which is why the name is no longer conditional. With the side carrying no identity, a run of
+   * unlabelled bubbles would change author silently in the middle.
+   */
+  it("puts the reader's own turn on the right, under their name", () => {
     mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })], { viewerUserId: "u-2" });
     expect(screen.getByText("ship it")).toBeDefined();
     expect(turnFor("ship it").className).toContain("items-end");
     expect(bubbleFor("ship it").className).toContain("bg-primary");
-    expect(screen.queryByText("Grace")).toBeNull();
+    // The person's own name, not "You": a shared session names everybody else that way, and one row
+    // spelled differently is the row nobody else's transcript agrees with.
+    expect(visibleSpeakers()).toEqual(["Grace"]);
   });
 
-  it("puts another human's turn on the left, named, in a bubble that is not the agent's", () => {
+  it("puts another human's turn on the right too, named, in a bubble that is not the agent's", () => {
     mount(
       [
         evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
@@ -435,23 +465,54 @@ describe("transcript rendering", () => {
       ],
       { viewerUserId: "u-9" },
     );
-    expect(turnFor("ship it").className).toContain("items-start");
+    expect(turnFor("ship it").className).toContain("items-end");
     expect(screen.getByText("Grace")).toBeDefined();
-    // Distinct from the agent's, or "left" would be the only thing saying they are different.
+    // The fill is what tells the two humans apart now that the side does not, so it still has to
+    // differ from the agent's — and from the reader's own, which the next test pins.
     expect(bubbleFor("ship it").className).not.toBe(bubbleFor("shipping").className);
   });
 
   /**
-   * An unknown reader must not have someone else's words attributed to them; the fallback is
-   * "somebody else", which keeps the name visible rather than silently claiming the turn.
+   * The two human fills stay distinct, which is load-bearing in a way it was not before: side used
+   * to carry "whose is this" and now colour is the only thing that does.
+   */
+  it("draws the reader's own turn in a different fill from another person's", () => {
+    const mine = render(
+      <TranscriptRuntimeProvider
+        events={[evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })]}
+        sessionId="s-1"
+        viewerUserId="u-2"
+      >
+        <TranscriptThread />
+      </TranscriptRuntimeProvider>,
+    );
+    const mineClass = mine.container.querySelector<HTMLElement>('[data-turn="user"]')!.className;
+    mine.unmount();
+    const theirs = render(
+      <TranscriptRuntimeProvider
+        events={[evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })]}
+        sessionId="s-1"
+        viewerUserId="u-9"
+      >
+        <TranscriptThread />
+      </TranscriptRuntimeProvider>,
+    );
+    expect(theirs.container.querySelector<HTMLElement>('[data-turn="user"]')!.className).not.toBe(mineClass);
+  });
+
+  /**
+   * An unknown reader must not have someone else's words attributed to them. The *fill* is what
+   * carries that now — the turn is still on the right, like every human turn — and the name is
+   * still theirs rather than "You".
    */
   it("treats a turn as another human's when the reader is unknown", () => {
     mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })]);
-    expect(turnFor("ship it").className).toContain("items-start");
+    expect(turnFor("ship it").className).toContain("items-end");
+    expect(bubbleFor("ship it").className).toContain("bg-primary/25");
     expect(screen.getByText("Grace")).toBeDefined();
   });
 
-  it("names a run of turns by one person once", () => {
+  it("names every turn in a run by one person, and tightens the continuations", () => {
     mount(
       [
         evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
@@ -459,13 +520,18 @@ describe("transcript rendering", () => {
       ],
       { viewerUserId: "u-9" },
     );
-    // Both turns really are on screen; one *visible* label between them, and the continuation sits
-    // tight against the turn it continues rather than opening a new block.
     expect(screen.getByText("ship it")).toBeDefined();
     expect(screen.getByText("please")).toBeDefined();
-    expect(visibleSpeakers()).toEqual(["Grace"]);
-    // Read linearly there is no "between", so every turn still names its speaker for a screen
-    // reader - which is the half the visual grouping cannot carry.
+    /*
+      Both labels visible, where this used to assert exactly one.
+
+      The single label was the counterpart of the side rule: a run read as one block because it sat
+      in one column under one heading. With every human turn in the same column that grouping no
+      longer identifies anybody, so dropping the second name would leave a bubble whose author a
+      reader has to scroll *up* to discover. `grouped` still tightens the spacing, which is the part
+      of it that was about rhythm rather than about attribution.
+    */
+    expect(visibleSpeakers()).toEqual(["Grace", "Grace"]);
     expect(allSpeakers()).toEqual(["Grace", "Grace"]);
     expect(turnFor("ship it").className).toContain("mt-4");
     expect(turnFor("please").className).toContain("mt-1");
@@ -611,9 +677,14 @@ describe("transcript rendering", () => {
     expect(bubbleFor("ship it").className).toContain("bg-primary");
   });
 
-  it("leaves an unattributed turn on the left when the session is mirrored from elsewhere", () => {
+  /*
+    Asserted on the **fill** rather than on the side, which is where ownership moved when every human
+    turn went to the right. `bg-primary/25` is somebody else's; the solid `bg-primary` is the
+    reader's. Sides no longer answer this question, so a side assertion would pass for both.
+  */
+  it("does not claim an unattributed turn when the session is mirrored from elsewhere", () => {
     mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9", ownsUnattributed: false });
-    expect(turnFor("ship it").className).toContain("items-start");
+    expect(bubbleFor("ship it").className).toContain("bg-primary/25");
   });
 
   /**
@@ -626,7 +697,7 @@ describe("transcript rendering", () => {
       viewerUserId: "u-9",
       ownsUnattributed: true,
     });
-    expect(turnFor("ship it").className).toContain("items-start");
+    expect(bubbleFor("ship it").className).toContain("bg-primary/25");
     expect(screen.getByText("Grace")).toBeDefined();
   });
 
@@ -682,9 +753,9 @@ describe("transcript rendering", () => {
 
     // Nothing of the output before the click, and the header still names the call.
     expect(rows().filter((el) => el.textContent?.startsWith("x"))).toHaveLength(0);
-    expect(screen.getByRole("button", { name: /Read/u })).toBeDefined();
+    expect(callHeader(container, "Read")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
+    fireEvent.click(callHeader(container, "Read"));
     // All four lines, not three: the held-back count is gone because nothing is held back.
     const opened = rows();
     for (const first of ["x", "y", "z", "w"]) {
@@ -696,7 +767,7 @@ describe("transcript rendering", () => {
   });
 
   it("folds a tool result onto its call and expands both halves together", () => {
-    mount([
+    const { container } = mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "src/App.tsx" } }),
       evt(1, "tool_result", { toolCallId: "t-1", output: { ok: true } }),
     ]);
@@ -706,7 +777,7 @@ describe("transcript rendering", () => {
     expect(screen.queryByText(/"ok": true/)).toBeNull();
     expect(screen.queryByText(/file_path/)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
+    fireEvent.click(callHeader(container, "Read"));
     expect(screen.getByText(/file_path/)).toBeDefined();
     expect(screen.getByText(/"ok": true/)).toBeDefined();
   });
@@ -720,7 +791,7 @@ describe("transcript rendering", () => {
   });
 
   it("labels a failed tool result as an error rather than as ok", () => {
-    mount([
+    const { container } = mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
       evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
     ]);
@@ -736,7 +807,7 @@ describe("transcript rendering", () => {
     expect(screen.getByText("failed")).toBeDefined();
     expect(screen.queryByText("succeeded")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Bash/u }));
+    fireEvent.click(callHeader(container, "Bash"));
     expect(screen.getByText("CADRE refused the call")).toBeDefined();
   });
 });
@@ -1084,13 +1155,53 @@ describe("transcript windowing", () => {
    * assertion that can tell the two apart from the DOM.
    *
    * `selectGroupedWithPrevious` asks the thread for `messages[index - 1]`. Held back by the renderer,
-   * turn 280 has turn 279 behind it and reads as a continuation, so its heading is suppressed. Held
-   * back by the runtime, it is the first message there is, and takes the heading a first turn gets.
-   * A rendering-only window passes every other assertion here and fails this one.
+   * turn 280 has turn 279 behind it and reads as a continuation. Held back by the runtime, it is the
+   * first message there is, and opens a block. A rendering-only window passes every other assertion
+   * here and fails this one.
+   *
+   * **Read off the spacing, not off the headings.** It used to assert one visible speaker across all
+   * 120 mounted turns, which was the same fact seen through the rule that suppressed a continuation's
+   * name. That rule is gone — every human turn is named now, because the side stopped saying who was
+   * speaking — so the surviving consequence of `grouped` is the margin: `mt-4` opens a block, `mt-1`
+   * continues one.
    */
   it("makes the window the whole of what the runtime holds, not a slice of what it renders", () => {
     mount(turns(400));
-    expect(visibleSpeakers()).toEqual(["Ada"]);
+    expect(turnFor("turn 280").className).toContain("mt-4");
+    // And its neighbour is a continuation, so the assertion above is about the window's edge rather
+    // than about every turn having opened a block.
+    expect(turnFor("turn 281").className).toContain("mt-1");
+  });
+
+  /**
+   * **The nav rail indexes the conversation; the window only decides what is mounted.**
+   *
+   * The rail was built from the *runtime's* rounds, which is the window — so a four-hundred-round
+   * conversation offered a rail of a hundred and twenty dots and gave no sign that the other two
+   * hundred and eighty existed. A control whose whole job is "here is everything, jump to any of it"
+   * was quietly answering for a slice.
+   *
+   * The two assertions have to be made together. "400 dots" alone would also pass if the window had
+   * been abandoned and every message mounted, which is the cost the window exists to avoid — so the
+   * mounted count is pinned in the same breath.
+   */
+  it("puts a dot on the rail for every round, including the ones the window holds back", () => {
+    const { container } = mount(turns(400));
+    expect(container.querySelectorAll("[data-round-dot]")).toHaveLength(400);
+    expect(container.querySelectorAll("[data-turn=user]")).toHaveLength(120);
+  });
+
+  /**
+   * A dot for a round that is not mounted has nothing to scroll to, so pressing it used to do
+   * nothing at all — the rail grew the dots and stayed just as useless for the rounds that needed
+   * them. Clicking mounts back to it.
+   */
+  it("mounts a held-back round when its dot is pressed", async () => {
+    const { container } = mount(turns(400));
+    expect(screen.queryByText("turn 0")).toBeNull();
+    const first = container.querySelector<HTMLElement>("[data-round-dot]")!;
+    await act(async () => { fireEvent.click(first); });
+    await waitFor(() => expect(screen.getByText("turn 0")).toBeDefined());
   });
 
   /** A transcript that fits must render exactly what it rendered before the window existed. */
@@ -1194,13 +1305,14 @@ describe("transcript windowing", () => {
     // Backed off onto call 119, so the window is that call plus every result - each of which now has
     // the call it folds into. Nothing renders as an orphan and nothing renders empty.
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("119");
-    // One call, not a folded run: `planAgentRun` never groups a single call, because a disclosure
-    // round one line adds a click and hides nothing.
+    // One call, under one run header — a lone call is a run of one, so that every call in the
+    // transcript sits at the same indent. See `ToolRun.tsx`.
     expect(container.querySelectorAll('[data-tool-call="Read"]')).toHaveLength(1);
+    expect(container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
     expect(container.querySelector(`[data-tool-call="${UNKNOWN_TOOL_NAME}"]`)).toBeNull();
     // Its output is behind the header now (requirement 7), so the click is what proves the result
     // really came with the call it folds into rather than being dropped.
-    fireEvent.click(screen.getByRole("button", { name: /Read/u }));
+    fireEvent.click(callHeader(container, "Read"));
     expect(screen.getByText("body 119")).toBeDefined();
   });
 
@@ -1254,16 +1366,35 @@ describe("transcript accessibility", () => {
       ],
       { viewerUserId: "u-1" },
     );
-    // "You" rather than "Ada": the reader's own turns carry no visible label, so the accessible one
-    // has to say whose they are.
-    expect(allSpeakers()).toEqual(["You", "Agent"]);
-    expect(visibleSpeakers()).toEqual([]);
+    /*
+      "Ada" rather than "You", and the label is on screen as well as in the tree.
+
+      Both halves changed together and for one reason: the reader's own turn used to be identified by
+      its *side*, so the visible name was redundant and the accessible one had to substitute for a
+      cue a screen reader cannot perceive. Every human turn is on the right now, so the name is the
+      identification for everybody — and a name that is somebody's actual name reads the same in this
+      reader's transcript as in their colleague's.
+    */
+    expect(allSpeakers()).toEqual(["Ada", "Agent"]);
+    expect(visibleSpeakers()).toEqual(["Ada"]);
   });
 
+  /**
+   * A mirrored transcript records no identity for whoever typed. There is nothing to *invent* a name
+   * from, so the label describes what is known — and it is drawn, because with the side no longer
+   * distinguishing the agent from a person, a bubble with no heading at all would be the one row
+   * whose speaker is unstated on screen.
+   */
   it("calls an unattributed human turn what it is instead of inventing a participant", () => {
     mount([evt(0, "user_message", { text: "mirrored, nobody recorded who typed" })]);
     expect(allSpeakers()).toEqual(["Another person"]);
-    expect(visibleSpeakers()).toEqual([]); // no invented heading on screen
+    expect(visibleSpeakers()).toEqual(["Another person"]);
+  });
+
+  /** The reader's own unattributed turn — the session they are driving from their own keyboard. */
+  it("says 'You' only when the turn carries no name at all and the reader owns it", () => {
+    mount([evt(0, "user_message", { text: "typed here" })], { ownsUnattributed: true });
+    expect(allSpeakers()).toEqual(["You"]);
   });
 
   it("announces a turn once it stops arriving, and never mid-token", () => {
