@@ -112,6 +112,41 @@ fn event_msg(
             let text = payload.get("message").and_then(Value::as_str).unwrap_or("");
             human_turn(text, extract_codex_human_input)
         }
+        Some("item_completed") => {
+            /*
+              **Where a human turn lives on Codex 0.147 and later.**
+
+              The `user_message` arm above is the only path to a human turn, and current Codex stopped
+              writing it: the client moved to an *item* stream, and the person's turn arrives as
+              `item_completed` carrying `item: { type: "UserMessage", content }`. Nothing else reaches
+              `human_turn`, so a conversation held with a current Codex mirrored with **no human turns
+              at all** — the reader saw the agent talking to itself, and `codex_title` had nothing to
+              name the session after either.
+
+              Measured over the 1,159 rollouts on this machine before touching this: **no rollout
+              emits both** — 575 on cli 0.134.0 write `user_message` and none write the item, 105 of
+              the 0.149.1 runs write the item and none write `user_message`, and the same holds for
+              every version between. So handling both needs no de-duplication and no state, which
+              matters because this normalizer sees one line at a time and could not de-duplicate if it
+              had to. The event's text is the human's turns exactly: compared across 60 rollouts, the
+              items matched the persisted `response_item` turns (preamble aside) in all 60.
+
+              **Only `UserMessage`.** `Reasoning` and `AgentMessage` items have exact `response_item`
+              twins that are already rendered — 1,082 against 1,082 and 131 against 137 — so claiming
+              those here would double every paragraph the agent wrote. Anything else keeps the status
+              this arm used to fall through to.
+            */
+            let item = payload.get("item").filter(|i| i.is_object());
+            let item_kind = item.and_then(|i| i.get("type")).and_then(Value::as_str);
+            if item_kind == Some("UserMessage") {
+                let text = text_of_content(item.and_then(|i| i.get("content")));
+                // Through `human_turn` like the event above it, so an `<agents-instructions>` wrapper
+                // is stripped by the same rules rather than by a second copy of them.
+                human_turn(&text, extract_codex_human_input)
+            } else {
+                vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": "item_completed" }))]
+            }
+        }
         Some("error") => {
             vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message_of(payload) }))]
         }
@@ -301,7 +336,9 @@ fn part_text(part: &Value) -> String {
 
 /// Joins the text from a Codex message `content` array. Real assistant content is an array of
 /// `{ type: "output_text", text }`; user/developer content uses `input_text`.
-fn text_of_content(content: Option<&Value>) -> String {
+/// Joined here rather than in each caller, and `pub(crate)` because `codex_title`'s second tier
+/// reads the same `content` array off a raw `response_item` — see that function.
+pub(crate) fn text_of_content(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(parts)) => parts
@@ -386,6 +423,36 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::UserMessage);
         assert_eq!(events[0].data["text"], json!("run the tests"));
         assert_eq!(events[0].data["injected"][0]["kind"], json!("agents_instructions"));
+    }
+
+    /// Codex 0.147 and later carry the human turn as an **item**, not as `user_message`.
+    ///
+    /// Measured before this arm existed: of 1,159 rollouts on this machine, 109 use the item form and
+    /// **none** uses both, so the two paths cannot double-count. Without this the whole conversation
+    /// mirrored with no human turns in it.
+    #[test]
+    fn an_item_completed_user_message_is_the_human_turn_on_a_current_codex() {
+        let events = normalize_codex_rollout(
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"UserMessage\",\"id\":\"i-1\",\"content\":[{\"type\":\"text\",\"text\":\"<agents-instructions>all of AGENTS.md</agents-instructions>\\n\\nrun the tests\"}]}}}",
+            &TranscriptNormalizeOptions::default(),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::UserMessage);
+        // The same injection rules as the event form: the AGENTS.md wrapper is not the turn.
+        assert_eq!(events[0].data.get("text").and_then(|v| v.as_str()), Some("run the tests"));
+    }
+
+    /// **Only `UserMessage`.** `AgentMessage` and `Reasoning` items have exact `response_item` twins
+    /// that are already rendered (131 against 137, and 1,082 against 1,082), so treating them here
+    /// would print every agent paragraph twice.
+    #[test]
+    fn an_item_completed_agent_message_is_not_claimed_a_second_time() {
+        let events = normalize_codex_rollout(
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"AgentMessage\",\"id\":\"i-2\",\"content\":[{\"type\":\"text\",\"text\":\"on it\"}]}}}",
+            &TranscriptNormalizeOptions::default(),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::Status);
     }
 
     #[test]

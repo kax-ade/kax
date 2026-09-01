@@ -11,6 +11,7 @@ import { cn } from "../../lib/utils.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { HeldNotice, MentionedText } from "./MentionedText.js";
 import { outputLines, resultText, toolHeadline } from "./tool-line.js";
+import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -131,16 +132,68 @@ const DETAIL_THRESHOLD = 200;
 const MEASURE = "max-w-full";
 
 /**
- * The same measure for a box that is indented under one.
+ * The measure for a box that is indented under one, **and the width it actually takes.**
  *
- * The tool block sits `ml-2` in from the agent's bubble, so the plain measure would let it end
- * half a rem *past* the speech it belongs to — machinery outdenting its own turn. The indent has to
- * come out of the measure. Written as one literal rather than composed from `MEASURE`, because
- * Tailwind extracts class names from the source text and never sees an interpolated one.
+ * The tool block sits `ml-2` in from the agent's bubble, so the plain measure would let it end past
+ * the speech it belongs to — machinery outdenting its own turn. The indent comes out of the measure,
+ * which is what `calc(100% - 0.5rem)` is: `ml-2` in on the left, flush with the column on the right.
+ *
+ * **It was `2.5rem`, and that was 2rem of nothing.** The extra came from an older layout where the
+ * measure carried its own inset; with that gone it was just 32px of margin nobody asked for, on the
+ * one kind of row whose content is least willing to wrap.
+ *
+ * **`w-full` is the other half, and it is what the narrow rows were missing.** `AssistantMessage` is
+ * a flex column with `items-start`, so every child is shrink-to-fit: a tool row was exactly as wide
+ * as its own truncated headline and no wider, which on a wide pane left a 500px strip of machinery
+ * floating in a 2000px column with the answer beside it running the full width. A `max-w` cannot fix
+ * that — it is a ceiling, and the row was nowhere near it. Stretching is what makes a tool block use
+ * the pane the reader sized.
+ *
+ * Written as literals rather than composed from `MEASURE`, because Tailwind extracts class names
+ * from the source text and never sees an interpolated one.
  */
-const INDENTED_MEASURE = "max-w-[calc(100%-2.5rem)]";
+const INDENTED_MEASURE = "w-full max-w-[calc(100%-0.5rem)]";
 
 const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm leading-relaxed`;
+
+/**
+ * Make `prose` inside a filled bubble use **the bubble's** text colour instead of the page's.
+ *
+ * `@tailwindcss/typography` does not inherit: it sets `color: var(--tw-prose-body)` on the body copy
+ * and a matching var on every other element it styles, all of them resolved from the *page's*
+ * foreground token. So a turn drawn on `bg-primary` with `text-primary-foreground` got that colour
+ * only until the markdown renderer mounted, and then went back to page-foreground — black text on a
+ * saturated accent fill in every light theme, which is the "the background is too dark, the text is
+ * black" defect. It was invisible in a dark theme by coincidence: there the page foreground is
+ * near-white, which is what the bubble wanted anyway.
+ *
+ * `currentColor` rather than naming `--primary-foreground`, because this is applied to the wrapper
+ * *inside* the bubble and the bubble is the thing that has already decided. That keeps one colour
+ * decision in one place and makes the class reusable by the other fill if it ever needs it.
+ *
+ * Spelled out var by var rather than reached for with `prose-invert`: invert swaps in prose's own
+ * dark palette, which is a second set of hard-coded greys and would fight the six runtime themes for
+ * exactly the reason `Markdown.tsx` refuses `dark:prose-invert`.
+ *
+ * **`code` and `pre` are deliberately not in this list.** They carry their own surface *and* their
+ * own `text-foreground` (see `Markdown.tsx`), so a code chip stays a legible chip on its own fill
+ * rather than becoming near-invisible accent-coloured text on it.
+ */
+const BUBBLE_PROSE = [
+  "[--tw-prose-body:currentColor]",
+  "[--tw-prose-headings:currentColor]",
+  "[--tw-prose-lead:currentColor]",
+  "[--tw-prose-links:currentColor]",
+  "[--tw-prose-bold:currentColor]",
+  "[--tw-prose-counters:currentColor]",
+  "[--tw-prose-bullets:currentColor]",
+  "[--tw-prose-hr:currentColor]",
+  "[--tw-prose-quotes:currentColor]",
+  "[--tw-prose-quote-borders:currentColor]",
+  "[--tw-prose-captions:currentColor]",
+  "[--tw-prose-th-borders:currentColor]",
+  "[--tw-prose-td-borders:currentColor]",
+].join(" ");
 
 function isEmptyValue(value: unknown): boolean {
   if (value == null) return true;
@@ -214,6 +267,9 @@ function Disclosure({ summary, body, open }: { summary: ReactNode; body: string;
  */
 export const TranscriptText: TextMessagePartComponent = ({ text }) => (
   <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
+    {/* No `BUBBLE_PROSE` here, and that is not an omission: the agent's text sits on the pane in the
+        page's own foreground, which is exactly the colour prose would pick for itself. The override
+        belongs to the one box that departs from it — a filled human bubble. */}
     <MarkdownContent text={text} />
   </div>
 );
@@ -424,11 +480,16 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
     <>
     <div
       data-turn="user"
+      /*
+        **Both corners cut on the right now**, because both bubbles are on the right: `UserMessage`
+        aligns every human turn to `items-end` whoever typed it, so a `rounded-tl-sm` on somebody
+        else's turn would notch the corner it is *not* anchored to. The fills still differ, and with
+        the side no longer distinguishing people they and the name above are what does.
+      */
       className={cn(
         BUBBLE,
-        mine
-          ? "rounded-tr-sm bg-primary text-primary-foreground"
-          : "rounded-tl-sm bg-primary/25 text-foreground",
+        "rounded-tr-sm",
+        mine ? "bg-primary text-primary-foreground" : "bg-primary/25 text-foreground",
       )}
     >
       {/*
@@ -454,7 +515,9 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
       ) : clampable && !expanded ? (
         previewOf(text)
       ) : (
-        <MarkdownContent text={text} />
+        // See `BUBBLE_PROSE`: prose sets its own colour, and inside a filled bubble that is the
+        // wrong one.
+        <MarkdownContent text={text} className={BUBBLE_PROSE} />
       )}
     </div>
       {/* The fact that matters is not "this mentions somebody" - the `@` says so - but "the model
@@ -517,6 +580,10 @@ export function TranscriptToolCall({
   // `aria-expanded` on a button that controls nothing nameable is half a statement — see
   // `ThinkingPart`, which needs this for the same reason and gets the id the same way.
   const bodyId = useId();
+  // A kilobyte of output unfolding below this row used to push it off the top of the pane; the
+  // header holds still instead, so the output's first line lands where the header was. See
+  // {@link useAnchoredToggle}.
+  const anchor = useAnchoredToggle<HTMLButtonElement>();
   // A synthesized call carrying an orphaned result: there was no `tool_call` event, so drawing a
   // header for it would invent one.
   const orphan =
@@ -638,8 +705,9 @@ export function TranscriptToolCall({
             hides — the attribute did not move, its referent did.
           */
           {...(open ? { "aria-controls": bodyId } : {})}
+          ref={anchor.ref}
           className="flex w-full items-start gap-1.5 text-left hover:opacity-80"
-          onClick={() => setOpen((was) => !was)}
+          onClick={() => anchor.hold(() => setOpen((was) => !was))}
         >
           {header}
         </button>

@@ -315,7 +315,77 @@ export type CadreRoundSpan = {
   startedAt: string;
   /** The last in-band instant in the round. Equal to `startedAt` until something answers. */
   endedAt: string;
+  /**
+   * How the round *ended*, as one of three words — or absent when nothing said.
+   *
+   * **Not derived from the tool calls, and that is the whole point of it.** The header used to say
+   * "something failed" whenever any call in the round came back an error, which is a claim about a
+   * step rather than about the round: an agent that greps a missing path, notices, and finishes the
+   * job ends `done`, and labelling that round a failure taught readers to ignore the label. The
+   * round's real outcome is on the wire and always was — `state_update { state: "idle", stopReason }`
+   * — so this carries the daemon's word instead of the renderer's inference.
+   *
+   * Mapped rather than passed through, because {@link StopReason} is nine values and a header row is
+   * not where a reader learns the difference between `max_tokens` and `end_turn`. The three that
+   * survive are the three a reader acts on differently: the work finished, somebody stopped it, or it
+   * broke. See `roundOutcomeOf`.
+   *
+   * Absent for a round still running, and for any transcript whose events carry no lifecycle edge —
+   * an older archive, a mirror that never saw one. Saying nothing is the honest answer there, and
+   * `Round.failed` still colours those rounds the way it always did.
+   */
+  outcome?: CadreRoundOutcome;
 };
+
+/**
+ * {@link CadreRoundSpan.outcome}. Three words, from nine {@link StopReason}s — plus `unknown`.
+ *
+ * **`unknown` is not a fourth word; it is the absence of one with a fact attached.** A round the
+ * session reported an unrecognised reason for and a round with no lifecycle edge at all are
+ * different: in the first we know the round *ended*, we simply cannot name how. That difference
+ * decides whether the renderer may fall back to inferring failure from the tool calls — see
+ * `roundBroke`. Collapsing the two would put a red round on screen because one grep missed, in
+ * exactly the case the outcome exists to stop.
+ *
+ * Reachable only from a daemon speaking a `StopReason` newer than this build, which is what an open
+ * enum is for.
+ */
+export type CadreRoundOutcome = "done" | "cancelled" | "failed" | "unknown";
+
+/**
+ * Which of the three words a wire {@link StopReason} is.
+ *
+ * `refusal` counts as **done**: the agent declined and the turn ended cleanly, which is a result and
+ * not a fault. `max_tokens` and `max_turn_requests` likewise — the turn hit a ceiling and stopped,
+ * with everything it produced intact.
+ *
+ * `_exited`, `_stopped` and `_rebound` are **cancelled** rather than failed: in all three the work
+ * stopped because something outside the turn ended it, which is what "cancelled" says. Only `_error`
+ * is the agent reporting that it broke.
+ *
+ * Open enum, so an unrecognised reason yields `"unknown"` rather than a word this build invented for
+ * a state it has never heard of. `undefined` is reserved for "there was no reason to read" — see
+ * {@link CadreRoundOutcome} for why the two must not collapse.
+ */
+export function roundOutcomeOf(stopReason: string | undefined): CadreRoundOutcome | undefined {
+  if (stopReason === undefined || stopReason.length === 0) return undefined;
+  switch (stopReason) {
+    case "end_turn":
+    case "max_tokens":
+    case "max_turn_requests":
+    case "refusal":
+      return "done";
+    case "cancelled":
+    case "_exited":
+    case "_stopped":
+    case "_rebound":
+      return "cancelled";
+    case "_error":
+      return "failed";
+    default:
+      return "unknown";
+  }
+}
 
 /**
  * What the model actually received, when that differs from what the person typed.
@@ -620,11 +690,22 @@ function dataMessage(id: string, type: `data-${string}`, data: unknown): ThreadM
  * close the open round at *now*, and a round that took twenty seconds would report twenty-nine
  * hours.
  */
-function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, string> {
-  const ends = new Map<number, string>();
+function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundClose> {
+  const ends = new Map<number, RoundClose>();
   /** The prompt whose round is open, and the newest in-band stamp seen since it. */
   let open: number | undefined;
   let last: string | undefined;
+  /**
+   * The newest lifecycle verdict seen since the open prompt, and `undefined` again the moment the
+   * agent goes back to work.
+   *
+   * Cleared on a non-idle edge rather than only overwritten, which is what keeps a round that
+   * *resumed* from reporting the reason it stopped the first time: `_error` is documented as not
+   * necessarily terminal (a codex turn failure can be followed by a retry), so a round that errored
+   * and then ran on to `end_turn` must end `done`, and one that errored and never came back must end
+   * `failed`. Both fall out of "the last edge wins, and `running` is not a verdict".
+   */
+  let verdict: CadreRoundOutcome | undefined;
   /*
     **One `Map` write per round, not per event**, and a plain loop rather than `forEach`.
 
@@ -642,17 +723,27 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, string>
     // No position in the conversation, so it can neither open a round nor close one. See below.
     if (event.seq === OUT_OF_BAND_SEQ) continue;
     if (event.event.kind === "user_message") {
-      if (open !== undefined && last !== undefined) ends.set(open, last);
+      if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict });
       open = index;
       last = event.ts;
+      verdict = undefined;
       continue;
     }
     if (open !== undefined) last = event.ts;
+    // The round's own verdict, straight off the lifecycle stream. See `verdict` above for why a
+    // non-idle edge clears it rather than being ignored.
+    if (open !== undefined && event.event.kind === "state_update") {
+      const data = dataOf(event);
+      verdict = data.state === "idle" ? roundOutcomeOf(str(data.stopReason) || undefined) : undefined;
+    }
   }
   // The round still open at the end of the transcript, which for a live session is the one running.
-  if (open !== undefined && last !== undefined) ends.set(open, last);
+  if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict });
   return ends;
 }
+
+/** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
+type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined };
 
 export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: string): ConverterMessage[] {
   const out: ConverterMessage[] = [];
@@ -927,9 +1018,14 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // The span of the round this prompt opens. Always present, because every prompt opens a
         // round - `endedAt` falls back to the prompt's own instant while nothing has answered it.
         // See {@link CadreRoundSpan} for why it lives here rather than on the agent's messages.
+        const close = roundEnds.get(index);
         custom["round"] = {
           startedAt: event.ts,
-          endedAt: roundEnds.get(index) ?? event.ts,
+          endedAt: close?.endedAt ?? event.ts,
+          // Spread rather than always written: a round with no lifecycle edge behind it must carry
+          // no `outcome` key at all, so an archive from before this landed and a live round still
+          // running are the same shape to every reader.
+          ...(close?.outcome === undefined ? {} : { outcome: close.outcome }),
         } satisfies CadreRoundSpan;
         // `fullText` is present only when the payload sent to the model differed from what the
         // person typed - a slash command expanded, or a whole AGENTS.md prepended. Carrying it

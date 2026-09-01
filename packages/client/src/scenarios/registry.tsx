@@ -120,6 +120,7 @@ import {
   seedSession,
   seedTranscript,
   seedTurn,
+  roundOutcomesTranscriptSample,
   roundsTranscriptSample,
   tallRoundsTranscriptSample,
   transcriptSample,
@@ -1180,7 +1181,17 @@ function ScenarioExpandedRound({ sessionId }: { sessionId: string }) {
       // The failed round's header - the one with work worth looking at. Found by its round mark
       // rather than by its label, because the label is translated and these fixtures are English.
       const round = document.querySelectorAll<HTMLElement>("[data-round]")[1];
-      const header = round?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      /*
+        Scoped to `[data-round-header]`, which is the handle that exists for this.
+
+        It used to take the round's first `button[aria-expanded]`, and `Round.tsx` has warned that
+        this is wrong for as long as the attribute has been there: a speaker name is a `UserCard`
+        trigger, which carries `aria-expanded` and comes first in the round. That was survivable only
+        while the name was hidden on most turns. It is drawn on every human turn now, so the loop
+        clicked the card, opened a hover panel, waited for an `aria-expanded` that would never be
+        `true` on the element it was watching, and photographed a round that never opened.
+      */
+      const header = round?.querySelector<HTMLButtonElement>("[data-round-header] button[aria-expanded]");
       const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]");
       if (header?.getAttribute("aria-expanded") === "true" && viewport) {
         // Far enough to take the round's prompt off the top, which is what leaves the header stuck.
@@ -5876,6 +5887,29 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-claude", tallRoundsTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * **The word at the end of each round header.** Three rounds, identical but for the lifecycle
+     * edge that closes them, each containing a failed tool call. What to look at:
+     *
+     * - three different verdicts — `done`, `cancelled`, `failed` — over three identical bodies, which
+     *   is only possible because the header reads the wire rather than the calls;
+     * - the first round saying `done` **with a failed step in it**, which is the case the old header
+     *   got wrong on every long round;
+     * - one red dot, on the round that actually broke, in the header and in the nav rail.
+     */
+    id: "session-round-outcomes",
+    title: "Session - how each round ended",
+    description:
+      "Three rounds that each contain a failed tool call and end differently: done, cancelled, "
+      + "failed. The header takes the word from the session's lifecycle edge, so a round that "
+      + "recovered from a failed step reads as done rather than as a failure.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", roundOutcomesTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
