@@ -57,22 +57,38 @@ describe("composer focus outline", () => {
   });
 
   /*
-   * The two cases below are the a11y half, and they are the ones that were missing.
+   * The card draws no ring of its own, and this is what pins that it stays that way.
    *
-   * Taking the vendor outline off the field is only safe while *something else* indicates focus, and
-   * the border alone could not: its state change is 2.45:1 on light and 2.66:1 on dark, under the
-   * 3:1 of WCAG 2.4.13, and unbounded below on a palette whose `--border` sits near `--card`. So the
-   * card draws `--ring`, the one token measured for this. Both assertions were watched failing
-   * against the unpatched branch: the first has no `outline:` in `COMPOSER_CARD` at all, the second
-   * finds the blanket `:focus:not(:focus-visible)` reset instead.
+   * A `--ring` outline lived here until 2026-09-02 and was taken out deliberately: the blue
+   * rectangle is the thing this card exists to replace, so raising one on every click defeated the
+   * shape it was built for. A firmer edge and a bevel are the whole indicator now, and that is a
+   * known WCAG 2.4.13
+   * shortfall -- the state change is 2.45:1 on light and 2.66:1 on dark against a 3:1 bar, and
+   * unbounded below on a palette whose `--border` sits near `--card`. Accepted, not overlooked;
+   * `composer-chrome.ts` carries the reasoning.
+   *
+   * So this case guards against the ring returning by reflex: a later pass that reads the 2.4.13
+   * note and "fixes" it with an outline fails here and goes and reads why first. If that gap is
+   * reopened the shape to reach for is a `--ring`-coloured edge, not a second rectangle.
    */
-  it("leaves the card drawing the measured ring while the field has focus", () => {
-    // `--ring` and not a `color-mix`, because only `--ring` carries a guaranteed fallback: a palette
-    // with no provably-visible colour gets `--ring-style: auto`, the UA's own two-tone ring.
+  it("draws no outline of its own, so focus never raises a rectangle", () => {
+    expect(COMPOSER_CARD).not.toContain("outline");
+    // And the two halves that carry it instead are actually in the string rather than merely
+    // described. `composer-edge.spec.ts` measures what the browser does with them.
     expect(COMPOSER_CARD).toContain(
-      "has-[textarea:focus]:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)]",
+      "has-[textarea:focus]:border-[color-mix(in_srgb,var(--border)_85%,var(--foreground))]",
     );
-    expect(COMPOSER_CARD).toContain("has-[textarea:focus]:[outline-offset:2px]");
+    expect(COMPOSER_CARD).toContain("has-[textarea:focus]:shadow-[inset_0_1px_2px_");
+  });
+
+  /*
+   * `box-shadow` is not a colour, so `transition-colors` would leave the bevel to snap in against
+   * an edge that eases over 150ms -- the exact mismatch a reader registers as a flicker even when
+   * they cannot say which property did it.
+   */
+  it("transitions the bevel as well as the edge", () => {
+    expect(COMPOSER_CARD).toContain("transition-[border-color,box-shadow]");
+    expect(COMPOSER_CARD.split(/\s+/)).not.toContain("transition-colors");
   });
 
   it("restores our own ring on the Radix triggers rather than deleting theirs", () => {
