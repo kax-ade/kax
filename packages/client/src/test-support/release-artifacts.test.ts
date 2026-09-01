@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../../..");
 const RELEASE_WORKFLOW = path.join(REPO_ROOT, ".github/workflows/release.yml");
 const MANIFEST_SCRIPT = path.join(REPO_ROOT, "packages/client/scripts/update-manifest.mjs");
+const SITE_SCRIPT = path.join(REPO_ROOT, "packages/client/scripts/build-download-site.mjs");
+const SITE_TEMPLATE = path.join(REPO_ROOT, "deploy/download-site");
 
 const scratch: string[] = [];
 afterAll(() => {
@@ -135,5 +137,108 @@ describe("the release uploads what each platform actually installs from", () => 
       "https://example.invalid/latest/Gear.Cadre_0.1.9_amd64.AppImage",
     );
     expect(manifest.platforms["linux-x86_64"].signature).toBe("dW50cnVzdGVkIGNvbW1lbnQ6");
+  });
+});
+
+/**
+ * **EdgeOne Pages refuses any file over 25 MB, and the AppImage is 91 MB.**
+ *
+ * So the mirror is a per-file decision rather than an all-or-nothing upload, and that decision has
+ * to be right in two places at once: the page must send people to GitHub for the file it does not
+ * hold, and the updater feed must do the same for the same file. A split that disagrees between
+ * them is the worst outcome — the page works, and the updater silently offers a URL that 404s.
+ *
+ * The threshold is exercised with files either side of it rather than asserted from a constant, so
+ * an off-by-one in the comparison shows up here instead of in a release.
+ */
+describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
+  const GITHUB_BASE = "https://github.com/o/r/releases/download/v0.1.9";
+  const SITE_BASE = "https://cdn.example.invalid";
+
+  /** Builds an artifact tree with one small and one deliberately oversized installer. */
+  function buildSite(appImageBytes: number) {
+    const dir = mkdtempSync(path.join(tmpdir(), "cadre-site-"));
+    scratch.push(dir);
+
+    const artifacts = path.join(dir, "artifacts");
+    mkdirSync(path.join(artifacts, "windows-x86_64"), { recursive: true });
+    mkdirSync(path.join(artifacts, "linux-x86_64"), { recursive: true });
+
+    const exe = path.join(artifacts, "windows-x86_64", "Gear.Cadre_0.1.9_x64-setup.exe");
+    const img = path.join(artifacts, "linux-x86_64", "Gear.Cadre_0.1.9_amd64.AppImage");
+    writeFileSync(exe, Buffer.alloc(1024, 1));
+    writeFileSync(img, Buffer.alloc(appImageBytes, 2));
+    writeFileSync(`${exe}.sig`, "sig\n");
+    writeFileSync(`${img}.sig`, "sig\n");
+
+    // The versioned feed the script rewrites rather than recomposes.
+    const feed = path.join(dir, "versioned.json");
+    writeFileSync(
+      feed,
+      JSON.stringify({
+        version: "0.1.9",
+        platforms: {
+          "windows-x86_64": { signature: "a", url: `${GITHUB_BASE}/Gear.Cadre_0.1.9_x64-setup.exe` },
+          "linux-x86_64": { signature: "b", url: `${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage` },
+        },
+      }),
+    );
+
+    const out = path.join(dir, "site");
+    execFileSync(
+      process.execPath,
+      [
+        SITE_SCRIPT,
+        "--version", "0.1.9",
+        "--dir", artifacts,
+        "--out", out,
+        "--template", SITE_TEMPLATE,
+        "--feed", feed,
+        "--site-base", SITE_BASE,
+        "--github-base", GITHUB_BASE,
+      ],
+      { stdio: "pipe" },
+    );
+
+    return {
+      out,
+      downloads: JSON.parse(readFileSync(path.join(out, "downloads.json"), "utf8")),
+      feed: JSON.parse(readFileSync(path.join(out, "latest.json"), "utf8")),
+      files: readdirSync(out),
+    };
+  }
+
+  it("leaves an oversized artifact on GitHub, in both the page and the feed", () => {
+    const { downloads, feed, files } = buildSite(26 * 1024 * 1024);
+
+    expect(files).not.toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+    expect(files).toContain("Gear.Cadre_0.1.9_x64-setup.exe");
+
+    const linux = downloads.platforms.find((p: { id: string }) => p.id === "linux-x86_64");
+    expect(linux.url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(linux.offsite).toBe("GitHub");
+
+    // The half that is easy to forget: the updater must be sent to the same place.
+    expect(feed.platforms["linux-x86_64"].url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(feed.platforms["windows-x86_64"].url).toBe(`${SITE_BASE}/Gear.Cadre_0.1.9_x64-setup.exe`);
+  });
+
+  it("mirrors an artifact that fits, and says so by omitting the offsite tag", () => {
+    const { downloads, feed, files } = buildSite(1024);
+
+    expect(files).toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+
+    const linux = downloads.platforms.find((p: { id: string }) => p.id === "linux-x86_64");
+    expect(linux.url).toBe("./Gear.Cadre_0.1.9_amd64.AppImage");
+    expect(linux.offsite).toBeUndefined();
+    expect(feed.platforms["linux-x86_64"].url).toBe(`${SITE_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+  });
+
+  it("ships the page and its host config beside the artifacts", () => {
+    // `edgeone.json` has to sit at the ROOT of the upload or EdgeOne ignores it, which is how the
+    // cache headers on the installers go missing without anything failing.
+    const { files } = buildSite(1024);
+    expect(files).toContain("index.html");
+    expect(files).toContain("edgeone.json");
   });
 });

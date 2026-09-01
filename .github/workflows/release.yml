@@ -461,11 +461,23 @@ jobs:
           # committed config carries `""` on purpose, so without the override above it fails with
           # `failed to decode pubkey: Missing comment in public key` - an empty string is valid
           # base64 that decodes to nothing. One secret feeds both, so they cannot disagree.
-          # The literal `latest` tag, not `/releases/latest/download/` - that path is GitHub's
-          # "most recent release" redirect, which resolves by release order rather than by name and
-          # would silently follow any other release someone published. This URL names exactly the
-          # one thing the publish step writes.
-          CADRE_UPDATE_FEED_URL: https://github.com/${{ env.RELEASES_REPO }}/releases/download/latest/latest.json
+          # **The EdgeOne mirror when it is configured, GitHub otherwise**, because this is the one
+          # URL a client cannot be told about later: it is compiled in, so whatever is chosen here
+          # is what that build polls for the rest of its life. Users on the network this project is
+          # developed on reach GitHub slowly and unreliably, and an update check that times out is
+          # an update that never happens.
+          #
+          # **Both feeds are published on every release and must stay that way.** Every build
+          # shipped before this line changed polls the GitHub URL forever, so retiring it would
+          # silently freeze those installs - the updater reports no error when a feed simply stops
+          # being updated. The two manifests differ only in where the bytes are served from; the
+          # signatures are over the artifact, so either is verifiable against the same key.
+          #
+          # On the GitHub side: the literal `latest` tag, not `/releases/latest/download/` - that
+          # path is GitHub's "most recent release" redirect, which resolves by release order rather
+          # than by name and would silently follow any other release someone published. This URL
+          # names exactly the one thing the publish step writes.
+          CADRE_UPDATE_FEED_URL: ${{ vars.CADRE_DOWNLOAD_SITE_BASE != '' && format('{0}/latest.json', vars.CADRE_DOWNLOAD_SITE_BASE) || format('https://github.com/{0}/releases/download/latest/latest.json', env.RELEASES_REPO) }}
           CADRE_UPDATE_PUBKEY: ${{ secrets.CADRE_UPDATE_PUBKEY }}
           # The relay this distribution offers at sign-in, matching `installer.yml` - and that
           # "matching" is load-bearing rather than decorative, which is how this line came to be
@@ -540,6 +552,14 @@ jobs:
     # and that `scripts/check-workflow-runner-tools.mjs` exists to catch. Do not "align" it.
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # **Job level, not step level, and that is forced rather than stylistic**: the `secrets` context
+    # is not available in a step's `if:`, so a step cannot ask whether its own credential exists. A
+    # job-level `env` can, and `env` *is* readable from a step `if`. Both mirror steps below gate on
+    # these, so a fork with neither set publishes to GitHub exactly as before instead of failing in
+    # a step it has no credentials for.
+    env:
+      HAVE_EDGEONE_TOKEN: ${{ secrets.EDGEONE_API_TOKEN != '' }}
+      SITE_BASE: ${{ vars.CADRE_DOWNLOAD_SITE_BASE }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -684,3 +704,74 @@ jobs:
             echo "- archive: https://github.com/${RELEASES_REPO}/releases/tag/v${version}"
             echo "- alias:   https://github.com/${RELEASES_REPO}/releases/tag/${RELEASE_TAG}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # ------------------------------------------------------------------ EdgeOne: the fast mirror
+      #
+      # **GitHub is the source of truth; this is a CDN in front of it for the network most of these
+      # users are on.** Downloads from `github.com` are slow to unreachable there - the same
+      # throttling that makes `actions/checkout` fail on the Linux runner - so the release page and
+      # the artifacts small enough to carry are mirrored onto Tencent EdgeOne Pages.
+      #
+      # `build-download-site.mjs` measures every artifact against EdgeOne's **25 MB per-file
+      # ceiling** and mirrors only what fits. Today that is the Windows installer, the `.dmg` and
+      # the macOS updater tarball; the 91 MB AppImage keeps its GitHub URL and the page says so.
+      # A per-file decision rather than a hard cap check, because an installer that grows past
+      # 25 MB should become a slower download and a line in the log, not a failed release.
+      #
+      # **Gated on two settings existing rather than assumed**, so a fork - or this repository
+      # before the site's custom domain is bound - publishes to GitHub exactly as before instead of
+      # failing in a step it has no credentials for. `vars.CADRE_DOWNLOAD_SITE_BASE` is the public
+      # origin (EdgeOne's preset `*.edgeone.cool` domain answers 401 to the world, so this only
+      # becomes useful once a real domain is attached in the console).
+      - name: Mirror the release to EdgeOne Pages
+        if: ${{ env.SITE_BASE != '' && env.HAVE_EDGEONE_TOKEN == 'true' }}
+        shell: bash
+        env:
+          EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+          # The project must already exist and be of the **direct upload** type. `deploy -n` CREATES
+          # a project when the name is free, so a typo here does not fail - it silently publishes a
+          # perfectly good release to a new empty project nobody is looking at.
+          SITE_PROJECT: ${{ vars.CADRE_DOWNLOAD_SITE_PROJECT || 'gear-cadre' }}
+        run: |
+          set -euo pipefail
+          version="${{ needs.version.outputs.version }}"
+          node packages/client/scripts/build-download-site.mjs \
+            --version "$version" \
+            --dir artifacts \
+            --out "$RUNNER_TEMP"/site \
+            --template deploy/download-site \
+            --feed "$RUNNER_TEMP"/latest.versioned.json \
+            --site-base "$SITE_BASE" \
+            --github-base "https://github.com/${RELEASES_REPO}/releases/download/v${version}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Pinned: an unpinned `npx edgeone` is a floating dependency in the publish path of a
+          # release. Same reasoning as the SHA pins on every action above.
+          npx --yes edgeone@1.6.21 makers deploy "$RUNNER_TEMP"/site \
+            -n "$SITE_PROJECT" -t "$EDGEONE_API_TOKEN" -e production
+
+          echo "- mirror:  ${SITE_BASE}" >> "$GITHUB_STEP_SUMMARY"
+
+      # Proves the mirror serves *this* build rather than that the upload returned 0. Reads the
+      # manifest the deploy just published and compares its version; a stale CDN edge or a deploy
+      # that landed in the wrong project both show up here as a mismatch.
+      - name: Verify the mirror serves this build
+        if: ${{ env.SITE_BASE != '' && env.HAVE_EDGEONE_TOKEN == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          want="${{ needs.version.outputs.version }}"
+          for attempt in 1 2 3 4 5 6; do
+            got=$(curl -fsS --max-time 20 "${SITE_BASE}/downloads.json" \
+              | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+                  try { process.stdout.write(String(JSON.parse(s).version||'')); } catch { process.stdout.write(''); }
+                });") || got=""
+            if [ "$got" = "$want" ]; then
+              echo "${SITE_BASE} serves $got"
+              exit 0
+            fi
+            echo "attempt $attempt: serves ${got:-<nothing>}, want $want - waiting for propagation"
+            sleep 20
+          done
+          echo "::error::${SITE_BASE} does not serve $want" >&2
+          exit 1

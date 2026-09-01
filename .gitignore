@@ -65,3 +65,8 @@ crates/rust-vectors.json
 # there; a run started from the repo root writes here instead, which is how `.last-run.json`
 # reached a commit.
 test-results/
+
+# The EdgeOne CLI caches the project it last deployed to here, in whatever directory it was
+# invoked from. It holds no secret - a name and a project id - but it is local state, and the
+# release workflow passes the project explicitly with `-n`, so nothing reads a committed copy.
+.edgeone/
