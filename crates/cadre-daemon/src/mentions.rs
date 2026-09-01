@@ -203,7 +203,7 @@ fn one_line(value: &str) -> String {
 /// Names go through [`defang`] *and* lose their control characters. A newline in a name has no
 /// legitimate meaning, and on the `pty` path it would submit the prompt where it sits — so unlike
 /// message text, where newlines are ordinary, here they are collapsed away entirely.
-fn one_line_name(name: &str) -> String {
+pub(crate) fn one_line_name(name: &str) -> String {
     one_line(name)
 }
 

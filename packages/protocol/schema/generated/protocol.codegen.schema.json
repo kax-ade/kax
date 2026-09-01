@@ -996,6 +996,15 @@
           "$ref": "#/$defs/SessionInput"
         },
         {
+          "$ref": "#/$defs/SessionQueueRemove"
+        },
+        {
+          "$ref": "#/$defs/SessionQueueClear"
+        },
+        {
+          "$ref": "#/$defs/SessionQueueFlush"
+        },
+        {
           "$ref": "#/$defs/PermissionDecision"
         },
         {
@@ -1243,6 +1252,9 @@
         },
         {
           "$ref": "#/$defs/MentionState"
+        },
+        {
+          "$ref": "#/$defs/QueueState"
         },
         {
           "$ref": "#/$defs/Turn"
@@ -2666,7 +2678,8 @@
         "local_command_stdout",
         "interrupted",
         "agents_instructions",
-        "human_side_conversation"
+        "human_side_conversation",
+        "queued_attribution"
       ]
     },
     "InviteCreateRequest": {
@@ -4775,6 +4788,62 @@
         }
       ]
     },
+    "QueueEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/QueuedMessageId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "name": {
+          "$ref": "#/$defs/DisplayName"
+        },
+        "text": {
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "text",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "QueueState": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "queue.state"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueueEntry"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "QueuedMessageId": {
+      "type": "string",
+      "minLength": 1
+    },
     "RebindActor": {
       "type": "object",
       "properties": {
@@ -5859,6 +5928,10 @@
             "$ref": "#/$defs/MentionRef"
           },
           "default": []
+        },
+        "queueWhenBusy": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -6051,6 +6124,73 @@
           "pid": false
         }
       }
+    },
+    "SessionQueueClear": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.queue.clear"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionQueueFlush": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.queue.flush"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionQueueRemove": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.queue.remove"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "queuedId": {
+          "$ref": "#/$defs/QueuedMessageId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "queuedId"
+      ],
+      "additionalProperties": false
     },
     "SessionRebind": {
       "type": "object",

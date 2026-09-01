@@ -285,6 +285,7 @@ impl Session {
             r#type: SessionInput::TYPE.to_string(),
             user_id: self.user_id.clone(),
             mentions: vec![],
+            queue_when_busy: false,
         }));
     }
 
@@ -1189,7 +1190,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-1", "userId": "u",
-                "text": "hello", "clientMsgId": "u-0", "mentions": [],
+                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
             }))
         );
 
@@ -1237,7 +1238,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-9", "userId": "u",
-                "text": "early", "clientMsgId": "u-0", "mentions": [],
+                "text": "early", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
             }))
         );
         harness.end().await;
@@ -1271,7 +1272,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-existing", "userId": "u",
-                "text": "hello", "clientMsgId": "u-0", "mentions": [],
+                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
             }))
         );
 
@@ -1667,7 +1668,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-remote", "userId": "u",
-                "text": "the first thing the user types", "clientMsgId": "u-0", "mentions": [],
+                "text": "the first thing the user types", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
             })),
             "and the line it buffered must reach the session"
         );
@@ -2020,7 +2021,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-remote", "userId": "u",
-                "text": "the only thing the user piped in", "clientMsgId": "u-0", "mentions": [],
+                "text": "the only thing the user piped in", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
             })),
             "the piped line must reach the session the spawn created"
         );

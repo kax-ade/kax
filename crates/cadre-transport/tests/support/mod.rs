@@ -133,6 +133,7 @@ pub fn input() -> ClientCommand {
         text: "hi".to_owned(),
         client_msg_id: "c-1".to_owned(),
         mentions: vec![],
+        queue_when_busy: false,
     })
 }
 

@@ -32,6 +32,14 @@ export const UserId = z.string().min(1);
 export const MachineId = z.string().min(1);
 export const RequestId = z.string().min(1);
 export const ClientMsgId = z.string().min(1);
+/**
+ * The handle for one message waiting in a session's send queue.
+ *
+ * **Minted by the daemon, not by the client that queued it**, unlike {@link ClientMsgId}. The queue
+ * is shared session state that every viewer sees and any of its members may name, so its ids have
+ * to be unique across senders rather than merely unique to one client's counter.
+ */
+export const QueuedMessageId = z.string().min(1);
 export const DisplayName = z.string().min(1);
 
 export const Timestamp = z.string().datetime({ offset: true });

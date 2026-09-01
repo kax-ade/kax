@@ -158,6 +158,7 @@ fn a_command() -> ClientCommand {
         text: "over tls".to_owned(),
         client_msg_id: "c-tls".to_owned(),
         mentions: vec![],
+        queue_when_busy: false,
     })
 }
 

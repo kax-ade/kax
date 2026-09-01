@@ -14,7 +14,8 @@ use cadre_protocol::generated::{
     BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
     PermissionDecisionScope,
     PermissionWithdrawalCause, RebindTarget, Role, SessionActivityState, SessionInput,
-    SessionInterrupt, SessionLifecycleChange, SessionMode, SessionSpawn, SessionState,
+    SessionInterrupt, SessionLifecycleChange, SessionMode, SessionQueueClear, SessionQueueFlush,
+    SessionQueueRemove, SessionSpawn, SessionState,
     SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
@@ -983,6 +984,67 @@ impl SessionManager {
                     // that will never settle.
                     return Next::Done;
                 }
+                // ------------------------------------------------------------- the send queue
+                //
+                // **After the mention check and before everything else.** A message naming a
+                // colleague was addressed to a human and must reach them now, so it takes the held
+                // path above and never arrives here; and a message that is about to wait for a turn
+                // boundary must not drain the held exchange, which belongs to whichever turn
+                // actually reaches the agent.
+                //
+                // `sdk` bindings only. In `pty` mode the vendor's own TUI implements this feature —
+                // typing at a busy `claude` or `codex` queues in the CLI — so a second queue here
+                // would hold a message the terminal was ready to accept. See the design doc.
+                if command.queue_when_busy && !has_terminal {
+                    let busy = state
+                        .sessions
+                        .get(&session_id)
+                        .is_some_and(|s| *s.lifecycle.state() != SessionActivityState::Idle);
+                    if busy {
+                        let now = state.now();
+                        let queued = state
+                            .sessions
+                            .get_mut(&session_id)
+                            .map(|s| s.enqueue(&who.user_id, &who.name, &command.text, &now));
+                        match queued {
+                            Some(Ok(())) => {
+                                // **D4 applies to a queued message too.** The badge tracks whether
+                                // its owner has spoken, and somebody who answers their colleague by
+                                // queueing a turn has spoken — leaving it lit until the flush would
+                                // badge them for a reply they already wrote.
+                                let cleared = state
+                                    .sessions
+                                    .get_mut(&session_id)
+                                    .is_some_and(|s| s.clear_pending(&who.user_id));
+                                if cleared {
+                                    state.emit_mention_state(&session_id);
+                                }
+                                // Nothing enters the numbered stream: this has not been said to the
+                                // agent, and the archive records what the agent saw. The queue is
+                                // out-of-band state instead, which is also why it is broadcast
+                                // rather than replied — see `State::emit_queue_state`.
+                                state.emit_queue_state(&session_id);
+                                return Next::Done;
+                            }
+                            // Refused, never silently dropped. A cap that discarded the oldest
+                            // would delete something a person is still waiting to say, which is the
+                            // stranded-queue defect this whole feature is designed against. The
+                            // `clientMsgId` echo is what hands the draft back to them.
+                            Some(Err(refusal)) => {
+                                state.reply_error(
+                                    ctx,
+                                    &session_id,
+                                    &refusal.message(),
+                                    Some(&msg_id),
+                                );
+                                return Next::Done;
+                            }
+                            // The session went between the lookup above and here. Fall through to
+                            // the ordinary paths, which refuse it with their own words.
+                            None => {}
+                        }
+                    }
+                }
                 // Not held, so this message is the one that flushes. Drained under the same lock
                 // that logged it, so two senders racing cannot both carry the same exchange.
                 let (carried, omitted) = state
@@ -990,6 +1052,20 @@ impl SessionManager {
                     .get_mut(&session_id)
                     .map(Session::drain_held)
                     .unwrap_or_default();
+                // **The send queue drains ahead of whoever types next**, which is the same rule as
+                // the line above and is what keeps a held queue from being stranded. It can only be
+                // non-empty here after a settle this design does not flush on — `cancelled`,
+                // `error`, `exited`, `stopped`, `rebound` — so this is the recovery path for
+                // exactly those, and it needs no separate gesture: the next thing anybody says
+                // carries them.
+                let queued = state
+                    .sessions
+                    .get_mut(&session_id)
+                    .map(Session::drain_queued)
+                    .unwrap_or_default();
+                if !queued.is_empty() {
+                    state.emit_queue_state(&session_id);
+                }
                 if let Some(session) = state.sessions.get_mut(&session_id) {
                     if session.clear_pending(&who.user_id) {
                         state.emit_mention_state(&session_id);
@@ -1039,6 +1115,20 @@ impl SessionManager {
                         Some(carry) => format!("{carry}{}", command.text),
                         None => command.text.clone(),
                     };
+                    // **A terminal never *accepts* into the queue, but it can inherit one.** The
+                    // enqueue arm above is gated on `!has_terminal`, so the only way a `pty` session
+                    // holds queued messages is a T1 rebind out of `sdk` mode while some were
+                    // waiting: that settles with `rebound`, which this design holds rather than
+                    // flushes. Carrying them here is what stops them being stranded by a mode
+                    // change nobody connected to them.
+                    //
+                    // Flattened for the same reason the carry above is — a newline submits the
+                    // prompt — and **not** logged, because R2 makes the tail the sole writer of a
+                    // turn that is really typed into the CLI, and this text is.
+                    let to_send = match crate::queue::carry_line(&queued) {
+                        Some(carry) => format!("{carry}{to_send}"),
+                        None => to_send,
+                    };
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
                     // session's stream to correct and must stay addressed to the sender.
                     return Next::Deliver(agent, false, to_send);
@@ -1073,7 +1163,18 @@ impl SessionManager {
                         "chars": to_send.chars().count() - command.text.chars().count(),
                     }]);
                 }
+                // **The queue's own turns are logged before this one and go in front of it.** Each
+                // keeps its author and its own text, so the transcript reads as the three sentences
+                // three people wrote rather than as one merged blob attributed to whoever typed
+                // last — which is the same reason the multi-author case labels them for the model.
+                // Emitted before this message's `user_message` so the log order is the send order.
+                let queued_text = state.emit_queued(&session_id, &queued);
                 state.emit_session_event(&session_id, EventKind::UserMessage, data);
+                let to_send = if queued_text.is_empty() {
+                    to_send
+                } else {
+                    format!("{queued_text}\n\n{to_send}")
+                };
                 // The lease is advisory in `sdk` mode and is *not* claimed here — only re-armed for
                 // the person who already holds it, so a turn does not lapse mid-conversation.
                 let held = state
@@ -1332,6 +1433,203 @@ impl SessionManager {
                 "the turn holding this call was interrupted",
             );
         });
+    }
+
+    /// `session.queue.remove` — drop one of the caller's own queued messages.
+    ///
+    /// **Silent on every miss**, and that is the contract rather than laziness. A `remove` races the
+    /// flush that would have delivered the message, and the loser of that race asked for something
+    /// that has already happened; answering it with an error would put a failure on screen for a
+    /// user whose message was in fact sent. An id belonging to somebody else misses for the same
+    /// reason it is not authorised: see `Session::remove_queued`.
+    pub(crate) fn queue_remove(&self, command: SessionQueueRemove, ctx: &ReplyContext) {
+        self.inner.with_state(|state| {
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
+                return;
+            }
+            let removed = state
+                .sessions
+                .get_mut(&command.session_id)
+                .is_some_and(|s| s.remove_queued(&command.queued_id, &who.user_id));
+            if removed {
+                state.emit_queue_state(&command.session_id);
+            }
+        });
+    }
+
+    /// `session.queue.clear` — drop everything the caller has queued on this session.
+    pub(crate) fn queue_clear(&self, command: SessionQueueClear, ctx: &ReplyContext) {
+        self.inner.with_state(|state| {
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
+                return;
+            }
+            let cleared = state
+                .sessions
+                .get_mut(&command.session_id)
+                .is_some_and(|s| s.clear_queued(&who.user_id));
+            if cleared {
+                state.emit_queue_state(&command.session_id);
+            }
+        });
+    }
+
+    /// `session.queue.flush` — stop the turn in progress, then send everything queued.
+    ///
+    /// The gesture both vendor CLIs already have: Claude binds it to Enter on an empty composer
+    /// (`input_send_queued_now`, which interrupts first), Codex to Esc ("press esc to interrupt and
+    /// send immediately"). It is a command of its own rather than a flag on `session.interrupt`
+    /// because an interrupt with nothing queued must keep meaning what it means today, and because
+    /// in a shared session one person's Stop must not fire another person's queued message.
+    ///
+    /// **Interrupt then flush, and the order is the whole of it.** Sending into a running turn is
+    /// exactly what the queue exists to avoid — `turn/start` would be refused by Codex's
+    /// app-server, and an SDK frame would land in the CLI's own queue where CADRE cannot see it.
+    /// The interrupt settles the lifecycle to `idle` with `cancelled`, which this design does not
+    /// auto-flush on; this call is the person saying they meant it.
+    ///
+    /// Idle is not a refusal, for the same reason [`Self::interrupt`] says so: the adapter's
+    /// `interrupt` is a no-op with nothing to stop, and this is also how a queue held by an `error`
+    /// or `cancelled` settle is released.
+    pub(crate) async fn queue_flush(&self, command: SessionQueueFlush, ctx: &ReplyContext) {
+        let session_id = command.session_id.clone();
+        let agent = self.inner.with_state(|state| {
+            if !state.summaries.contains_key(&session_id) {
+                state.reply_error(ctx, &session_id, &format!("unknown session {session_id}"), None);
+                return None;
+            }
+            // The same order `input` and `interrupt` use: unknown, then state, then role.
+            match state.state_of(&session_id) {
+                SessionState::Occupied => {
+                    let message = state.occupied_refusal(&session_id);
+                    state.reply_error(ctx, &session_id, &message, None);
+                    return None;
+                }
+                // No awakening, unlike `input`. Waking a process in order to hand it a queue is a
+                // thing to ask for explicitly, and sending an ordinary message is how you ask —
+                // that path awakens and drains the queue in front of itself.
+                SessionState::Dead => {
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "the session is not running, so the queued messages were not sent",
+                        None,
+                    );
+                    return None;
+                }
+                SessionState::Alive => {}
+            }
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.effective_role(&session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &session_id, "observer role is read-only", None);
+                return None;
+            }
+            let session = state.sessions.get(&session_id)?;
+            if *session.lifecycle.state() == SessionActivityState::Idle {
+                // Nothing to stop. Not a refusal — see the docstring, and `interrupt`'s own
+                // "Idle is not a refusal". The flush below is the whole request in that case.
+                return None;
+            }
+            Some(Arc::clone(&session.agent))
+        });
+        if let Some(agent) = agent {
+            agent.interrupt().await;
+            self.inner.with_state(|state| {
+                state.note_operation(&session_id, LifecycleOperation::Interrupt);
+                // The same sweep `interrupt` performs, and for the same reason: a question the
+                // abandoned turn was holding must not stay actionable.
+                state.withdraw_pending(
+                    &session_id,
+                    &PermissionWithdrawalCause::Cancelled,
+                    "the turn holding this call was interrupted to send queued messages",
+                );
+            });
+        }
+        self.flush_queue(&session_id).await;
+    }
+
+    /// Run whatever `State::flush_due` has armed. Idempotent, and a no-op almost every time.
+    ///
+    /// **Called from every async path that can reach `publish_state`**, which today is the agent
+    /// pump and the command dispatcher. Only an `end_turn` arms the list and only an adapter can
+    /// produce one, so in practice the dispatcher never finds anything — but "the list is drained
+    /// wherever it can be filled" is a property worth having outright rather than one that depends
+    /// on remembering which paths those are. An arm nobody drained would fire late, into a session
+    /// that had moved on.
+    pub(crate) async fn run_due_flushes(&self) {
+        let due = self.inner.with_state(crate::state::State::take_flush_due);
+        for session_id in &due {
+            self.flush_queue(session_id).await;
+        }
+    }
+
+    /// Deliver everything queued as one turn. The shared tail of every release path.
+    ///
+    /// **Doing nothing is the ordinary outcome and must stay cheap**: this is called on every
+    /// `end_turn` of every session, and it races an ordinary send that drains the same queue in
+    /// front of itself. Both re-read under the state lock, so whichever arrives second finds it
+    /// empty and returns.
+    pub(crate) async fn flush_queue(&self, session_id: &str) {
+        // The agent, what to send it, and whether a refusal is this session's news.
+        let next = self.inner.with_state(|state| {
+            // The agent is resolved **before** anything is drained. Draining first and then finding
+            // no session would delete messages nobody had been given, which is precisely the
+            // stranding this feature exists to prevent.
+            let agent = state.sessions.get(session_id).map(|s| Arc::clone(&s.agent))?;
+            if state.sessions.get(session_id).is_none_or(|s| s.queued().is_empty()) {
+                return None;
+            }
+            // Read before the `user_message`s below, because they are what changes it — the same
+            // rule and the same wording as `input`'s. A flush that did not start the turn must not
+            // settle it on a refusal.
+            let started_the_turn = state
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| *s.lifecycle.state() == SessionActivityState::Idle);
+            let queued =
+                state.sessions.get_mut(session_id).map(Session::drain_queued).unwrap_or_default();
+            state.emit_queue_state(session_id);
+            // The held exchange rides with the flush, because the flush *is* the next thing
+            // addressed to the agent — the same claim `input` makes for an ordinary send.
+            let (carried, omitted) =
+                state.sessions.get_mut(session_id).map(Session::drain_held).unwrap_or_default();
+            let queued_text = state.emit_queued(session_id, &queued);
+            let to_send = match crate::mentions::carry_block(&carried, omitted) {
+                Some(carry) => format!("{carry}{queued_text}"),
+                None => queued_text,
+            };
+            Some((agent, to_send, started_the_turn))
+        });
+        let Some((agent, to_send, started_the_turn)) = next else { return };
+        match agent.send(&to_send).await {
+            Ok(()) => self.inner.with_state(|state| {
+                state.note_operation(session_id, LifecycleOperation::Send);
+            }),
+            // Logged rather than replied, which is the one way this differs from `input`'s refusal
+            // and follows from having no sender to reply to: a flush answers a turn boundary, not a
+            // command. The `user_message`s are already in the numbered stream, so the correction
+            // has to be too — the same rule, stated at `input`'s own `Err` arm.
+            //
+            // The text is not lost with the delivery: it is in the log, where every viewer and the
+            // archive can read it.
+            Err(err) => self.inner.with_state(|state| {
+                if started_the_turn {
+                    state.emit_session_event(
+                        session_id,
+                        EventKind::Error,
+                        json!({
+                            "message": format!(
+                                "the queued messages were not delivered to the agent, so no turn \
+                                 started: {err}"
+                            )
+                        }),
+                    );
+                }
+            }),
+        }
     }
 
     /// Bring a conversation nothing is executing under a binding of this daemon's — **in place**.

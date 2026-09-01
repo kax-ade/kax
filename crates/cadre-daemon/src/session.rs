@@ -129,6 +129,74 @@ pub(crate) struct Session {
     /// worse failure than admitting a gap. Reset by `drain_held`, because the count describes the
     /// batch being handed over and not the session's history.
     held_omitted: usize,
+    /// Messages accepted while the agent was busy, waiting for a turn boundary.
+    ///
+    /// **A different queue from [`Self::held`], and the two must not be confused.** A held message
+    /// was addressed to a *colleague* and is logged immediately — the agent is deliberately never
+    /// told. A queued message is addressed to the *agent* and is deliberately not logged yet,
+    /// because it has not been said to anybody. So one lives in the numbered stream and the other
+    /// lives only here, and a message naming a colleague takes the held path and never reaches this
+    /// vector at all.
+    queued: Vec<QueuedMessage>,
+    /// Running total of `queued`'s text, for [`QUEUE_BYTES_LIMIT`]. Maintained rather than
+    /// recomputed: the cap is consulted on every send, and recomputing would walk the whole queue
+    /// each time.
+    queued_bytes: usize,
+    /// Monotonic within a session, for minting [`QueuedMessage::id`]. See [`Session::enqueue`].
+    queued_counter: u64,
+}
+
+/// One message waiting for a turn boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QueuedMessage {
+    /// Unique within this session, and **minted here rather than taken from `clientMsgId`**: the
+    /// queue is shared state that any member may name, so a client-side counter is not a namespace
+    /// two senders can share.
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub text: String,
+    pub at: String,
+}
+
+/// How many messages one session will hold for a turn boundary.
+///
+/// **The cap refuses rather than dropping**, which is the opposite of [`HELD_LIMIT`] and is the one
+/// place these two queues deliberately disagree. A held message that falls off the carry is still
+/// in the transcript, so the humans lose nothing; a queued message exists *only* here, so dropping
+/// one would delete something a person is still waiting to say — the silently-stranded-queue defect
+/// that dominates the Codex tracker (openai/codex#15842, #37974). See the design doc.
+///
+/// Thirty-two is far above the handful anyone types while waiting, and low enough to bound a
+/// session that is being written to by a script.
+pub(crate) const QUEUE_LIMIT: usize = 32;
+
+/// The other axis of the same cap, because a count alone is not a memory bound — one pasted file is
+/// worth thirty typed sentences. Sized like the replay ring's own two-axis cap.
+pub(crate) const QUEUE_BYTES_LIMIT: usize = 256 * 1024;
+
+/// What a refused enqueue says, and why the caller is being refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueueRefusal {
+    TooMany,
+    TooLarge,
+}
+
+impl QueueRefusal {
+    /// The sentence the sender sees. Names the limit, because "the queue is full" leaves a person
+    /// with no idea whether to wait a second or delete something.
+    pub fn message(self) -> String {
+        match self {
+            Self::TooMany => format!(
+                "this session already has {QUEUE_LIMIT} messages waiting for the agent, so yours \
+                 was not queued"
+            ),
+            Self::TooLarge => format!(
+                "the messages waiting for the agent would exceed {} KiB, so yours was not queued",
+                QUEUE_BYTES_LIMIT / 1024
+            ),
+        }
+    }
 }
 
 /// How many held messages a session keeps.
@@ -178,6 +246,9 @@ impl Session {
             mentions_seeded: false,
             mentions_cleared: std::collections::BTreeSet::new(),
             held_omitted: 0,
+            queued: Vec::new(),
+            queued_bytes: 0,
+            queued_counter: 0,
         };
         for entry in options.seed {
             session.buffer_bytes += entry.bytes;
@@ -399,6 +470,80 @@ impl Session {
     /// state lock is released.
     pub fn pending_mentions(&self) -> BTreeMap<String, i64> {
         self.pending.clone()
+    }
+
+    // ----------------------------------------------------------------- the send queue
+
+    /// Park a message until the agent is between turns. `Err` when a cap refuses it.
+    ///
+    /// Refusing is the whole contract here; see [`QUEUE_LIMIT`]. The caller turns the refusal into
+    /// the ordinary `clientMsgId`-addressed error, which is what hands the draft back to whoever
+    /// typed it.
+    pub fn enqueue(
+        &mut self,
+        user_id: &str,
+        name: &str,
+        text: &str,
+        at: &str,
+    ) -> Result<(), QueueRefusal> {
+        if self.queued.len() >= QUEUE_LIMIT {
+            return Err(QueueRefusal::TooMany);
+        }
+        // Checked against the *sum*, not against this message alone: the limit is on what the queue
+        // holds, and a first message larger than the whole budget is refused by the same arm.
+        if self.queued_bytes.saturating_add(text.len()) > QUEUE_BYTES_LIMIT {
+            return Err(QueueRefusal::TooLarge);
+        }
+        self.queued_counter += 1;
+        // Session-scoped and monotonic. Not a uuid: this never leaves the session it belongs to,
+        // and a readable id is worth more in a log than an opaque one.
+        let id = format!("{}-q{}", self.session_id, self.queued_counter);
+        self.queued_bytes += text.len();
+        self.queued.push(QueuedMessage {
+            id,
+            user_id: user_id.to_string(),
+            name: name.to_string(),
+            text: text.to_string(),
+            at: at.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Take everything waiting, leaving the queue empty.
+    pub fn drain_queued(&mut self) -> Vec<QueuedMessage> {
+        self.queued_bytes = 0;
+        std::mem::take(&mut self.queued)
+    }
+
+    /// Drop one message, but only if `user_id` is the person who queued it; `true` if it went.
+    ///
+    /// **Own messages only.** Removing a colleague's queued message is invisible to them and buys
+    /// nothing — the queue drains by itself — so the ownership test is the whole authorisation here
+    /// and no role table is consulted. An unknown id is `false` rather than an error: a `remove`
+    /// races the flush that would have delivered it, and the loser of that race asked for something
+    /// that has already happened.
+    pub fn remove_queued(&mut self, id: &str, user_id: &str) -> bool {
+        let Some(at) = self.queued.iter().position(|m| m.id == id && m.user_id == user_id) else {
+            return false;
+        };
+        let removed = self.queued.remove(at);
+        self.queued_bytes = self.queued_bytes.saturating_sub(removed.text.len());
+        true
+    }
+
+    /// Drop every message `user_id` queued; `true` if anything went.
+    pub fn clear_queued(&mut self, user_id: &str) -> bool {
+        let before = self.queued.len();
+        self.queued.retain(|m| m.user_id != user_id);
+        if self.queued.len() == before {
+            return false;
+        }
+        self.queued_bytes = self.queued.iter().map(|m| m.text.len()).sum();
+        true
+    }
+
+    pub fn queued(&self) -> &[QueuedMessage] {
+        &self.queued
     }
 
     /// The replay ring, for handing to the session that replaces this one across a rebind.
