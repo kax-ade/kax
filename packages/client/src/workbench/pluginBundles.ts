@@ -44,7 +44,7 @@ import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plu
  * a rollup input in `vite.config.ts`, so it exists as a real document in both the desktop bundle
  * and the web build.
  */
-export const ASSET_STUDIO_BUNDLE_URL = "/asset-studio.html";
+export const ASSET_STUDIO_BUNDLE_URL = "/plugin-frames/asset-studio.html";
 
 /**
  * Every editor contribution this build ships a bundle for. A `Map` with literal keys and literal

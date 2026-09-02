@@ -6,7 +6,7 @@
  * `pluginBridge.test.ts` covers the message channel this pane wires up.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
@@ -23,6 +23,29 @@ import {
   setMachinePlugins,
 } from "./pluginRegistry.js";
 import { ASSET_STUDIO_BUNDLE_URL } from "./pluginBundles.js";
+
+const FRAME_DOC = "<!doctype html><title>plugin frame fixture</title>";
+
+/*
+  jsdom navigates an iframe to `about:blank` and fires `load` the moment `srcdoc` is assigned, which
+  a browser does not do for a frame whose document is set before insertion -- and a second `load`
+  is exactly what the bridge treats as the document being replaced. So `srcdoc` is kept off the DOM
+  here and read back through the same property the pane wrote. jsdom still fires one `load` when a
+  frame is *attached* (as a browser does for the `srcdoc` document); `loadFrame` waits for that one
+  where the host is in the document and dispatches its own where it is not.
+*/
+const srcdocs = new WeakMap<HTMLIFrameElement, string>();
+beforeAll(() => {
+  Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+    configurable: true,
+    get(this: HTMLIFrameElement) {
+      return srcdocs.get(this) ?? "";
+    },
+    set(this: HTMLIFrameElement, value: string) {
+      srcdocs.set(this, value);
+    },
+  });
+});
 import {
   resetPluginAssetOriginForTest,
   setPluginAssetOriginForTest,
@@ -124,7 +147,7 @@ describe("PluginFrameController", () => {
   // itself -- "pending" holding the frame back, "isolated" composing the loopback URL, "blocked"
   // refusing forever -- is its own describe block below.
   beforeEach(() => {
-    setPluginAssetOriginForTest({ kind: "same-origin" });
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC });
   });
 
   afterEach(() => {
@@ -249,7 +272,7 @@ describe("PluginFrameController", () => {
    * every call to match. The `load` event is dispatched by hand because jsdom fetches no
    * subresources, so nothing here ever loads on its own.
    */
-  function loadFrame(iframe: HTMLIFrameElement): LoadedFrame {
+  async function loadFrame(iframe: HTMLIFrameElement): Promise<LoadedFrame> {
     const contentWindow = iframe.contentWindow!;
     const original = contentWindow.postMessage.bind(contentWindow);
     let loaded: LoadedFrame | undefined;
@@ -258,7 +281,12 @@ describe("PluginFrameController", () => {
       if (sent instanceof MessagePort) loaded = { port: sent, init: data as LoadedFrame["init"] };
       return original(data, origin, transfer as never);
     }) as typeof contentWindow.postMessage;
-    iframe.dispatchEvent(new Event("load"));
+    if (iframe.isConnected) {
+      // Attached: jsdom's own `load` is on its way, and a second one would read as a replaced document.
+      await new Promise<void>((resolve) => iframe.addEventListener("load", () => resolve(), { once: true }));
+    } else {
+      iframe.dispatchEvent(new Event("load"));
+    }
     loaded!.port.start();
     return loaded!;
   }
@@ -332,17 +360,14 @@ describe("PluginFrameController", () => {
     controller.setTarget(TARGET);
 
     const iframe = frames()[0]!;
-    // The attribute is what this module set: root-relative, so it resolves the same from
-    // `index.html` in the app and from `scenarios.html` under the harnesses.
-    expect(iframe.getAttribute("src")).toBe(ASSET_STUDIO_BUNDLE_URL);
+    // The document the origin seam resolved, as `srcdoc`; no `src` at all, so nothing on this
+    // origin is ever the frame's URL.
+    expect(iframe.srcdoc).toBe(FRAME_DOC);
+    expect(iframe.getAttribute("src")).toBeNull();
     expect(iframe.getAttribute("title")).toBe("asset-studio");
-    expect(ASSET_STUDIO_BUNDLE_URL).toBe("/asset-studio.html");
-    // ...and the resolved URL is same-origin in browser development. A packaged build replaces it
-    // with the isolated loopback URL before creating a frame.
-    expect(iframe.src.endsWith("/asset-studio.html")).toBe(true);
-    expect(new URL(iframe.src).origin).toBe(window.location.origin);
+    expect(ASSET_STUDIO_BUNDLE_URL).toBe("/plugin-frames/asset-studio.html");
     // Nothing from a manifest reaches it: `entry` is "editor/index.js" on every roster in this file.
-    expect(iframe.src).not.toContain("editor/index.js");
+    expect(iframe.srcdoc).not.toContain("editor/index.js");
     controller.dispose();
   });
 
@@ -510,7 +535,7 @@ describe("PluginFrameController", () => {
     const { asked } = installRuntime(() => canWrite);
     const { controller } = mountInDocument();
     controller.setTarget(TARGET);
-    const frame = loadFrame(controller.frame!);
+    const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-observer")).toMatchObject({
       type: "cadre-plugin-bridge.error",
@@ -543,7 +568,7 @@ describe("PluginFrameController", () => {
     // write could reach. See `canWriteNow`.
     const { controller } = mountInDocument();
     controller.setTarget(TARGET);
-    const frame = loadFrame(controller.frame!);
+    const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-no-runtime")).toMatchObject({
       type: "cadre-plugin-bridge.error",
@@ -558,7 +583,7 @@ describe("PluginFrameController", () => {
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
-    const first = loadFrame(controller.frame!);
+    const first = await loadFrame(controller.frame!);
     expect(await call(first, "n-live")).toMatchObject({ type: "cadre-plugin-bridge.result" });
 
     // Disabled: the authority goes first (the bridge is disposed and its port closed), and the frame
@@ -571,7 +596,7 @@ describe("PluginFrameController", () => {
     // The same on the unload path: a pane that stops showing this tab revokes it too.
     setMachinePlugins("m-1", [assetStudio(true)]);
     controller.setTarget(TARGET);
-    const second = loadFrame(controller.frame!);
+    const second = await loadFrame(controller.frame!);
     expect(await call(second, "n-live-again")).toMatchObject({ type: "cadre-plugin-bridge.result" });
     controller.clear();
     expect(controller.frame).toBeUndefined();
@@ -659,34 +684,32 @@ describe("PluginFrameController against the plugin asset origin", () => {
     controller.dispose();
   });
 
-  it("builds the frame at the same-origin path once resolution settles that way", async () => {
+  it("builds the frame once resolution settles", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
     expect(frames()).toHaveLength(0);
 
-    setPluginAssetOriginForTest({ kind: "same-origin" });
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: FRAME_DOC });
     // `whenPluginAssetOriginResolved()`'s waiters are woken through a real `.then()`, which is a
     // microtask even when the promise it is chained off was already resolved -- so the retried
     // `reconcile()` has not run yet the instant `setPluginAssetOriginForTest` returns.
     await Promise.resolve();
     expect(frames()).toHaveLength(1);
-    expect(frames()[0]!.getAttribute("src")).toBe(ASSET_STUDIO_BUNDLE_URL);
+    expect(frames()[0]!.srcdoc).toBe(FRAME_DOC);
     controller.dispose();
   });
 
-  it("points the frame at the isolated loopback URL instead of the bundled path", () => {
+  it("gives the frame exactly the document the origin seam resolved, and never a URL", () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    const isolatedUrl = "http://127.0.0.1:54321/deadbeefdeadbeefdeadbeefdeadbeef/asset-studio.html";
-    setPluginAssetOriginForTest({ kind: "isolated", url: isolatedUrl });
+    const other = "<!doctype html><p>another build</p>";
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: other });
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
 
     expect(frames()).toHaveLength(1);
-    // Never the fallback path, and never a value built by joining anything onto it -- exactly the
-    // string the host reported, and nothing this module constructed.
-    expect(frames()[0]!.getAttribute("src")).toBe(isolatedUrl);
-    expect(frames()[0]!.getAttribute("src")).not.toBe(ASSET_STUDIO_BUNDLE_URL);
+    expect(frames()[0]!.srcdoc).toBe(other);
+    expect(frames()[0]!.getAttribute("src")).toBeNull();
     controller.dispose();
   });
 

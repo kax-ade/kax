@@ -41,6 +41,7 @@
  * further out.
  */
 import { test, expect, chromium, type Browser, type Page } from "@playwright/test";
+import { openAssetStudio } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -920,14 +921,15 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
  * `AddScriptToExecuteOnDocumentCreated` runs on subframes too), so the sandbox attribute alone
  * never stopped a compromised plugin from calling `cadre_exec`, `cadre_credentials_upsert`, or any
  * of this window's other commands -- it only stopped the DOM access the attribute actually
- * governs. See `packages/client/src-tauri/src/plugin_asset_server.rs`'s header for the full
- * argument and the fix: the frame's document now comes from an isolated loopback origin that
- * matches no capability at all, so `Origin::Remote` refuses every command at the Rust core, with
- * or without the injected global still existing in that frame's JS context.
+ * governs. See `src/workbench/pluginAssetOrigin.ts`'s header for the full argument and the fix:
+ * the frame's document is a `srcdoc` document -- `about:srcdoc`, a URL this app does not serve and
+ * no capability matches -- so `Origin::Remote` refuses every command at the Rust core, with or
+ * without the injected global still existing in that frame's JS context. (An earlier fix served the
+ * frame from an isolated loopback origin; WebKit refuses that as mixed content under `tauri://`.)
  *
  * What this test asserts, against the **real** WebView2 window this file already drives:
  *
- * - The plugin frame's own `src` is the isolated loopback URL, never `tauri://localhost` or
+ * - The plugin frame has no `src` at all, only `srcdoc`: never `tauri://localhost` or
  *   `https://tauri.localhost`.
  * - If `window.__TAURI_INTERNALS__` exists inside that frame at all (WebView2's injection may or
  *   may not still reach a cross-origin frame; this test does not assume either way), calling
@@ -948,7 +950,7 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
 test("the plugin editor frame cannot invoke a Tauri command, while the main frame still can", async () => {
   await gotoScenario(page, "buddy-plugin-pane", { base: "http://tauri.localhost", timeout: 60_000 });
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  await page.getByRole("button", { name: "Asset Studio" }).click();
+  await openAssetStudio(page);
   await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
   const frames = page.locator("[data-cadre-plugin-pane] iframe");
@@ -956,18 +958,15 @@ test("the plugin editor frame cannot invoke a Tauri command, while the main fram
   await expect(frames).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
 
   const studio = frames.contentFrame().getByTestId("asset-studio");
-  await expect(studio, "the plugin frame never rendered - is the loopback server even up?").toBeVisible({
+  await expect(studio, "the plugin frame never rendered - did the shipped CSP get the frame's script hashes?").toBeVisible({
     timeout: 30_000,
   });
   await expect(studio.locator(".project-switcher select option")).toHaveText([ASSET_STUDIO_FIXTURE_PROJECT_NAME]);
 
-  const src = await frames.getAttribute("src");
-  expect(src, "the plugin frame has no src at all").not.toBeNull();
-  expect(
-    src,
-    "the plugin frame is still on tauri://localhost - the isolation fix did not take effect",
-  ).not.toMatch(/^(tauri:\/\/localhost|https?:\/\/tauri\.localhost)/);
-  expect(src, "the isolated plugin origin must be loopback").toMatch(/^http:\/\/127\.0\.0\.1:/);
+  // The frame is a `srcdoc` document -- no URL on `tauri://localhost` at all, which is what keeps
+  // Tauri's IPC from ever classifying it as local.
+  expect(await frames.getAttribute("src"), "the plugin frame must not have a URL").toBeNull();
+  expect(await frames.getAttribute("srcdoc"), "the plugin frame must carry its document inline").toContain("<script type=\"module\">");
 
   const frameHandle = await frames.elementHandle();
   const pluginFrame = await frameHandle?.contentFrame();

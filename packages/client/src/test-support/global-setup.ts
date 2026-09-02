@@ -19,8 +19,16 @@
  * CI does not compile here at all: one job builds the binary and publishes it, and the rest are
  * handed `CADRE_TEST_BINARY`. See `.github/workflows/ci.yml`.
  */
+import { spawnSync } from "node:child_process";
 import { buildCadreBinary } from "./rust-daemon.js";
 
 export default function globalSetup(): void {
   buildCadreBinary();
+  buildPluginFrame();
+}
+
+/** `dist-plugin/asset-studio.html`: the vite dev server serves it and the plugin pane loads it. */
+function buildPluginFrame(): void {
+  const result = spawnSync("pnpm", ["exec", "vite", "build", "-c", "vite.plugin.config.ts"], { stdio: "inherit" });
+  if (result.status !== 0) throw new Error(`the plugin frame did not build (exit ${result.status})`);
 }

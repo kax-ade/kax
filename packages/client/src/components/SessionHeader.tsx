@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import { Puzzle } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
@@ -10,6 +11,15 @@ import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { pluginHeaderActions } from "./pluginHeaderActions.js";
 import { registerPluginEditor } from "../workbench/pluginPane.js";
+import { openMachineSettings } from "./workspacePages/route.js";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -110,12 +120,13 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
 
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
   /**
-   * One button per enabled plugin editor contribution -- Asset Studio's is the real entry, and the
-   * only one this build ships, but nothing here names it: a second bundled plugin's editor
-   * contribution gets a button the same way, and a disabled one gets none (see
+   * One menu item per enabled plugin editor contribution -- Asset Studio's is the real entry, and
+   * the only one this build ships, but nothing here names it: a second bundled plugin's editor
+   * contribution gets an item the same way, and a disabled one gets none (see
    * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
    */
   const pluginActions = pluginHeaderActions(useSessionState((s) => s.machines.get(session.machineId)?.plugins));
+  const machineName = useSessionState((s) => s.machines.get(session.machineId)?.name);
 
   return (
     /*
@@ -194,36 +205,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         </button>
       ) : null}
       {/*
-        Opens or focuses the unique editor tab for (plugin, contribution, this session) -- never a
-        second tab for a plugin action already open, because `registerPluginEditor().open` looks
-        for a live input with the same identity before constructing one. Buddy mode routes it into
-        the right reference group the same way a file or the previewer already does (its resource
-        carries no session id VS Code's buddy adapter reads as one -- see `pluginPane.ts`).
-
-        **No permission is passed.** This click knows the reader's role, and passing it would freeze
-        it into the tab: the same tab is restored after a reload with nothing recorded, and a role
-        change during its life must take effect without a reopen. The bridge asks the runtime seam
-        per call instead -- see `pluginPane.ts`'s header.
-      */}
-      {pluginActions.map((action) => (
-        <button
-          key={`${action.pluginId}:${action.contributionId}`}
-          aria-label={action.title}
-          className={HEADER_ACTION}
-          onClick={() => {
-            void registerPluginEditor().then((api) =>
-              api.open(
-                { pluginId: action.pluginId, contributionId: action.contributionId, sessionId: session.sessionId },
-                session.machineId,
-                action.title,
-              ),
-            );
-          }}
-        >
-          {action.title}
-        </button>
-      ))}
-      {/*
         The Done gesture, on the header rather than on the row.
 
         A per-row control would have to share a 3px hover gap with the rename pencil, and the header
@@ -297,6 +278,69 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         immediately left of that group's own Split Editor and overflow actions. It self-hides at zero
         viewers, so there is nothing to guard here -- a solo session gets no gap.
       */}
+      {/*
+        The plugins menu: one icon at the right end of the row (in buddy mode, the right end of the
+        title bar), listing every enabled plugin's editor contribution, and a route into this
+        machine's plugin settings for the plugins that are bundled but off -- so a reader who sees
+        an empty list is one click from the switch that fills it.
+
+        Selecting an item opens or focuses the unique editor tab for (plugin, contribution, this
+        session) -- never a second tab for a plugin action already open, because
+        `registerPluginEditor().open` looks for a live input with the same identity before
+        constructing one. Buddy mode routes it into the right reference group the same way a file or
+        the previewer already does (its resource carries no session id VS Code's buddy adapter reads
+        as one -- see `pluginPane.ts`).
+
+        **No permission is passed.** This click knows the reader's role, and passing it would freeze
+        it into the tab: the same tab is restored after a reload with nothing recorded, and a role
+        change during its life must take effect without a reopen. The bridge asks the runtime seam
+        per call instead -- see `pluginPane.ts`'s header.
+      */}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("session.sessionHeader.plugins")}
+            title={t("session.sessionHeader.plugins")}
+            className={cn(HEADER_ACTION, FOCUS_RING, "shrink-0 px-1.5")}
+          >
+            <Puzzle className="h-3 w-3" aria-hidden />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {pluginActions.length === 0 ? (
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+              {t("session.sessionHeader.pluginsNone")}
+            </DropdownMenuLabel>
+          ) : (
+            pluginActions.map((action) => (
+              <DropdownMenuItem
+                key={`${action.pluginId}:${action.contributionId}`}
+                data-cadre-plugin-action={`${action.pluginId}:${action.contributionId}`}
+                onSelect={() => {
+                  void registerPluginEditor().then((api) =>
+                    api.open(
+                      { pluginId: action.pluginId, contributionId: action.contributionId, sessionId: session.sessionId },
+                      session.machineId,
+                      action.title,
+                    ),
+                  );
+                }}
+              >
+                <span className="text-sm">{action.title}</span>
+              </DropdownMenuItem>
+            ))
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() =>
+              openMachineSettings({ machineId: session.machineId, machineName: machineName ?? session.machineId, section: "plugins" })
+            }
+          >
+            <span className="text-sm">{t("session.sessionHeader.managePlugins")}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <PresenceAvatars sessionId={session.sessionId} />
     </div>
   );

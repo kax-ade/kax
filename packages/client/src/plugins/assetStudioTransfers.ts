@@ -9,6 +9,7 @@ import {
   type StudioErrorMsg,
 } from "./assetStudioContract.js";
 import type { Engine, EngineBinaryFrame } from "../engine/engine.js";
+import { randomPluginToken } from "../workbench/pluginBridge.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import type { PluginClient, PluginIdentity, TrackedCall } from "./pluginClient.js";
 
@@ -186,7 +187,7 @@ export class AssetStudioTransfers {
 
     const workspace = this.#workspaceFor(identity);
     if (workspace === undefined) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
-    const stagingPath = stagingPathIn(workspace, crypto.randomUUID());
+    const stagingPath = stagingPathIn(workspace, randomPluginToken());
     const controller = new AbortController();
     this.#pendingWrites.add(controller);
     try {

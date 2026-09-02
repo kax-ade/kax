@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
+import { openAssetStudio } from "./_plugin-menu.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import {
   control,
@@ -87,7 +88,7 @@ async function boot(page: Page): Promise<void> {
 
 test("creates, edits and downloads an asset through the real supervised service", async ({ page }) => {
   await boot(page);
-  await page.getByRole("button", { name: "Asset Studio", exact: true }).click();
+  await openAssetStudio(page);
 
   const frame = page.locator("[data-cadre-plugin-pane] iframe");
   await expect(frame).toHaveCount(1);

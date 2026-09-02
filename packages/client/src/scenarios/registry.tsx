@@ -32,7 +32,7 @@ import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDe
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
-import { setPluginAssetOriginForTest } from "../workbench/pluginAssetOrigin.js";
+import { setPluginAssetOriginForTest, type PluginAssetOriginState } from "../workbench/pluginAssetOrigin.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
@@ -213,7 +213,7 @@ declare global {
        * `e2e/csp.spec.ts`'s isolated-origin proof needs a way to make a scenario behave as a
        * packaged build would once the loopback server is up.
        */
-      setPluginAssetOrigin(state: { kind: "pending" } | { kind: "same-origin" } | { kind: "isolated"; url: string } | { kind: "blocked" }): void;
+      setPluginAssetOrigin(state: PluginAssetOriginState): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -1719,7 +1719,7 @@ function WorkbenchBoot({
    * and a page side by side - which is the layout claim the nav makes.
    */
   workspacePage?: "settings" | "members";
-  /** Press the active session's Asset Studio action after the editor layout has settled. */
+  /** Open Asset Studio from the session header's plugins menu after the editor layout has settled. */
   openPlugin?: boolean;
 }) {
   const [ready, setReady] = useState(false);
@@ -2044,18 +2044,32 @@ function WorkbenchBoot({
         await nextFrame();
       }
       if (openPlugin) {
-        const pluginButton = (): HTMLButtonElement | null =>
-          document.querySelector<HTMLButtonElement>('button[aria-label="Asset Studio"]');
+        // The header's plugins menu, then its Asset Studio item -- the reader's route. Radix opens
+        // the menu on `pointerdown` (a synthetic `click()` would not), and the item selects on click.
+        const pluginsMenu = (): HTMLButtonElement | null =>
+          document.querySelector<HTMLButtonElement>('button[aria-label="Plugins"]');
         if (
           !(await settleWhen(
             marker,
-            () => unless(pluginButton() !== null, "the Asset Studio action to mount"),
+            () => unless(pluginsMenu() !== null, "the plugins menu to mount"),
             alive,
           ))
         ) {
           return;
         }
-        pluginButton()!.click();
+        pluginsMenu()!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true, pointerType: "mouse" }));
+        const studioItem = (): HTMLElement | null =>
+          document.querySelector<HTMLElement>('[role="menuitem"][data-cadre-plugin-action="asset-studio:asset-studio.editor"]');
+        if (
+          !(await settleWhen(
+            marker,
+            () => unless(studioItem() !== null, "the Asset Studio item to appear in the plugins menu"),
+            alive,
+          ))
+        ) {
+          return;
+        }
+        studioItem()!.click();
         if (
           !(await settleWhen(
             marker,
@@ -2473,7 +2487,7 @@ function workbenchScenario(
      */
     mcpRoster?: boolean;
     /**
-     * Enable Asset Studio on `machine-studio`, so `SessionHeader` offers its editor action.
+     * Enable Asset Studio on `machine-studio`, so `SessionHeader`'s plugins menu offers its editor.
      *
      * Written straight onto the store's roster row, the same fact `Controller.settlePlugins`
      * would write from a `machine.plugins.result` -- this scenario has no daemon to answer one, so
@@ -10086,7 +10100,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Buddy - Asset Studio's editor tab beside a file",
     description:
       "Asset Studio enabled on the session's machine, with a file already open in the right group. "
-      + "Clicking the session header's Asset Studio button opens a second tab in the *same* group "
+      + "Opening Asset Studio from the session header's plugins menu opens a second tab in the *same* group "
       + "(I2) rather than a third column, coexisting with the file the way the previewer does.",
     render() {
       return workbenchScenario({
@@ -10100,7 +10114,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "buddy-plugin-pane-open",
     title: "Buddy - Asset Studio open in the right editor group",
-    description: "The same plugin scenario after its session-header action opens Asset Studio beside a file.",
+    description: "The same plugin scenario after the header's plugins menu opens Asset Studio beside a file.",
     render() {
       return workbenchScenario({
         themeMode: "light",

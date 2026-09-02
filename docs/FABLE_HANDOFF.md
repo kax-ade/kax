@@ -1,6 +1,6 @@
 # Asset Studio plugin: status and review guide
 
-Updated 2026-09-02, branch `feat/plugin-marketplace-asset-studio`.
+Updated 2026-09-03, branch `feat/plugin-marketplace-asset-studio`.
 
 ## What this is
 
@@ -26,6 +26,21 @@ CADRE hosts the upstream DSH Asset Studio (`dsh-game-asset-studio` 0.2.0) as a *
   locations to the daemon as `CADRE_PLUGIN_ROOT` / `CADRE_PLUGIN_NODE`. In a checkout the daemon
   walks up from its own binary to `plugins/asset-studio/service.mjs`.
 
+- The frame document. The studio runs in a `sandbox="allow-scripts allow-downloads"` iframe with
+  an opaque origin, so it can fetch nothing: `vite.plugin.config.ts` builds it as **one
+  self-contained HTML file** (`dist-plugin/asset-studio.html`: the host runtime inlined, the
+  upstream `client.js` appended verbatim as a second inline module script, the stylesheet inlined),
+  `pluginAssetOrigin.ts` fetches it once at boot and hands it to `iframe.srcdoc`, and the shipped
+  CSP names the two inline scripts' sha256 hashes -- `scripts/plugin-frame-csp.mjs` computes them,
+  `scripts/tauri.mjs` (what `pnpm tauri` runs) passes the extended policy to the Tauri CLI as a
+  `--config` overlay, and `e2e/csp.spec.ts` uses the same function. Two earlier shapes were
+  abandoned for cause: a same-origin URL is `Origin::Local` to Tauri's IPC and would inherit the
+  window's capabilities; a loopback `http://` server is mixed content under WebKit's secure
+  `tauri://` page and renders as a black pane on macOS.
+- The entry point is the session header's plugins menu (a puzzle icon at the right end of the row):
+  one item per enabled plugin editor contribution, and "Manage plugins…" into the machine's
+  settings page for the plugins that are bundled but off.
+
 Project data stays in the upstream format, `.dsh/asset-studio/` under the session workspace.
 Uploads are staged through `fs.writeFile` under `.cadre/asset-studio/.import-tmp/` and imported by
 path; the service deletes the staged copy.
@@ -48,6 +63,10 @@ Asset Studio over a relay (refused explicitly by `RelayAssetStudioHost`, never d
    `host.sendAgent` types into the session, `host.preview` fetches bytes, `host.close` closes the tab.
 5. `packages/client/scripts/pack-sidecar.mjs` — the packaging: standalone `pnpm install` (never
    `pnpm deploy`, which poisons the workspace's `node_modules`), target-arch `sharp`, pinned Node.
+6. `packages/client/vite.plugin.config.ts` and `scripts/plugin-frame-csp.mjs` — the single-file
+   frame and its hashes. The upstream client registers itself through `window.__ModuleLoader__` as
+   it runs, so it must stay a separate script after the one that installs the loader; a bundled
+   dynamic `import()` of it is hoisted by `inlineDynamicImports` to run first, and fails.
 
 ## Known gaps
 

@@ -31,6 +31,14 @@ type Reply = Identity & {
 };
 type Pending = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
 
+/** `crypto.randomUUID` exists only in secure contexts, and WebKit does not grant one to an opaque
+ *  loopback frame; `getRandomValues` is available everywhere. */
+function randomId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 class CadreBridge {
   private port?: MessagePort;
   private identity?: Identity;
@@ -61,7 +69,7 @@ class CadreBridge {
 
   private post(message: Record<string, unknown>, transfer: Transferable[] = []): Promise<unknown> {
     if (!this.port || !this.identity) return Promise.reject(new Error("CADRE plugin bridge is unavailable."));
-    const nonce = crypto.randomUUID();
+    const nonce = randomId();
     const promise = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(nonce);
@@ -80,7 +88,7 @@ class CadreBridge {
   /** Stage the image over the bridge in 256 KiB chunks, then ask the host to import it. */
   async upload(projectId: string, fileName: string, dataBase64: string): Promise<unknown> {
     const binary = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
-    const blobId = crypto.randomUUID();
+    const blobId = randomId();
     for (let offset = 0, seq = 0; offset < binary.byteLength; offset += CHUNK_BYTES, seq += 1) {
       const bytes = binary.slice(offset, Math.min(offset + CHUNK_BYTES, binary.byteLength));
       await this.post({
@@ -187,20 +195,31 @@ function remoteFacade(bridge: CadreBridge) {
   return { assetStudio, revokeAll };
 }
 
+/**
+ * The upstream client (`dsh-game-asset-studio/client`) is a side-effect script: it calls
+ * `window.__ModuleLoader__.load({ factory })` as it runs. It is shipped as a *second* inline module
+ * script after this one (`vite.plugin.config.ts` appends it verbatim), so the loader has to exist
+ * synchronously at import time -- not behind an `await`, and not through a dynamic `import()`, which
+ * a single-file build would hoist to run before anything here did.
+ */
+const REGISTER_TIMEOUT_MS = 10_000;
+const registered = new Promise<LoaderModule>((resolve) => {
+  (window as any).__ModuleLoader__ = {
+    load({ factory }: { factory(require: (id: string) => unknown): LoaderModule }) {
+      resolve(factory((id) => ({ react: React, "react-dom": ReactDOM, "react/jsx-runtime": JsxRuntime,
+        "@deepseek-ai/dsh-client-runtime/client": { createSnapshotStore } })[id]));
+    },
+  };
+});
+
 export async function mountAssetStudio(element: HTMLElement): Promise<() => void> {
   const bridge = new CadreBridge();
   await bridge.connect();
   const { assetStudio, revokeAll } = remoteFacade(bridge);
-  let loaded: LoaderModule | undefined;
-  (window as any).__ModuleLoader__ = {
-    load({ factory }: { factory(require: (id: string) => unknown): LoaderModule }) {
-      loaded = factory((id) => ({ react: React, "react-dom": ReactDOM, "react/jsx-runtime": JsxRuntime,
-        "@deepseek-ai/dsh-client-runtime/client": { createSnapshotStore } })[id]);
-    },
-  };
-  // @ts-expect-error The upstream client is a side-effect bundle registered through __ModuleLoader__.
-  await import("dsh-game-asset-studio/client");
-  if (!loaded) throw new Error("Asset Studio bundle did not register.");
+  const loaded = await Promise.race([
+    registered,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Asset Studio bundle did not register.")), REGISTER_TIMEOUT_MS)),
+  ]);
 
   const root: Root = createRoot(element);
   const effects: Array<() => void | Promise<void>> = [];

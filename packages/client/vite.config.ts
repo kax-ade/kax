@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -68,6 +68,41 @@ const cspMeta: Plugin = {
       if (charset) return html.replace(charset[0], `${charset[0]}\n    ${tag}`);
       return html.replace(/<head>/i, `<head>\n    ${tag}`);
     },
+  },
+};
+
+/**
+ * The plugin editor frames: single-file documents built separately by `vite.plugin.config.ts` into
+ * `dist-plugin/`, served here in dev and emitted into `dist/` by the build. Separate because the
+ * frame must be self-contained (`inlineDynamicImports`, inlined CSS) where the app is chunked; see
+ * `workbench/pluginAssetOrigin.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
+ * a black pane, so the build fails and the dev server says why.
+ */
+const PLUGIN_FRAMES: Record<string, string> = {
+  "/plugin-frames/asset-studio.html": resolve(__dirname, "dist-plugin", "asset-studio.html"),
+};
+const PLUGIN_FRAME_HINT = "plugin frame not built: run `pnpm exec vite build -c vite.plugin.config.ts`";
+const pluginFrames: Plugin = {
+  name: "cadre-plugin-frames",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const file = PLUGIN_FRAMES[(req.url ?? "").split("?")[0]!];
+      if (file === undefined) return next();
+      if (!existsSync(file)) {
+        res.statusCode = 404;
+        res.end(PLUGIN_FRAME_HINT);
+        return;
+      }
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
+      res.end(readFileSync(file));
+    });
+  },
+  generateBundle() {
+    for (const [url, file] of Object.entries(PLUGIN_FRAMES)) {
+      if (!existsSync(file)) throw new Error(`${PLUGIN_FRAME_HINT} (${url})`);
+      this.emitFile({ type: "asset", fileName: url.slice(1), source: readFileSync(file) });
+    }
   },
 };
 
@@ -244,65 +279,6 @@ const DEV_GATEWAY_PROXY: Record<string, string> = {
 /** The one route that is a WebSocket, and so the one that needs `ws`. */
 const DEV_GATEWAY_WS = exactRoute(RELAY_WS);
 
-/**
- * `Access-Control-Allow-Origin: *` on everything **vite itself** serves — the bundled documents,
- * modules and assets of this build.
- *
- * # Why a same-origin URL still needs CORS
- *
- * The Asset Studio frame is `sandbox="allow-scripts"` with no `allow-same-origin`, which is the
- * whole security argument in `src/workbench/pluginBundles.ts`: the document that runs the plugin's
- * code has an **opaque** origin, so it cannot reach this page's DOM, storage or Tauri globals.
- * Opaque is opaque in both directions, though. `/asset-studio.html` loads its entry point as an ES
- * module, and a module fetch is *always* CORS-mode — so the browser compares the response's
- * `Access-Control-Allow-Origin` against the requester's origin, which here is `null`. Nothing
- * matches `null` except `*`, and without it Chromium refuses the script before it parses: the frame
- * comes up blank and the pane shows no studio at all.
- *
- * The `sandbox` attribute is unchanged and so is the CSP; this is only the header that lets a
- * document this build ships be loaded by a frame this build sandboxed on purpose.
- *
- * # Why it is `server.headers` and not `server.cors`
- *
- * They land in different places, and the difference is load-bearing. Vite's cors middleware runs
- * **before** `server.proxy`, so loosening it would also stamp the header on every response
- * proxied to cadre-api and cadre-relay — two services that emit no `Access-Control-*` header
- * deliberately (`internal/server/server.go`, and DEV_GATEWAY_PROXY above). `server.headers` is
- * applied only by vite's own transform, static, public and html middleware, all of which the proxy
- * has already short-circuited past. So this reaches exactly the public bundled assets and nothing
- * that speaks to a service.
- *
- * # And why no credentials
- *
- * `*` and `Access-Control-Allow-Credentials: true` are mutually exclusive by spec, and nothing here
- * wants credentials anyway: these are public build outputs, and the frame's only channel to the
- * host is the transferred `MessagePort`. Declaring the header alone keeps the response
- * unauthenticated, which is what it already was.
- *
- * Spelled out for `preview` as well as `server`. Vite defaults `preview.headers` to `server.headers`
- * when it is unset, so this is not new behaviour there — it is a statement that `vite preview`
- * serving the built bundle must behave like the dev server, rather than an inheritance that a later
- * `preview.headers` for something else would silently drop.
- *
- * # This does not reach a real static deployment of `dist/web`
- *
- * `server.headers`/`preview.headers` are dev-tooling constructs; neither is baked into the files
- * `vite build --mode web` writes to `dist/web`; whatever actually serves that directory in
- * production has to configure this same grant itself, or the opaque-origin plugin frame fails to
- * load there exactly as it would here with this block removed. No such deployment exists in this
- * repository yet — `deploy/caddy/web.Caddyfile` serves `packages/web` (the sign-in pages only:
- * `/login`, `/register`, `/verify`, `/device`), which has no plugin editor and needs no such
- * header, and nothing else in `deploy/` or `.github/workflows/` references `dist/web` at all. The
- * production desktop path does not need this either: `plugin_asset_server.rs`'s own responses
- * always carry `Access-Control-Allow-Origin: *` for the one document and few files it serves. So
- * this grant is proven for dev and `vite preview` only (`assetHeaders.test.ts`); whoever stands up
- * a real hosting target for `dist/web` must add the equivalent header there and a test against
- * that actual server, per the isolation design's own note on this gap.
- */
-const PUBLIC_ASSET_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-};
-
 export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
   /**
@@ -323,7 +299,7 @@ export default defineConfig(({ mode, command }) => {
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
     // build is not merely redundant but breaks the app outright.
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), ...(isWeb ? [cspMeta] : [])],
+    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), pluginFrames, ...(isWeb ? [cspMeta] : [])],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
@@ -399,23 +375,6 @@ export default defineConfig(({ mode, command }) => {
       host: true,
       port: DEV_PORT,
       strictPort: true,
-      // **Not** `cors: true`, and not simply omitted either -- omitting it leaves Vite's own
-      // default active (`cors !== false` in its middleware setup), which runs *before*
-      // `server.proxy` and would stamp `Access-Control-Allow-Origin` onto every response proxied
-      // to cadre-api and cadre-relay too -- two services that emit no such header deliberately
-      // (`internal/server/server.go`). Vite's default also reflects an *allowed* origin (its own
-      // `localhost`/`127.0.0.1` pattern) rather than granting a mismatched one, which is exactly
-      // backwards for the opaque (`null`) origin the sandboxed plugin frame requests with: the
-      // pattern never matches `null`, so Vite's cors middleware sets nothing for that request, but
-      // it also does not run again to fix a header a *different*, same-origin request already
-      // caused it to set on the same cached transform result -- surfacing as a browser CORS error
-      // naming a concrete origin the plugin frame never had a chance at. `cors: false` disables
-      // that middleware outright; `headers` below is the only origin grant left, reaches only
-      // vite's own static/transform middleware (which the proxy has already short-circuited past),
-      // and grants the opaque-origin plugin frame exactly the public bundled assets and nothing
-      // that speaks to a service. See `assetHeaders.test.ts`, which pins both halves of this.
-      cors: false,
-      headers: { ...PUBLIC_ASSET_HEADERS },
       watch: { ignored: ["**/src-tauri/**"] },
       /*
        * Registered for the dev server only, and harmless when the stack is down.
@@ -435,16 +394,6 @@ export default defineConfig(({ mode, command }) => {
         ),
         [DEV_GATEWAY_WS]: { target: DEV_RELAY_ORIGIN, changeOrigin: true, ws: true },
       },
-    },
-    // `vite preview` serves the built bundle, and the plugin frame is sandboxed there too. Stated
-    // rather than left to vite's `preview.headers ?? server.headers` default -- see
-    // PUBLIC_ASSET_HEADERS for why that inheritance is not something to rely on. `cors: false` for
-    // the same reason as `server.cors` above: an opaque origin never matches Vite's own default
-    // allowlist, so leaving its cors middleware enabled buys nothing and risks the same
-    // cached-header mismatch.
-    preview: {
-      cors: false,
-      headers: { ...PUBLIC_ASSET_HEADERS },
     },
     build: {
       assetsInlineLimit,
@@ -473,20 +422,6 @@ export default defineConfig(({ mode, command }) => {
         input: {
           index: resolve(__dirname, "index.html"),
           scenarios: resolve(__dirname, "scenarios.html"),
-          /*
-           * The Asset Studio plugin frame — a real document, not a fragment of `index.html`.
-           *
-           * `workbench/pluginBundles.ts` points a sandboxed `iframe.src` at `/asset-studio.html`
-           * and its header says why that has to be a URL this build ships rather than a manifest
-           * string or an inline `srcdoc`: a `srcdoc` document's inline `<script>` is refused by
-           * `script-src 'self'` in the packaged app's CSP, and a remote `entry` would be a peer
-           * choosing what runs in this page. A rollup input makes it exist in the desktop bundle
-           * and the web build alike, hashed and cached like any other document.
-           *
-           * `src/plugins/assetStudio/bundleInputs.test.ts` holds this key against the URL the
-           * loader asks for, so the two cannot drift into a frame pointed at a 404.
-           */
-          assetStudio: resolve(__dirname, "asset-studio.html"),
         },
       },
     },

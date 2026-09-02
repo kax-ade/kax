@@ -51,10 +51,12 @@
  *   document's policy, so it still cannot load a remote script; the relaxation buys
  *   resilience for no new script source. `child-src` mirrors `worker-src` because
  *   older WebKit (macOS/Linux Tauri) falls back to it.
- * - `frame-src data: http://127.0.0.1:*` - static widget fixtures are data documents and plugin
- *   editors come only from the isolated loopback server. In particular, `'self'` is absent: a
- *   compromised plugin frame must not navigate to the Tauri app origin and inherit its IPC grant.
- *   `frame-ancestors 'self'` still prevents cross-origin framing of the main app.
+ * - `frame-src 'none'` - a plugin editor is a `srcdoc` document (`workbench/pluginAssetOrigin.ts`),
+ *   which `frame-src` does not govern, and nothing else in the app frames anything. A compromised
+ *   plugin frame therefore cannot navigate itself anywhere -- in particular not to the Tauri app
+ *   origin, whose URL Tauri's IPC would treat as local. Its inline module script runs because the
+ *   shipped policy names its hash (`scripts/plugin-frame-csp.mjs`); `frame-ancestors 'self'` still
+ *   prevents cross-origin framing of the main app.
  * - `media-src 'none'`, `object-src 'none'`, `base-uri 'self'`,
  *   `form-action 'none'` - no audio/video, no plugins, no `<base>`, and all five
  *   `<form>`s in the app `preventDefault()`, so none of these costs anything.
@@ -69,10 +71,12 @@
 import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
 import { extname, join, normalize, resolve } from "node:path";
+// @ts-expect-error plain ESM without a declaration file; it is the build's own helper.
+import { shippedCsp } from "../scripts/plugin-frame-csp.mjs";
 import { fileURLToPath } from "node:url";
 import { test, expect } from "./_fixtures.js";
+import { openAssetStudio } from "./_plugin-menu.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
@@ -82,7 +86,10 @@ const DIST = resolve(here, "..", "dist");
 const TAURI_CONF = resolve(here, "..", "src-tauri", "tauri.conf.json");
 
 /** The policy Tauri ships as a response header. Single source of truth. */
-const POLICY: string = JSON.parse(readFileSync(TAURI_CONF, "utf8")).app.security.csp;
+/** The base policy `tauri.conf.json` declares. */
+const BASE_POLICY: string = JSON.parse(readFileSync(TAURI_CONF, "utf8")).app.security.csp;
+/** The policy the packaged app ships: the base plus the plugin frame's inline-script hash. */
+const POLICY: string = shippedCsp();
 
 /** `frame-ancestors` is ignored in a meta tag, so the built HTML carries the rest. */
 const META_POLICY = POLICY.split(";")
@@ -214,13 +221,20 @@ test("the policy forbids the things a webview compromise would need", () => {
   // 'unsafe-eval' would hand an injected string straight to the JS engine. The
   // bundle has no eval/new Function, so needing it again is a finding, not a fix.
   expect(POLICY).not.toContain("'unsafe-eval'");
-  expect(directives.get("script-src")).toEqual(["'self'", "'wasm-unsafe-eval'"]);
+  expect(directives.get("script-src")?.slice(0, 2)).toEqual(["'self'", "'wasm-unsafe-eval'"]);
+  // The rest of `script-src` is the plugin frame's two inline scripts (the host runtime and the
+  // upstream studio it loads) as hashes, and only hashes: no host, no scheme.
+  expect(directives.get("script-src")?.slice(2)).toEqual([
+    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
+    expect.stringMatching(/^'sha256-[A-Za-z0-9+/=]+'$/),
+  ]);
+  expect(BASE_POLICY).not.toContain("sha256");
   // A wildcard script source, or a missing default, would make the rest theatre.
   expect(directives.get("default-src")).toEqual(["'self'"]);
   expect(directives.get("object-src")).toEqual(["'none'"]);
   expect(directives.get("base-uri")).toEqual(["'self'"]);
   expect(directives.get("form-action")).toEqual(["'none'"]);
-  expect(directives.get("frame-src")).toEqual(["data:", "http://127.0.0.1:*"]);
+  expect(directives.get("frame-src")).toEqual(["'none'"]);
   for (const [name, sources] of directives) {
     expect(sources, `${name} must not use a wildcard`).not.toContain("*");
   }
@@ -338,85 +352,7 @@ for (const id of ["editor-file", "editor-theme-dark"]) {
   });
 }
 
-/**
- * A second, genuinely different-origin static server for exactly the Asset Studio bundle --
- * mirroring `packages/client/src-tauri/src/plugin_asset_server.rs`'s own contract (a strict path
- * whitelist keyed by a random nonce, `GET`/`HEAD` only, the same hardening headers) so a real
- * browser can prove the *replacement* architecture actually works, rather than the one this
- * suite used to exercise: a same-origin document with a CORS header stapled onto it by
- * `on_web_resource_request`, which is gone.
- */
-async function serveIsolatedAssetStudio(): Promise<{ base: string; nonce: string; close(): Promise<void> }> {
-  const builtHtml = await readFile(join(DIST, "asset-studio.html"), "utf8");
-  const assetPaths = [...builtHtml.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g)].map((match) => match[1]!);
-  // And, as `plugin_asset_server.rs`'s `chunk_dependency_paths` does, every chunk a chunk itself
-  // imports: the upstream studio bundle is reached only through a dynamic `import()`.
-  for (let i = 0; i < assetPaths.length; i += 1) {
-    const path = assetPaths[i]!;
-    if (!path.endsWith(".js")) continue;
-    const source = await readFile(join(DIST, path), "utf8");
-    for (const match of source.matchAll(/(?:import\(|from|import)\s*"\.\/([^"]+)"/g)) {
-      const dependency = `/assets/${match[1]!}`;
-      if (!assetPaths.includes(dependency)) assetPaths.push(dependency);
-    }
-  }
-  const nonce = randomBytes(16).toString("hex");
-  /*
-   * `asset-studio.html`'s own `<script src="/assets/foo.js">` is root-absolute, and a browser
-   * resolves that against the *origin's* root rather than this document's own directory -- so
-   * once the document itself lives at `/<nonce>/asset-studio.html`, the unrewritten reference
-   * would request `/assets/foo.js` at the server root and miss the nonce-prefixed path this
-   * server actually answers. `plugin_asset_server.rs`'s `rewrite_dependency_paths` is the real
-   * fix; this is that same rewrite, mirrored so this stand-in has the identical bug or none.
-   */
-  const studioHtml = assetPaths.reduce((html, path) => html.split(path).join(`/${nonce}${path}`), builtHtml);
-  const assetPathSet = new Set(assetPaths);
-  // The same policy `plugin_asset_server.rs`'s `STUDIO_CSP` sends -- this document's own,
-  // independent of `tauri.conf.json`'s `app.security.csp`, since in the real app this response
-  // never passes through Tauri's asset pipeline at all.
-  const studioCsp =
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-    "img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; " +
-    "base-uri 'none'; form-action 'none'";
-  const server: Server = createServer(async (req, res) => {
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      res.writeHead(405, { Allow: "GET, HEAD" }).end("method not allowed");
-      return;
-    }
-    const pathname = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname);
-    const prefix = `/${nonce}`;
-    // Whitelist equality, exactly as the real server does: a wrong nonce, a query string or a
-    // path this document never named all fall into the same 404 rather than a filesystem lookup.
-    const relative = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : undefined;
-    if (relative === undefined || (relative !== "/asset-studio.html" && !assetPathSet.has(relative))) {
-      res.writeHead(404).end("not found");
-      return;
-    }
-    try {
-      const raw = relative === "/asset-studio.html" ? studioHtml : await readFile(join(DIST, relative));
-      const ext = extname(relative).toLowerCase();
-      res.writeHead(200, {
-        "content-type": MIME[ext] ?? "application/octet-stream",
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-        "access-control-allow-origin": "*",
-        "content-security-policy": studioCsp,
-      });
-      res.end(req.method === "HEAD" ? undefined : raw);
-    } catch {
-      res.writeHead(404).end("not found");
-    }
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  const port = (server.address() as { port: number }).port;
-  return {
-    base: `http://127.0.0.1:${port}`,
-    nonce,
-    close: () => new Promise<void>((r) => server.close(() => r())),
-  };
-}
-
-/** A different loopback origin that records whether the host leaked a bridge port after navigation. */
+/** A foreign origin that records whether the host leaked a bridge port to it after a navigation. */
 async function serveHostilePluginDocument(): Promise<{ url: string; close(): Promise<void> }> {
   const server: Server = createServer((_req, res) => {
     res.writeHead(200, {
@@ -440,32 +376,29 @@ async function serveHostilePluginDocument(): Promise<{ url: string; close(): Pro
 }
 
 /**
- * The Asset Studio plugin frame, served from a genuinely different origin than the page that
- * embeds it -- the architecture `packages/client/src-tauri/src/plugin_asset_server.rs` ships for a
- * packaged build, reproduced here with `serveIsolatedAssetStudio` so a real browser can prove it.
+ * The Asset Studio plugin frame as the packaged app actually loads it: a **`srcdoc` document** in a
+ * `sandbox="allow-scripts allow-downloads"` frame, under the shipped policy with the frame's two
+ * inline-script hashes appended (`scripts/plugin-frame-csp.mjs` -- the same function
+ * `scripts/tauri.mjs` hands to Tauri, so this suite and the build cannot disagree).
  *
- * `plugin-editor.spec.ts` is the everyday, same-origin proof (the dev server and the web build
- * both keep serving `/asset-studio.html` same-origin, which is the "well-defined equivalent"
- * `pluginAssetOrigin.ts` documents). This file is what proves the *isolated* path -- the one a
- * packaged build actually takes -- still boots the sandboxed frame, still completes the
- * `MessageChannel` handshake and still paints a frame-created `blob:` preview, entirely across a
- * real cross-origin boundary rather than a same-origin document with a CORS header added to it.
+ * Why this shape, and what it proves: the frame has an opaque origin, so it can fetch nothing --
+ * not this origin's chunks, not a `blob:` this page minted, and a loopback `http://` server is
+ * mixed content under WebKit's secure `tauri://` page (a black pane on macOS). So the whole studio
+ * is one self-contained document (`vite.plugin.config.ts`) that runs only because the policy names
+ * its hashes. This file proves that document still boots, still completes the `MessageChannel`
+ * handshake, still paints a frame-created `blob:` preview, and cannot navigate itself anywhere
+ * under `frame-src 'none'`. `plugin-editor.spec.ts` is the everyday tab-behaviour proof on top.
  *
- * What this suite cannot prove, because Playwright drives a plain Chromium with no Tauri runtime
- * in it at all, is the half that actually matters for the vulnerability this replaced: that a
- * frame at this origin has no usable `__TAURI_INTERNALS__.invoke`. That is `packaged.spec.ts`'s
- * job, gated to a real Windows WebView2 window -- see the test there.
+ * What this suite cannot prove, because Playwright drives a plain browser with no Tauri runtime in
+ * it, is the half that matters most for IPC: that an `about:srcdoc` frame is `Origin::Remote` to
+ * Tauri and gets no usable `__TAURI_INTERNALS__.invoke`. That is `packaged.spec.ts`'s job.
  */
-test.describe("the Asset Studio plugin frame at a genuinely isolated loopback origin", () => {
+test.describe("the Asset Studio plugin frame as a srcdoc document under the shipped policy", () => {
   test(
-    "boots the sandboxed frame cross-origin, completes the handshake, and paints a frame-created blob: image",
+    "boots the sandboxed srcdoc frame, completes the handshake, and paints a frame-created blob: image",
     async ({ page }) => {
-      const isolated = await serveIsolatedAssetStudio();
       const server = await serveDist(POLICY);
       try {
-        // Named rather than "no console output at all", matching `plugin-editor.spec.ts`: an
-        // unrelated warning from some other part of the workbench must not fail a test that is
-        // about CSP and CORS specifically.
         const isRefusal = (text: string) => /Content Security Policy|Refused to|CORS|blocked/i.test(text);
         const refusals: string[] = [];
         page.on("console", (message) => {
@@ -488,117 +421,76 @@ test.describe("the Asset Studio plugin frame at a genuinely isolated loopback or
         });
 
         await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
-        // Forces the answer a packaged build's `cadre_plugin_asset_origin` would give once the
-        // loopback server is up -- there is no Tauri runtime here to ask for it. See
-        // `setPluginAssetOrigin`'s doc in `scenarios/registry.tsx`.
-        await page.evaluate(
-          (url) => window.__cadreWorkbench!.setPluginAssetOrigin({ kind: "isolated", url }),
-          `${isolated.base}/${isolated.nonce}/asset-studio.html`,
-        );
         await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-        await page.getByRole("button", { name: "Asset Studio" }).click();
+        await openAssetStudio(page);
         await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
         const frames = page.locator("[data-cadre-plugin-pane] iframe");
         await expect(frames).toHaveCount(1);
         await expect(frames).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
-        // The proof this harness exists for: the frame's document is at a different origin from
-        // the host page, not a same-origin document with a CORS header stapled onto it.
-        const src = await frames.getAttribute("src");
-        expect(src).not.toBeNull();
-        expect(new URL(src!).origin).toBe(isolated.base);
-        expect(new URL(src!).origin).not.toBe(new URL(server.base).origin);
+        // A srcdoc document and no URL: nothing on this origin, no loopback server, no blob.
+        expect(await frames.getAttribute("src")).toBeNull();
+        expect(await frames.getAttribute("srcdoc")).toContain("<script type=\"module\">");
 
-        // Module boot: the frame's ES module graph -- the built entry plus the shared vendor
-        // chunk it `modulepreload`s -- had to fetch and execute under the opaque origin's
-        // CORS-mode request, across a real cross-origin boundary, for the studio to complete its
-        // handshake and render the project the scenario's fixture answered with.
         const studio = frames.contentFrame().getByTestId("asset-studio");
         await expect(studio).toBeVisible();
         await expect(studio.locator(".project-switcher select option"))
           .toHaveText([ASSET_STUDIO_FIXTURE_PROJECT_NAME]);
 
-        // The frame-created blob: image. `previewObjectUrl` mints these inside the frame's own
-        // opaque-origin document, under the isolated server's own `img-src ... blob:`.
         const previews = frames.contentFrame().locator(".asset-node-media img");
         await expect(previews).toHaveCount(2);
         await expect.poll(async () => previews.evaluateAll(
           (images) => images.filter((image) => (image as HTMLImageElement).naturalWidth > 0).length,
         )).toBe(2);
 
-        // The violations recorded *inside the frame's own document*, not just the host page's --
-        // a `securitypolicyviolation` for a refused `blob:` image fires there, never on `page`.
         const frameHandle = await frames.elementHandle();
         const frame = await frameHandle?.contentFrame();
         const frameViolations = (await frame?.evaluate(() => window.__cspViolations ?? [])) ?? [];
         // One violation is expected and is the policy *working*: zod 4 inside the upstream studio
         // bundle probes `new Function("")` once, inside a try/catch, to decide whether it may JIT
-        // its object parsers (`allowsEval`). `script-src 'self'` refuses it and zod takes its
-        // interpreted path; nothing the studio does depends on the probe succeeding.
+        // its object parsers (`allowsEval`). The policy refuses it and zod takes its interpreted
+        // path; nothing the studio does depends on the probe succeeding.
         const isZodJitProbe = (v: Violation) => v.directive === "script-src" && v.blocked === "eval";
         expect(summarise(frameViolations.filter((v) => !isZodJitProbe(v)))).toEqual([]);
         expect(frameViolations.filter(isZodJitProbe).length).toBeLessThanOrEqual(1);
         expect(refusals.filter((text) => !/evaluate a string as JavaScript/i.test(text))).toEqual([]);
       } finally {
         await server.close();
-        await isolated.close();
       }
     },
   );
 
-  test("revokes the bridge instead of granting it to a self-navigated foreign document", async ({ page }) => {
-    const isolated = await serveIsolatedAssetStudio();
+  test("a plugin frame cannot navigate itself to a foreign document, and no bridge is granted to one", async ({ page }) => {
     const hostile = await serveHostilePluginDocument();
     const server = await serveDist(POLICY);
     try {
+      await page.addInitScript(() => {
+        window.__cspViolations = [];
+        document.addEventListener("securitypolicyviolation", (e) => {
+          window.__cspViolations?.push({ directive: e.effectiveDirective, blocked: e.blockedURI, sample: e.sample, source: e.sourceFile, line: e.lineNumber });
+        });
+      });
       await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
-      await page.evaluate(
-        (url) => window.__cadreWorkbench!.setPluginAssetOrigin({ kind: "isolated", url }),
-        `${isolated.base}/${isolated.nonce}/asset-studio.html`,
-      );
-      await page.getByRole("button", { name: "Asset Studio" }).click();
+      await openAssetStudio(page);
       const iframe = page.locator("[data-cadre-plugin-pane] iframe");
       const trusted = await (await iframe.elementHandle())!.contentFrame();
       await expect(iframe.contentFrame().getByTestId("asset-studio")).toBeVisible();
 
+      // `frame-src 'none'` refuses the navigation: the hostile document is never loaded to be handed
+      // a port. What the frame shows afterwards is the browser's choice -- WebKit leaves the studio
+      // in place, Chromium replaces it with its own error page -- so the assertion is on where the
+      // frame did *not* go and on what was never granted, not on which of the two happened.
       await trusted!.evaluate((url) => { window.location.href = url; }, hostile.url);
-      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "revoked");
-      await expect.poll(async () => (await (await iframe.elementHandle())!.contentFrame())!.url())
-        .toBe(hostile.url);
-      await page.waitForTimeout(100);
-      const replacement = await (await iframe.elementHandle())!.contentFrame();
-      expect(await replacement!.evaluate(() => window.__gotBridgePort)).toBe(false);
+      await page.waitForTimeout(500);
+      const after = (await (await iframe.elementHandle())!.contentFrame())!;
+      expect(after.url()).not.toBe(hostile.url);
+      expect(await after.evaluate(() => document.body?.textContent ?? "").catch(() => "")).not.toContain("untrusted replacement");
+      expect(await after.evaluate(() => (window as unknown as { __gotBridgePort?: boolean }).__gotBridgePort).catch(() => undefined)).not.toBe(true);
+      const violations = await page.evaluate(() => window.__cspViolations ?? []);
+      expect(violations.some((v) => v.directive === "frame-src")).toBe(true);
     } finally {
       await server.close();
       await hostile.close();
-      await isolated.close();
-    }
-  });
-
-  /**
-   * The wire-level whitelist, from outside the browser entirely -- the same shape
-   * `plugin_asset_server.rs`'s own Rust tests hold the real server to, checked here against its
-   * Node stand-in so the two never drift into testing different contracts.
-   */
-  test("refuses a wrong nonce, a wrong method and an unnamed path, exactly as the real server would", async () => {
-    const isolated = await serveIsolatedAssetStudio();
-    try {
-      const wrongNonce = await fetch(`${isolated.base}/not-the-real-nonce/asset-studio.html`);
-      expect(wrongNonce.status).toBe(404);
-
-      const wrongMethod = await fetch(`${isolated.base}/${isolated.nonce}/asset-studio.html`, { method: "POST" });
-      expect(wrongMethod.status).toBe(405);
-
-      const unnamed = await fetch(`${isolated.base}/${isolated.nonce}/assets/never-named.js`);
-      expect(unnamed.status).toBe(404);
-
-      const ok = await fetch(`${isolated.base}/${isolated.nonce}/asset-studio.html`);
-      expect(ok.status).toBe(200);
-      expect(ok.headers.get("access-control-allow-origin")).toBe("*");
-      expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
-      expect(ok.headers.get("cache-control")).toBe("no-store");
-    } finally {
-      await isolated.close();
     }
   });
 });

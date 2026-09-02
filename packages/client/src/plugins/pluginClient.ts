@@ -1,5 +1,6 @@
 import type { DaemonEventMsg, PluginCallMsg, PluginErrorMsg, PluginResultMsg } from "@cadre/protocol";
 import type { Engine } from "../engine/engine.js";
+import { randomPluginToken } from "../workbench/pluginBridge.js";
 
 /**
  * Everything a `plugin.call` and its answer are bound to.
@@ -149,7 +150,7 @@ export class PluginClient {
   ): TrackedCall<T> {
     if (this.#disposed) throw new Error(PLUGIN_CALL_DISPOSED_MESSAGE);
     const { timeoutMs = PLUGIN_CALL_DEFAULT_TIMEOUT_MS, beforeSend } = options;
-    const requestId = crypto.randomUUID();
+    const requestId = randomPluginToken();
     const command: PluginCallMsg = {
       type: "plugin.call",
       context: {
