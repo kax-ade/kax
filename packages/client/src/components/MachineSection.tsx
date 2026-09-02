@@ -321,7 +321,7 @@ export function MachineSection({
             own note on why "not asked yet" must not be painted as a refusal. On the row rather than
             under it now, so the answer landing no longer changes the header's height.
 
-            On a machine of *this user's own* it is the sharing padlock instead of the permission
+            On a machine of *this user's own* it is the sharing mark instead of the permission
             glyph -- one component decides, so this row and the other two cannot disagree about
             which. See `MachineAccessMark`. */}
         <MachineAccessMark machineId={host.machineId} />

@@ -752,7 +752,7 @@ export interface SessionState {
    * It takes the **rows**, not two maps, and derives both here: the answer carries one permission
    * and one sharing state per machine, and a caller splitting them would be a second place that has
    * to remember they came from one fetch. The whole-map replace argument applies to `sharing` twice
-   * over -- a machine whose owner just switched it off must not keep an unlocked padlock.
+   * over -- a machine whose owner just switched it off must not keep the shared glyph.
    */
   setMachineAccess(rows: readonly MachineAccess[], contextId?: ContextId): void;
   /**
@@ -2679,7 +2679,7 @@ export function createSessionStore(options: {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.machineAccess = new Map(rows.map((row) => [row.machineId, row.permission]));
         // Only the rows that carry the member, which is only the caller's own machines: the relay
-        // omits it for everybody else, and writing `false` for an absent one would put a padlock on
+        // omits it for everybody else, and writing `false` for an absent one would put a toggle on
         // a machine the reader cannot switch. See `RelayContext.machineSharing`.
         ctx.machineSharing = new Map(
           rows.flatMap((row) => (row.shared === undefined ? [] : [[row.machineId, row.shared] as const])),
