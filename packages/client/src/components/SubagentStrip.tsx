@@ -4,7 +4,7 @@ import type { SessionSummary, Vendor } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
 import { useController, useSessionState } from "../react/context.js";
 import { isSubagent, subagentsOf } from "../store/subagents.js";
-import { openSubagentEditor } from "../workbench/subagentPane.js";
+import { openSubagent } from "./openSubagent.js";
 import { sessionTitle } from "./session-list.js";
 import { vendorAvailability } from "./SpawnModeChoice.js";
 
@@ -34,7 +34,7 @@ const SUBAGENT_VENDORS: readonly Vendor[] = ["claude", "codex"];
  */
 export function SubagentStrip({
   sessionId,
-  onOpen = openSubagentEditor,
+  onOpen = openSubagent,
 }: {
   sessionId: string;
   onOpen?: (sessionId: string) => void | Promise<void>;

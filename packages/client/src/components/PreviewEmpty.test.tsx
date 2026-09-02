@@ -194,3 +194,58 @@ describe("parentDirectory", () => {
     expect(parentDirectory(path)).toBe(parent);
   });
 });
+
+/**
+ * The right group's empty page is where a subagent opens, so it is where the whole list lives -
+ * running and finished, newest first. Omitted, not rendered bare, when the chat has none.
+ */
+describe("PreviewEmpty subagents", () => {
+  function child(sessionId: string, extra: Partial<SessionSummary>): SessionSummary {
+    return { ...SESSION, sessionId, parentSessionId: SESSION.sessionId, status: "running", state: "alive", ...extra };
+  }
+
+  function mountWith(children: SessionSummary[], openSubagent = vi.fn()) {
+    const store = createSessionStore();
+    store.setState({
+      sessions: new Map([SESSION, ...children].map((s) => [s.sessionId, s])),
+      activeSessionId: SESSION.sessionId,
+    });
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <PreviewEmpty openSubagent={openSubagent} />
+      </AppProvider>,
+    );
+    return openSubagent;
+  }
+
+  it("lists every subagent of the active chat, newest first, with its status", () => {
+    mountWith([
+      child("s-a", { name: "Refactor the tests", startedAt: "2026-09-02T10:01:00Z", status: "ended", state: "dead" }),
+      child("s-b", { name: "Write the migration", startedAt: "2026-09-02T10:05:00Z", vendor: "codex" }),
+      child("s-c", { name: "Chase the 401", startedAt: "2026-09-02T10:03:00Z", status: "error", state: "dead" }),
+    ]);
+
+    const rows = screen.getAllByTestId("preview-subagent-row");
+    expect(rows.map((row) => row.getAttribute("data-session-id"))).toEqual(["s-b", "s-c", "s-a"]);
+    expect(rows[0]!.textContent).toContain("running");
+    expect(rows[1]!.textContent).toContain("failed");
+    expect(rows[2]!.textContent).toContain("ended");
+    expect(screen.getByTestId("preview-subagents").textContent).toContain("Subagents of");
+  });
+
+  it("opens a subagent on click", () => {
+    const openSubagent = mountWith([child("s-a", { name: "Refactor the tests" })]);
+
+    fireEvent.click(screen.getByTestId("preview-subagent-row"));
+
+    expect(openSubagent).toHaveBeenCalledWith("s-a");
+  });
+
+  it("shows no section when the chat has no subagents", () => {
+    mountWith([]);
+
+    expect(screen.queryByTestId("preview-subagents")).toBeNull();
+    // The rest of the empty state is untouched.
+    expect(screen.getByText("No file open")).toBeDefined();
+  });
+});
