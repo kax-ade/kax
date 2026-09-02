@@ -568,8 +568,11 @@ fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::
     for (key, value) in &opts.env {
         options = options.env(key, value);
     }
+    // The bare map: `build_args` adds the `{"mcpServers": …}` envelope itself, and adding it here
+    // too registered one server named `mcpServers` and none of the real ones
+    // (`tests::the_mcp_map_reaches_the_command_line_wrapped_exactly_once`).
     if !opts.mcp_servers.is_empty() {
-        options.mcp_servers = Some(json!({ "mcpServers": opts.mcp_servers }));
+        options.mcp_servers = Some(json!(opts.mcp_servers));
     }
     // `cliArgs` is the untyped escape hatch, appended verbatim and last, exactly as the `pty`
     // adapter does — and refused upstream for the identity flags for the same reason.
@@ -727,6 +730,53 @@ mod tests {
             !args.iter().any(|a| a == "--resume" || a == "--session-id" || a == "--fork-session"),
             "{args:?}"
         );
+    }
+
+    /*
+        **The per-conversation MCP map reaches `--mcp-config` under the key the CLI reads.**
+
+        Two layers each owned "wrap it in `mcpServers`": this function did, and
+        `ClaudeOptions::build_args` does — its field is documented as *the map*, and it adds the
+        envelope itself. The result was `{"mcpServers":{"mcpServers":{…}}}`: one server literally
+        named `mcpServers`, with no `command` and no `url`, and none of the servers the caller
+        actually asked for. Nothing asserted the argv, so a feature the protocol models in full
+        (`SpawnArgs.mcpServers`, `BindingSpec.mcp`, a T1 rebind tier) shipped without ever having
+        registered a server. Parsed back rather than string-compared so key order cannot fail it.
+    */
+    #[test]
+    fn the_mcp_map_reaches_the_command_line_wrapped_exactly_once() {
+        let mut opts = SpawnOptions::new(".");
+        opts.mcp_servers.insert(
+            "weather".into(),
+            serde_json::from_value(json!({
+                "command": "npx",
+                "args": ["-y", "weather-mcp"],
+                "env": { "API_KEY": "k" }
+            }))
+            .unwrap(),
+        );
+        let args = claude_options("/nonexistent/claude".to_string(), &opts).build_args();
+        let at = args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .unwrap_or_else(|| panic!("no --mcp-config in {args:?}"));
+        let config: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        let servers = config["mcpServers"]
+            .as_object()
+            .unwrap_or_else(|| panic!("--mcp-config has no mcpServers object: {config}"));
+        assert_eq!(
+            servers.keys().collect::<Vec<_>>(),
+            ["weather"],
+            "the CLI registers one server per key of mcpServers, so a stray envelope is a bogus \
+             server and a lost real one: {config}"
+        );
+        assert_eq!(servers["weather"]["command"], "npx", "{config}");
+        assert_eq!(servers["weather"]["args"], json!(["-y", "weather-mcp"]), "{config}");
+
+        // And an empty map adds nothing: `--mcp-config` with no servers is noise on the argv.
+        let bare = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
+            .build_args();
+        assert!(!bare.iter().any(|a| a == "--mcp-config"), "{bare:?}");
     }
 
     /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
