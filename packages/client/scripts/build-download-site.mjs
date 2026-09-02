@@ -50,6 +50,20 @@ const feedPath = arg("feed");
 const MAX_MIRRORED_BYTES = 25 * 1024 * 1024;
 
 /**
+ * **Copy nothing; link everything to GitHub Releases.**
+ *
+ * The mirror exists because EdgeOne is a CDN and serving the installers from it is the whole point
+ * there. GitHub Pages is not that: it is a static host for the *page*, the artifacts already have a
+ * canonical home on the release the page describes, and copying them into the site would publish a
+ * second copy of every installer — counted against Pages' own size budget, served without range
+ * requests or resumable downloads, and stale the moment a release is re-uploaded.
+ *
+ * So the same generator serves both hosts, and the flag is the only difference: with it, `mirrored`
+ * stays empty, every URL resolves to `--github-base`, and the site is just the page.
+ */
+const noMirror = process.argv.includes("--no-mirror");
+
+/**
  * What a **human** downloads, which is not what the updater downloads.
  *
  * macOS is the case that makes this its own table rather than a reuse of `update-manifest.mjs`'s:
@@ -115,6 +129,10 @@ const skipped = [];
 for (const path of artifacts) {
   const name = basename(path);
   const { size } = statSync(path);
+  // `noMirror` first: it is a decision about this *host*, where the ceiling is a fact about the
+  // file. Reporting a 12 MB installer as "over 25 MB" because Pages does not mirror would be a
+  // sentence that is simply untrue.
+  if (noMirror) continue;
   if (size > MAX_MIRRORED_BYTES) {
     skipped.push(`${name} (${(size / 1048576).toFixed(1)} MB)`);
     continue;
@@ -183,6 +201,10 @@ writeFileSync(
 );
 
 console.log(`download site: v${version}, ${platforms.length} platform(s) on the page`);
-console.log(`  mirrored to EdgeOne: ${[...mirrored].sort().join(", ") || "(none)"}`);
-if (skipped.length > 0) console.log(`  left on GitHub (over 25 MB): ${skipped.join("; ")}`);
+if (noMirror) {
+  console.log("  --no-mirror: every artifact is linked to GitHub Releases, none copied into the site");
+} else {
+  console.log(`  mirrored to EdgeOne: ${[...mirrored].sort().join(", ") || "(none)"}`);
+  if (skipped.length > 0) console.log(`  left on GitHub (over 25 MB): ${skipped.join("; ")}`);
+}
 if (absent.length > 0) console.log(`  NOT offered: ${absent.join("; ")}`);
