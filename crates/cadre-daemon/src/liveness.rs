@@ -30,5 +30,16 @@ pub trait LivenessProbe: Send + Sync {
     /// `None` when it stopped, or a refusal message when it did not. An unstoppable process is a
     /// reason to stop rather than an obstacle to route around, so callers must refuse rather than
     /// escalate to a kill.
-    async fn stop(&self, vendor: Vendor, occupant: SessionOccupant) -> Option<String>;
+    ///
+    /// `native_id` is the conversation this stop is *about* — the same id `occupant_of` was asked
+    /// with — and it is here because the occupant alone cannot say. A `SessionOccupant` names a pid;
+    /// one Codex process holds one lock per thread it is running and can move between threads, so
+    /// "stop the pid that held this conversation a moment ago" is only safe once the probe has
+    /// re-read its registry and confirmed the pid still holds *this* conversation and no other.
+    async fn stop(
+        &self,
+        vendor: Vendor,
+        native_id: &str,
+        occupant: SessionOccupant,
+    ) -> Option<String>;
 }

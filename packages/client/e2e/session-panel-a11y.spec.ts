@@ -31,9 +31,15 @@ async function focused(page: Page): Promise<{ tag: string; text: string }> {
   });
 }
 
+/**
+ * The turn-lock row is a **deferred** surface (`src/features.ts`): off in the product, on when the
+ * page is asked for it. These specs are the specification of what comes back, so they ask.
+ */
+const TURN_LOCK = { query: { features: "turn-lock" } };
+
 test.describe("the take-over confirmation", () => {
   const open = async (page: Page): Promise<void> => {
-    await gotoScenario(page, "multi-human-presence");
+    await gotoScenario(page, "multi-human-presence", TURN_LOCK);
     // By keyboard, because the defect is a keyboard-and-screen-reader defect: a mouse user sees the
     // strip appear and a keyboard user was given nothing at all.
     await page.getByRole("button", { name: "Take the keyboard from Bea" }).focus();
@@ -125,7 +131,29 @@ test.describe("an expensive action clicked twice", () => {
    */
   test("take over sends one session.takeover, and says it is working", async ({ page }) => {
     await gotoScenario(page, "occupied-session");
-    const button = page.getByRole("button", { name: /^Take over/ }).last();
+    /*
+      **"For a viewer who may take over" is load-bearing, and it used to be an accident** (issue
+      #251). An earlier case here asserted the take-over unconditionally, and the issue reasonably
+      read that as the test having *decided* an observer gets the control. It had not: `git blame`
+      put the block in `f764b71`, an accessibility commit about focus and double-clicks that
+      mentions no role at all, and `occupied-session` seeds no presence - so the pane's
+      `collaborator` default applied and the observer case was never on screen here.
+
+      An observer is offered no control, because the daemon refuses their `session.takeover`
+      (`crates/cadre-daemon/src/ops.rs`, `refuse_observer` at the top of `takeover`). That is
+      exactly the shape this test cannot notice on its own: "one command was sent" is satisfied by
+      a pane that sends none, and the `dblclick()` would fail with a timeout naming a missing button
+      rather than a role. So the premise is asserted instead of assumed.
+    */
+    await expect(page.getByRole("note", { name: "takeover unavailable" })).toHaveCount(0);
+    /*
+      Exactly one. The view bar used to carry a second "Take over" beside its own copy of the
+      occupancy sentence, and this file guarded the pair together; the pair is gone because two
+      copies of one warning on one screen read as two warnings. A second control reappearing here
+      would be the duplication coming back, so the count is the assertion.
+    */
+    const button = page.getByRole("button", { name: /^Take over/ });
+    await expect(button).toHaveCount(1);
 
     await button.dblclick();
 
@@ -135,36 +163,8 @@ test.describe("an expensive action clicked twice", () => {
     await expect(page.getByRole("button", { name: /Stopping that process/ })).toBeDisabled();
   });
 
-  test("both take-over buttons are guarded together for a viewer who may take over", async ({ page }) => {
-    await gotoScenario(page, "occupied-session");
-    /*
-      The view bar's "Take over" and the transcript's "Take over (stops that process)" are two
-      controls for one command and are on screen at the same time. Guarding them separately would
-      guard neither.
-
-      **"For a viewer who may take over" is load-bearing, and it used to be an accident** (issue
-      #251). This asserted the pairing unconditionally, and the issue reasonably read that as the
-      test having *decided* an observer gets both controls. It had not: `git blame` puts the whole
-      block in `f764b71`, an accessibility commit about focus and double-clicks that mentions no
-      role at all, and `occupied-session` seeds no presence - so the pane's `collaborator` default
-      applied and the observer case was never on screen here. Nobody decided it; the scenario
-      decided it by omission.
-
-      An observer is now offered neither control, because the daemon refuses their
-      `session.takeover` (`crates/cadre-daemon/src/ops.rs`, `refuse_observer` at the top of
-      `takeover`). That is exactly the shape this test cannot notice on its own: "one command was
-      sent" is satisfied by a pane that sends none, and the first `click()` would fail with a
-      timeout naming a missing button rather than a role. So the premise is asserted instead of
-      assumed - it lives in another file and can change without this one being touched.
-    */
-    await expect(page.getByRole("note", { name: "takeover unavailable" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Take over", exact: true }).click();
-    await page.getByRole("button", { name: /Stopping that process/ }).click({ force: true });
-    expect(await countSent(page, "session.takeover")).toBe(1);
-  });
-
   test("take the keyboard sends one turn.acquire", async ({ page }) => {
-    await gotoScenario(page, "session-transcript");
+    await gotoScenario(page, "session-transcript", TURN_LOCK);
     await page.getByRole("button", { name: "Take the keyboard" }).dblclick();
 
     expect(await countSent(page, "turn.acquire")).toBe(1);
