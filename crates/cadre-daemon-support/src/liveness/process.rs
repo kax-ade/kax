@@ -4,9 +4,10 @@
 //! drives all seven `stop` cases through a fake, and a port that reached for the OS directly would
 //! have no way to run them.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The OS questions [`super::ClaudeLiveness`] asks about a pid.
+/// The OS questions [`super::ClaudeLiveness`] and [`super::CodexLiveness`] ask about a pid.
 #[async_trait::async_trait]
 pub trait ProcessProbe: Send + Sync {
     fn is_alive(&self, pid: i64) -> bool;
@@ -16,6 +17,16 @@ pub trait ProcessProbe: Send + Sync {
     async fn start_token_of(&self, pid: i64) -> Option<String>;
     /// Ask `pid` to exit. Returns false when the signal could not be delivered.
     fn request_stop(&self, pid: i64) -> bool;
+    /// The pids holding `path` open right now.
+    ///
+    /// `None` means the OS could not be asked, which is a different answer from `Some(vec![])`
+    /// (asked, and nobody holds it). The fifth question, and the one Codex liveness turns on: its
+    /// writer lock names a thread and no pid, but the process that took it keeps the file open, so
+    /// the pid is *there* — the OS has it, and this is how it is asked. Default `None`, so a probe
+    /// that answers only the four Claude questions still compiles and still reads as "cannot say".
+    async fn holders_of(&self, _path: &Path) -> Option<Vec<i64>> {
+        None
+    }
 }
 
 /// The real probe.
@@ -84,6 +95,79 @@ impl ProcessProbe for DefaultProcessProbe {
         }
         platform::request_stop(pid)
     }
+
+    /// Off the async thread: the Restart Manager opens a session and walks handles, `/proc` is a
+    /// directory walk, and `lsof` is a child process. None of them belongs on the emit path, and
+    /// `refresh` is on the discovery interval's critical path.
+    async fn holders_of(&self, path: &Path) -> Option<Vec<i64>> {
+        let path: PathBuf = path.to_path_buf();
+        tokio::task::spawn_blocking(move || platform::holders_of(&path))
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+/// Ask `pid` to exit and **wait** for it, the way design §5(b) requires — shared by every vendor
+/// probe that can name a pid, so the two cannot disagree about what "stopped" means.
+///
+/// `None` means the process is gone; `Some` is the refusal. The caller has already done whatever
+/// registry-specific re-verification its vendor supports (Claude compares `procStart` against
+/// itself; Codex checks the lock is still held by this pid); this is the OS half that follows.
+pub(super) async fn stop_pid(
+    processes: &dyn ProcessProbe,
+    pid: i64,
+    stop_timeout: Duration,
+    stop_poll: Duration,
+) -> Option<String> {
+    // **Not in the TypeScript, and the reason it is here is a defect in it.** `parseEntry`
+    // accepts any `number` as a pid, so a corrupt or hostile `~/.claude/sessions/*.json` can
+    // publish `pid: 0` or `pid: -1`. On POSIX those are *group* selectors — `kill(0, SIGTERM)`
+    // signals every process in cadred's own process group, `kill(-1, …)` every process the
+    // user can signal. Refusing is the only outcome that is not catastrophic, and no test
+    // asserts the other one.
+    if pid <= 0 {
+        return Some(format!("pid {pid} is not a process id; refusing to signal it"));
+    }
+
+    // Captured before the signal so the post-stop comparison has something to compare against.
+    let before = processes.start_token_of(pid).await;
+    if !processes.is_alive(pid) {
+        return None;
+    }
+    if !processes.request_stop(pid) {
+        return Some(if cfg!(windows) {
+            format!(
+                "CADRE cannot ask pid {pid} to stop gracefully on Windows — the only stop \
+                 available there kills it mid-write, which is how transcripts get truncated. \
+                 Close that session yourself, then try again"
+            )
+        } else {
+            format!("could not signal pid {pid}; it may belong to another user")
+        });
+    }
+
+    let deadline = Instant::now() + stop_timeout;
+    // Waited for, not assumed: a CLI mid-write has to finish its line or the transcript is
+    // truncated, which is the corruption this whole design exists to avoid.
+    while Instant::now() < deadline {
+        tokio::time::sleep(stop_poll).await;
+        if !processes.is_alive(pid) {
+            return None;
+        }
+        let now = processes.start_token_of(pid).await;
+        // The pid is alive but is a *different* process: the original exited and the number was
+        // reused. That counts as stopped, and without this check it would count as unstoppable.
+        if let (Some(before), Some(now)) = (before.as_deref(), now.as_deref()) {
+            if before != now {
+                return None;
+            }
+        }
+    }
+    Some(format!(
+        "pid {pid} did not stop within {}ms; refusing to force-kill it",
+        stop_timeout.as_millis()
+    ))
 }
 
 /// The OS's own start-time for a pid, as a string to compare against a later read of the same thing.
@@ -190,6 +274,99 @@ mod platform {
     pub(super) fn request_stop(_pid: i64) -> bool {
         false
     }
+
+    /// Who has `path` open, from the Restart Manager — the API behind Windows' own "this file
+    /// is in use by <program>" dialog.
+    ///
+    /// **Measured 2026-09-02**, on the very lock the client was calling unnameable:
+    /// `~/.codex/thread-writer-locks/<threadId>.lock` refused an exclusive open (sharing
+    /// violation), and `RmGetList` on it answered `pid=101676 app=codex.exe` — the Codex
+    /// app-server. Nothing else on the machine can supply that pid: the file is zero bytes, and
+    /// every `codex` command line carries no thread id. So the process is findable after all, by
+    /// asking who holds the handle rather than reading what is in the file.
+    ///
+    /// No admin rights needed: the session ran as the ordinary user. It costs a session handle and
+    /// a handle walk, which is why the caller runs it on a blocking thread.
+    pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+        use windows_sys::Win32::System::RestartManager::{
+            RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
+            RM_PROCESS_INFO,
+        };
+
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // `+ 1` for the terminator: the API writes `CCH_RM_SESSION_KEY` characters and a NUL.
+        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+        let mut session: u32 = 0;
+        // SAFETY: every pointer handed over is to a live local that outlives the call; the session
+        // is ended on every path out of this block, and the `RM_PROCESS_INFO` buffer is sized by
+        // the API's own `needed` count before it is filled.
+        unsafe {
+            if RmStartSession(&mut session, 0, key.as_mut_ptr()) != ERROR_SUCCESS {
+                return None;
+            }
+            let files = [wide.as_ptr()];
+            let result = (|| {
+                if RmRegisterResources(
+                    session,
+                    1,
+                    files.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                ) != ERROR_SUCCESS
+                {
+                    return None;
+                }
+                // Two calls by design: the first, with no buffer, answers how many entries the
+                // second needs. A file nobody holds answers `needed = 0` with `ERROR_SUCCESS`.
+                let mut needed: u32 = 0;
+                let mut count: u32 = 0;
+                let mut reasons: u32 = 0;
+                let rc = RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    std::ptr::null_mut(),
+                    &mut reasons,
+                );
+                if rc == ERROR_SUCCESS && needed == 0 {
+                    return Some(Vec::new());
+                }
+                if rc != ERROR_MORE_DATA && rc != ERROR_SUCCESS {
+                    return None;
+                }
+                let mut infos: Vec<RM_PROCESS_INFO> =
+                    vec![RM_PROCESS_INFO::default(); needed as usize];
+                count = needed;
+                if RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    infos.as_mut_ptr(),
+                    &mut reasons,
+                ) != ERROR_SUCCESS
+                {
+                    return None;
+                }
+                infos.truncate(count as usize);
+                Some(
+                    infos
+                        .iter()
+                        .map(|info| i64::from(info.Process.dwProcessId))
+                        .collect(),
+                )
+            })();
+            RmEndSession(session);
+            result
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -213,6 +390,53 @@ mod platform {
         };
         // SAFETY: as above; `pid > 0`, so this is one process and not a group.
         unsafe { libc::kill(pid, libc::SIGTERM) == 0 }
+    }
+
+    /// Who has `path` open, by walking `/proc/<pid>/fd` — the same read `lsof` does on Linux.
+    ///
+    /// Only this user's processes are readable there, which is the right scope: a Codex the
+    /// reader can take over is one they own. Compared canonically on both sides, since a lock
+    /// taken through a symlinked home would otherwise never match its own fd target.
+    #[cfg(target_os = "linux")]
+    pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
+        let wanted = std::fs::canonicalize(path).ok()?;
+        let procs = std::fs::read_dir("/proc").ok()?;
+        let mut holders = Vec::new();
+        for entry in procs.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i64>() else {
+                continue;
+            };
+            let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
+                continue;
+            };
+            if fds
+                .flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == wanted))
+            {
+                holders.push(pid);
+            }
+        }
+        Some(holders)
+    }
+
+    /// Who has `path` open, from `lsof -t`, which is the one portable answer on macOS: there is no
+    /// `/proc`, and `proc_pidinfo` per pid is a larger binding than this question is worth.
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
+        let output = std::process::Command::new("lsof")
+            .arg("-t")
+            .arg("--")
+            .arg(path)
+            .output()
+            .ok()?;
+        // `lsof` exits 1 when nothing holds the file, with empty output; that is an answer, not a
+        // failure. A missing binary is the `ok()?` above.
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.trim().parse::<i64>().ok())
+                .collect(),
+        )
     }
 
     #[cfg(target_os = "linux")]

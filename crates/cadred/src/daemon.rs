@@ -302,7 +302,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             )
             .with(
                 cadre_protocol::generated::Vendor::Codex,
-                Arc::new(cadre_daemon_support::liveness::CodexLiveness::new(None)),
+                Arc::new(cadre_daemon_support::liveness::CodexLiveness::new(
+                    cadre_daemon_support::liveness::CodexLivenessOptions::default(),
+                )),
             ),
     ))));
     deps.resolve_target = Some(Arc::new(ProjectTargets(Arc::clone(&projects))));

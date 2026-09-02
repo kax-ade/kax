@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cadre_protocol::generated::{SessionOccupant, SessionOccupantKind, Vendor};
 
-use super::process::{DefaultProcessProbe, ProcessProbe};
+use super::process::{stop_pid, DefaultProcessProbe, ProcessProbe};
 use super::{LiveSessionEntry, LivenessProbe, RegistrySnapshot};
 
 pub struct ClaudeLivenessOptions {
@@ -186,12 +186,10 @@ impl LivenessProbe for ClaudeLiveness {
             );
         }
         let pid = pid.expect("checked above");
-        // **Not in the TypeScript, and the reason it is here is a defect in it.** `parseEntry`
-        // accepts any `number` as a pid, so a corrupt or hostile `~/.claude/sessions/*.json` can
-        // publish `pid: 0` or `pid: -1`. On POSIX those are *group* selectors — `kill(0, SIGTERM)`
-        // signals every process in cadred's own process group, `kill(-1, …)` every process the
-        // user can signal. Refusing is the only outcome that is not catastrophic, and no test
-        // asserts the other one.
+        // A non-positive pid is refused inside `stop_pid` too, but it is refused *here first*: the
+        // re-read below is a registry walk that a hostile `pid: 0` entry has no business
+        // triggering, and the test for this rule asserts nothing was signalled — not that the
+        // refusal arrived after some work.
         if pid <= 0 {
             return Some(format!(
                 "pid {pid} is not a process id; refusing to signal it"
@@ -222,44 +220,13 @@ impl LivenessProbe for ClaudeLiveness {
             }
         }
 
-        // Captured before the signal so the post-stop comparison has something to compare against.
-        let before = self.processes.start_token_of(pid).await;
-        if !self.processes.is_alive(pid) {
-            return None;
-        }
-        if !self.processes.request_stop(pid) {
-            return Some(if cfg!(windows) {
-                format!(
-                    "CADRE cannot ask pid {pid} to stop gracefully on Windows — the only stop \
-                     available there kills it mid-write, which is how transcripts get truncated. \
-                     Close that session yourself, then try again"
-                )
-            } else {
-                format!("could not signal pid {pid}; it may belong to another user")
-            });
-        }
-
-        let deadline = Instant::now() + self.stop_timeout;
-        // Waited for, not assumed: a CLI mid-write has to finish its line or the transcript is
-        // truncated, which is the corruption this whole design exists to avoid.
-        while Instant::now() < deadline {
-            tokio::time::sleep(self.stop_poll).await;
-            if !self.processes.is_alive(pid) {
-                return None;
-            }
-            let now = self.processes.start_token_of(pid).await;
-            // The pid is alive but is a *different* process: the original exited and the number was
-            // reused. That counts as stopped, and without this check it would count as unstoppable.
-            if let (Some(before), Some(now)) = (before.as_deref(), now.as_deref()) {
-                if before != now {
-                    return None;
-                }
-            }
-        }
-        Some(format!(
-            "pid {pid} did not stop within {}ms; refusing to force-kill it",
-            self.stop_timeout.as_millis()
-        ))
+        stop_pid(
+            self.processes.as_ref(),
+            pid,
+            self.stop_timeout,
+            self.stop_poll,
+        )
+        .await
     }
 }
 

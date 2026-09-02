@@ -13,6 +13,7 @@ use crate::testing::TempDir;
 type AliveFn = Box<dyn Fn(i64) -> bool + Send + Sync>;
 type TokenFn = Box<dyn Fn(i64) -> Option<String> + Send + Sync>;
 type StopFn = Box<dyn Fn(i64) -> bool + Send + Sync>;
+type HoldersFn = Box<dyn Fn(&std::path::Path) -> Option<Vec<i64>> + Send + Sync>;
 
 /// The `probe()` helper from `liveness.test.ts:8` — everything alive, everything stoppable.
 struct FakeProcess {
@@ -20,6 +21,9 @@ struct FakeProcess {
     booted: i64,
     token: TokenFn,
     stop: StopFn,
+    /// Who holds a file open. Defaults to "cannot say", which is what the Claude cases assume and
+    /// what the Codex probe behaved like before it asked.
+    holders: HoldersFn,
 }
 
 impl Default for FakeProcess {
@@ -29,6 +33,7 @@ impl Default for FakeProcess {
             booted: 0,
             token: Box::new(|_| Some("tok".into())),
             stop: Box::new(|_| true),
+            holders: Box::new(|_| None),
         }
     }
 }
@@ -46,6 +51,9 @@ impl ProcessProbe for FakeProcess {
     }
     fn request_stop(&self, pid: i64) -> bool {
         (self.stop)(pid)
+    }
+    async fn holders_of(&self, path: &std::path::Path) -> Option<Vec<i64>> {
+        (self.holders)(path)
     }
 }
 
@@ -455,12 +463,51 @@ mod codex {
         dir
     }
 
+    /// A process probe that answers "who holds this file" from a table keyed on the lock's stem.
+    fn holders(table: &[(&str, &[i64])]) -> Arc<dyn ProcessProbe> {
+        let table: Vec<(String, Vec<i64>)> = table
+            .iter()
+            .map(|(stem, pids)| ((*stem).to_string(), pids.to_vec()))
+            .collect();
+        probe(FakeProcess {
+            holders: Box::new(move |path| {
+                let stem = path.file_stem()?.to_string_lossy().into_owned();
+                table
+                    .iter()
+                    .find(|(s, _)| *s == stem)
+                    .map(|(_, pids)| pids.clone())
+            }),
+            ..FakeProcess::default()
+        })
+    }
+
+    fn unnamed() -> SessionOccupant {
+        SessionOccupant {
+            kind: SessionOccupantKind::Unnamed,
+            pid: None,
+            proc_start: None,
+            cwd: None,
+            detail: None,
+        }
+    }
+
+    fn named(pid: i64) -> SessionOccupant {
+        SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(pid),
+            proc_start: None,
+            cwd: None,
+            detail: None,
+        }
+    }
+
     /// Measured on codex-cli 0.147.0: the lock appears when a thread starts being written and is
-    /// removed when it stops. It names a thread and carries no pid, so the occupant is `unnamed`.
+    /// removed when it stops. It names a thread and carries no pid, so when the OS cannot say who
+    /// holds it open the occupant is `unnamed`.
     #[tokio::test]
-    async fn reports_an_unnamed_occupant_for_a_held_writer_lock() {
+    async fn reports_an_unnamed_occupant_for_a_held_writer_lock_nobody_can_attribute() {
         let dir = locks(&["019ff51e-d88c-7361-8f10-fcee7db6e98c.lock"]);
-        let probes = CodexLiveness::with_dir(dir.path());
+        let probes = CodexLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
         probes.refresh().await;
         let occupant = probes
             .occupant_of(Vendor::Codex, "019ff51e-d88c-7361-8f10-fcee7db6e98c")
@@ -469,10 +516,42 @@ mod codex {
         assert_eq!(occupant.pid, None);
     }
 
+    /// **new** — the reason "CADRE cannot tell which one" was wrong. The lock file is zero
+    /// bytes and the command line names no thread, but the writer keeps the file *open*, and the
+    /// OS knows who has it open (measured: the Restart Manager named `codex.exe`, pid 101676).
+    #[tokio::test]
+    async fn names_the_process_holding_the_lock_open() {
+        let dir = locks(&["thread-a.lock"]);
+        let probes = CodexLiveness::with_dir(dir.path(), holders(&[("thread-a", &[4242])]));
+        probes.refresh().await;
+        assert_eq!(
+            probes.occupant_of(Vendor::Codex, "thread-a"),
+            Some(named(4242))
+        );
+    }
+
+    /// Two holders is an ambiguous answer, and offering to stop one of them is offering to stop
+    /// the wrong one half the time. Zero is a lock nobody holds — most likely a crash's residue,
+    /// but indistinguishable from an incomplete walk, so it is not read as awakenable either.
+    #[tokio::test]
+    async fn keeps_an_ambiguous_or_empty_holder_answer_unnamed() {
+        let dir = locks(&["two.lock", "none.lock"]);
+        let probes = CodexLiveness::with_dir(
+            dir.path(),
+            holders(&[("two", &[1, 2]), ("none", &[])]),
+        );
+        probes.refresh().await;
+        for thread in ["two", "none"] {
+            let occupant = probes.occupant_of(Vendor::Codex, thread).expect("occupant");
+            assert_eq!(occupant.kind, SessionOccupantKind::Unnamed, "{thread}");
+            assert_eq!(occupant.pid, None, "{thread}");
+        }
+    }
+
     #[tokio::test]
     async fn ignores_the_directorys_own_coordination_lock() {
         let dir = locks(&[".coordination.lock"]);
-        let probes = CodexLiveness::with_dir(dir.path());
+        let probes = CodexLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
         probes.refresh().await;
         assert_eq!(probes.occupant_of(Vendor::Codex, ".coordination"), None);
     }
@@ -480,29 +559,111 @@ mod codex {
     #[tokio::test]
     async fn reports_nothing_for_a_thread_with_no_lock_so_it_is_awakenable() {
         let dir = locks(&["someone-else.lock"]);
-        let probes = CodexLiveness::with_dir(dir.path());
+        let probes = CodexLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
         probes.refresh().await;
         assert_eq!(probes.occupant_of(Vendor::Codex, "mine"), None);
     }
 
-    /// Stopping requires naming, and every measured `codex.exe` command line carries no thread id.
+    /// Stopping requires naming, and an `unnamed` occupant names nothing.
     #[tokio::test]
     async fn refuses_to_stop_what_it_cannot_identify() {
-        let probes = CodexLiveness::with_dir("/nope");
+        let probes = CodexLiveness::with_dir("/nope", probe(FakeProcess::default()));
         let refusal = probes
-            .stop(
-                Vendor::Codex,
-                &SessionOccupant {
-                    kind: SessionOccupantKind::Unnamed,
-                    pid: None,
-                    proc_start: None,
-                    cwd: None,
-                    detail: None,
-                },
-            )
+            .stop(Vendor::Codex, &unnamed())
             .await
             .expect("a refusal");
         assert!(refusal.contains("cannot tell which one"), "{refusal}");
+    }
+
+    /// **new** — a named holder is asked to stop and waited for, the way a Claude pid is.
+    #[tokio::test]
+    async fn stops_a_named_holder_and_reports_success_once_it_is_gone() {
+        let dir = locks(&["thread-a.lock"]);
+        let alive = Arc::new(AtomicBool::new(true));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let probes = CodexLiveness::new(CodexLivenessOptions {
+            dir: Some(dir.path().into()),
+            stop_timeout: Duration::from_millis(500),
+            stop_poll: Duration::from_millis(5),
+            processes: Some(probe(FakeProcess {
+                holders: Box::new(|_| Some(vec![4242])),
+                alive: {
+                    let alive = Arc::clone(&alive);
+                    Box::new(move |_| alive.load(Ordering::SeqCst))
+                },
+                stop: {
+                    let alive = Arc::clone(&alive);
+                    let asked = Arc::clone(&asked);
+                    Box::new(move |pid| {
+                        asked.lock().unwrap().push(pid);
+                        let alive = Arc::clone(&alive);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            alive.store(false, Ordering::SeqCst);
+                        });
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            })),
+        });
+        probes.refresh().await;
+        assert_eq!(probes.stop(Vendor::Codex, &named(4242)).await, None);
+        assert_eq!(*asked.lock().unwrap(), vec![4242]);
+    }
+
+    /// **new** — the Codex desktop app: one `app-server` holds every open thread's lock. Ending it
+    /// to free one conversation ends all of them, so the stop is refused and says why.
+    #[tokio::test]
+    async fn refuses_to_stop_a_process_that_holds_other_conversations_too() {
+        let dir = locks(&["a.lock", "b.lock", "c.lock"]);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = CodexLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                holders: Box::new(|_| Some(vec![7])),
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        probes.refresh().await;
+        let refusal = probes
+            .stop(Vendor::Codex, &named(7))
+            .await
+            .expect("a refusal");
+        assert!(refusal.contains("2 other codex conversations"), "{refusal}");
+        assert!(
+            stopped.lock().unwrap().is_empty(),
+            "it signalled a process it had just decided holds other conversations"
+        );
+    }
+
+    /// **new** — the occupant is from an old snapshot; the lock it named is gone. Nothing to do.
+    #[tokio::test]
+    async fn reports_success_without_signalling_when_the_lock_is_already_released() {
+        let dir = locks(&[]);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = CodexLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        assert_eq!(probes.stop(Vendor::Codex, &named(4242)).await, None);
+        assert!(stopped.lock().unwrap().is_empty());
     }
 
     /// **new** — the Codex probe has its own change detector rather than sharing
@@ -510,7 +671,7 @@ mod codex {
     #[tokio::test]
     async fn refresh_reports_change_only_when_the_lock_set_moved() {
         let dir = locks(&["a.lock"]);
-        let probes = CodexLiveness::with_dir(dir.path());
+        let probes = CodexLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
         assert!(probes.refresh().await);
         assert!(!probes.refresh().await);
         dir.write("b.lock", "");
@@ -521,6 +682,50 @@ mod codex {
             probes.refresh().await,
             "same size, different members, still a change"
         );
+    }
+
+    /// **new** — the holder is part of the answer. The same lock set with a holder that became
+    /// nameable is a change the client has to hear about, or it goes on saying "cannot tell".
+    #[tokio::test]
+    async fn refresh_reports_change_when_a_holder_becomes_nameable() {
+        let dir = locks(&["a.lock"]);
+        let answer: Arc<Mutex<Option<Vec<i64>>>> = Arc::new(Mutex::new(None));
+        let probes = CodexLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                holders: {
+                    let answer = Arc::clone(&answer);
+                    Box::new(move |_| answer.lock().unwrap().clone())
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        assert!(probes.refresh().await);
+        assert!(!probes.refresh().await);
+        *answer.lock().unwrap() = Some(vec![99]);
+        assert!(probes.refresh().await, "a pid appearing is a change");
+        assert!(!probes.refresh().await);
+    }
+
+    /// The real probe, on a file this very process holds open. Skipped only where the platform's
+    /// answer is a child process that may not exist (`lsof` on macOS).
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn the_real_probe_names_this_process_as_the_holder_of_a_file_it_has_open() {
+        let dir = locks(&[]);
+        let path = dir.join("held.lock");
+        let held = std::fs::File::create(&path).unwrap();
+        let holders = DefaultProcessProbe::new()
+            .holders_of(&path)
+            .await
+            .expect("the OS answered");
+        assert_eq!(holders, vec![i64::from(std::process::id())]);
+        drop(held);
+        let after = DefaultProcessProbe::new()
+            .holders_of(&path)
+            .await
+            .expect("the OS answered");
+        assert_eq!(after, Vec::<i64>::new(), "released, so nobody holds it");
     }
 }
 
@@ -543,6 +748,7 @@ mod vendor_dispatch {
                 Vendor::Codex,
                 Arc::new(CodexLiveness::with_dir(
                     std::env::temp_dir().join("cadre-no-locks-1a2b"),
+                    probe(FakeProcess::default()),
                 )),
             );
         dispatch.refresh().await;
