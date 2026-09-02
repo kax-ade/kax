@@ -44,7 +44,7 @@ test.afterEach(async () => {
 });
 
 async function boot(page: Page): Promise<void> {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
   scratch.push(cwd, stateDir);
@@ -126,6 +126,49 @@ test("creates, edits and downloads an asset through the real supervised service"
   const downloadedPath = await download.path();
   expect(downloadedPath).not.toBeNull();
   expect(existsSync(downloadedPath!)).toBe(true);
+  // The details dialog stays open after a download and its backdrop covers the project menu.
+  await studio.getByTestId("asset-details-dialog").getByRole("button", { name: /close/i }).click();
+  await expect(studio.getByTestId("asset-details-dialog")).toHaveCount(0);
+
+  // The frame's own prompt/confirm dialog is appended to the frame's body, beside the studio's root.
+  const dialog = frame.contentFrame().getByTestId("cadre-frame-dialog");
+
+  // Upload: the host stages the bytes under `.cadre/asset-studio/.import-tmp/` (creating that
+  // directory -- a fresh workspace has none) and the service imports the staged path.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  // The create and the edit above each put a node on the canvas; the import is the third.
+  await studio.locator('input[type="file"]').setInputFiles({ name: "tiny.png", mimeType: "image/png", buffer: png });
+  await expect(studio.locator(".react-flow__node")).toHaveCount(3, { timeout: 30_000 });
+
+  // Rename and New, both `window.prompt` upstream, both answered by the frame's dialog.
+  await studio.getByRole("button", { name: "Project actions" }).click();
+  await studio.getByRole("menuitem", { name: "Rename" }).click();
+  await dialog.getByRole("textbox").fill("Renamed Assets");
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await expect(studio.locator(".project-switcher select option")).toHaveText(["Renamed Assets"]);
+  await studio.getByRole("button", { name: "Project actions" }).click();
+  await studio.getByRole("menuitem", { name: /New/ }).click();
+  await dialog.getByRole("textbox").fill("Second Project");
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await expect(studio.locator(".project-switcher select option")).toHaveText(["Second Project", "Renamed Assets"]);
+
+  // Archive (`window.confirm` upstream) takes the current project -- the one just created -- out of the list.
+  await studio.getByRole("button", { name: "Project actions" }).click();
+  await studio.getByRole("menuitem", { name: "Archive" }).click();
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await expect(studio.locator(".project-switcher select option")).toHaveText(["Renamed Assets"]);
+
+  // Remove from canvas asks for confirmation. Upstream uses `window.confirm`, which a sandboxed
+  // frame ignores and wry's WebKit view cannot show; the frame answers with its own dialog
+  // (`scripts/plugin-frame-upstream.mjs`), and a real removal is the proof the patch took.
+  // Last, because its "Removed … Undo" toast sits where the project menu opens.
+  await expect(studio.locator(".react-flow__node")).toHaveCount(3);
+  await studio.locator(".react-flow__node").first().dblclick();
+  await studio.getByTestId("asset-details-dialog").getByRole("button", { name: "Remove from canvas" }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "OK" }).click();
+  await expect(studio.locator(".react-flow__node")).toHaveCount(2);
+
 
   // The upstream package's own on-disk format, untouched: `.dsh/asset-studio` under the workspace.
   expect(existsSync(join(scratch[0]!, ".dsh", "asset-studio", "projects"))).toBe(true);

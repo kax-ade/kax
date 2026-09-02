@@ -359,8 +359,16 @@ describe("installPluginHost", () => {
       new Uint8Array([1, 2, 3, 4]),
     );
 
-    const write = fake.sent.find((c) => c.type === "fs.writeFile");
-    if (write === undefined) throw new Error("no fs.writeFile was sent");
+    // The staging directory is made first (a fresh workspace has none), then the file is written.
+    const mkdir = fake.sent.find((c) => c.type === "fs.mkdir");
+    if (mkdir === undefined) throw new Error("no fs.mkdir was sent");
+    expect((mkdir as { path: string }).path).toBe("/workspace/game/.cadre/asset-studio/.import-tmp");
+    fake.emit({ type: "fs.mkdir.result", requestId: mkdir.requestId, machineId: IDENTITY.machineId, path: (mkdir as { path: string }).path });
+    const write = await vi.waitFor(() => {
+      const found = fake.sent.find((c) => c.type === "fs.writeFile");
+      if (found === undefined) throw new Error("no fs.writeFile was sent");
+      return found;
+    });
     expect((write as { path: string }).path).toMatch(
       /^\/workspace\/game\/\.cadre\/asset-studio\/\.import-tmp\//,
     );
