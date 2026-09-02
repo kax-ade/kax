@@ -22,6 +22,7 @@
 pub mod adapter;
 pub mod client;
 pub mod contract;
+pub mod mcp;
 pub mod normalize;
 pub mod protocol;
 

@@ -1,7 +1,7 @@
 //! The `codex-app-server` adapter: the handshake, the turn, and the two approval reply dialects.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use cadre_protocol::generated::{EventKind, Vendor};
@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::client::{ClientHandlers, JsonRpcClient, ScriptedTransport, Transport};
 use super::contract;
+use super::mcp;
 use super::normalize::normalize_app_server_notification;
 use super::protocol::is_approval_method;
 use crate::version::VersionProbe;
@@ -147,6 +148,13 @@ impl AgentAdapter for CodexAppServerAdapter {
         &self,
         opts: SpawnOptions,
     ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
+        // Before anything is spawned: a server set codex cannot express is a request that cannot be
+        // honoured, and the caller should hear that without a process having been started for it.
+        let mcp_config = mcp::thread_config(&opts.mcp_servers)
+            .map_err(|refused| AdapterError::BadRequest(refused.to_string()))?;
+        let session_mcp: Arc<BTreeSet<String>> =
+            Arc::new(opts.mcp_servers.keys().cloned().collect());
+
         let (transport, spawned_from): (Arc<dyn Transport>, Option<String>) = match &self.connect {
             Connect::Scripted(scripted) => (Arc::clone(scripted) as Arc<dyn Transport>, None),
             Connect::Spawn => {
@@ -178,8 +186,26 @@ impl AgentAdapter for CodexAppServerAdapter {
         let notification_sink = sink.clone();
         let request_sink = sink.clone();
         let pending = Arc::clone(&approvals);
+        let roster: Arc<Mutex<mcp::McpRoster>> = Arc::default();
+        // `Weak`, not `Arc`: these handlers are owned by the client, so a strong handle here would
+        // be a cycle that kept the client and its transport alive after the session dropped them.
+        let roster_client = Arc::downgrade(&client);
+        let roster_names = Arc::clone(&session_mcp);
+        let roster_thread: Arc<Mutex<Option<String>>> = Arc::default();
+        let thread_for_roster = Arc::clone(&roster_thread);
         client.start(ClientHandlers {
             on_notification: Box::new(move |method, params| {
+                if method == MCP_STARTUP_STATUS {
+                    on_mcp_startup(
+                        params,
+                        &roster,
+                        &roster_names,
+                        &notification_sink,
+                        &roster_client,
+                        &thread_for_roster,
+                    );
+                    return;
+                }
                 for event in normalize_app_server_notification(method, params) {
                     notification_sink.push(event);
                 }
@@ -227,7 +253,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let session = CodexAppServerSession {
             client: Arc::clone(&client),
             approvals,
-            thread_id: Mutex::new(None),
+            thread_id: roster_thread,
+            mcp_config,
             _sink: sink,
         };
         session.init(&opts).await?;
@@ -400,8 +427,81 @@ pub struct CodexAppServerSession {
     client: Arc<JsonRpcClient>,
     /// `request_id` -> the approval waiting on it.
     approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
-    thread_id: Mutex<Option<String>>,
+    /// Shared with the notification handler, which needs it to ask `mcpServerStatus/list` about
+    /// *this* thread — without `threadId` the list answers from the global config alone, and the
+    /// servers `thread/start` added for this session are not in it.
+    thread_id: Arc<Mutex<Option<String>>>,
+    /// The `config` override `thread/start` carries — see [`mcp::thread_config`]. `None` sends the
+    /// byte-identical request that shipped before.
+    mcp_config: Option<Value>,
     _sink: crate::queue::EventSink,
+}
+
+/// The notification codex sends as each MCP server moves through startup.
+const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
+
+/// How long one `mcpServerStatus/list` may take. Detached and bounded, as the model harvest is: a
+/// slow answer costs nothing and an answer that never comes must not pin the client.
+const MCP_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// One `mcpServer/startupStatus/updated`, folded into the roster and republished.
+///
+/// The whole roster goes out after every change, because the event is a replacement. When the
+/// change is a server coming up, `mcpServerStatus/list` is asked — detached, bounded — for the tool
+/// count the notification does not carry, and the roster goes out again if that changed anything.
+/// The list is asked per *transition to connected* rather than per notification, so a session with
+/// five servers costs five list calls, not fifteen.
+fn on_mcp_startup(
+    params: &Value,
+    roster: &Arc<Mutex<mcp::McpRoster>>,
+    session_mcp: &Arc<BTreeSet<String>>,
+    sink: &crate::queue::EventSink,
+    client: &Weak<JsonRpcClient>,
+    thread_id: &Arc<Mutex<Option<String>>>,
+) {
+    let (changed, snapshot, connected) = {
+        let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = roster.apply_startup(params);
+        let connected = params
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| changed && roster.is_connected(name));
+        (changed, roster.snapshot(session_mcp), connected)
+    };
+    if !changed {
+        return;
+    }
+    sink.emit(EventKind::McpStatus, snapshot);
+    if !connected {
+        return;
+    }
+    let Some(client) = client.upgrade() else { return };
+    let roster = Arc::clone(roster);
+    let session_mcp = Arc::clone(session_mcp);
+    let sink = sink.clone();
+    let thread_id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    tokio::spawn(async move {
+        let mut params = json!({ "detail": "toolsAndAuthOnly" });
+        if let Some(thread_id) = thread_id {
+            params["threadId"] = json!(thread_id);
+        }
+        // A failure here loses a tool count and nothing else: the roster already said the server
+        // is connected, which is the fact that matters, and an older build without the method
+        // answers an error that is not worth an event of its own.
+        let Ok(Ok(answer)) =
+            tokio::time::timeout(MCP_LIST_TIMEOUT, client.request("mcpServerStatus/list", params))
+                .await
+        else {
+            return;
+        };
+        let republish = {
+            let mut roster = roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            roster.apply_list(&answer).then(|| roster.snapshot(&session_mcp))
+        };
+        if let Some(snapshot) = republish {
+            sink.emit(EventKind::McpStatus, snapshot);
+        }
+    });
 }
 
 impl CodexAppServerSession {
@@ -427,6 +527,12 @@ impl CodexAppServerSession {
         // byte-identical request that shipped before.
         if let Some(model) = &opts.model {
             params.insert("model".into(), json!(model));
+        }
+        // Likewise omitted when the binding names no MCP server. Accepted by `thread/resume` as
+        // well as `thread/start` (both carry `config` at the recorded build), so a resumed thread
+        // gets the same servers it was started with.
+        if let Some(config) = &self.mcp_config {
+            params.insert("config".into(), config.clone());
         }
 
         let resume = opts.arg_str("resumeThreadId").map(str::to_string);
@@ -927,6 +1033,152 @@ mod tests {
         // What this test is about is the order of the three that a thread depends on.
         assert_eq!(methods[..3], ["initialize", "initialized", "thread/start"]);
         assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"));
+    }
+
+    fn with_mcp(servers: Value) -> SpawnOptions {
+        let mut opts = SpawnOptions::new("/repo");
+        opts.mcp_servers = serde_json::from_value(servers).unwrap();
+        opts
+    }
+
+    /// Drain events until one of `kind` arrives, or give up.
+    async fn next_of(events: &mut Events, kind: EventKind) -> crate::types::NormalizedEvent {
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no {kind:?} event arrived"))
+                .expect("the event stream closed");
+            if event.kind == kind {
+                return event;
+            }
+        }
+    }
+
+    /*
+        **The codex half of the fix `SpawnArgs.mcpServers` needed.** This driver never read the
+        field: a spawn naming MCP servers against codex was accepted, priced as a T1 rebind,
+        recorded on the binding — and had no effect whatsoever. Now the servers ride `thread/start`
+        as a per-thread `config` override in `config.toml`'s own vocabulary, which is what
+        `codex-cli 0.149.1` was measured to start servers from.
+    */
+    #[tokio::test]
+    async fn the_mcp_servers_ride_thread_start_as_a_config_override() {
+        let opts = with_mcp(json!({
+            "weather": { "command": "npx", "args": ["-y", "weather-mcp"] },
+            "docs": { "type": "http", "url": "https://docs.example/mcp" },
+        }));
+        let (transport, _session, _events) = started(opts, "t-1").await;
+        let sent = transport.sent();
+        let start = sent
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("thread/start")))
+            .expect("thread/start");
+        assert_eq!(
+            start["params"]["config"],
+            json!({ "mcp_servers": {
+                "docs": { "url": "https://docs.example/mcp" },
+                "weather": { "command": "npx", "args": ["-y", "weather-mcp"] },
+            } }),
+            "{start}"
+        );
+
+        // And none when nothing was named: the request that shipped before, byte for byte.
+        let (transport, _session, _events) = started(SpawnOptions::new("/repo"), "t-2").await;
+        let sent = transport.sent();
+        let start = sent.iter().find(|m| m.get("method") == Some(&json!("thread/start"))).unwrap();
+        assert!(start["params"].get("config").is_none(), "{start}");
+    }
+
+    /// Refused before a process exists, by name, with the fix in the message. Codex's HTTP client
+    /// is streamable-HTTP only; handing it an SSE URL fails a handshake with an error about the
+    /// wrong thing, long after the spawn reported success.
+    #[tokio::test]
+    async fn an_sse_server_is_refused_before_anything_is_spawned() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let err = adapter
+            .start(with_mcp(json!({ "events": { "type": "sse", "url": "https://e/sse" } })))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AdapterError::BadRequest(_)), "{err}");
+        assert!(err.to_string().contains("events"), "{err}");
+        assert!(transport.sent().is_empty(), "nothing may be written for a request that is refused");
+    }
+
+    /*
+        **What codex says about its servers reaches the daemon as a roster**, folded from the
+        per-server notifications and topped up from `mcpServerStatus/list`. The frames are the
+        recorded 0.149.1 sequence: `starting` for each, then `failed` with the vendor's message
+        for the one whose binary did not exist, then `ready` for the user's own server — at which
+        point the list is asked, for this thread, and its tool count is folded in.
+    */
+    #[tokio::test]
+    async fn startup_notifications_become_a_roster_and_a_ready_server_is_counted() {
+        let opts = with_mcp(json!({ "probe": { "command": "definitely-not-a-real-binary" } }));
+        let (transport, _session, mut events) = started(opts, "t-9").await;
+        let notify = |name: &str, status: &str, error: Option<&str>| {
+            json!({ "jsonrpc": "2.0", "method": MCP_STARTUP_STATUS, "params": {
+                "threadId": "t-9", "name": name, "status": status, "error": error, "failureReason": null,
+            } })
+        };
+        transport.feed(notify("openaiDeveloperDocs", "starting", None));
+        let first = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(
+            first.data,
+            json!({ "servers": [
+                { "name": "openaiDeveloperDocs", "status": "pending", "origin": "vendor" },
+            ] })
+        );
+
+        transport.feed(notify("probe", "starting", None));
+        let _ = next_of(&mut events, EventKind::McpStatus).await;
+        transport.feed(notify(
+            "probe",
+            "failed",
+            Some("MCP client for `probe` failed to start: MCP startup failed: program not found"),
+        ));
+        let failed = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(
+            failed.data["servers"][1],
+            json!({ "name": "probe", "status": "failed", "origin": "session",
+                    "error": "MCP client for `probe` failed to start: MCP startup failed: program not found" })
+        );
+
+        // Nothing has asked for the list yet: a pending or failed server has no tools to count.
+        let before = transport.sent().len();
+        assert!(
+            !transport.sent().iter().any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))),
+            "the list was asked before any server was ready"
+        );
+
+        transport.feed(notify("openaiDeveloperDocs", "ready", None));
+        let ready = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(ready.data["servers"][0]["status"], json!("connected"));
+        assert!(transport.wrote(before + 1).await, "mcpServerStatus/list was never asked");
+        let sent = transport.sent();
+        let list = sent
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("mcpServerStatus/list")))
+            .expect("mcpServerStatus/list");
+        assert_eq!(
+            list["params"],
+            json!({ "detail": "toolsAndAuthOnly", "threadId": "t-9" }),
+            "asked about this thread — the global list omits the servers thread/start added"
+        );
+        transport.feed(json!({ "jsonrpc": "2.0", "id": list["id"], "result": { "data": [
+            { "name": "openaiDeveloperDocs", "authStatus": "unsupported",
+              "tools": { "search": {}, "fetch": {}, "list": {}, "get": {}, "read": {} } },
+            { "name": "probe", "authStatus": "unsupported", "tools": {} },
+        ] } }));
+        let counted = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(
+            counted.data,
+            json!({ "servers": [
+                { "name": "openaiDeveloperDocs", "status": "connected", "origin": "vendor", "tools": 5 },
+                { "name": "probe", "status": "failed", "origin": "session",
+                  "error": "MCP client for `probe` failed to start: MCP startup failed: program not found" },
+            ] })
+        );
     }
 
     /// `model/list` is asked, and **after** the handshake rather than inside it.
