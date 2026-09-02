@@ -2478,13 +2478,16 @@ impl SessionManager {
         let target = self.inner.with_state(|state| {
             let vendor = state.summaries.get(session_id).map(|s| s.vendor);
             let occupant = state.occupant_of(session_id);
+            // The vendor's own id for this conversation - what the probe was asked with, and what
+            // it needs back to confirm the pid still holds *this* thread before signalling it.
+            let native_id = state.native_id_of(session_id);
             match (vendor, occupant) {
-                (Some(vendor), Some(occupant)) => Some((vendor, occupant)),
+                (Some(vendor), Some(occupant)) => Some((vendor, native_id, occupant)),
                 _ => None,
             }
         });
         // Reaching here means a signal was *found* — `occupied` is only ever derived from one.
-        let Some((vendor, occupant)) = target else { return true };
+        let Some((vendor, native_id, occupant)) = target else { return true };
         let Some(probe) = self.inner.deps.liveness.clone() else {
             self.inner.with_state(|state| {
                 state.reply_error(
@@ -2496,7 +2499,7 @@ impl SessionManager {
             });
             return false;
         };
-        if let Some(refusal) = probe.stop(vendor, occupant).await {
+        if let Some(refusal) = probe.stop(vendor, &native_id, occupant).await {
             self.inner.with_state(|state| {
                 state.reply_error(ctx, session_id, &format!("take-over refused: {refusal}"), None);
             });

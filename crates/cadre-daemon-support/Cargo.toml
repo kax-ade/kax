@@ -67,10 +67,15 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # `process.kill(pid, "SIGTERM")`), and Node answers them from libuv. There is no portable Rust
 # std equivalent, so each platform gets the narrowest binding that answers them. Both crates are
 # already in this workspace's tree via `notify`, so neither is a new build-graph edge.
+#
+# `Win32_System_RestartManager` answers the fifth question — who holds a file open — which is how
+# a Codex writer lock (zero bytes, named after a thread) is traced back to the `codex.exe` that
+# took it. See `liveness/process.rs::holders_of`.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_System_ProcessStatus",
+    "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }

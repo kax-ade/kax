@@ -612,7 +612,12 @@ impl LivenessProbe for FixedProbe {
         false
     }
 
-    async fn stop(&self, _vendor: Vendor, occupant: SessionOccupant) -> Option<String> {
+    async fn stop(
+        &self,
+        _vendor: Vendor,
+        _native_id: &str,
+        occupant: SessionOccupant,
+    ) -> Option<String> {
         self.stopped.lock().unwrap().push(occupant);
         self.stop_refusal.clone()
     }
@@ -653,7 +658,12 @@ impl LivenessProbe for MutableProbe {
         true
     }
 
-    async fn stop(&self, _vendor: Vendor, _occupant: SessionOccupant) -> Option<String> {
+    async fn stop(
+        &self,
+        _vendor: Vendor,
+        _native_id: &str,
+        _occupant: SessionOccupant,
+    ) -> Option<String> {
         None
     }
 }

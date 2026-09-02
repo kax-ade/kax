@@ -302,7 +302,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             )
             .with(
                 cadre_protocol::generated::Vendor::Codex,
-                Arc::new(cadre_daemon_support::liveness::CodexLiveness::new(None)),
+                Arc::new(cadre_daemon_support::liveness::CodexLiveness::new(
+                    cadre_daemon_support::liveness::CodexLivenessOptions::default(),
+                )),
             ),
     ))));
     deps.resolve_target = Some(Arc::new(ProjectTargets(Arc::clone(&projects))));
@@ -1114,12 +1116,13 @@ impl cadre_daemon::LivenessProbe for BridgedLiveness {
     async fn stop(
         &self,
         vendor: cadre_protocol::generated::Vendor,
+        native_id: &str,
         occupant: cadre_protocol::generated::SessionOccupant,
     ) -> Option<String> {
         // The one place the two traits are *not* identical: the support crate borrows the occupant
         // and the manager's trait takes it by value. Borrowing here is free; the reverse would have
         // needed a clone.
-        self.0.stop(vendor, &occupant).await
+        self.0.stop(vendor, native_id, &occupant).await
     }
 }
 
