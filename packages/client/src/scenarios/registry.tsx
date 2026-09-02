@@ -204,6 +204,14 @@ declare global {
        */
       setLayoutMode(mode: "buddy" | "workbench"): void;
       /**
+       * The store's `activeSessionId` - the conversation the window is about.
+       *
+       * Not `panes.activeSessionId()`, which reads the active *editor* and so answers nothing while
+       * a subagent's tab is focused; the claim under test there is exactly that the store did not
+       * move when the editor did (`subagentPane.tsx`).
+       */
+      activeSessionId(): string | undefined;
+      /**
        * Execute a registered command by id.
        *
        * The markdown toggle lives on the editor title bar, which is VS Code's own toolbar: its
@@ -1646,6 +1654,7 @@ function WorkbenchBoot({
   openSearch = false,
   searchQuery,
   workspacePage,
+  openSubagent,
 }: {
   machineId: string;
   openPath?: string;
@@ -1654,6 +1663,12 @@ function WorkbenchBoot({
   buddy?: boolean;
   /** Open a second session tab, so a mode's answer to "two sessions" is visible. */
   openSecondSession?: string;
+  /**
+   * Open this subagent's tab once the session is on screen - the way a strip row does it. After the
+   * session rather than before, because a subagent is a *reference*: it belongs beside the active
+   * chat, and opening it first would make it the thing the chat opens beside.
+   */
+  openSubagent?: string;
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -1853,6 +1868,20 @@ function WorkbenchBoot({
         await nextFrame();
         await nextFrame();
       }
+      if (openSubagent !== undefined) {
+        // Through the same door a strip row uses, so the shot is of the product's own open and not
+        // of a test-only route. In buddy mode the reference lands in the right group and the
+        // enforcer has nothing to correct; waited on all the same, for `pressSplitEditor`'s reason.
+        const { openSubagentEditor } = await import("../workbench/subagentPane.js");
+        await openSubagentEditor(openSubagent);
+        const mounted = (): boolean => document.querySelector("[data-cadre-subagent-pane] [data-cadre-composer]") !== null;
+        for (let attempts = 0; attempts < 200 && !mounted(); attempts += 1) await sleep(25);
+        if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its composer");
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
+      }
       if (pressSplitEditor) {
         // VS Code's own button, found by its label rather than by a `data-` hook: it is not our
         // markup, and pressing what the user presses is the whole point of shooting this one.
@@ -2005,6 +2034,7 @@ function WorkbenchBoot({
         },
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
         setLayoutMode: (mode) => store.getState().setLayoutMode(mode),
+        activeSessionId: () => store.getState().activeSessionId,
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {
@@ -2328,6 +2358,14 @@ function workbenchScenario(
      * redraw a dozen unrelated shots to prove one thing.
      */
     presence?: boolean;
+    /**
+     * Seed two subagents of the primary session - one Claude still running, one Codex that has
+     * finished - so the strip under the board, the previewer's list and a child's own pane all have
+     * something to draw. Opt-in like `presence`, and for the same reason.
+     */
+    subagents?: boolean;
+    /** With `subagents`, open the running child's tab the way a strip row does. */
+    openSubagent?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2368,6 +2406,34 @@ function workbenchScenario(
     );
     seedTranscript(store, "session-second", [
       { kind: "assistant_text", data: { text: "A second conversation, open at the same time." } },
+    ]);
+  }
+  if (options.subagents) {
+    // The running one is what the strip lists and what `openSubagent` opens; the finished one is
+    // what only the previewer's list still shows. Both name the primary session as their parent,
+    // which is the one fact that makes them subagents rather than two more rows in the sidebar.
+    seedSession(
+      store,
+      claudeSession("session-sub-a", EDITOR_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 3,
+        parentSessionId: "session-editor", name: "Refactor the parser tests",
+      }),
+    );
+    seedTranscript(store, "session-sub-a", [
+      { kind: "user_message", data: { text: "Refactor the parser tests so each case names the grammar rule it covers." } },
+      { kind: "assistant_text", data: { text: "Reading `parser.test.ts` first, then grouping by rule." } },
+    ]);
+    seedSession(
+      store,
+      claudeSession("session-sub-b", EDITOR_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 4,
+        parentSessionId: "session-editor", vendor: "codex", name: "Write the migration",
+        status: "ended", state: "dead",
+      }),
+    );
+    seedTranscript(store, "session-sub-b", [
+      { kind: "user_message", data: { text: "Write the migration for the parent_session_id column." } },
+      { kind: "assistant_text", data: { text: "Done - one additive ALTER TABLE, guarded for reruns." } },
     ]);
   }
   if (options.secondRoot) {
@@ -2477,6 +2543,7 @@ function workbenchScenario(
             dirty={options.dirty}
             buddy={options.layoutMode === "buddy"}
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
+            {...(options.openSubagent ? { openSubagent: "session-sub-a" } : {})}
             // The `.md` path resolves to our own React pane, not to Monaco, so the boot must not
             // wait for TextMate tokens that will never be painted - and `markdownSource` needs the
             // pane's own button, which only exists once that pane has mounted.
@@ -9617,6 +9684,38 @@ export const SCENARIOS: Scenario[] = [
         layoutMode: "buddy",
         pressSplitEditor: true,
       });
+    },
+  },
+  {
+    id: "buddy-subagents-strip",
+    title: "Buddy - a chat with subagents, the strip under its board",
+    description:
+      "A chat that has started two subagents: one Claude still running, one Codex that finished. The "
+      + "strip under the agent board lists the running one and offers to start another of either "
+      + "vendor. Neither child is a sidebar row - they are reached from here and from the previewer.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true });
+    },
+  },
+  {
+    id: "buddy-subagent-open",
+    title: "Buddy - a subagent open beside its parent",
+    description:
+      "The running subagent opened from the strip: it lands in the right group as a reference, with "
+      + "its own transcript and composer, and the parent keeps the left group and the sidebar "
+      + "highlight (I1 is untouched because the child is not a session editor).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, openSubagent: true });
+    },
+  },
+  {
+    id: "buddy-subagents-preview",
+    title: "Buddy - the previewer lists every subagent",
+    description:
+      "Split Editor pressed on a chat with subagents: the empty previewer lists all of them, running "
+      + "and finished, newest first - the one place a finished delegation is still listed.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, pressSplitEditor: true });
     },
   },
   {

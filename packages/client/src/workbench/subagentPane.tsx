@@ -199,7 +199,9 @@ export function registerSubagentPane(): Promise<SubagentPaneApi> {
 
       protected createEditor(parent: HTMLElement): void {
         const host = document.createElement("div");
-        host.className = "cadre-session-pane";
+        // Not `cadre-session-pane`: buddy mode's stylesheet reads that class as "the chat's group"
+        // and hides the group's tabs, which here are the reference's close button. See `styles.css`.
+        host.className = "cadre-subagent-pane";
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";

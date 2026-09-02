@@ -228,8 +228,14 @@
   height: 100%;
 }
 
-/* Our React panes live inside VS Code's editor part; the part positions them. */
-.cadre-session-pane {
+/* Our React panes live inside VS Code's editor part; the part positions them.
+
+   `.cadre-subagent-pane` is the same box but deliberately **not** the same class: every buddy-mode
+   rule below keys on `.cadre-session-pane` to find *the chat's* group - hide its tabs, tint it - and a
+   subagent is a reference in the other group (`workbench/subagentPane.tsx`), whose tab is the close
+   button and whose colour is the file column's. Sharing the class hid that tab. */
+.cadre-session-pane,
+.cadre-subagent-pane {
   display: flex;
   flex-direction: column;
 }
