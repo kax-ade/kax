@@ -1,0 +1,20 @@
+{
+  "id": "asset-studio",
+  "name": "Asset Studio",
+  "version": "0.2.0",
+  "description": "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
+  "permissions": ["network", "storage"],
+  "contributions": [
+    {
+      "kind": "editor",
+      "id": "asset-studio.editor",
+      "title": "Asset Studio",
+      "entry": "asset-studio.html"
+    },
+    {
+      "kind": "service",
+      "id": "asset-studio.service",
+      "name": "Asset Studio Service"
+    }
+  ]
+}

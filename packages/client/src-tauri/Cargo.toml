@@ -31,6 +31,10 @@ tauri-plugin-dialog = "2"
 # `plugin:updater|check` or `|download_and_install` itself. The page gets two app commands
 # (`cadre_update_check`, `cadre_update_install`) and nothing else. See `update.rs`.
 tauri-plugin-updater = "2"
+# The Asset Studio loopback server's nonce (`plugin_asset_server.rs`): `OsRng` is the only source
+# of randomness it needs, matching the convention `crates/cadre-crypto` and `crates/cadre-archive`
+# already use for the same kind of unguessable token.
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 [dev-dependencies]
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine

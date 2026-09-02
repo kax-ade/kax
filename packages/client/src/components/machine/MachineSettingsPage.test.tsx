@@ -12,7 +12,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
-import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
+import type { Controller, MachinePluginsSnapshot, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { MachineRowMenu } from "../MachineRowMenu.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
@@ -93,6 +93,8 @@ function stubController(over: Partial<Controller> = {}): Controller {
     writeMachineModels: vi.fn(async () => ({ models: [] as MachineModel[], modelVersions: [], modelDefaults: [] })),
     readMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     writeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
+    readMachinePlugins: vi.fn(async () => ({ plugins: [] })),
+    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [] })),
     discoverProviderModels: vi.fn(async () => ({
       vendor: "claude" as const,
       profileId: "p1",
@@ -1537,3 +1539,197 @@ describe("MachineSettingsPage - providers", () => {
   });
 });
 
+/** The same page opened straight onto Plugins, which is what a caller's `section` does. */
+function renderPlugins(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+  return render(
+    <AppProvider value={{ store, controller }}>
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "plugins", nonce: 1 }}
+      />
+    </AppProvider>,
+  );
+}
+
+const ASSET_STUDIO_MANIFEST = {
+  id: "asset-studio",
+  name: "Asset Studio",
+  version: "0.1.0",
+  description: "Generate and manage game assets from within CADRE.",
+  permissions: ["network", "storage"] as ("network" | "storage")[],
+  contributions: [
+    { kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+  ],
+};
+
+const PET_MANIFEST = {
+  ...ASSET_STUDIO_MANIFEST,
+  id: "pet",
+  name: "Pet",
+  description: "A tiny desktop companion.",
+  contributions: [{ kind: "widget" as const, id: "pet.widget", title: "Pet", entry: "widget/index.js" }],
+};
+
+function seedPlugins(
+  plugins: MachinePluginsSnapshot["plugins"] = [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+) {
+  const store = seed();
+  store.getState().setMachinePlugins("m-1", plugins);
+  return store;
+}
+
+describe("MachineSettingsPage - plugins", () => {
+  const withPlugins = (over: Partial<Controller> = {}) =>
+    stubController({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] })),
+      ...over,
+    });
+
+  it("offers Plugins from the rail, under that name", async () => {
+    renderModal(seedPlugins(), withPlugins());
+    const rail = screen.getByLabelText("machine settings sections");
+    await userEvent.click(within(rail).getByRole("button", { name: "Plugins" }));
+    expect(await screen.findByText("Plugins Studio can use, and whether each is turned on here.")).toBeTruthy();
+  });
+
+  it("lists a bundled plugin, disabled by default, with a switch that says so", async () => {
+    renderPlugins(seedPlugins(), withPlugins());
+    expect(await screen.findByText("Asset Studio")).toBeTruthy();
+    expect(screen.getByText(ASSET_STUDIO_MANIFEST.description)).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "turn Asset Studio on or off" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("still lists a disabled plugin -- it does not disappear for being off", async () => {
+    renderPlugins(seedPlugins(), withPlugins());
+    await screen.findByText("Asset Studio");
+    // Nothing here says "no plugins": the roster is not empty, only every switch on it is off.
+    expect(screen.queryByText("This build ships no plugins.")).toBeNull();
+  });
+
+  it("turning the switch on asks the daemon and renders the state it sends back", async () => {
+    const store = seedPlugins();
+    const controller = withPlugins({
+      setMachinePluginEnabled: vi.fn(async (machineId: string, pluginId: string, enabled: boolean) => {
+        const plugins = [{ manifest: ASSET_STUDIO_MANIFEST, enabled }];
+        store.getState().setMachinePlugins(machineId, plugins);
+        return { plugins };
+      }),
+    });
+    renderPlugins(store, controller);
+    const toggle = await screen.findByRole("switch", { name: "turn Asset Studio on or off" });
+    await userEvent.click(toggle);
+    expect(controller.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "asset-studio", true);
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it("snaps the switch back when the daemon refuses the write", async () => {
+    const controller = withPlugins({
+      setMachinePluginEnabled: vi.fn(async () => { throw new Error("only the machine's owner can change this"); }),
+    });
+    renderPlugins(seedPlugins(), controller);
+    const toggle = await screen.findByRole("switch", { name: "turn Asset Studio on or off" });
+    await userEvent.click(toggle);
+    await screen.findByLabelText("plugins error");
+    // The optimistic click must not stick: a refused write leaves the switch exactly where the
+    // daemon's own roster says it is, not where the click asked for.
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("says so when this build ships no plugins at all", async () => {
+    renderPlugins(seedPlugins([]), withPlugins({ readMachinePlugins: vi.fn(async () => ({ plugins: [] })) }));
+    expect(await screen.findByText("This build ships no plugins.")).toBeTruthy();
+  });
+
+  it("reports a read failure with a retry, rather than an empty list", async () => {
+    const store = seed();
+    const readMachinePlugins = vi.fn()
+      .mockRejectedValueOnce(new Error("machine.plugins.read timeout"))
+      .mockImplementationOnce(async () => {
+        const plugins = [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }];
+        store.getState().setMachinePlugins("m-1", plugins);
+        return { plugins };
+      });
+    renderPlugins(store, withPlugins({ readMachinePlugins }));
+    await screen.findByText("This machine's plugins could not be read: machine.plugins.read timeout");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Asset Studio");
+  });
+
+  it("reacts to a newer roster broadcast while the settings page stays mounted", async () => {
+    const store = seedPlugins();
+    renderPlugins(store, withPlugins());
+    const toggle = await screen.findByRole("switch", { name: "turn Asset Studio on or off" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    act(() => store.getState().setMachinePlugins("m-1", [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]));
+
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("does not let an older concurrent toggle result overwrite the revision-ordered store", async () => {
+    const store = seedPlugins([
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
+      { manifest: PET_MANIFEST, enabled: false },
+    ]);
+    let resolveAsset!: (value: MachinePluginsSnapshot) => void;
+    let resolvePet!: (value: MachinePluginsSnapshot) => void;
+    const assetWrite = new Promise<MachinePluginsSnapshot>((resolve) => { resolveAsset = resolve; });
+    const petWrite = new Promise<MachinePluginsSnapshot>((resolve) => { resolvePet = resolve; });
+    const setMachinePluginEnabled = vi.fn((_machineId: string, pluginId: string) =>
+      pluginId === "asset-studio" ? assetWrite : petWrite);
+    renderPlugins(store, withPlugins({ setMachinePluginEnabled: setMachinePluginEnabled as Controller["setMachinePluginEnabled"] }));
+    const assetToggle = await screen.findByRole("switch", { name: "turn Asset Studio on or off" });
+    const petToggle = screen.getByRole("switch", { name: "turn Pet on or off" });
+
+    await userEvent.click(assetToggle);
+    await userEvent.click(petToggle);
+    expect(assetToggle.hasAttribute("disabled")).toBe(true);
+    expect(petToggle.hasAttribute("disabled")).toBe(true);
+
+    const newest = [
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
+      { manifest: PET_MANIFEST, enabled: true },
+    ];
+    act(() => {
+      store.getState().setMachinePlugins("m-1", newest);
+      resolvePet({ plugins: newest });
+    });
+    await waitFor(() => expect(petToggle.hasAttribute("disabled")).toBe(false));
+    expect(assetToggle.hasAttribute("disabled")).toBe(true);
+
+    // This is revision 1 arriving after revision 2. The real controller returns it to its caller
+    // but deliberately declines to write it to the store.
+    act(() => resolveAsset({ plugins: [
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
+      { manifest: PET_MANIFEST, enabled: false },
+    ] }));
+    await waitFor(() => expect(assetToggle.hasAttribute("disabled")).toBe(false));
+    expect(assetToggle.getAttribute("aria-checked")).toBe("true");
+    expect(petToggle.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("drops a switch's busy state when its connection generation is replaced", async () => {
+    const plugins = [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }];
+    const store = seedPlugins(plugins);
+    let resolveWrite!: (value: MachinePluginsSnapshot) => void;
+    const write = new Promise<MachinePluginsSnapshot>((resolve) => { resolveWrite = resolve; });
+    renderPlugins(store, withPlugins({ setMachinePluginEnabled: vi.fn(() => write) }));
+    const toggle = await screen.findByRole("switch", { name: "turn Asset Studio on or off" });
+    await userEvent.click(toggle);
+    expect(toggle.hasAttribute("disabled")).toBe(true);
+
+    act(() => store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: false, capabilities: [],
+      lastSeenAt: "2026-08-21T00:00:00.000Z", plugins,
+    }]));
+    await screen.findByText("Studio is offline, so its plugins cannot be read or changed.");
+    act(() => store.getState().setMachines([{
+      machineId: "m-1", name: "Studio", online: true, capabilities: [],
+      lastSeenAt: "2026-08-21T00:00:00.000Z", plugins,
+    }]));
+
+    const reconnected = await screen.findByRole("switch", { name: "turn Asset Studio on or off" });
+    expect(reconnected.hasAttribute("disabled")).toBe(false);
+    act(() => resolveWrite({ plugins }));
+  });
+});

@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, Vendor, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -31,6 +31,9 @@ import { detectWindows } from "../workbench/fsProvider.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
+import { setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
+import { setPluginAssetOriginForTest } from "../workbench/pluginAssetOrigin.js";
+import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
@@ -196,6 +199,21 @@ declare global {
         sessions?: { sessionId: string; cwd: string; machineId: string }[];
       }): Promise<void>;
       openFile(path: string): Promise<void>;
+      /**
+       * Test hook: flip one plugin's enable bit on this scenario's machine, the way
+       * `Controller.settlePlugins` would from a real `machine.plugins.result`. There is no daemon
+       * here to answer a `machine.plugins.setEnabled`, and proving a live disable closes open tabs
+       * needs a way to trigger one mid-session regardless.
+       */
+      setMachinePluginEnabled(pluginId: string, enabled: boolean): void;
+      /**
+       * Test hook: force the answer `pluginAssetOrigin.ts`'s `resolvePluginAssetOrigin()` would
+       * otherwise only ever get from a real Tauri `invoke` -- there is no Tauri runtime under
+       * Playwright at all, so resolution always settles to `"same-origin"` on its own, and
+       * `e2e/csp.spec.ts`'s isolated-origin proof needs a way to make a scenario behave as a
+       * packaged build would once the loopback server is up.
+       */
+      setPluginAssetOrigin(state: { kind: "pending" } | { kind: "same-origin" } | { kind: "isolated"; url: string } | { kind: "blocked" }): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -1659,6 +1677,7 @@ function WorkbenchBoot({
   searchQuery,
   workspacePage,
   openSubagent,
+  openPlugin = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -1700,6 +1719,8 @@ function WorkbenchBoot({
    * and a page side by side - which is the layout claim the nav makes.
    */
   workspacePage?: "settings" | "members";
+  /** Press the active session's Asset Studio action after the editor layout has settled. */
+  openPlugin?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -2022,6 +2043,40 @@ function WorkbenchBoot({
         await nextFrame();
         await nextFrame();
       }
+      if (openPlugin) {
+        const pluginButton = (): HTMLButtonElement | null =>
+          document.querySelector<HTMLButtonElement>('button[aria-label="Asset Studio"]');
+        if (
+          !(await settleWhen(
+            marker,
+            () => unless(pluginButton() !== null, "the Asset Studio action to mount"),
+            alive,
+          ))
+        ) {
+          return;
+        }
+        pluginButton()!.click();
+        if (
+          !(await settleWhen(
+            marker,
+            () => unless(
+              document.querySelector(
+                '[data-cadre-plugin-pane] iframe[title="Asset Studio"][data-cadre-plugin-document="loaded"]',
+              ) !== null,
+              "the Asset Studio document to load",
+            ),
+            alive,
+          ))
+        ) {
+          return;
+        }
+        if (buddy) {
+          const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+          await buddyLayoutSettled();
+        }
+        await nextFrame();
+        await nextFrame();
+      }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
       // (open, close, dirty, history) are all reachable from the UI, but driving
@@ -2063,6 +2118,21 @@ function WorkbenchBoot({
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
         setLayoutMode: (mode) => store.getState().setLayoutMode(mode),
         activeSessionId: () => store.getState().activeSessionId,
+        /**
+         * Flip one plugin's enable bit on `machineId`, the way `Controller.settlePlugins` would
+         * from a real `machine.plugins.result` -- a test hook because this scenario has no daemon
+         * to answer a `machine.plugins.setEnabled`, and item 7's own claim (disabling closes open
+         * tabs immediately) has to be provable without one.
+         */
+        setMachinePluginEnabled(pluginId: string, enabled: boolean) {
+          const current = store.getState().machines.get(machineId)?.plugins ?? [];
+          const next = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
+          store.getState().setMachinePlugins(machineId, next);
+          // Both writes `Controller.settlePlugins` would make -- see the note where the plugin
+          // roster is first seeded in `workbenchScenario`.
+          mirrorMachinePlugins(machineId, next);
+        },
+        setPluginAssetOrigin: setPluginAssetOriginForTest,
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {
@@ -2224,7 +2294,7 @@ function WorkbenchBoot({
         if (!cancelled) setReady(true);
       });
     return () => { cancelled = true; };
-  }, [machineId, openPath, dirty, buddy, openSecondSession]);
+  }, [machineId, openPath, dirty, buddy, openSecondSession, openPlugin]);
 
   // `data-workbench-boot` is rendered in *both* states, and that is the point: it is how
   // `markReady` knows this scenario has a `window.__cadreWorkbench` coming and must not call the
@@ -2402,6 +2472,16 @@ function workbenchScenario(
      * has something to list. Opt-in for the reason `presence` is.
      */
     mcpRoster?: boolean;
+    /**
+     * Enable Asset Studio on `machine-studio`, so `SessionHeader` offers its editor action.
+     *
+     * Written straight onto the store's roster row, the same fact `Controller.settlePlugins`
+     * would write from a `machine.plugins.result` -- this scenario has no daemon to answer one, so
+     * the seed is the read.
+     */
+    pluginEnabled?: boolean;
+    /** With `pluginEnabled`, open Asset Studio before marking the screenshot ready. */
+    openPlugin?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2411,6 +2491,23 @@ function workbenchScenario(
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
   // store says is awake, and the offline one has to be present to be visibly *not* asked.
   seedMachines(store, options.openSearch ? MACHINES : [MACHINES[0]]);
+  if (options.pluginEnabled) {
+    const enabled = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
+      ...plugin,
+      enabled: plugin.manifest.id === "asset-studio",
+    }));
+    store.getState().setMachinePlugins("machine-studio", enabled);
+    // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
+    // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
+    // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
+    // to do that, so both writes happen here instead.
+    mirrorMachinePlugins("machine-studio", enabled);
+    // The studio's frame is the *product* document and asks a real daemon for a real project, so a
+    // scenario that seeded the roster and nothing else would grant a frame that renders its error
+    // strip. Installed here rather than lazily: a pane is built from a header click or from the
+    // editor part's own restore, both of which are later than this render.
+    installAssetStudioFixture();
+  }
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
@@ -2617,6 +2714,7 @@ function workbenchScenario(
             openSearch={options.openSearch}
             searchQuery={options.searchQuery}
             workspacePage={options.workspacePage}
+            openPlugin={options.openPlugin}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -3175,6 +3273,30 @@ const MACHINE_MODELS_FRESH: MachineModel[] = [
  * which is the property the whole page rests on. Gemini carries none at all, because CADRE reads no
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
+/**
+ * The one real bundled plugin, exactly as `crates/cadred/src/plugins.rs::asset_studio_manifest`
+ * describes it -- kept in step by hand rather than generated, the same way every other roster
+ * fixture in this file stands in for a daemon this scenario has none of.
+ */
+const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
+  {
+    manifest: {
+      id: "asset-studio",
+      name: "Asset Studio",
+      version: "0.1.0",
+      description: "Generate and manage game assets from within CADRE.",
+      permissions: ["network", "storage"],
+      contributions: [
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+        { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+      ],
+    },
+    // Disabled is the default for every plugin on a fresh machine; the `-enabled` scenario is the
+    // one that flips this.
+    enabled: false,
+  },
+];
+
 const MACHINE_PROVIDERS: MachineProvider[] = [
   {
     vendor: "claude",
@@ -8364,6 +8486,54 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-plugins",
+    title: "Machine Settings — plugins",
+    description:
+      "Every plugin this build bundles, joined against whether each is enabled here. Asset Studio "
+      + "starts disabled, the default for every plugin on a fresh machine.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          // The real controller commits the snapshot to the store before resolving, and the page
+          // renders from the store -- so the stand-in has to, or the page shows "Reading..." forever.
+          readMachinePlugins: async (machineId) => {
+            store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
+            return { plugins: BUNDLED_PLUGIN_ROSTER };
+          },
+        },
+        <MachineSettingsPage route={machineSettingsRoute("plugins")} />,
+      );
+    },
+  },
+  {
+    id: "machine-settings-plugins-enabled",
+    title: "Machine Settings — plugins (Asset Studio on)",
+    description: "The same page after Asset Studio has been turned on for this machine.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async (machineId) => {
+            const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
+              ...plugin,
+              enabled: plugin.manifest.id === "asset-studio",
+            }));
+            store.getState().setMachinePlugins(machineId, plugins);
+            return { plugins };
+          },
+        },
+        <MachineSettingsPage route={machineSettingsRoute("plugins")} />,
+      );
+    },
+  },
+  {
     id: "machine-settings-providers-file",
     title: "Machine Settings — the file option",
     description:
@@ -9908,6 +10078,36 @@ export const SCENARIOS: Scenario[] = [
         themeMode: "dark",
         layoutMode: "buddy",
         pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-plugin-pane",
+    title: "Buddy - Asset Studio's editor tab beside a file",
+    description:
+      "Asset Studio enabled on the session's machine, with a file already open in the right group. "
+      + "Clicking the session header's Asset Studio button opens a second tab in the *same* group "
+      + "(I2) rather than a third column, coexisting with the file the way the previewer does.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+      });
+    },
+  },
+  {
+    id: "buddy-plugin-pane-open",
+    title: "Buddy - Asset Studio open in the right editor group",
+    description: "The same plugin scenario after its session-header action opens Asset Studio beside a file.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        pluginEnabled: true,
+        openPlugin: true,
       });
     },
   },

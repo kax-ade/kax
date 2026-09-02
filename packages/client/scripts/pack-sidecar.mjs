@@ -30,7 +30,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -176,3 +176,118 @@ process.stdout.write(
     + `  from ${source}\n`
     + `  to   ${target}\n`,
 );
+
+// ---------------------------------------------------------------------------------------------
+// The Asset Studio plugin: its versioned package deployed with a real `node_modules`, and the Node
+// runtime that runs it. Both are declared in `tauri.conf.json` (`bundle.resources` and a second
+// `externalBin`), and the app hands their installed locations to the daemon as `CADRE_PLUGIN_ROOT`
+// and `CADRE_PLUGIN_NODE`. The daemon never runs a checkout's copy from an installed app.
+// ---------------------------------------------------------------------------------------------
+
+const PLUGIN_BUNDLE_DIR = join(TAURI_DIR, "plugin-bundles", "asset-studio");
+const NODE_MIN_MAJOR = 22;
+
+/** pnpm's `supportedArchitectures` vocabulary for a target triple, so `sharp` resolves for it. */
+function pnpmArchitecture(tripleName) {
+  const os = tripleName.includes("windows") ? "win32" : tripleName.includes("darwin") ? "darwin" : "linux";
+  const cpu = tripleName.startsWith("aarch64") ? "arm64" : "x64";
+  return { os, cpu, sharp: `sharp-${os}-${cpu}` };
+}
+
+/**
+ * Install the plugin package into its own directory: `manifest.json`, `service.mjs`, the versioned
+ * upstream tarball and a hoisted `node_modules` (no symlinks — Tauri's resource bundler does not
+ * preserve them). A standalone install rather than `pnpm deploy`: deploy records its `--prod` and
+ * linker settings in the workspace's own `node_modules`, and every later `pnpm` command then refuses
+ * to run until the tree is reinstalled. For a cross-target build the platform-specific `sharp`
+ * binary is resolved for the *target*, and its absence fails the build rather than shipping the host's.
+ */
+async function packPlugin(tripleName) {
+  const arch = pnpmArchitecture(tripleName);
+  const source = join(REPO_ROOT, "plugins", "asset-studio");
+  await rm(PLUGIN_BUNDLE_DIR, { recursive: true, force: true });
+  await mkdir(join(PLUGIN_BUNDLE_DIR, "vendor"), { recursive: true });
+  const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
+  // Only what the service needs. `react` is the browser half's peer, and the upstream package's own
+  // peers are the DSH host it came from, which this bundle deliberately does not have.
+  const installable = { name: manifest.name, version: manifest.version, private: true, type: "module", dependencies: manifest.dependencies };
+  await writeFile(join(PLUGIN_BUNDLE_DIR, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
+  for (const file of ["manifest.json", "service.mjs"]) await copyFile(join(source, file), join(PLUGIN_BUNDLE_DIR, file));
+  for (const tarball of await readdir(join(source, "vendor"))) {
+    await copyFile(join(source, "vendor", tarball), join(PLUGIN_BUNDLE_DIR, "vendor", tarball));
+  }
+  const argv = [
+    "install", "--prod", "--ignore-workspace", "--prefer-offline",
+    "--config.node-linker=hoisted",
+    "--config.auto-install-peers=false",
+    "--config.strict-peer-dependencies=false",
+    `--config.supportedArchitectures.os=${arch.os}`,
+    `--config.supportedArchitectures.cpu=${arch.cpu}`,
+  ];
+  process.stdout.write(`pnpm ${argv.join(" ")} (in ${PLUGIN_BUNDLE_DIR})\n`);
+  const run = spawnSync("pnpm", argv, { cwd: PLUGIN_BUNDLE_DIR, stdio: "inherit", env: { ...process.env, CI: "true" } });
+  if (run.error !== undefined) throw run.error;
+  if (run.status !== 0) throw new Error(`pnpm install exited ${run.status}`);
+  // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
+  await rm(join(PLUGIN_BUNDLE_DIR, "node_modules", ".bin"), { recursive: true, force: true });
+  await rm(join(PLUGIN_BUNDLE_DIR, "pnpm-lock.yaml"), { force: true });
+  for (const required of ["service.mjs", "manifest.json", join("node_modules", "@img", arch.sharp)]) {
+    if (!existsSync(join(PLUGIN_BUNDLE_DIR, required))) {
+      throw new Error(`plugin bundle at ${PLUGIN_BUNDLE_DIR} is missing ${required}; it would not run on ${tripleName}`);
+    }
+  }
+  const entries = await readdir(join(PLUGIN_BUNDLE_DIR, "node_modules"));
+  process.stdout.write(`plugin packaged: asset-studio (${entries.length} packages, sharp for ${arch.os}-${arch.cpu})\n  to   ${PLUGIN_BUNDLE_DIR}\n`);
+}
+
+/** The runtime the plugin bundle is packaged with. Pinned: the installed app runs exactly this. */
+const NODE_VERSION = "22.12.0";
+const NODE_CACHE_DIR = join(TAURI_DIR, ".node-cache");
+
+/**
+ * The Node runtime as a second sidecar, beside `cadre`.
+ *
+ * Fetched from nodejs.org for the *target* triple rather than copied from the host: the host's
+ * `node` may be a package manager's stub (Homebrew's is 50 KiB and loads `libnode.dylib`), may be
+ * the wrong major, and never runs on another target. The official archive is self-contained. It is
+ * cached under `src-tauri/.node-cache/`, and `CADRE_NODE_BINARY` overrides the whole step for an
+ * offline machine or a build that must ship a specific runtime.
+ */
+async function packNode(tripleName) {
+  const windows = tripleName.includes("windows");
+  const target = join(TAURI_DIR, `binaries/node-${tripleName}${windows ? ".exe" : ""}`);
+  let source = process.env.CADRE_NODE_BINARY;
+  if (source === undefined || source === "") {
+    const platform = windows ? "win" : tripleName.includes("darwin") ? "darwin" : "linux";
+    const cpu = tripleName.startsWith("aarch64") ? "arm64" : "x64";
+    const dist = `node-v${NODE_VERSION}-${platform}-${cpu}`;
+    const archive = `${dist}.${windows ? "zip" : "tar.gz"}`;
+    source = join(NODE_CACHE_DIR, dist, ...(windows ? ["node.exe"] : ["bin", "node"]));
+    if (!existsSync(source)) {
+      const url = `https://nodejs.org/dist/v${NODE_VERSION}/${archive}`;
+      process.stdout.write(`fetching ${url}\n`);
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+      await mkdir(NODE_CACHE_DIR, { recursive: true });
+      const archivePath = join(NODE_CACHE_DIR, archive);
+      await writeFile(archivePath, new Uint8Array(await response.arrayBuffer()));
+      // `tar` reads both formats on every platform this builds on (bsdtar on macOS and Windows).
+      const untar = spawnSync("tar", ["-xf", archivePath, "-C", NODE_CACHE_DIR], { stdio: "inherit" });
+      if (untar.status !== 0) throw new Error(`could not extract ${archivePath}`);
+    }
+  }
+  if (!existsSync(source)) throw new Error(`no Node runtime at ${source}`);
+  const info = await stat(source);
+  // A runtime is tens of MiB; anything smaller is a launcher stub that would not survive being moved.
+  if (info.size < 20 * 1024 * 1024) {
+    throw new Error(`${source} is ${info.size} bytes, a stub rather than a self-contained Node runtime`);
+  }
+  await mkdir(dirname(target), { recursive: true });
+  // The archive's binary is read-only; a stale read-only copy would refuse to be overwritten.
+  await rm(target, { force: true });
+  await copyFile(source, target);
+  process.stdout.write(`node runtime packaged: ${(info.size / 1024 / 1024).toFixed(1)} MiB\n  from ${source}\n  to   ${target}\n`);
+}
+
+await packPlugin(triple);
+await packNode(triple);

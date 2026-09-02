@@ -5,6 +5,7 @@ import { cn } from "../../lib/utils.js";
 import { GeneralSection } from "../machine/GeneralSection.js";
 import { LocalFoldersSection } from "../machine/LocalFoldersSection.js";
 import { ProvidersSection } from "../machine/ProvidersSection.js";
+import { PluginsSection } from "../machine/PluginsSection.js";
 import { PermissionsSection } from "../machine/PermissionsSection.js";
 import { ViewSection } from "../machine/ViewSection.js";
 import type { MachineSettingsRoute, MachineSettingsSection } from "./route.js";
@@ -24,6 +25,7 @@ const SECTIONS = [
   // reached from here only because the row's `...` is gone.
   { id: "permissions", labelKey: "machine.settings.permissions" },
   { id: "providers", labelKey: "machine.settings.providers" },
+  { id: "plugins", labelKey: "machine.settings.plugins" },
   { id: "view", labelKey: "machine.settings.view" },
 ] as const satisfies readonly {
   id: MachineSettingsSection;
@@ -245,6 +247,12 @@ export function MachineSettingsPage({
           */}
           {providers ? (
             <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
+          ) : null}
+          {/* Lazy for the same reason as the Providers group: this one fires `machine.plugins.read`
+              on mount, and an always-mounted copy would ask every machine whose settings anybody
+              ever opened. */}
+          {current.id === "plugins" ? (
+            <PluginsSection machineId={machineId} machineName={machineName} />
           ) : null}
           {/* Lazy for the same reason: this one reads the relay on mount, and an always-mounted
               copy would ask about every machine whose settings anybody ever opened. */}

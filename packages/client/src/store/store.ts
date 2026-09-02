@@ -7,6 +7,7 @@ import type {
   MachineInfo,
   MachineModel,
   MachinePermission,
+  MachinePluginStateMsg,
   OrgEvent,
   OrgTree,
   PresenceViewer,
@@ -676,6 +677,18 @@ export interface SessionState {
    * other than the active one.
    */
   setMachineModels(machineId: string, models: MachineModel[]): void;
+  /**
+   * Replace one machine's plugin roster, wherever that machine is. Same shape as
+   * {@link setMachineModels} and for the same reason: `machine.plugins.result` answers a
+   * `machine.plugins.setEnabled` with the state *after* the change, and without writing it down a
+   * disabled plugin would still show enabled to the session header's action row until the next
+   * `machine.plugins.read`.
+   */
+  setMachinePlugins(machineId: string, plugins: readonly MachinePluginStateMsg[]): void;
+  /** Drop a roster learned from a connection that no longer exists. */
+  clearMachinePlugins(machineId: string): void;
+  /** Drop every connection-scoped plugin roster without removing the machine rows themselves. */
+  clearAllMachinePlugins(): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
@@ -2393,6 +2406,43 @@ export function createSessionStore(options: {
         // One machine, one row. A second context holding the same id would be two rows for one box,
         // which is the duplication the workspace scoping exists to prevent.
         return;
+      }
+    },
+    setMachinePlugins: (machineId, plugins) => {
+      for (const [contextId, context] of get().contexts) {
+        const machine = context.machines.get(machineId);
+        if (machine === undefined) continue;
+        get().patchContext(contextId, (ctx) => {
+          const row = ctx.machines.get(machineId);
+          if (row === undefined) return UNCHANGED;
+          ctx.machines = new Map(ctx.machines).set(machineId, { ...row, plugins });
+        });
+        return;
+      }
+    },
+    clearMachinePlugins: (machineId) => {
+      for (const [contextId, context] of get().contexts) {
+        if (context.machines.get(machineId)?.plugins === undefined) continue;
+        get().patchContext(contextId, (ctx) => {
+          const row = ctx.machines.get(machineId);
+          if (row?.plugins === undefined) return UNCHANGED;
+          const { plugins: _plugins, ...withoutPlugins } = row;
+          ctx.machines = new Map(ctx.machines).set(machineId, withoutPlugins);
+        });
+      }
+    },
+    clearAllMachinePlugins: () => {
+      for (const [contextId, context] of get().contexts) {
+        if (![...context.machines.values()].some((machine) => machine.plugins !== undefined)) continue;
+        get().patchContext(contextId, (ctx) => {
+          const machines = new Map(ctx.machines);
+          for (const [machineId, row] of machines) {
+            if (row.plugins === undefined) continue;
+            const { plugins: _plugins, ...withoutPlugins } = row;
+            machines.set(machineId, withoutPlugins);
+          }
+          ctx.machines = machines;
+        });
       }
     },
     applyRegistryEvent: (event, contextId) => {

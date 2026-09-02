@@ -54,7 +54,7 @@ export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "mac
  * which is where every caller that used to land on them lands now. Deleted rather than aliased,
  * because the route lives in memory and nothing persisted could still name the old value.
  */
-export type MachineSettingsSection = "general" | "permissions" | "providers" | "view";
+export type MachineSettingsSection = "general" | "permissions" | "providers" | "plugins" | "view";
 
 /** What every route carries, whichever page it names. */
 interface RouteCommon {

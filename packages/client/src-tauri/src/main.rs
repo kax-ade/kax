@@ -7,16 +7,20 @@ mod credentials;
 mod enroll;
 mod exec;
 mod paths;
+mod plugin_asset_server;
 mod recovery;
 mod reveal;
 mod update;
 
+use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-// The whole boundary between the webview and the host is these fifteen commands. Deliberately
+use plugin_asset_server::{mime_for, AssetEntry, PluginAssetServer, DOCUMENT_PATH};
+
+// The whole boundary between the webview and the host is these sixteen commands. Deliberately
 // small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 //
 // The four `cadre_config_*` commands are the GUI's config store, added when settings, scope
@@ -44,8 +48,14 @@ use tauri::Manager;
 // daemon: stopping that would kill live agent sessions, which is a decision the user makes at the
 // skew banner with a session count in front of them. See `update.rs`.
 //
-// A compromised page can call these freely — `app.security.csp` restricts what the window may
-// *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
+// `cadre_plugin_asset_origin` is the sixteenth, and it is the odd one out: every command above
+// answers *this window*, and this one exists because a **different** frame -- a plugin editor's
+// sandboxed iframe -- must not be able to call any of them at all. It hands the main frame the URL
+// to point that iframe at, never a capability, so the iframe itself never gains an `invoke` this
+// window's own `core:default` capability would honour. See `plugin_asset_server.rs`.
+//
+// A compromised page can call the other fifteen freely — `app.security.csp` restricts what the
+// window may *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
 // anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
 // directory, `open_external_url` refuses any scheme but http and https, and `save_recovery_kit`
 // writes only where a native dialog put the user in charge of the path — none of them trusts its
@@ -87,7 +97,8 @@ fn cli_missing(is_dev: bool) -> String {
 
 fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let is_dev = cfg!(debug_assertions);
-    let exe = env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
+    let exe =
+        env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let resource_dir = app.path().resource_dir().ok();
     let state_dir = paths::state_dir()?;
@@ -98,10 +109,16 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
             path.is_file()
         });
 
+    let plugin = paths::resolve_plugin_runtime(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
+        path.is_file()
+    });
+
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
         state_dir: state_dir.to_string_lossy().into_owned(),
         is_dev,
+        plugin_root: plugin.as_ref().map(|(root, _)| root.to_string_lossy().into_owned()),
+        plugin_node: plugin.as_ref().map(|(_, node)| node.to_string_lossy().into_owned()),
     })
 }
 
@@ -128,8 +145,22 @@ fn cadre_exec(
     //
     // No env overrides. `CADRE_ENGINE` named a script for Node to run and `CADRE_NODE` named the
     // runtime to detach the daemon with; the binary re-execs *itself* for that, so both are inert.
-    let native = resolved.native_cli.as_deref().ok_or_else(|| cli_missing(resolved.is_dev))?;
-    exec::run_engine(Path::new(native), &checked, &[], timeout)
+    let native = resolved
+        .native_cli
+        .as_deref()
+        .ok_or_else(|| cli_missing(resolved.is_dev))?;
+    // The one thing handed down: where the packaged Asset Studio bundle and its Node runtime are.
+    // `cadre up` detaches a daemon that inherits this environment, which is how the supervisor finds
+    // them without a path baked into either binary. Absent in dev, where the daemon walks up from
+    // its own executable to the checkout's `plugins/asset-studio/service.mjs`.
+    let plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = match (&resolved.plugin_root, &resolved.plugin_node) {
+        (Some(root), Some(node)) => vec![
+            ("CADRE_PLUGIN_ROOT".into(), root.into()),
+            ("CADRE_PLUGIN_NODE".into(), node.into()),
+        ],
+        _ => Vec::new(),
+    };
+    exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
 }
 
 /// The `cadre` binary these commands run, or the same refusal `cadre_exec` gives.
@@ -190,7 +221,10 @@ fn cadre_config_write(app: tauri::AppHandle, name: String, body: String) -> Resu
 /// Every document under one prefix, as `[name, contents]` pairs - the themes list, which is the one
 /// config that is a set rather than a single document.
 #[tauri::command]
-fn cadre_config_list(app: tauri::AppHandle, prefix: String) -> Result<Vec<(String, String)>, String> {
+fn cadre_config_list(
+    app: tauri::AppHandle,
+    prefix: String,
+) -> Result<Vec<(String, String)>, String> {
     config::list(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
 }
 
@@ -231,8 +265,116 @@ fn cadre_machine_add(
 ) -> Result<String, String> {
     enroll::add(
         &native_cli(&app)?,
-        enroll::MachineAddInput { relay_url, workspace_id, name, auth_key },
+        enroll::MachineAddInput {
+            relay_url,
+            workspace_id,
+            name,
+            auth_key,
+        },
     )
+}
+
+/// What `cadre_plugin_asset_origin` hands the main frame: the isolated loopback URL where the
+/// plugin document is allowed to load. There is deliberately no same-origin variant: Tauri injects
+/// IPC into subframes in both dev and packaged builds, and its ACL treats a URL relative to
+/// `devUrl` as local too. The only URL shapes this command can ever produce are the ones
+/// `plugin_asset_server.rs`'s header argues are safe, and `pluginAssetOrigin.ts` is written
+/// against exactly these two.
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum PluginAssetOriginResponse {
+    Isolated { url: String },
+}
+
+/// What `.setup()` decided and stashed in managed state, read back by the command below.
+enum PluginAssetOrigin {
+    /// The loopback server is up; its document URL is the one place a compromised plugin frame
+    /// may live without inheriting this window's `core:default` capability.
+    Isolated(String),
+    /// A packaged build, but the bundle was incomplete -- `asset-studio.html` itself was missing,
+    /// one of the dependencies it names in a `src=`/`href=` attribute was not embedded, or
+    /// [`PluginAssetServer::start`] itself failed (the loopback bind errored). This is
+    /// deliberately **not** folded into `SameOrigin`: falling back to the same-origin path here
+    /// would be silently re-serving the plugin frame from `tauri://localhost`, which is the exact
+    /// defect this module exists to close, and a build regression that dropped one chunk from the
+    /// bundle must fail closed rather than quietly widen the frame's origin. The command reports
+    /// it as a refusal instead, and the frame simply never loads.
+    Blocked,
+}
+
+/// Vite binds every interface in dev. The main Tauri window loads `http://localhost:3000`, while
+/// this deliberately uses the distinct `127.0.0.1` origin so Tauri classifies iframe IPC as
+/// remote and no capability matches it. Kept beside the setup branch that uses it; the regression
+/// test below pins it against `tauri.conf.json`'s `devUrl`.
+const DEV_PLUGIN_DOCUMENT_URL: &str = "http://127.0.0.1:3000/asset-studio.html";
+
+/// Read `asset-studio.html` and every asset it names in a `src=`/`href=` attribute out of Tauri's
+/// own embedded bundle -- the same `asset_resolver()` the old same-origin hook used, and still
+/// nothing this process re-reads later.
+///
+/// `None` for anything short of complete: no document, or a document naming a dependency the
+/// resolver does not have. **This is the whole of the check a release build gets** -- there is no
+/// partial-bundle case that starts the server anyway, because a plugin frame missing one chunk is
+/// a broken frame whether or not this function noticed which chunk.
+fn collect_asset_studio_bundle(app: &tauri::App) -> Option<BTreeMap<String, AssetEntry>> {
+    let asset_resolver = app.asset_resolver();
+    let document = asset_resolver.get(DOCUMENT_PATH.trim_start_matches('/').to_string())?;
+    let html = String::from_utf8_lossy(&document.bytes).into_owned();
+    let mut assets: BTreeMap<String, AssetEntry> = BTreeMap::new();
+    assets.insert(
+        DOCUMENT_PATH.to_string(),
+        AssetEntry {
+            content_type: mime_for(DOCUMENT_PATH),
+            bytes: document.bytes,
+        },
+    );
+    // Transitively: a chunk's own `import()`s name files the document never does.
+    let mut pending: Vec<String> = plugin_asset_server::asset_studio_dependency_paths(&html).into_iter().collect();
+    while let Some(path) = pending.pop() {
+        if assets.contains_key(&path) {
+            continue;
+        }
+        let asset = asset_resolver.get(path.trim_start_matches('/').to_string())?;
+        if path.ends_with(".js") || path.ends_with(".mjs") {
+            let source = String::from_utf8_lossy(&asset.bytes);
+            pending.extend(plugin_asset_server::chunk_dependency_paths(&source, &path));
+        }
+        let content_type = mime_for(&path);
+        assets.insert(
+            path,
+            AssetEntry {
+                content_type,
+                bytes: asset.bytes,
+            },
+        );
+    }
+    Some(assets)
+}
+
+/// Pulled out of the `#[tauri::command]` wrapper below so it is a plain function of
+/// [`PluginAssetOrigin`] -- testable with no `App`, and the one place that decides what the main
+/// frame is ever told. See [`PluginAssetOrigin`] for what each answer means.
+fn plugin_asset_origin_response(
+    origin: &PluginAssetOrigin,
+) -> Result<PluginAssetOriginResponse, String> {
+    match origin {
+        PluginAssetOrigin::Isolated(url) => {
+            Ok(PluginAssetOriginResponse::Isolated { url: url.clone() })
+        }
+        PluginAssetOrigin::Blocked => {
+            Err("the isolated plugin asset server failed to start".to_string())
+        }
+    }
+}
+
+/// The plugin editor frame's document origin. `Err` is returned only for `Blocked`, and a caller
+/// must treat it as "no frame, ever" -- never retry it as permission to fall back to a same-origin
+/// URL.
+#[tauri::command]
+fn cadre_plugin_asset_origin(
+    state: tauri::State<PluginAssetOrigin>,
+) -> Result<PluginAssetOriginResponse, String> {
+    plugin_asset_origin_response(&state)
 }
 
 #[tauri::command]
@@ -284,6 +426,46 @@ fn main() {
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
         // free function from here, so the webview gains one narrow verb instead of the plugin's
         // `open_url` / `open_path` / `reveal_item_in_dir` command surface. `browser.rs` explains.
+        //
+        // The main window is left to `tauri.conf.json`'s automatic `app.windows` creation again.
+        // It used to be built by hand here so a `webview_headers.rs` hook could stamp
+        // `Access-Control-Allow-Origin` onto the plugin editor's own `tauri://localhost` response --
+        // a workaround for serving that document from this window's own origin at all. It is not
+        // needed once the document is not served from this origin: see `plugin_asset_server.rs`.
+        .setup(|app| {
+            // **Compile-time, never inferred from what the resolver happened to find.** `tauri dev`
+            // loads the whole app from `devUrl` and never embeds `frontendDist` at all. Vite binds
+            // every interface, so the plugin uses its 127.0.0.1 spelling while the main document
+            // uses localhost: same server, distinct origin, and therefore Remote to Tauri's ACL.
+            // An empty assets map in release still fails closed.
+            let is_dev = cfg!(debug_assertions);
+            let origin = if is_dev {
+                PluginAssetOrigin::Isolated(DEV_PLUGIN_DOCUMENT_URL.to_string())
+            } else {
+                match collect_asset_studio_bundle(app) {
+                    // Every asset the document names in a `src=`/`href=` attribute was found and
+                    // embedded -- only then does the isolated server start.
+                    Some(assets) => match PluginAssetServer::start(assets) {
+                        Ok(server) => {
+                            let origin = PluginAssetOrigin::Isolated(server.document_url());
+                            // Managed so `Drop` runs when the `App` itself is torn down at the end
+                            // of `Builder::run` -- see `plugin_asset_server.rs`'s note on `Drop`
+                            // for why that is "shut down with the app" rather than a separate exit
+                            // hook.
+                            app.manage(server);
+                            origin
+                        }
+                        Err(_) => PluginAssetOrigin::Blocked,
+                    },
+                    // The document itself, or one of its declared dependencies, was not embedded.
+                    // A release build must fail closed here rather than fall back to same-origin.
+                    None => PluginAssetOrigin::Blocked,
+                }
+            };
+            app.manage(origin);
+
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             cadre_paths,
             cadre_exec,
@@ -296,6 +478,7 @@ fn main() {
             cadre_config_remove,
             cadre_config_import_legacy_themes,
             cadre_machine_add,
+            cadre_plugin_asset_origin,
             reveal_path,
             open_external_url,
             save_recovery_kit,
@@ -323,7 +506,10 @@ mod tests {
             assert_eq!(error["kind"], "cli-missing");
             for field in ["message", "hint"] {
                 let text = error[field].as_str().unwrap_or_default();
-                assert!(!text.is_empty(), "`{field}` is empty for is_dev={is_dev}: {raw}");
+                assert!(
+                    !text.is_empty(),
+                    "`{field}` is empty for is_dev={is_dev}: {raw}"
+                );
             }
         }
     }
@@ -333,13 +519,114 @@ mod tests {
     #[test]
     fn the_advice_names_what_the_reader_can_actually_do() {
         let dev = cli_missing(true);
-        assert!(dev.contains("cargo build"), "a checkout is not told how to build it: {dev}");
+        assert!(
+            dev.contains("cargo build"),
+            "a checkout is not told how to build it: {dev}"
+        );
 
         let installed = cli_missing(false);
-        assert!(installed.contains("Reinstall"), "an install is not told to reinstall: {installed}");
+        assert!(
+            installed.contains("Reinstall"),
+            "an install is not told to reinstall: {installed}"
+        );
         assert!(
             !installed.contains("cargo"),
             "an installed app must not advise a cargo command: {installed}",
         );
+    }
+}
+
+/// The regressions item 4 of the plugin-editor isolation fix asks for by name: this suite fails
+/// if the plugin frame's document origin goes back to being `tauri://`-relative, or if a
+/// capability quietly grows enough to reach the isolated loopback origin. What "the sandbox
+/// attribute must never gain `allow-same-origin`" holds is `pluginPane.test.ts`'s job -- that
+/// string is set in TypeScript, not here -- so this module covers only the half of the contract
+/// that lives in this crate.
+#[cfg(test)]
+mod plugin_isolation_regressions {
+    use super::{
+        plugin_asset_origin_response, PluginAssetOrigin, PluginAssetOriginResponse,
+        DEV_PLUGIN_DOCUMENT_URL,
+    };
+
+    /// `Isolated` must carry exactly the URL [`PluginAssetServer::document_url`] produced -- never
+    /// a `tauri://` or `tauri.localhost` string, and never one this function itself constructs by
+    /// joining anything onto it.
+    #[test]
+    fn isolated_reports_exactly_the_servers_own_url_and_never_a_tauri_scheme() {
+        let url =
+            "http://127.0.0.1:54321/deadbeefdeadbeefdeadbeefdeadbeef/asset-studio.html".to_string();
+        let response =
+            plugin_asset_origin_response(&PluginAssetOrigin::Isolated(url.clone())).unwrap();
+        match response {
+            PluginAssetOriginResponse::Isolated { url: reported } => {
+                assert_eq!(reported, url);
+                assert!(reported.starts_with("http://127.0.0.1:"));
+                assert!(!reported.contains("tauri"));
+            }
+        }
+    }
+
+    #[test]
+    fn dev_plugin_document_is_not_relative_to_the_tauri_dev_origin() {
+        let config = include_str!("../tauri.conf.json");
+        let value: serde_json::Value = serde_json::from_str(config).expect("tauri config");
+        let dev_url = value["build"]["devUrl"].as_str().expect("devUrl");
+        assert_eq!(dev_url, "http://localhost:3000");
+        assert!(DEV_PLUGIN_DOCUMENT_URL.starts_with("http://127.0.0.1:3000/"));
+        assert!(!DEV_PLUGIN_DOCUMENT_URL.starts_with(dev_url));
+    }
+
+    /// A failed loopback server must be reported as a refusal, never silently downgraded to
+    /// `SameOrigin` -- that downgrade is precisely what would put the plugin frame back on
+    /// `tauri://localhost` the moment the server could not start.
+    #[test]
+    fn blocked_is_an_error_and_is_never_reported_as_same_origin() {
+        let response = plugin_asset_origin_response(&PluginAssetOrigin::Blocked);
+        assert!(
+            response.is_err(),
+            "a blocked loopback server must not resolve to any origin at all"
+        );
+    }
+
+    /// Every `capabilities/*.json` file, read at test time rather than named one by one -- a
+    /// capability file added later is covered automatically, which a fixed `include_str!` list
+    /// would not be.
+    fn capability_files() -> Vec<(String, serde_json::Value)> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        std::fs::read_dir(dir)
+            .unwrap_or_else(|err| panic!("cannot read {dir}: {err}"))
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .map(|entry| {
+                let path = entry.path();
+                let raw = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|err| panic!("cannot read {path:?}: {err}"));
+                let value: serde_json::Value = serde_json::from_str(&raw)
+                    .unwrap_or_else(|err| panic!("{path:?} is not valid JSON: {err}"));
+                (path.display().to_string(), value)
+            })
+            .collect()
+    }
+
+    /// No capability may extend to a remote origin at all today -- the isolated loopback server is
+    /// safe *because* it matches no capability's context, `Origin::Remote` or otherwise
+    /// (`plugin_asset_server.rs`'s header has the full argument). A `"remote"` key appearing on any
+    /// capability, for any reason, is a widening this fix depends on nobody making silently.
+    #[test]
+    fn no_capability_grants_anything_to_a_remote_origin() {
+        let files = capability_files();
+        assert!(
+            !files.is_empty(),
+            "expected at least capabilities/default.json to exist"
+        );
+        for (path, capability) in files {
+            assert!(
+                capability.get("remote").is_none(),
+                "{path} declares a \"remote\" capability -- the loopback plugin asset origin must \
+                 keep matching no capability at all, so a new remote grant has to be reviewed \
+                 against that invariant rather than added freely",
+            );
+        }
     }
 }

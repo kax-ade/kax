@@ -244,6 +244,30 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "session.search")).toBe(false);
   });
 
+  it("keeps plugin commands local instead of forwarding them through fan-out", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a");
+    clients.get("a")!.sent.length = 0;
+
+    expect(transport.send({ type: "machine.plugins.read", machineId: "a", requestId: "r-1" })).toBe(false);
+    expect(transport.send({
+      type: "machine.plugins.setEnabled",
+      machineId: "a",
+      pluginId: "asset-studio",
+      enabled: true,
+      requestId: "r-2",
+    })).toBe(false);
+    expect(transport.send({
+      type: "plugin.call",
+      context: { machineId: "a", sessionId: "s-a" },
+      pluginId: "asset-studio",
+      contributionId: "asset-studio.editor",
+      method: "listProjects",
+      requestId: "r-3",
+    })).toBe(false);
+    expect(clients.get("a")!.sent).toEqual([]);
+  });
+
   it("tags events by source machine and uses that route for session commands", async () => {
     const { transport, clients } = makeTransport();
     const events: DaemonEventMsg[] = [];

@@ -244,6 +244,65 @@ const DEV_GATEWAY_PROXY: Record<string, string> = {
 /** The one route that is a WebSocket, and so the one that needs `ws`. */
 const DEV_GATEWAY_WS = exactRoute(RELAY_WS);
 
+/**
+ * `Access-Control-Allow-Origin: *` on everything **vite itself** serves — the bundled documents,
+ * modules and assets of this build.
+ *
+ * # Why a same-origin URL still needs CORS
+ *
+ * The Asset Studio frame is `sandbox="allow-scripts"` with no `allow-same-origin`, which is the
+ * whole security argument in `src/workbench/pluginBundles.ts`: the document that runs the plugin's
+ * code has an **opaque** origin, so it cannot reach this page's DOM, storage or Tauri globals.
+ * Opaque is opaque in both directions, though. `/asset-studio.html` loads its entry point as an ES
+ * module, and a module fetch is *always* CORS-mode — so the browser compares the response's
+ * `Access-Control-Allow-Origin` against the requester's origin, which here is `null`. Nothing
+ * matches `null` except `*`, and without it Chromium refuses the script before it parses: the frame
+ * comes up blank and the pane shows no studio at all.
+ *
+ * The `sandbox` attribute is unchanged and so is the CSP; this is only the header that lets a
+ * document this build ships be loaded by a frame this build sandboxed on purpose.
+ *
+ * # Why it is `server.headers` and not `server.cors`
+ *
+ * They land in different places, and the difference is load-bearing. Vite's cors middleware runs
+ * **before** `server.proxy`, so loosening it would also stamp the header on every response
+ * proxied to cadre-api and cadre-relay — two services that emit no `Access-Control-*` header
+ * deliberately (`internal/server/server.go`, and DEV_GATEWAY_PROXY above). `server.headers` is
+ * applied only by vite's own transform, static, public and html middleware, all of which the proxy
+ * has already short-circuited past. So this reaches exactly the public bundled assets and nothing
+ * that speaks to a service.
+ *
+ * # And why no credentials
+ *
+ * `*` and `Access-Control-Allow-Credentials: true` are mutually exclusive by spec, and nothing here
+ * wants credentials anyway: these are public build outputs, and the frame's only channel to the
+ * host is the transferred `MessagePort`. Declaring the header alone keeps the response
+ * unauthenticated, which is what it already was.
+ *
+ * Spelled out for `preview` as well as `server`. Vite defaults `preview.headers` to `server.headers`
+ * when it is unset, so this is not new behaviour there — it is a statement that `vite preview`
+ * serving the built bundle must behave like the dev server, rather than an inheritance that a later
+ * `preview.headers` for something else would silently drop.
+ *
+ * # This does not reach a real static deployment of `dist/web`
+ *
+ * `server.headers`/`preview.headers` are dev-tooling constructs; neither is baked into the files
+ * `vite build --mode web` writes to `dist/web`; whatever actually serves that directory in
+ * production has to configure this same grant itself, or the opaque-origin plugin frame fails to
+ * load there exactly as it would here with this block removed. No such deployment exists in this
+ * repository yet — `deploy/caddy/web.Caddyfile` serves `packages/web` (the sign-in pages only:
+ * `/login`, `/register`, `/verify`, `/device`), which has no plugin editor and needs no such
+ * header, and nothing else in `deploy/` or `.github/workflows/` references `dist/web` at all. The
+ * production desktop path does not need this either: `plugin_asset_server.rs`'s own responses
+ * always carry `Access-Control-Allow-Origin: *` for the one document and few files it serves. So
+ * this grant is proven for dev and `vite preview` only (`assetHeaders.test.ts`); whoever stands up
+ * a real hosting target for `dist/web` must add the equivalent header there and a test against
+ * that actual server, per the isolation design's own note on this gap.
+ */
+const PUBLIC_ASSET_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+};
+
 export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
   /**
@@ -340,6 +399,23 @@ export default defineConfig(({ mode, command }) => {
       host: true,
       port: DEV_PORT,
       strictPort: true,
+      // **Not** `cors: true`, and not simply omitted either -- omitting it leaves Vite's own
+      // default active (`cors !== false` in its middleware setup), which runs *before*
+      // `server.proxy` and would stamp `Access-Control-Allow-Origin` onto every response proxied
+      // to cadre-api and cadre-relay too -- two services that emit no such header deliberately
+      // (`internal/server/server.go`). Vite's default also reflects an *allowed* origin (its own
+      // `localhost`/`127.0.0.1` pattern) rather than granting a mismatched one, which is exactly
+      // backwards for the opaque (`null`) origin the sandboxed plugin frame requests with: the
+      // pattern never matches `null`, so Vite's cors middleware sets nothing for that request, but
+      // it also does not run again to fix a header a *different*, same-origin request already
+      // caused it to set on the same cached transform result -- surfacing as a browser CORS error
+      // naming a concrete origin the plugin frame never had a chance at. `cors: false` disables
+      // that middleware outright; `headers` below is the only origin grant left, reaches only
+      // vite's own static/transform middleware (which the proxy has already short-circuited past),
+      // and grants the opaque-origin plugin frame exactly the public bundled assets and nothing
+      // that speaks to a service. See `assetHeaders.test.ts`, which pins both halves of this.
+      cors: false,
+      headers: { ...PUBLIC_ASSET_HEADERS },
       watch: { ignored: ["**/src-tauri/**"] },
       /*
        * Registered for the dev server only, and harmless when the stack is down.
@@ -359,6 +435,16 @@ export default defineConfig(({ mode, command }) => {
         ),
         [DEV_GATEWAY_WS]: { target: DEV_RELAY_ORIGIN, changeOrigin: true, ws: true },
       },
+    },
+    // `vite preview` serves the built bundle, and the plugin frame is sandboxed there too. Stated
+    // rather than left to vite's `preview.headers ?? server.headers` default -- see
+    // PUBLIC_ASSET_HEADERS for why that inheritance is not something to rely on. `cors: false` for
+    // the same reason as `server.cors` above: an opaque origin never matches Vite's own default
+    // allowlist, so leaving its cors middleware enabled buys nothing and risks the same
+    // cached-header mismatch.
+    preview: {
+      cors: false,
+      headers: { ...PUBLIC_ASSET_HEADERS },
     },
     build: {
       assetsInlineLimit,
@@ -387,6 +473,20 @@ export default defineConfig(({ mode, command }) => {
         input: {
           index: resolve(__dirname, "index.html"),
           scenarios: resolve(__dirname, "scenarios.html"),
+          /*
+           * The Asset Studio plugin frame — a real document, not a fragment of `index.html`.
+           *
+           * `workbench/pluginBundles.ts` points a sandboxed `iframe.src` at `/asset-studio.html`
+           * and its header says why that has to be a URL this build ships rather than a manifest
+           * string or an inline `srcdoc`: a `srcdoc` document's inline `<script>` is refused by
+           * `script-src 'self'` in the packaged app's CSP, and a remote `entry` would be a peer
+           * choosing what runs in this page. A rollup input makes it exist in the desktop bundle
+           * and the web build alike, hashed and cached like any other document.
+           *
+           * `src/plugins/assetStudio/bundleInputs.test.ts` holds this key against the URL the
+           * loader asks for, so the two cannot drift into a frame pointed at a 404.
+           */
+          assetStudio: resolve(__dirname, "asset-studio.html"),
         },
       },
     },

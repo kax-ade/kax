@@ -53,7 +53,7 @@ fn check_external_bin() {
         let usable = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0);
         assert!(
             dev || usable,
-            "`{name}` is missing or empty, so this build would package no `cadre` binary and the \
+            "`{name}` is missing or empty, so this build would package no `{entry}` sidecar and the \
              installed app would have nothing to run. Run \
              `pnpm --filter @cadre/client build:sidecar` first (`tauri build` does it through \
              `beforeBuildCommand`).",

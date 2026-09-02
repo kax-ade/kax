@@ -8,6 +8,8 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
+import { pluginHeaderActions } from "./pluginHeaderActions.js";
+import { registerPluginEditor } from "../workbench/pluginPane.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -107,6 +109,13 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   }
 
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
+  /**
+   * One button per enabled plugin editor contribution -- Asset Studio's is the real entry, and the
+   * only one this build ships, but nothing here names it: a second bundled plugin's editor
+   * contribution gets a button the same way, and a disabled one gets none (see
+   * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
+   */
+  const pluginActions = pluginHeaderActions(useSessionState((s) => s.machines.get(session.machineId)?.plugins));
 
   return (
     /*
@@ -184,6 +193,36 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
           {t("session.sessionHeader.openReview")}
         </button>
       ) : null}
+      {/*
+        Opens or focuses the unique editor tab for (plugin, contribution, this session) -- never a
+        second tab for a plugin action already open, because `registerPluginEditor().open` looks
+        for a live input with the same identity before constructing one. Buddy mode routes it into
+        the right reference group the same way a file or the previewer already does (its resource
+        carries no session id VS Code's buddy adapter reads as one -- see `pluginPane.ts`).
+
+        **No permission is passed.** This click knows the reader's role, and passing it would freeze
+        it into the tab: the same tab is restored after a reload with nothing recorded, and a role
+        change during its life must take effect without a reopen. The bridge asks the runtime seam
+        per call instead -- see `pluginPane.ts`'s header.
+      */}
+      {pluginActions.map((action) => (
+        <button
+          key={`${action.pluginId}:${action.contributionId}`}
+          aria-label={action.title}
+          className={HEADER_ACTION}
+          onClick={() => {
+            void registerPluginEditor().then((api) =>
+              api.open(
+                { pluginId: action.pluginId, contributionId: action.contributionId, sessionId: session.sessionId },
+                session.machineId,
+                action.title,
+              ),
+            );
+          }}
+        >
+          {action.title}
+        </button>
+      ))}
       {/*
         The Done gesture, on the header rather than on the row.
 
