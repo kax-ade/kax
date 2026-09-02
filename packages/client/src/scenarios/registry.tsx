@@ -7995,6 +7995,23 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-settings-general-old-relay",
+    title: "Machine Settings — general, relay too old",
+    description:
+      "The reported bug, as it now reads: a relay that predates PATCH /machines/{id} sends no "
+      + "defaultName and no manage, and the page blames the relay instead of telling the owner they "
+      + "lack a permission they hold.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      // No `defaultName`, no `nameOverridden` — the shape an older relay produces.
+      seedMachines(store, [machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows")]);
+      // `write` with no `manage`, which is also what that relay answers.
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write" }]);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+    },
+  },
+  {
     id: "machine-settings-general-read-only",
     title: "Machine Settings — general, no permission to rename",
     description:

@@ -47,6 +47,27 @@ export const machine = {
      * over the machine -- its owner and the workspace's managers -- and not `CanWrite`.
      */
     renameDenied: "Only the machine's owner and this workspace's admins can rename it.",
+    /**
+     * The three sentences a disabled Rename can carry beyond {@link renameDenied}, and each exists
+     * because that one was being said where nothing had refused anything.
+     *
+     * `renameUnsupported` is the one the bug report was about: an owner, against a relay that
+     * predates `PATCH /machines/{id}`, was told they lacked a permission. It names the relay because
+     * that is the thing to update, and the reader may well be the person who can.
+     */
+    renameUnsupported: "This relay is too old to rename machines. Update the relay to turn this on.",
+    renameLocal: "A machine's name lives on the relay it is enrolled with, and this window is connected straight to the daemon.",
+    /**
+     * The machine's own name, as a labelled value rather than only inside the sentence above it.
+     *
+     * Half the model is that a workspace which has not renamed a machine *follows* this, so a reader
+     * who has just set it in Settings > Connection comes here to see that it took. It says where it
+     * is set rather than offering a second editor: the value lives in that daemon's own config.
+     */
+    defaultNameLabel: "Machine's own name",
+    defaultNameAria: "machine's own name",
+    defaultNameHint: "Set on that machine, in Settings > Connection. Every workspace that has not renamed it uses this.",
+    defaultNameUnknown: "Not reported by this relay.",
     resetName: "Reset to default",
     resetNameAria: "reset machine name to its default",
     /**

@@ -181,6 +181,23 @@ describe("machine settings, general", () => {
     expect(nameField().value).not.toBe("half typed");
   });
 
+  /**
+   * **The reported bug.** Against a relay that predates `PATCH /machines/{id}`, the owner was told
+   * "only the machine's owner and this workspace's admins can rename it" -- a permission claim, made
+   * to the one person it is false of, in a state where nothing had refused anything.
+   *
+   * Such a relay sends no `defaultName` (a current one always does; the column is NOT NULL), which
+   * is how the page can tell without a version number.
+   */
+  it("blames the relay, not the reader, when the relay is too old to rename", () => {
+    // No `defaultName`, and no `manage` in the access answer: exactly what an older relay produces.
+    mount(machineRow(), false);
+
+    expect(renameButton().disabled).toBe(true);
+    expect(screen.getByText(/relay is too old to rename/)).toBeTruthy();
+    expect(screen.queryByText(/Only the machine's owner/)).toBeNull();
+  });
+
   /** A failed rename is reported where the reader is looking, and does not claim success. */
   it("shows the relay's refusal rather than a success line", async () => {
     const user = userEvent.setup();
