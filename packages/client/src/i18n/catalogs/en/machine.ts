@@ -177,23 +177,58 @@ export const machine = {
    * is off, nobody but the owner resolves to anything at all, whatever the grid says -- so wording it
    * as a fourth level of access would teach exactly the wrong model.
    *
-   * The two `Aria` strings are for a padlock with no text beside it, so each names **what a click
-   * does** rather than only what is true now: a padlock's two states are not self-evidently a switch,
+   * The two `Aria` strings are for a glyph with no text beside it, so each names **what a click
+   * does** as well as what is true now: two glyphs are not self-evidently a switch,
    * and `aria-pressed` is already carrying the state half. Whole sentences for the reason
    * {@link access} gives -- the string *is* the explanation, for a screen reader and a hover alike.
    */
   sharing: {
-    // Read on a machine that is **not** shared: the click will start sharing it.
+    /*
+      **Four strings for one control, because `aria-label` and `title` are not the same job.**
+
+      The toggle is icon-only, so it has two audiences with different information already in hand:
+
+        - a **screen reader** is told the state by `aria-pressed`, which is the ARIA-idiomatic way to
+          expose a toggle. Its accessible name should therefore be the *action*, and must not name an
+          input device -- a keyboard user told to "click" is being described someone else's hardware.
+          Hence {@link startAria} / {@link stopAria}: imperative, device-neutral, no state.
+        - a **sighted reader hovering** gets none of that: `aria-pressed` is invisible, so the tooltip
+          is the only statement of state there is. Hence {@link startTitle} / {@link stopTitle}:
+          status first, because it is the thing being reported, then the offer.
+
+      The first version used one string for both, saying only the action. That left a hover with an
+      instruction and no statement of which state it applied to -- "Share this machine" on an
+      already-shared machine reads as though it were not shared yet. Fixing that by putting the
+      status into the *accessible name* would have traded one defect for another: a screen reader
+      would hear the state twice and be told to click something. Two vehicles, two strings.
+
+      # What the shared state may and may not promise
+
+      Sharing is **visibility, not access**. It lifts the gate; the role grid then decides what each
+      workspace role may do, and a person named in the people list can be denied outright. So the
+      wording is "Shared with your workspace" and never "shared with everyone" -- the second promises
+      access the relay may refuse, and would contradict {@link on}, which is one click away in
+      settings and already says the roles decide. This is the mistake `machine.access` was written to
+      avoid in the other direction: a confident sentence about a permission nobody granted.
+      (Caught by an independent review.)
+
+      "Private" rather than "unshared" for the off state, because it is the word a reader already has
+      for it; "unshared" only makes sense to somebody who has already found the switch.
+    */
+    // The accessible name on a machine that is **not** shared. Action only; `aria-pressed` has the state.
     startAria: "Share this machine with your workspace",
-    // Read on a machine that **is** shared: the click will stop.
+    // ...and on one that **is**.
     stopAria: "Stop sharing this machine with your workspace",
+    // The hover, where the state has to be said out loud. Status, then the offer.
+    startTitle: "Private — only you can see this machine. Click to share it with your workspace.",
+    stopTitle: "Shared with your workspace. Click to make it private.",
 
     heading: "Sharing",
     // Says what "off" means in terms of *people* rather than of permissions, because that is the
     // question an owner is actually asking. "Nobody but you" is the point and is stated first.
     lead: "While this is off, nobody but you can see or use {{machine}} — whatever the roles below say.",
     // The switch's own label. Present tense, matching the state rather than the action, because
-    // unlike the row padlock this control has visible text and a checkbox role beside it.
+    // unlike the row toggle this control has visible text and a checkbox role beside it.
     label: "Share this machine",
     off: "Not shared. Only you can see this machine.",
     on: "Shared. The roles below decide what each person may do.",

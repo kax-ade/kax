@@ -11,7 +11,7 @@ import type { MachineAccess, MachinePermission } from "@cadre/protocol";
  *
  * It deliberately sets **no `shared` member**. That member is what the relay sends to a machine's
  * *owner* alone, and omitting it is what makes the client draw the permission glyph rather than the
- * sharing padlock — so every case built through this helper is a case about somebody else's machine,
+ * sharing toggle — so every case built through this helper is a case about somebody else's machine,
  * which is what the existing permission suites are all about. A case about the switch itself passes
  * its own rows; see `MachineSharingToggle.test.tsx`.
  */

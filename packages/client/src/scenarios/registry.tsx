@@ -3380,13 +3380,13 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
 }
 
 /**
- * The sharing padlock beside the permission glyph, so the substitution can be seen rather than
+ * The sharing toggle beside the permission glyph, so the substitution can be seen rather than
  * described.
  *
  * The same three-machine fixture as {@link seedMachineAccessIcons}, and the comparison is the point:
- * two of the rows are **this user's own** machines, so they wear the padlock the third does not.
+ * two of the rows are **this user's own** machines, so they wear the toggle the third does not.
  *
- * - **Studio** is owned and shared: `LockOpen`, and colleagues can reach it at whatever the grid says.
+ * - **Studio** is owned and shared: `Users`, and colleagues can reach it at whatever the grid says.
  * - **Travel Laptop** is owned and *not* shared: `Lock`, which is the state every machine starts in
  *   after `00011_machine_sharing.sql` and the one the shot exists to make visible.
  * - **Shared Build Box** belongs to somebody else, so there is no switch to offer and the row keeps
@@ -3396,7 +3396,7 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
  * `write`, so the permission cannot be what distinguishes the rows; what does is whether the access
  * row carried a `shared` member at all, which the relay sends to the owner alone.
  */
-function seedMachineSharingPadlocks(store: StoreApi<SessionState>): void {
+function seedMachineSharingMarks(store: StoreApi<SessionState>): void {
   seedMachineAccessIcons(store);
   store.getState().setMachineAccess([
     { machineId: "machine-studio", permission: "write", shared: true },
@@ -10208,12 +10208,12 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "machine-sharing-padlocks",
-    title: "Machine Sharing Padlocks",
-    description: "Your own machines wear the sharing padlock where somebody else's wears the permission glyph: one shared, one not, one not yours.",
+    id: "machine-sharing-marks",
+    title: "Machine Sharing Marks",
+    description: "Your own machines wear the sharing mark where somebody else's wears the permission glyph: one shared, one not, one not yours.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
-      seedMachineSharingPadlocks(store);
+      seedMachineSharingMarks(store);
       return renderComponent(store, withoutRelayDial(controller), sidebarFrame());
     },
   },

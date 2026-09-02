@@ -48,6 +48,8 @@ export const machine: Catalog["machine"] = {
   sharing: {
     startAria: "将这台机器共享给你的工作区",
     stopAria: "停止将这台机器共享给你的工作区",
+    startTitle: "私有——只有你能看到这台机器。点击以共享给你的工作区。",
+    stopTitle: "已共享给你的工作区。点击以改为私有。",
 
     heading: "共享",
     lead: "关闭时，除你之外没有人能看到或使用 {{machine}}——无论下面的角色如何设置。",
