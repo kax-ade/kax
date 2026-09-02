@@ -26,7 +26,7 @@ members = ["cadre-*", "cadred"]
 # `packages/client/src-tauri/{tauri.conf.json,Cargo.toml}` by the drift guard in that crate's
 # `paths.rs`, which is the only code that can read both workspaces. Bump all three together; see
 # CONTRIBUTING.md for the shape the Windows bundler accepts.
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 publish = false

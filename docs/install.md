@@ -31,15 +31,17 @@ Four limits worth knowing before you go looking for it:
   current Fedora — the same floor as the WebKitGTK line in the table further down, which is
   the point. An AppImage carries the app's libraries but not libc, so it cannot run below
   the glibc it was built against; the release leg therefore builds it inside an
-  `ubuntu:22.04` container rather than on the (Manjaro, glibc 2.43) runner, whose native
-  build would refuse to start on almost every distro this project claims to support.
+  `ubuntu:22.04` container rather than natively on the runner, whose newer glibc would raise
+  that floor above most of the distros in the table.
 - **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
   SmartScreen will warn; you click through it.
 - **Auto-update is live.** `release.yml` produces signed installers and the `latest.json`
-  feed the app polls, publishing both to
-  [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) under **two**
-  tags every time: `v<version>`, which is kept forever so any past build stays
-  downloadable, and a rolling `latest`, which mirrors the newest. Download from the
+  feed the app polls. Since 2026-09-02 that workflow **lives in the releases repository it
+  publishes to** — [gear-cadre-releases](https://github.com/AlayaCapybara/gear-cadre-releases) —
+  because standard GitHub-hosted runners are free on a public repository. It builds from the
+  private source over a read-only credential and publishes under **two** tags every time:
+  `v<version>`, which is kept forever so any past build stays downloadable, and a rolling
+  `latest`, which mirrors the newest. Download from the
   version tag; `latest` exists because the feed URL is compiled into clients that have
   already shipped and so can never move. A build made without `CADRE_UPDATE_FEED_URL` and
   `CADRE_UPDATE_PUBKEY` — which is every build outside that workflow, including yours —

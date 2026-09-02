@@ -13,24 +13,31 @@ import { afterAll, describe, expect, it } from "vitest";
  * an upgrade path and no first install — a state that looks perfectly healthy from the publish log,
  * because `latest.json` was complete and correct the whole time.
  *
- * This is a hygiene rule over `release.yml` and `update-manifest.mjs` in the spirit of
- * {@link ./e2e-parallelism.test.ts}, and for the same reason: what it protects is one glob in a
- * workflow whose absence costs nothing locally, breaks nothing in CI, and is only discovered by a
- * macOS user who has no way to get the app.
+ * This is a hygiene rule over `update-manifest.mjs` and `build-download-site.mjs` in the spirit of
+ * {@link ./e2e-parallelism.test.ts}, and for the same reason: what it protects costs nothing
+ * locally, breaks nothing in CI, and is only discovered by a macOS user who has no way to get the
+ * app.
  *
- * The two halves guard the two ways this goes wrong:
+ * # Half of this suite lives in another repository now
  *
- *  - **the `.dmg` stops being uploaded** — the original bug, and the one a refactor of the path list
- *    reintroduces silently;
- *  - **the manifest starts naming the `.dmg`** — the new failure the fix makes possible. Adding a
- *    second bundle directory moves the artifact's internal root up to `bundle/`, so the tarball is
- *    now at `darwin-aarch64/macos/…` rather than at the artifact's top level, and a `.dmg` sits
- *    beside it for `findFiles` to trip over. A manifest pointing at a `.dmg` is not a broken
- *    download; it is an update every client downloads, fails to verify, and silently declines.
+ * Four cases used to read `.github/workflows/release.yml` and assert things about it — that the
+ * `.dmg` was still uploaded beside the tarball, that only the rolling alias was ever pruned, that
+ * every manifest was published as `latest.json`. **That workflow moved to
+ * `AlayaCapybara/gear-cadre-releases` on 2026-09-02**, to build on hosted runners that are free on
+ * a public repository, so this suite can no longer read it.
+ *
+ * The guard was not dropped with the move: it runs there, as the `guard` job at the top of that
+ * workflow, over the file it is about — and it gates the build legs, so a violation costs seconds
+ * rather than a release. What stayed here is what still lives here: the scripts.
+ *
+ * So the remaining case below guards **the manifest side** of the same defect: adding a second
+ * bundle directory moves the artifact's internal root up to `bundle/`, so the tarball sits at
+ * `darwin-aarch64/macos/…` rather than at the artifact's top level and a `.dmg` lands beside it for
+ * `findFiles` to trip over. A manifest pointing at a `.dmg` is not a broken download; it is an
+ * update every client downloads, fails to verify, and silently declines.
  */
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../../..");
-const RELEASE_WORKFLOW = path.join(REPO_ROOT, ".github/workflows/release.yml");
 const MANIFEST_SCRIPT = path.join(REPO_ROOT, "packages/client/scripts/update-manifest.mjs");
 const SITE_SCRIPT = path.join(REPO_ROOT, "packages/client/scripts/build-download-site.mjs");
 const SITE_TEMPLATE = path.join(REPO_ROOT, "deploy/download-site");
@@ -41,26 +48,6 @@ afterAll(() => {
 });
 
 describe("the release uploads what each platform actually installs from", () => {
-  it("uploads the macOS .dmg alongside the updater's .app.tar.gz", () => {
-    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
-
-    // Anchored on the bundle directory rather than on the whole line, so reformatting the path list
-    // cannot fail this while leaving the glob in place.
-    expect(workflow).toMatch(/bundle\/dmg\/\*\.dmg/);
-    expect(workflow).toMatch(/bundle\/macos\/\*\.app\.tar\.gz/);
-    expect(workflow).toMatch(/bundle\/nsis\/\*-setup\.exe/);
-  });
-
-  it("uploads the .AppImage and the signature that makes it updatable", () => {
-    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
-
-    // Anchored per line, because `*.AppImage` is a prefix of `*.AppImage.sig`: an unanchored pair
-    // of assertions would both pass on the `.sig` glob alone, and the bundle a human downloads
-    // would be the one missing.
-    expect(workflow).toMatch(/bundle\/appimage\/\*\.AppImage$/m);
-    expect(workflow).toMatch(/bundle\/appimage\/\*\.AppImage\.sig$/m);
-  });
-
   it("puts the .app.tar.gz in latest.json even with a .dmg sitting beside it", () => {
     // The layout upload-artifact produces *now*: two bundle directories, so the artifact's root is
     // `bundle/` and neither file is at the top level. Reproduced rather than described, because the
@@ -89,46 +76,6 @@ describe("the release uploads what each platform actually installs from", () => 
     // Stated as its own expectation rather than left implicit in the URL above: this is the
     // assertion that fails if a future edit widens the installer pattern.
     expect(manifest.platforms["darwin-aarch64"].url).not.toMatch(/\.dmg$/);
-  });
-
-  it("keeps every version and prunes only the alias", () => {
-    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
-
-    // Both releases are written. `v$version` is the archive; `$RELEASE_TAG` is the alias whose URL
-    // is compiled into shipped clients.
-    expect(workflow).toMatch(/publish_to "v\$version"/);
-    expect(workflow).toMatch(/publish_to "\$RELEASE_TAG"/);
-
-    // **The archive must never be pruned** — keeping its assets is the entire point of having it.
-    // Asserted as "no delete-asset names anything but the alias" rather than by counting, so a
-    // second prune loop added later cannot slip past.
-    const deletions = workflow.match(/gh release delete-asset \S+/g) ?? [];
-    expect(deletions.length).toBeGreaterThan(0);
-    for (const deletion of deletions) {
-      expect(deletion).toMatch(/delete-asset "\$RELEASE_TAG"/);
-    }
-
-    // Each manifest describes its own release. If the archive carried the alias's base URL, every
-    // archived manifest would silently start describing whatever shipped last.
-    expect(workflow).toMatch(/--base-url "\$base\/v\$VERSION"/);
-    expect(workflow).toMatch(/--base-url "\$base\/\$\{RELEASE_TAG\}"/);
-  });
-
-  it("uploads both manifests under the basename latest.json", () => {
-    const workflow = readFileSync(RELEASE_WORKFLOW, "utf8");
-
-    // **`gh release upload` names the asset after the file's basename.** v0.1.14 shipped an
-    // archive whose manifest was called `latest.versioned.json`, so `/download/v0.1.14/latest.json`
-    // 404'd — a release that looked completely healthy and whose feed could not be fetched at the
-    // one path anything would look for it at.
-    //
-    // Asserted as "every path handed to publish_to ends in /latest.json", which is the property
-    // that actually matters, rather than by naming the directory the fix happened to use.
-    const handed = [...workflow.matchAll(/publish_to "[^"]+" "[^"]+" (\S+)/g)].map((m) => m[1]);
-    expect(handed.length).toBe(2);
-    for (const manifest of handed) {
-      expect(manifest).toMatch(/\/latest\.json$/);
-    }
   });
 
   it("offers the .AppImage itself as the Linux update, signed in place", () => {
