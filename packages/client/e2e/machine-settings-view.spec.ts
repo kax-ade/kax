@@ -41,9 +41,18 @@ test("the machine name opens settings, and View carries the order and horizon", 
   // defect the rail heading used to answer, and the header answers now.
   await expect(settings).toContainText("Studio Workstation");
 
-  // Landing section is Local folders, not View: pressing a machine's name means "show me this
-  // machine", and its folders are the substantive answer.
-  await expect(settings.getByRole("button", { name: "Local folders" })).toHaveAttribute("aria-current", "page");
+  // Landing section is General, not View: pressing a machine's name means "show me this machine",
+  // and General carries both its name and its folders (design 2026-09-02). The rail runs General,
+  // Permissions, the three agents under Providers, then View -- asserted whole, because the order
+  // is the design and a spec that only found each entry would pass with them shuffled.
+  await expect(settings.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(settings.getByRole("navigation", { name: "machine settings sections" }).getByRole("button"))
+    .toHaveText(["General", "Permissions", "Claude", "Codex", "Gemini", "View"]);
+  // The folders are on the landing page, with both ways of adding one; the detected list itself is
+  // behind the second button (`machine-settings-detected.spec.ts` drives it).
+  await expect(settings.getByRole("heading", { name: "Local folders" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Browse…" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Select from detected…" })).toBeVisible();
 
   await settings.getByRole("button", { name: "View", exact: true }).click();
 

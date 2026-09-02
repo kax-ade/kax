@@ -14,13 +14,17 @@ import type { MachineSettingsRoute, MachineSettingsSection } from "./route.js";
  * resolving the text here would translate it once at import and pin the rail to the launch language.
  */
 const SECTIONS = [
-  // First, because it is the machine's identity rather than a subsystem of it -- and because it is
-  // where somebody who opened this page to find out what a machine is called will look.
+  // First, and it carries the folders as well as the name (design 2026-09-02): "what is this
+  // machine called" and "what do I work on there" are the two halves of what a machine *is*, and a
+  // rail that split them put the substantive half third and left the first entry a place nobody
+  // arrived at. Every caller lands here.
   { id: "general", labelKey: "machine.settings.general" },
-  { id: "view", labelKey: "machine.settings.view" },
-  { id: "folders", labelKey: "machine.settings.folders" },
-  { id: "providers", labelKey: "machine.settings.providers" },
+  // Then who may use it, then how it signs in to each agent -- the order somebody setting a machine
+  // up for other people reads them in. View last: it is the machine's own list order and horizon,
+  // reached from here only because the row's `...` is gone.
   { id: "permissions", labelKey: "machine.settings.permissions" },
+  { id: "providers", labelKey: "machine.settings.providers" },
+  { id: "view", labelKey: "machine.settings.view" },
 ] as const satisfies readonly {
   id: MachineSettingsSection;
   labelKey: MessageKey;
@@ -110,7 +114,7 @@ export function MachineSettingsPage({
       for "wherever I was", and jumping back to Claude would undo a rail click.
 
       The second half is because `vendor` is the Providers group's own position, and the route can
-      carry one alongside any section -- `{ section: "folders", vendor: "gemini" }` is a legal
+      carry one alongside any section -- `{ section: "general", vendor: "gemini" }` is a legal
       object. Adopting it there would park a hidden selection that only appears later, when the rail
       is clicked into Providers and lands somewhere the caller never asked to be. Nothing does that
       today; this is what stops it being a latent trap rather than a documented one.
@@ -212,16 +216,22 @@ export function MachineSettingsPage({
         </div>
         <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
           {/*
-            Always cheap to mount: it reads the roster this window already holds and sends no
-            command, unlike the three lazy sections below.
+            Always cheap to mount: both halves read state this window already holds -- the roster,
+            the project list, the chat-list model -- and send no command, unlike the two lazy
+            sections below.
           */}
           {current.id === "general" ? (
-            <GeneralSection machineId={machineId} machineName={machineName} onOpenSettings={onOpenSettings} />
+            <div className="flex flex-col gap-6">
+              <GeneralSection machineId={machineId} machineName={machineName} onOpenSettings={onOpenSettings} />
+              {/*
+                The folders, under the name: two components on one page rather than one component,
+                because the rename logic and the registration pipeline are each long enough to want
+                their own file, and the page is the thing that decided they belong on one screen.
+              */}
+              <LocalFoldersSection machineId={machineId} machineName={machineName} />
+            </div>
           ) : null}
           {current.id === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
-          {current.id === "folders" ? (
-            <LocalFoldersSection machineId={machineId} machineName={machineName} />
-          ) : null}
           {/*
             Mounted only while one of its pages is current, which is what makes its read lazy: the
             section fires `machine.providers.read` on mount, and rendering both sections would send

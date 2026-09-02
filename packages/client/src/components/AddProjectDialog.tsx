@@ -367,6 +367,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
       {browseOpen && selected && !gone ? (
         <PathPicker
           machineId={selected.id}
+          machineName={selected.name}
           select="directory"
           {...(path.trim() ? { initialPath: path.trim() } : {})}
           onSelect={(chosen) => { setPath(chosen); setBrowseOpen(false); }}

@@ -402,13 +402,13 @@ describe("MachineSection - what the header says", () => {
   });
 
   /*
-    Pressing it asks for the page, on Local folders.
+    Pressing it asks for the page, on General -- which carries the folders (design 2026-09-02).
 
     Asserted on the route rather than by mounting `WorkspacePageHost`: what this row is responsible
     for is the *request*. Rendering the page here would drag `LocalFoldersSection` and its controller
     into a suite about a sidebar row, and would fail for reasons that have nothing to do with it.
   */
-  it("asks for this machine's settings page, landing on folders", async () => {
+  it("asks for this machine's settings page, landing on General", async () => {
     const user = userEvent.setup();
     resetWorkspacePage();
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
@@ -417,7 +417,7 @@ describe("MachineSection - what the header says", () => {
       page: "machine",
       machineId: "m-1",
       machineName: "Studio",
-      section: "folders",
+      section: "general",
     });
   });
 

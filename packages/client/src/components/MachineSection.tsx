@@ -290,7 +290,7 @@ export function MachineSection({
             aria-label={t("session.chatList.machineSettingsAria", { machine: host.name })}
             title={t("session.chatList.machineSettingsTitle")}
             className={cn("min-w-0 rounded text-left hover:text-foreground hover:underline", HIT_TARGET_24, FOCUS_RING)}
-            onClick={() => openMachineSettings({ machineId: host.machineId, machineName: host.name, section: "folders" })}
+            onClick={() => openMachineSettings({ machineId: host.machineId, machineName: host.name, section: "general" })}
           >
             <span className="block truncate">{host.name}</span>
           </button>

@@ -7,6 +7,7 @@ import { removeFolder } from "../removeFolder.js";
 import { claimProjectName, type FolderClaim } from "../folderClaims.js";
 import { LOCAL_MACHINE_SEED_ID, folderName, normalizePath } from "../machine-overview.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
+import { DetectedFoldersDialog } from "./DetectedFoldersDialog.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
 import { PathPicker } from "../PathPicker.js";
@@ -14,29 +15,22 @@ import { Button } from "../ui/button.js";
 import { useChatListModel } from "../use-chat-list.js";
 
 /**
- * How much of the discovered list this section shows before asking.
- *
- * The list is every unclaimed folder any mirrored session ever ran in, which on a machine somebody
- * has actually used is not a handful: seventeen, on the machine that prompted this, including a
- * drive root and a temp directory. Rendered whole it buried Browse below a wall of folders the
- * reader had one `claude` run in eighteen months ago, and made the two or three that matter
- * indistinguishable from them.
- *
- * A cap rather than a filter, because {@link registrableFolder} is right that we cannot tell which
- * of somebody's directories are the serious ones. `buildChatListModel` orders the list busiest
- * first, so the cap keeps the ones with the strongest claim and the toggle keeps the rest one click
- * away -- nothing is hidden, only folded.
- */
-const DISCOVERED_CAP = 6;
-
-/**
  * "These are the folders I work in on this machine" -- the answer design 2026-08-21 §3.4 gives to a
- * question that previously had no place to be asked.
+ * question that previously had no place to be asked. A block of the General section since design
+ * 2026-09-02, under the machine's name: it was a rail entry of its own, which left "General" a page
+ * with one field on it and put the substantive half of "what is this machine" third in the rail.
  *
  * Three ways in, in descending order of how much the user has to know: what is already registered,
  * what CADRE can see work happening in, and the browser for everything else. The middle one is the
  * point of the section -- a mirrored `claude` run is how a folder usually becomes interesting, and
  * the chat list has been showing those paths all along without offering any way to keep one.
+ *
+ * **The detected list is a dialog, not a list on the page.** It used to be rendered here, capped at
+ * six with a "Show all": on a machine somebody has actually used it is not a handful -- seventeen,
+ * on the machine that prompted the cap, including a drive root and a temp directory -- and even
+ * folded it sat between the registered list and Browse as a wall of folders the reader had one
+ * `claude` run in eighteen months ago. Behind a button it can afford to be the whole list, with a
+ * filter, a sort and a grouping instead of a cap; see {@link DetectedFoldersDialog}.
  *
  * Every add goes through {@link addFolder}, so the one-folder-one-project rule (D1) is applied here
  * exactly as it is from the composer and the project dropdown. In a purely local context that check
@@ -118,18 +112,19 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
     () => discovered.filter((folder) => folder.machineId === machineId),
     [discovered, machineId],
   );
-  const [showAllDiscovered, setShowAllDiscovered] = useState(false);
-  /*
-    Folded again when the page changes machine. Both callers mount this modal conditionally, so it is
-    usually remounted and the state resets on its own -- but `ProjectSwitcher` renders it off a
-    `permissionsMachine` state variable, which can be *reassigned* rather than cleared, and a
-    section left expanded for a machine with a long history would then greet the next machine with
-    somebody else's disclosure already open. Raised by an independent review.
-  */
-  useEffect(() => setShowAllDiscovered(false), [machineId]);
-  const discoveredShown = showAllDiscovered ? discoveredHere : discoveredHere.slice(0, DISCOVERED_CAP);
 
   const [browseOpen, setBrowseOpen] = useState(false);
+  const [detectedOpen, setDetectedOpen] = useState(false);
+  /*
+    Both closed again when the page changes machine. The page is keyed on `machineId` by its host, so
+    this is usually a remount and the state resets on its own -- but a caller that renders this
+    section off a *reassigned* machine id would otherwise carry one machine's open dialog over to the
+    next, listing folders that belong to somebody else's box.
+  */
+  useEffect(() => {
+    setBrowseOpen(false);
+    setDetectedOpen(false);
+  }, [machineId]);
   const [notice, setNotice] = useState<string | undefined>();
 
   /**
@@ -241,16 +236,23 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
   );
 
   return (
-    <div className="flex flex-col gap-4 text-sm">
-      <p className="text-xs text-muted-foreground">{t("machine.folders.lead", { machine: machineName })}</p>
+    <section
+      aria-labelledby="machine-folders-heading"
+      // The rule above is the seam between the name and the folders: one section, two halves, and
+      // a reader scanning down should see where one stops without a second rail entry to say so.
+      className="flex flex-col gap-3 border-t pt-4 text-sm"
+    >
+      <div className="flex flex-col gap-1">
+        <h4 id="machine-folders-heading" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {t("machine.folders.heading")}
+        </h4>
+        <p className="text-xs text-muted-foreground">{t("machine.folders.lead", { machine: machineName })}</p>
+      </div>
       {/* Once, at the top, rather than a tooltip on each disabled control: a page of greyed-out
           buttons with nothing saying why reads as a broken page. */}
       <MachineAccessNotice machineId={machineId} />
 
-      <section className="flex flex-col gap-1">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t("machine.folders.registeredHeading")}
-        </h4>
+      <div className="flex flex-col gap-1">
         {registered.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t("machine.folders.registeredEmpty")}</p>
         ) : (
@@ -296,61 +298,30 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
             ))}
           </ul>
         )}
-      </section>
+      </div>
 
-      <section className="flex flex-col gap-1">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t("machine.folders.discoveredHeading")}
-        </h4>
-        <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredLead")}</p>
-        {discoveredHere.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredEmpty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {discoveredShown.map((folder) => (
-              <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{folderName(folder.path)}</span>
-                  <span className="block break-all text-[10px] text-muted-foreground">{folder.path}</span>
-                </span>
-                <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
-                  {t("machine.folders.sessionCount", { count: folder.sessionCount })}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!writable || busy.includes(normalizePath(folder.path))}
-                  aria-label={t("machine.folders.addAria", { path: folder.path })}
-                  onClick={() => void add(folder.path)}
-                >
-                  {t("machine.folders.add")}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {discoveredHere.length > DISCOVERED_CAP ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="self-start"
-            onClick={() => setShowAllDiscovered((shown) => !shown)}
-          >
-            {showAllDiscovered
-              ? t("machine.folders.discoveredShowFewer")
-              : t("machine.folders.discoveredShowAll", { count: discoveredHere.length })}
-          </Button>
-        ) : null}
-      </section>
-
-      <section className="flex flex-col gap-1">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" disabled={!writable} onClick={() => setBrowseOpen(true)}>
             {t("machine.folders.browse")}
           </Button>
-          <p className="text-xs text-muted-foreground">{t("machine.folders.browseHint")}</p>
+          {/*
+            Disabled, with the reason as its `title`, when there is nothing to show -- a dialog that
+            opens onto an empty list is a click that answers nothing. The count is not on the label:
+            the dialog is one click away and says how many.
+          */}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!writable || discoveredHere.length === 0}
+            title={discoveredHere.length === 0 ? t("machine.folders.detectedNone") : undefined}
+            onClick={() => setDetectedOpen(true)}
+          >
+            {t("machine.folders.detected")}
+          </Button>
         </div>
-      </section>
+        <p className="text-xs text-muted-foreground">{t("machine.folders.addHint")}</p>
+      </div>
 
       {notice ? (
         <p role="status" className="text-xs text-muted-foreground">
@@ -366,12 +337,30 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
       {browseOpen ? (
         <PathPicker
           machineId={machineId}
+          machineName={machineName}
           select="directory"
           onSelect={(path) => {
             setBrowseOpen(false);
             void add(path);
           }}
           onCancel={() => setBrowseOpen(false)}
+        />
+      ) : null}
+
+      {/*
+        Stays open across adds, so several folders can be registered in one visit: a row leaves the
+        list when the store confirms the project, exactly as the on-page list used to. The notice is
+        handed in as well as shown above, because while this is open the page is behind it.
+      */}
+      {detectedOpen ? (
+        <DetectedFoldersDialog
+          machineName={machineName}
+          folders={discoveredHere}
+          writable={writable}
+          busy={busy}
+          {...(notice === undefined ? {} : { notice })}
+          onAdd={(path) => void add(path)}
+          onClose={() => setDetectedOpen(false)}
         />
       ) : null}
 
@@ -383,6 +372,6 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
           onConfirm={() => settle(true)}
         />
       ) : null}
-    </div>
+    </section>
   );
 }

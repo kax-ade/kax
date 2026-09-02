@@ -2,12 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
-import { useController } from "../react/context.js";
+import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { createPathTree, type PathNode, type PathTreeHandle } from "./pathTree.js";
 
 export interface PathPickerProps {
   machineId: string;
+  /**
+   * What to call the machine in the title. Optional: when a caller has nothing better than an id,
+   * the picker resolves one from the roster itself -- see the note on the title below.
+   */
+  machineName?: string;
   select: "directory" | "file" | "both";
   initialPath?: string;
   onSelect: (path: string) => void;
@@ -41,9 +46,21 @@ export interface PathPickerProps {
  *   beside its siblings, so the message names that folder rather than having to explain that the
  *   entries under it belong to some other path.
  */
-export function PathPicker({ machineId, select, initialPath, onSelect, onCancel }: PathPickerProps) {
+export function PathPicker({ machineId, machineName, select, initialPath, onSelect, onCancel }: PathPickerProps) {
   const t = useT();
   const controller = useController();
+  /*
+    The title names the machine, never its id.
+
+    It used to interpolate `machineId`, so the dialog read "Browse cmt9n1b3b0009a1aomsxfr570" -- a
+    string the reader has never seen anywhere else in the product. Resolved here rather than at each
+    caller because two of the four have only an id to hand (`PreviewEmpty`, the scenario), and the
+    three tiers are `buildChatListModel.nameFor`'s: the roster row, then the last name this client saw
+    the machine under, then the id as the floor. A caller that already holds the name passes it, which
+    is right even before the roster has arrived.
+  */
+  const rosterName = useSessionState((s) => s.machines.get(machineId)?.name ?? s.machineNames[machineId]);
+  const title = machineName ?? rosterName ?? machineId;
   /**
    * The tree's host element as **state**, not a ref.
    *
@@ -263,7 +280,7 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-xl">
         <DialogHeader className="space-y-0 text-left">
-          <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: machineId })}</DialogTitle>
+          <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: title })}</DialogTitle>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">

@@ -36,6 +36,7 @@ import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
 import type { MachineSettingsRoute, MachineSettingsSection } from "../components/workspacePages/route.js";
 import { ProvidersSection } from "../components/machine/ProvidersSection.js";
+import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectSettingsModal } from "../components/project/ProjectSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
@@ -8064,20 +8065,30 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "machine-settings-folders",
-    title: "Machine Settings — local folders",
-    description: "One registered folder, one discovered from a running session, and the Browse route.",
+    title: "Machine Settings — general, with the folders",
+    description:
+      "The merged first section (design 2026-09-02): the name fields, then Local folders under a rule "
+      + "with one registered folder and the two ways to add another. The session running in an unclaimed "
+      + "folder is what enables Select from detected…, and nothing about it is on the page.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
   {
-    id: "machine-settings-folders-many",
-    title: "Machine Settings — a machine with a real history",
+    /*
+      The dialog on its own, over the history, because it is what the page's button opens and a
+      still image cannot press a button. `folders` is what `LocalFoldersSection` would hand it: the
+      chat-list model's `discovered`, filtered to this machine. Built with `buildChatListModel` rather
+      than by hand so the shot shows the same counts and times the product would derive.
+    */
+    id: "machine-settings-detected",
+    title: "Machine Settings — detected folders, a real history",
     description:
-      "Nine unclaimed folders instead of one, including a drive root, which is what a machine somebody "
-      + "has actually used hands this section: busiest first, capped at six, the rest one click away.",
+      "Nine unclaimed folders, including a drive root the list refuses, which is what a machine somebody "
+      + "has actually used hands this dialog: grouped by drive, busiest first inside each, with the filter "
+      + "and the sort above. Driven by `e2e/machine-settings-detected.spec.ts`.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachines(store, [MACHINES[0]]);
@@ -8107,7 +8118,26 @@ export const SCENARIOS: Scenario[] = [
           }));
         }
       }
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
+      const state = store.getState();
+      const folders = buildChatListModel({
+        machines: [...state.machines.values()],
+        sessions: [...state.sessions.values()],
+        projects: [...state.projects.values()],
+        transcripts: state.transcripts,
+        contextKind: "local",
+      }).discovered.filter((folder) => folder.machineId === "machine-studio");
+      return renderComponent(
+        store,
+        controller,
+        <DetectedFoldersDialog
+          machineName="Studio Workstation"
+          folders={folders}
+          writable
+          busy={[]}
+          onAdd={() => {}}
+          onClose={() => {}}
+        />,
+      );
     },
   },
   {
@@ -8375,7 +8405,7 @@ export const SCENARIOS: Scenario[] = [
       // that used to be indistinguishable from `write` here, because every control was live and only
       // the daemon's refusal told you otherwise.
       store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "read" }]);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
   {
@@ -8416,7 +8446,7 @@ export const SCENARIOS: Scenario[] = [
       activateServer(store);
       seedMachineSettings(store);
       store.getState().setMachineAccessFailed(RELAY_USER.serverId);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
   {
@@ -8430,7 +8460,7 @@ export const SCENARIOS: Scenario[] = [
       activateServer(store);
       seedMachineSettings(store);
       store.getState().setMachineAccessPending(RELAY_USER.serverId);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
   {
@@ -8446,7 +8476,7 @@ export const SCENARIOS: Scenario[] = [
       // hatch is a rule rather than an accident of nothing ever writing one here.
       seedMachineSettings(store);
       store.getState().setMachineAccessFailed();
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("folders")} />);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
   {

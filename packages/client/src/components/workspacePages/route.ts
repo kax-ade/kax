@@ -49,8 +49,12 @@ export type WorkspaceSettingsAnchor = "general" | "invite" | "connection" | "mac
  * `view` is the machine's own session-list order and horizon. It is here rather than only on the
  * row's context menu because the `...` that used to open that menu is gone: the menu is a
  * mouse-and-keyboard accelerator now, and this is the route a touch reader has to it.
+ *
+ * There is no `folders` any more: the machine's folders are part of `general` (design 2026-09-02),
+ * which is where every caller that used to land on them lands now. Deleted rather than aliased,
+ * because the route lives in memory and nothing persisted could still name the old value.
  */
-export type MachineSettingsSection = "general" | "view" | "folders" | "providers" | "permissions";
+export type MachineSettingsSection = "general" | "permissions" | "providers" | "view";
 
 /** What every route carries, whichever page it names. */
 interface RouteCommon {

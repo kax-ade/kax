@@ -122,13 +122,24 @@ function mount(section: MachineSettingsSection, permission?: "none" | "read" | "
 }
 
 const disabled = (label: string) => (screen.getByLabelText(label) as HTMLButtonElement).disabled;
+const button = (text: string) => screen.getByText(text).closest("button") as HTMLButtonElement;
+
+/**
+ * The detected list is a dialog now (design 2026-09-02), so its Add is reached through the button
+ * that opens it. At `read` that button is itself disabled, which is the assertion; the rows behind
+ * it can only be checked in the states where it opens.
+ */
+async function openDetected() {
+  await userEvent.click(button("Select from detected…"));
+  await screen.findByText("Detected folders on Studio");
+}
 
 describe("machine settings, read-only", () => {
   it.each(["read", "none"] as const)("disables every folder control at %s", async (permission) => {
-    mount("folders", permission);
+    mount("general", permission);
     expect(disabled("stop tracking C:/work/cadre")).toBe(true);
-    expect(disabled("register D:/scratch/api")).toBe(true);
-    expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(true);
+    expect(button("Browse…").disabled).toBe(true);
+    expect(button("Select from detected…").disabled).toBe(true);
   });
 
   /*
@@ -141,7 +152,7 @@ describe("machine settings, read-only", () => {
     ["read", "Your access to this machine is read-only, so its settings cannot be changed here."],
     ["none", "You have no access to this machine, so nothing here can be changed."],
   ] as const)("names %s rather than calling both read-only", (permission, sentence) => {
-    mount("folders", permission);
+    mount("general", permission);
     expect(screen.getByText(sentence)).toBeTruthy();
   });
 
@@ -151,16 +162,18 @@ describe("machine settings, read-only", () => {
     to interpret.
   */
   it("sends nothing when a read-only control is clicked", async () => {
-    const controller = mount("folders", "read");
+    const controller = mount("general", "read");
     await userEvent.click(screen.getByLabelText("stop tracking C:/work/cadre"));
-    await userEvent.click(screen.getByLabelText("register D:/scratch/api"));
+    await userEvent.click(button("Select from detected…"));
+    expect(screen.queryByText("Detected folders on Studio")).toBeNull();
     expect(controller.removeProject).not.toHaveBeenCalled();
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
   });
 
-  it("leaves the folder controls alone at write", () => {
-    mount("folders", "write");
+  it("leaves the folder controls alone at write", async () => {
+    mount("general", "write");
     expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    await openDetected();
     expect(disabled("register D:/scratch/api")).toBe(false);
     expect(screen.queryByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeNull();
   });
@@ -171,9 +184,10 @@ describe("machine settings, read-only", () => {
     no relay to ask and one user to ask about. Locking the page on silence would make machine
     settings unusable for every local-only user, which is most of them.
   */
-  it("stays editable while the access answer is unknown", () => {
-    mount("folders");
+  it("stays editable while the access answer is unknown", async () => {
+    mount("general");
     expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    await openDetected();
     expect(disabled("register D:/scratch/api")).toBe(false);
   });
 
