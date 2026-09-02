@@ -320,6 +320,28 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
     : { kind: "running", since, verb: "thinking", thought };
 }
 
+/**
+ * Whether the transcript carries a lifecycle edge at all — the difference between "the session says it
+ * is idle" and "the session has never said anything".
+ *
+ * {@link sessionActivity} folds both into `idle`, which is right for the activity line: there is
+ * nothing to show either way. It is wrong for the round header, which infers `cancelled` for a
+ * round that stopped on work — an inference that needs "stopped" to be a fact. A mirrored
+ * conversation publishes no `state_update` (a re-read transcript is not a running session, see
+ * `cadre_protocol::lifecycle`), so its newest round may be in flight right now and read `idle` here
+ * all the same; calling it cancelled was a live human-driven session reading "cooked for 8m 6s,
+ * 9 tool uses, cancelled" mid-tool.
+ *
+ * Backwards, because a session that has an edge has a recent one. A transcript with none is walked
+ * to the start — the same walk `sessionActivity` already makes to answer `idle` for it.
+ */
+export function lifecycleKnown(events: readonly SessionEventMsg[]): boolean {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i]!.event.kind === "state_update") return true;
+  }
+  return false;
+}
+
 function describe(data: Record<string, unknown>): { verb: ActivityVerb; target?: string; toolCallId?: string } {
   const name = typeof data.name === "string" ? data.name : "";
   const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { sessionActivity } from "./activity.js";
+import { lifecycleKnown, sessionActivity } from "./activity.js";
 
 const SESSION = "s-1";
 
@@ -18,6 +18,16 @@ const idle = (seq: number) => evt(seq, "state_update", { state: "idle", stopReas
 const call = (seq: number, id: string, name: string, input: unknown) =>
   evt(seq, "tool_call", { toolCallId: id, name, input });
 const result = (seq: number, id: string) => evt(seq, "tool_result", { toolCallId: id, output: "ok" });
+
+describe("lifecycleKnown", () => {
+  it("tells a transcript that never published a state from one that says it is idle", () => {
+    // Both read `idle` to `sessionActivity`; only the second is a fact the round header may build on.
+    const mirror = [evt(1, "user_message", { text: "go" }), call(2, "t-1", "Bash", { command: "pnpm test" })];
+    expect(lifecycleKnown(mirror)).toBe(false);
+    expect(lifecycleKnown([running(1), ...mirror.map((e) => ({ ...e, seq: e.seq + 1 })), idle(4)])).toBe(true);
+    expect(lifecycleKnown([])).toBe(false);
+  });
+});
 
 describe("sessionActivity", () => {
   it("shows nothing at all when the session has never published a state", () => {

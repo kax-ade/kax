@@ -962,7 +962,16 @@ interface Anchor {
  * for all of it" is a different case from "the agent emitted a token", and only the second one is
  * per-token.
  */
-function WindowedMessages({ rounds, runningKey }: { rounds: readonly Round[]; runningKey: string | undefined }) {
+function WindowedMessages({
+  rounds,
+  runningKey,
+  unsettledKey,
+}: {
+  rounds: readonly Round[];
+  runningKey: string | undefined;
+  /** The one round whose `running === false` is an absence rather than a fact. See `TranscriptThread`. */
+  unsettledKey: string | undefined;
+}) {
   const ids = unstable_useThreadMessageIds();
   const { start, sessionId, atBottom, extend, reachedStart } = useContext(WindowContext);
   const marker = useRef<HTMLDivElement>(null);
@@ -1242,6 +1251,7 @@ function WindowedMessages({ rounds, runningKey }: { rounds: readonly Round[]; ru
           round={round}
           sessionId={sessionId}
           running={round.key === runningKey}
+          settled={round.key !== unsettledKey}
           prompt={
             round.promptId === undefined ? null : (
               <ThreadPrimitive.Unstable_MessageById
@@ -1392,6 +1402,7 @@ export function TranscriptThread({
   seam,
   pending = false,
   running = false,
+  settled = true,
 }: {
   activity?: ReactNode;
   /**
@@ -1406,6 +1417,21 @@ export function TranscriptThread({
    * It applies to at most the last round: see `runningKey` below.
    */
   running?: boolean;
+  /**
+   * Whether `running === false` is a fact about the newest round rather than an absence of news.
+   *
+   * The same stream `running` is read off can also be **empty**: a mirror of a human-driven
+   * conversation publishes no `state_update` at all (a re-read transcript is not a running session,
+   * see `cadre_protocol::lifecycle`), and so does a daemon older than the event. Such a transcript
+   * reads `running = false` whatever the agent is doing, and the round header infers `cancelled`
+   * for a finished round with no answer — an inference that is only sound when "finished" is known.
+   * `SessionPanel` passes `false` for a conversation with no edge whose process is not known dead;
+   * an archive omits it, because an archive is over by definition.
+   *
+   * Like `running`, it applies to at most the last round: every earlier one was closed by the
+   * prompt that followed it, whatever the stream says.
+   */
+  settled?: boolean;
   /**
    * Present when the oldest event held opens mid-conversation. See {@link TranscriptSeamState}; the
    * bar itself only renders once the window has nothing left to hold back.
@@ -1438,6 +1464,8 @@ export function TranscriptThread({
   */
   const last = rounds.at(-1);
   const runningKey = running ? last?.key : undefined;
+  // The other thing only the last round can be: not known to be over. See the `settled` prop.
+  const unsettledKey = settled ? undefined : last?.key;
   /*
     The rail resolves the scroll box out of this, rather than taking a ref on the viewport itself:
     `ThreadPrimitive.Viewport` is the library's element and whether it forwards a ref is not our
@@ -1524,7 +1552,7 @@ export function TranscriptThread({
           the reader sits at the newest message, which is the one moment they are not reading history.
         */}
         <TranscriptSeamAtStart seam={seam} />
-        <WindowedMessages rounds={rounds} runningKey={runningKey} />
+        <WindowedMessages rounds={rounds} runningKey={runningKey} unsettledKey={unsettledKey} />
         {pending ? <TranscriptPending /> : null}
         {activity}
       </ThreadPrimitive.Viewport>

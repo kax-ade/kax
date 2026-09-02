@@ -266,3 +266,51 @@ describe("a round header with no lifecycle edge behind it", () => {
     expect(row).not.toContain("something failed");
   });
 });
+
+/**
+ * The same silence, on a conversation that may still be going.
+ *
+ * The cases above are an **archive**: over by definition, so a round that ends on work was cut off.
+ * A mirror of a human-driven session is the same shape of transcript — no `state_update`, because the
+ * daemon never feeds its lifecycle a re-read file — and is *not* over: its newest round has no answer
+ * because the agent is still working on it. `SessionPanel` says so with `settled={false}`, and the
+ * header must then not call that round cancelled. It did: a live session nine tool uses into a round
+ * read "cooked for 8m 6s, 9 tool uses, cancelled" with the work folded away.
+ */
+describe("the newest round of a conversation whose liveness is unknown", () => {
+  const OWN = "s-unsettled";
+
+  function show(all: SessionEventMsg[]) {
+    return render(
+      <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
+        <TranscriptRuntimeProvider events={all.map((e) => ({ ...e, sessionId: OWN }))} sessionId={OWN}>
+          <TranscriptThread running={false} settled={false} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+  }
+
+  it("is not called cancelled for stopping on work, because nothing says it stopped", () => {
+    // Prompt and one call with no result: exactly what a mirror looks like mid-tool.
+    const { container } = show(events().slice(0, 2));
+    const row = container.querySelector("[data-round-header]")?.textContent ?? "";
+    expect(row).toContain("cooked for");
+    expect(row).not.toContain("cancelled");
+    expect(container.querySelector("[data-round-failed]")).toBeNull();
+  });
+
+  it("still calls an earlier round cancelled, because the next prompt closed it", () => {
+    const all = events().slice(0, 2);
+    all.push({
+      type: "session.event", sessionId: OWN, seq: 2, ts: "2026-09-01T10:03:00.000Z",
+      event: { kind: "user_message", data: { userId: "u", name: "You", text: "try again" } },
+    });
+    const { container } = show(all);
+    const rows = [...container.querySelectorAll("[data-round-header]")].map((el) => el.textContent ?? "");
+    expect(rows).toHaveLength(2);
+    // The first round ended on work and a prompt followed it: cut off, whatever the stream says.
+    expect(rows[0]).toContain("cancelled");
+    // The second is the one that may still be going.
+    expect(rows[1]).not.toContain("cancelled");
+  });
+});
