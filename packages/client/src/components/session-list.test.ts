@@ -733,6 +733,30 @@ describe("buildChatListModel discovered folders", () => {
       ["D:/zeta", 1],
     ]);
   });
+
+  /**
+   * The newest activity across a folder's sessions, by the same clock the chat list sorts on --
+   * `modifiedAt` over `startedAt`, and a live event newer than either. This is what the detected
+   * folders dialog sorts "Last used" by, and a folder whose one recent session sat behind two old
+   * ones would otherwise read as stale.
+   */
+  it("stamps each folder with its newest activity, not its first session's", () => {
+    const model = buildChatListModel({
+      ...input,
+      sessions: [
+        session("s-old", { machineId: "m-1", cwd: "D:/busy", startedAt: "2026-06-01T00:00:00.000Z" }),
+        session("s-new", { machineId: "m-1", cwd: "D:/busy", startedAt: "2026-06-02T00:00:00.000Z", modifiedAt: "2026-06-10T12:00:00.000Z" }),
+        session("s-mid", { machineId: "m-1", cwd: "D:/busy", startedAt: "2026-06-05T00:00:00.000Z" }),
+        session("s-live", { machineId: "m-1", cwd: "D:/quiet", startedAt: "2026-06-03T00:00:00.000Z", modifiedAt: "2026-06-03T00:00:00.000Z" }),
+      ],
+      liveEventAt: new Map([["s-live", "2026-06-20T08:00:00.000Z"]]),
+    });
+
+    expect(model.discovered.map((folder) => [folder.path, folder.lastActiveAt])).toEqual([
+      ["D:/busy", "2026-06-10T12:00:00.000Z"],
+      ["D:/quiet", "2026-06-20T08:00:00.000Z"],
+    ]);
+  });
 });
 
 describe("buildChatListModel workspace scoping", () => {
@@ -773,10 +797,11 @@ describe("buildChatListModel workspace scoping", () => {
   });
 
   it("reports the unclaimed folders per machine in both contexts, so they can still be offered", () => {
+    const at = "2026-06-15T09:00:00.000Z";
     const expected = [
-      { machineId: "m-1", path: "D:/scratch/api", name: "api", sessionCount: 1 },
-      { machineId: "m-2", path: "D:/scratch/api", name: "api", sessionCount: 1 },
-      { machineId: "m-2", path: "E:/tmp/probe", name: "probe", sessionCount: 1 },
+      { machineId: "m-1", path: "D:/scratch/api", name: "api", sessionCount: 1, lastActiveAt: at },
+      { machineId: "m-2", path: "D:/scratch/api", name: "api", sessionCount: 1, lastActiveAt: at },
+      { machineId: "m-2", path: "E:/tmp/probe", name: "probe", sessionCount: 1, lastActiveAt: at },
     ];
 
     expect(buildChatListModel({ ...input, contextKind: "relay" }).discovered).toEqual(expected);
