@@ -8,11 +8,11 @@ import { createSessionStore } from "../store/store.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
 
 /**
- * The padlock on your own machine's row, and the rule that decides when it appears at all.
+ * The sharing toggle on your own machine's row, and the rule that decides when it appears at all.
  *
  * Three failures worth guarding, and none of them is a broken render:
  *
- *  1. **The wrong mark on the row.** A padlock on somebody else's machine offers a switch the relay
+ *  1. **The wrong mark on the row.** A toggle on somebody else's machine offers a switch the relay
  *     will refuse; a `Keyboard` on your own hides the only control that machine's row has. The
  *     discriminator is whether `GET /machines/access` carried a `shared` member, which the relay
  *     sends to the owner alone -- so this suite feeds rows, not a decision.
@@ -45,7 +45,7 @@ const RELAY_USER = {
  * worth anything. A mocked module would assert only that this component calls a function.
  *
  * Stubbed onto the **global** `fetch` rather than passed in, because a row-level control takes no
- * `fetchImpl`: threading a seam through three list surfaces to reach one padlock would put a test
+ * `fetchImpl`: threading a seam through three list surfaces to reach one toggle would put a test
  * hook in production props for the sake of one suite.
  */
 function relay(over: { writeStatus?: number } = {}) {
@@ -64,8 +64,18 @@ function relay(over: { writeStatus?: number } = {}) {
   return { fetchImpl, calls };
 }
 
+/*
+  The two labels, spelled out rather than read from the catalogue.
+
+  Duplicating them is the point: these cases exist to pin that the control **says its state and then
+  its action**, and a test that resolved `machine.sharing.*` through `useT` would keep passing if
+  both strings were reduced to the action alone -- which is exactly the defect the wording was
+  changed to fix. Written here, a regression in the catalogue fails a case in this file.
+*/
 const SHARE_LABEL = "Share this machine with your workspace";
 const STOP_LABEL = "Stop sharing this machine with your workspace";
+const SHARE_TITLE = "Private — only you can see this machine. Click to share it with your workspace.";
+const STOP_TITLE = "Shared with your workspace. Click to make it private.";
 
 /** A store on a relay context with these access rows already landed. */
 function mountStore(rows: MachineAccess[]) {
@@ -94,7 +104,7 @@ describe("MachineAccessMark", () => {
     tell the two apart and the `shared` member is doing the whole job. A test that used `read` for
     the not-mine row would pass against an implementation keying on the permission instead.
   */
-  it("draws the padlock only when the row carries a sharing state", () => {
+  it("draws the toggle only when the row carries a sharing state", () => {
     mount([{ machineId: "m-1", permission: "write", shared: true }]);
     expect(screen.getByRole("button", { name: STOP_LABEL })).toBeTruthy();
     // ...and no permission glyph beside it. The two are alternatives, not a pair.
@@ -117,16 +127,16 @@ describe("MachineAccessMark", () => {
 
   /*
     The labels, which are the whole affordance for an icon-only control. Each names the action, not
-    just the state -- a padlock does not announce itself as a switch -- and `aria-pressed` carries the
+    just the state -- a glyph does not announce itself as a switch -- and `aria-pressed` carries the
     state so a screen reader gets both halves.
   */
   it.each([
-    [true, STOP_LABEL],
-    [false, SHARE_LABEL],
-  ])("labels the shared=%s state with what a click does", (shared, label) => {
+    [true, STOP_LABEL, STOP_TITLE],
+    [false, SHARE_LABEL, SHARE_TITLE],
+  ])("names the action for shared=%s and carries the state in aria-pressed", (shared, label, title) => {
     mount([{ machineId: "m-1", permission: "write", shared }]);
     const button = screen.getByRole("button", { name: label });
-    expect(button.getAttribute("title")).toBe(label);
+    expect(button.getAttribute("title")).toBe(title);
     expect(button.getAttribute("aria-pressed")).toBe(String(shared));
   });
 
@@ -135,9 +145,41 @@ describe("MachineAccessMark", () => {
   });
 
   /*
+    **The tooltip carries both halves; the accessible name carries neither the state nor a device.**
+
+    Two properties in one case because they are two halves of one decision. `aria-pressed` is
+    invisible to a sighted reader, so the *tooltip* is the only statement of state there is -- an
+    action-only tooltip reads on an already-shared machine as though it were not shared yet. And the
+    *accessible name* must not repeat that state (a screen reader would hear it twice, once from
+    `aria-pressed`) nor name an input device, because "click" is not what a keyboard user does.
+
+    Asserted as substrings rather than whole strings so rewording stays free: what is pinned is that
+    no half went missing and that "click" did not leak into the accessible name.
+  */
+  it.each([
+    [true, "Shared"],
+    [false, "Private"],
+  ])("says the status and the action in the tooltip for shared=%s", (shared, status) => {
+    mount([{ machineId: "m-1", permission: "write", shared: shared as boolean }]);
+    const title = screen.getByRole("button").getAttribute("title") ?? "";
+    expect(title, "the tooltip must say which state the machine is in").toContain(status as string);
+    expect(title, "the tooltip must say what a click would do").toContain("Click to");
+  });
+
+  it.each([true, false])("keeps the accessible name device-neutral for shared=%s", (shared) => {
+    mount([{ machineId: "m-1", permission: "write", shared }]);
+    const name = screen.getByRole("button").getAttribute("aria-label") ?? "";
+    expect(name).not.toBe("");
+    // A keyboard user is not clicking, and `aria-pressed` already told them the state.
+    expect(name.toLowerCase(), "the accessible name must not name an input device").not.toContain("click");
+    expect(name, "the state belongs to aria-pressed, not the name").not.toContain("Private");
+    expect(name, "the state belongs to aria-pressed, not the name").not.toContain("Shared with");
+  });
+
+  /*
     ...and different **glyphs**, which is the half a label cannot cover.
 
-    The padlock is 12px in a 287px sidebar, so "shared" and "not shared" have to be distinguishable by
+    The mark is 12px in a 287px sidebar, so "shared" and "not shared" have to be distinguishable by
     shape to a reader who is looking rather than listening -- and `Lock`/`LockOpen` are close enough
     that a wrong import, or a refactor that collapsed the ternary, would leave one icon serving both
     states with the labels still switching correctly underneath it. Comparing the rendered SVG is what
@@ -162,7 +204,7 @@ describe("MachineAccessMark", () => {
     The write sends the **target** state, not a toggle instruction, and then re-reads.
 
     Both halves matter. A `PUT` carrying "the opposite of what I saw" loses an update against a second
-    window; and without the refresh a refused flip would leave the padlock showing a state the relay
+    window; and without the refresh a refused flip would leave the mark showing a state the relay
     never accepted. The refresh is asserted rather than the repaint because `refreshMachineAccess` is
     the seam that republishes the map -- the same one `MachineAccessNotice` retries through.
   */
@@ -185,7 +227,7 @@ describe("MachineAccessMark", () => {
     vi.unstubAllGlobals();
   });
 
-  // A failed write still re-reads, which is what makes the padlock report the state that is *stored*
+  // A failed write still re-reads, which is what makes the mark report the state that is *stored*
   // rather than the one that was attempted. Without this, a refusal leaves a lie on the row with
   // nothing on a sidebar row able to correct it.
   it("re-reads even when the write is refused", async () => {
@@ -205,7 +247,7 @@ describe("the sharing map", () => {
   /*
     A whole-map replace, and this is the case that matters: an owner who switches sharing off, or a
     machine that stops being theirs, must not keep the entry from the previous answer. A merge would
-    leave an unlocked padlock on a machine the relay has since closed.
+    leave a `Users` glyph on a machine the relay has since closed.
   */
   it("forgets a machine the newest answer does not mention", () => {
     const store = mount([{ machineId: "m-1", permission: "write", shared: true }]);

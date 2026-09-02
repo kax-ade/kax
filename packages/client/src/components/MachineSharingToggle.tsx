@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Lock, LockOpen } from "lucide-react";
+import { Lock, Users } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { writeMachineSharing } from "../relay/permissions.js";
@@ -8,7 +8,7 @@ import { cn } from "../lib/utils.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
 
 /**
- * **Whether this machine is on offer to anybody else** — one padlock on your own machine's row.
+ * **Whether this machine is on offer to anybody else** — one glyph on your own machine's row.
  *
  * Sharing is a boolean above the permission system, not a fourth permission: while it is off, the
  * relay resolves `none` for everybody but the owner *before* it reads the role grid, an explicit
@@ -25,26 +25,55 @@ import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
  * and before the first fetch lands: three states that all mean "no switch to draw here", which is
  * why one absent value serves for all of them.
  *
- * # A pair of glyphs, not a presence
+ * # A pair of glyphs, and they must differ by **silhouette**
  *
- * `LockOpen` when shared, `Lock` when not. A single icon shown only in one state would make "not
+ * `Users` when shared, `Lock` when not. A single icon shown only in one state would make "not
  * shared" and "we do not know" the same picture, and would make the *off* state — the one worth
  * noticing, and the one every machine starts in — the quietest thing on the line.
  *
- * Colour carries nothing here. Both states are ordinary and neither is a fault, so the padlock takes
+ * The pair was `LockOpen` / `Lock` first, and that failed for a reason worth recording: those two
+ * differ only in the **offset of the shackle**, which is two or three pixels at `h-3 w-3`, so at the
+ * size this is actually drawn the states were told apart by a detail rather than by a shape. Every
+ * candidate that lost did so the same way — `DoorOpen`/`DoorClosed`, `Link`/`Unlink` and
+ * `Users`/`UserLock` all hide their difference inside a common outline. `Users` against `Lock` is a
+ * wide horizontal cluster against a narrow tall body: legible at 12px without being looked at.
+ *
+ * The two rejected finalists, so the choice is not re-litigated from scratch: `Globe` is the
+ * strongest *learned* convention (GitHub's public/private) and overstates the feature — a globe says
+ * "the internet", and this switch only ever exposes a machine to one workspace. `Share2` is honest
+ * and collision-free but is conventionally an *action* glyph, so it reads as "click to share" even on
+ * a machine that already is.
+ *
+ * **`Users` is also `WorkspaceNav`'s Members glyph, and that is the one cost of this choice.** The
+ * standing rule is one glyph per meaning — `MachinePermissionIcon` declined `Pencil` because
+ * `ChatList` spends it on rename — and the reason this is admitted rather than avoided is that both
+ * uses mean *the people in this workspace*: there, the list of them; here, that this machine is on
+ * offer to them. A reader who learns the glyph in one place is not misled in the other. `UsersRound`
+ * would sidestep the overlap entirely and was passed over because it is a denser shape at 12px,
+ * which is the property the whole choice turns on.
+ *
+ * Colour carries nothing here. Both states are ordinary and neither is a fault, so both glyphs take
  * the muted ink `MachinePermissionIcon` uses for `read` and `write`; the destructive swatch stays
  * spoken for by `none`, which is a refusal rather than a setting.
  *
  * # A real button, labelled with the state *and* the action
  *
- * Icon-only by instruction, so a sighted reader who does not recognise the padlock has only the
- * `title` to ask — and a screen reader only the `aria-label`. `aria-pressed` makes it a toggle
- * rather than a command, which is what lets assistive tech announce the state without the label
- * having to spell it twice.
+ * Icon-only by instruction, so a sighted reader who does not recognise the glyph has only the
+ * `title` to ask — and a screen reader only the `aria-label`. `aria-pressed` makes it a toggle rather
+ * than a command.
  *
- * The label names what a click *does* ("share this machine" / "stop sharing…") rather than only what
- * is true now, because a padlock's two states are not self-evidently a switch. `aria-pressed` covers
- * the state half.
+ * **The tooltip and the accessible name are different strings**, because the two readers do not
+ * arrive with the same information. A screen reader is told the state by `aria-pressed`, so the
+ * accessible name is the action alone and names no input device. A sighted reader hovering has no
+ * `aria-pressed` to lean on, so the tooltip leads with the status and then offers the action:
+ * "Private — only you can see this machine. Click to share it with your workspace."
+ *
+ * The first version used one string for both and said only the action, which left a hover with an
+ * instruction and no statement of which state it applied to — "Share this machine" on an
+ * already-shared machine reads as though it were not shared yet. Putting the status into the
+ * *accessible name* instead would have traded that for a screen reader hearing the state twice and
+ * being told to click. See `machine.sharing` in the catalogue for the wording rule, including why
+ * neither string says "shared with everyone".
  *
  * # The write re-reads; nothing here is optimistic
  *
@@ -54,7 +83,7 @@ import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
  * from. Disabled while in flight so a double click cannot queue two opposite writes.
  *
  * A failure is deliberately **not** rendered here. There is no room on a sidebar row for a sentence,
- * and the refresh that follows puts the padlock back to whatever the relay actually holds — which is
+ * and the refresh that follows puts the glyph back to whatever the relay actually holds — which is
  * the honest report. The owner-only settings page is where a failure gets words.
  */
 export function MachineSharingToggle({ machineId, className }: { machineId: string; className?: string }) {
@@ -71,7 +100,7 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
       /*
         The refresh runs whether the write succeeded or not, and that is the point: on success it
         publishes the new state, and on failure it publishes the state that is actually stored, so a
-        refused click leaves the padlock where the relay says it belongs rather than where the click
+        refused click leaves the mark where the relay says it belongs rather than where the click
         implied. Both paths swallow their own error -- `refreshMachineAccess` already logs through
         `onKeyAccessLog`, and a row has nowhere to say a second thing.
       */
@@ -83,14 +112,23 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
 
   if (shared === undefined) return null;
 
+  /*
+    Two strings, because the two audiences already hold different information.
+
+    `aria-pressed` tells a screen reader the state, so the **accessible name** is the action alone
+    and names no input device -- "click" is someone else's hardware to a keyboard user. The
+    **tooltip** has no `aria-pressed` to lean on, so it leads with the status. See `machine.sharing`
+    for the wording rule and for why neither of them says "everyone".
+  */
   const label = t(shared ? "machine.sharing.stopAria" : "machine.sharing.startAria");
-  const Icon = shared ? LockOpen : Lock;
+  const hover = t(shared ? "machine.sharing.stopTitle" : "machine.sharing.startTitle");
+  const Icon = shared ? Users : Lock;
   return (
     <button
       type="button"
       aria-pressed={shared}
       aria-label={label}
-      title={label}
+      title={hover}
       disabled={busy || server === undefined}
       onClick={flip}
       className={cn(
@@ -125,7 +163,7 @@ export function useMachineSharing(machineId: string): boolean | undefined {
 }
 
 /**
- * **The one mark a machine row wears for access**: your padlock on your own machine, the permission
+ * **The one mark a machine row wears for access**: your sharing toggle on your own machine, the permission
  * glyph on everybody else's.
  *
  * One component rather than the same ternary at three call sites, and the argument is the one
