@@ -691,7 +691,7 @@ mod tests {
         let members = artifact["$defs"]["EventKind"]["enum"]
             .as_array()
             .expect("EventKind is a string enum in the artifact");
-        assert_eq!(members.len(), 17, "the vocabulary changed; classify the new kinds");
+        assert_eq!(members.len(), 18, "the vocabulary changed; classify the new kinds");
 
         let mut projected = Vec::new();
         let mut excluded = Vec::new();
@@ -740,6 +740,7 @@ mod tests {
                 "state_update",
                 "goal",
                 "loop",
+                "mcp_status",
             ]
         );
     }
