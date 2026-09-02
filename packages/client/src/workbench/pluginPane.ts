@@ -6,12 +6,7 @@
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { isWorkbenchStarted } from "./host.js";
 import { attachPluginBridge, randomPluginInstanceId, type PluginBridgeHost } from "./pluginBridge.js";
-import {
-  deserializePluginEditor,
-  pluginEditorMatches,
-  serializePluginEditor,
-  type PluginEditorRef,
-} from "./pluginEditorInput.js";
+import { pluginEditorMatches, type PluginEditorRef } from "./pluginEditorInput.js";
 import { pluginBundleUrl } from "./pluginBundles.js";
 import { pluginAssetOriginState, whenPluginAssetOriginResolved } from "./pluginAssetOrigin.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "./pluginRegistry.js";
@@ -74,8 +69,8 @@ interface Disposable {
  * Everything one pane needs to decide whether it may load.
  *
  * **No `canWrite`.** It used to be here, captured when the tab opened, and both of its values were
- * wrong at some point in a tab's life: a restored tab had no role to capture (so it defaulted to
- * `false` and stayed there), and a captured `true` outlived a downgrade to `observer`. The question
+ * wrong at some point in a tab's life: a tab opened before its roster had a role to capture (so it
+ * defaulted to `false` and stayed there), and a captured `true` outlived a downgrade to `observer`. The question
  * is now asked per call, through the runtime seam -- see this module's header.
  */
 export interface PluginFrameTarget extends PluginPaneRef {
@@ -320,8 +315,8 @@ export interface PluginEditorApi extends Disposable {
    *
    * Takes no permission argument. The caller used to pass one and it is gone on purpose: a
    * permission handed over at open time is a permission read once, and this tab outlives that
-   * reading -- a reload restores it with nothing recorded, and a role change during its life must
-   * take effect without the user closing and reopening it. The bridge asks the runtime seam per
+   * reading -- a role change during its life must take effect without the user closing and
+   * reopening it. The bridge asks the runtime seam per
    * call instead. See this module's header.
    */
   open(ref: PluginPaneRef, machineId: string, title: string): Promise<void>;
@@ -332,18 +327,17 @@ const INERT: PluginEditorApi = { open: async () => {}, dispose() {} };
 let registration: Promise<PluginEditorApi> | undefined;
 
 /**
- * Register the plugin editor pane and its serializer, and start listening for a plugin turning
- * off.
+ * Register the plugin editor pane (deliberately without a serializer -- see inside), and start
+ * listening for a plugin turning off.
  *
- * Called from `initSessionPanes()` for the reason stated there: the editor part restores its
- * persisted layout on its own schedule, and a serializer that is not registered by then drops that
- * tab silently. Also called directly by `SessionHeader`'s click handler, which is safe because of
- * the memo -- the same shape `registerPreviewPane` uses for the same two callers.
+ * Called from `initSessionPanes()` so the pane type exists before anything can ask for it, and
+ * directly by `SessionHeader`'s menu, which is safe because of the memo -- the same shape
+ * `registerPreviewPane` uses for the same two callers.
  */
 export function registerPluginEditor(): Promise<PluginEditorApi> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
   registration ??= (async (): Promise<PluginEditorApi> => {
-    const { EditorPane, SimpleEditorInput, registerEditorPane, registerEditorSerializer } = await import(
+    const { EditorPane, SimpleEditorInput, registerEditorPane } = await import(
       "@codingame/monaco-vscode-views-service-override"
     );
     const { getService, IEditorService, IEditorGroupsService } = await import("@codingame/monaco-vscode-api");
@@ -437,38 +431,16 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
     }
 
     /*
-      Registered now, off the first `await` and **before** `groupsService.mainPart.whenRestored`
-      below -- this is the ordering `markdownPane.tsx`'s header names as the one hook that is safe
-      to miss: the editor part restores its persisted layout on its own schedule, and a serializer
-      not yet registered when that runs drops the tab silently rather than failing loudly. This was
-      the actual defect behind a first draft of this module reordering the two: the plugin pane's
-      own e2e restore case failed until this call moved above the `whenRestored` await, for exactly
-      the reason this comment now states in advance.
+      **No serializer, on purpose.** A plugin editor is a live view bound to one session and one
+      daemon: cold-restored from a persisted layout it opened as an empty pane until the plugin
+      roster and the frame document arrived, and it put a column at the right of the window before
+      the reader had asked for anything. With no serializer registered, VS Code neither persists a
+      plugin tab nor brings one back -- a layout written by an earlier build that did persist one is
+      dropped silently on the next boot, which is the wanted outcome. Reopening is one item in the
+      session header's plugins menu.
     */
     const registrations: Disposable[] = [
       registerEditorPane(PLUGIN_EDITOR_TYPE_ID, "Plugin", PluginEditorPane, [PluginEditorInput]),
-      registerEditorSerializer(
-        PLUGIN_EDITOR_TYPE_ID,
-        class {
-          canSerialize(editor: unknown): boolean {
-            return editor instanceof PluginEditorInput;
-          }
-          serialize(editor: unknown): string | undefined {
-            if (!(editor instanceof PluginEditorInput)) return undefined;
-            return serializePluginEditor({
-              pluginId: editor.pluginId,
-              contributionId: editor.contributionId,
-              sessionId: editor.sessionId,
-              machineId: editor.machineId,
-              title: editor.getName(),
-            });
-          }
-          deserialize(_instantiationService: unknown, raw: string) {
-            const ref = deserializePluginEditor(raw);
-            return ref ? new PluginEditorInput(ref) : undefined;
-          }
-        } as unknown as Parameters<typeof registerEditorSerializer>[1],
-      ),
     ];
 
     const editorService = await getService(IEditorService);
@@ -512,7 +484,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
 
     /*
       One general subscription, not a disabled-only one. Two things need it that a "what turned off"
-      callback could not express: a tab restored while its machine was still `unknown` has to be
+      callback could not express: a tab opened while its machine was still `unknown` has to be
       closed if the first roster to arrive says no (nothing "turned off" -- it was never on in this
       process), and the same first roster is what lets a pending pane load. This half handles the
       closing, across every group including ones whose panes VS Code has not instantiated; the panes

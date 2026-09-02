@@ -2,7 +2,7 @@
  * The two halves of `pluginPane.ts` that live outside its async body and are therefore testable
  * without a workbench: the resource identity (the reason `panes.test.ts` gives for testing
  * `sessionResource` / `sessionRefFromResource` the same way) and `PluginFrameController`, which
- * decides whether a tab may load at all. `pluginEditorInput.test.ts` covers the serialized payload;
+ * decides whether a tab may load at all. `pluginEditorInput.test.ts` covers tab identity;
  * `pluginBridge.test.ts` covers the message channel this pane wires up.
  */
 
@@ -312,8 +312,8 @@ describe("PluginFrameController", () => {
     vi.stubGlobal("MessageChannel", class extends MessageChannel { constructor() { super(); channels(); } });
     const { controller, host, rejected, frames } = mount();
 
-    // No `setMachinePlugins` for m-1: the tab exists (the serializer kept it) and the roster has
-    // not answered. Nothing may be built on that.
+    // No `setMachinePlugins` for m-1: the tab exists (opened before the roster answered) and the
+    // roster still has not. Nothing may be built on that.
     controller.setTarget(TARGET);
     expect(controller.frame).toBeUndefined();
     expect(frames()).toHaveLength(0);

@@ -122,35 +122,26 @@ test.describe("plugin editor tab", () => {
     expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).toBe("cadre.pluginEditor");
   });
 
-  test("survives a reload, restored by its own serializer", async ({ page }) => {
+  test("is not brought back by a reload, and leaves no empty column behind", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await openAssetStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(
-      (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-        .some((group) => group.typeIds.includes("cadre.pluginEditor")),
-    ).toBe(true);
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(before.some((group) => group.typeIds.includes("cadre.pluginEditor"))).toBe(true);
+    expect(before).toHaveLength(2);
 
-    // `ForRestore`, not an ordinary reload: the scenario re-seeds the plugin as enabled on boot
-    // either way, so this is specifically proving the *tab* comes back, not merely that the
-    // plugin is still available to open a fresh one.
+    // `ForRestore`: the boot opens nothing itself, so whatever comes back came from the persisted
+    // layout. The file the scenario seeded is restored the way it always was; the plugin tab,
+    // which registers no serializer on purpose, is not -- and the reader does not meet a column
+    // that opened before they asked for anything.
     await reloadWorkbenchForRestore(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
-    expect(
-      (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-        .some((group) => group.typeIds.includes("cadre.pluginEditor")),
-    ).toBe(true);
-
-    /*
-      And the frame, which is what the pre-seeding still buys. A restored tab is kept while its
-      machine's roster is unknown, so the tab count alone no longer distinguishes "restored against
-      an enabled roster" from "restored against no roster at all" -- only a loaded frame does, and
-      only an enabled roster produces one. `toHaveCount` polls, which is what this needs: the seed
-      and the editor part's restore are two independent schedules.
-    */
-    await expect(pluginFrames(page)).toHaveCount(1);
+    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(after.some((group) => group.typeIds.includes("cadre.pluginEditor"))).toBe(false);
+    expect(after.every((group) => group.typeIds.length > 0)).toBe(true);
+    await expect(pluginFrames(page)).toHaveCount(0);
   });
 
   /**

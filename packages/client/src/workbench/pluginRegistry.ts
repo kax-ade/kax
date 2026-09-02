@@ -33,8 +33,8 @@ export function setMachinePlugins(machineId: string, plugins: readonly MachinePl
 
 /**
  * Forget one connection-scoped roster and notify panes so an already-running frame loses its
- * bridge immediately. The tab itself remains restorable while the replacement connection asks for
- * a fresh answer; `unknown` is still not a disable decision.
+ * bridge immediately. The tab itself stays open while the replacement connection asks for a fresh
+ * answer; `unknown` is still not a disable decision.
  */
 export function clearMachinePlugins(machineId: string): void {
   if (!byMachine.delete(machineId)) return;
