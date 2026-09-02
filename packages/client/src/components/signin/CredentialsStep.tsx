@@ -333,6 +333,9 @@ export function CredentialsStep({
               id="signin-display-name"
               aria-label={t("signin.credentialsStep.displayNameAria")}
               aria-required
+              /* The register form's only non-credential field. `name` rather than `off` because it
+                 is the one thing here a browser can usefully offer from its own profile. */
+              autoComplete="name"
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
             />

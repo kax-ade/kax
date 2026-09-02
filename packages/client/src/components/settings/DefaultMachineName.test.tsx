@@ -69,6 +69,22 @@ describe("the default machine name", () => {
     });
 
     await user.type(await field(), "build box");
+    /*
+      **The typed value has to be committed before the click, and `await user.type` does not
+      guarantee it.**
+
+      Without this line the case races, and it loses under load: `user.type` resolves when its
+      events have been dispatched, not when React has re-rendered with the state they set, so a
+      worker that is descheduled in between clicks Save on a field the component still reads as
+      empty. The assertion below then sees `null` -- which is *correct* behaviour for an empty box,
+      per the case beneath this one, and therefore the most misleading possible failure: it accuses
+      the clear-vs-empty rule of being broken when what actually happened is that nothing was typed
+      yet.
+
+      Observed rather than theorised: the full client suite failed here twice in a row while the
+      file passed alone every time, on a change that touches nothing this component can reach.
+    */
+    await waitFor(() => { expect((screen.getByLabelText("default machine name") as HTMLInputElement).value).toBe("build box"); });
     await user.click(screen.getByLabelText("save default machine name"));
 
     expect(controller.writeMachineName).toHaveBeenCalledWith("local", "build box", "v1");
@@ -112,6 +128,10 @@ describe("the default machine name", () => {
     mount({ writeMachineName: vi.fn(async () => { throw new Error("disk full"); }) });
 
     await user.type(await field(), "build box");
+    // Same commit-before-click wait as the save case, and it matters here for a subtler reason: the
+    // stub throws whatever it is passed, so this case would still go green on an empty field --
+    // reporting that a failed save surfaces its message while never having tested a *typed* one.
+    await waitFor(() => { expect((screen.getByLabelText("default machine name") as HTMLInputElement).value).toBe("build box"); });
     await user.click(screen.getByLabelText("save default machine name"));
 
     await waitFor(() => {

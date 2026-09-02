@@ -806,6 +806,7 @@ const SessionRow = memo(function SessionRow({
           <input
             autoFocus
             aria-label={t("session.chatList.sessionNameAria")}
+            spellCheck={false}
             className={`min-w-0 flex-1 rounded border border-border bg-background px-1 text-sm leading-5 ${FOCUS_RING}`}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}

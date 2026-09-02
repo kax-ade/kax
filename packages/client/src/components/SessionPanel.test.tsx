@@ -232,6 +232,86 @@ describe("SessionPanel", () => {
     expect(fillOf("ship it")).toContain("bg-primary/25");
   });
 
+  /** The heading over a bubble — what the transcript calls whoever typed it. */
+  function speakerOf(text: string): string {
+    const turn = screen.getByText(text).closest<HTMLElement>('[class*="items-"]');
+    return turn?.querySelector("[data-turn-speaker]")?.textContent ?? "";
+  }
+
+  /**
+   * A mirror from somebody else's machine is headed with **their name**, taken from the roster row.
+   *
+   * The mirrored transcript records no author -- the vendor files carry none -- so before the roster
+   * carried an owner this said "Another person", which asserted a stranger from a flag that only
+   * meant "not established as yours". Only the owner can reach that host's keyboard (CADRE sharing
+   * is relay-level: a grantee gets `fs.*` and session access, never a shell), so the owner is the
+   * answer, and it is a name rather than a description.
+   */
+  it("names the machine's owner on a mirror from somebody else's machine", () => {
+    const store = createSessionStore();
+    // Two rows, so `selectLocalMachineId` cannot name one and `typedHere` is out of the picture:
+    // this case is about the owner and nothing else.
+    store.getState().setMachines([
+      { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+      {
+        machineId: "laptop", name: "Laptop", online: true, capabilities: ["claude"],
+        lastSeenAt: "2026-06-09T10:00:00Z", ownerUserId: "u-grace", ownerName: "Grace",
+      },
+    ]);
+    mirrorTurn(store, "laptop");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(speakerOf("ship it")).toBe("Grace");
+    // Named, not claimed: the fill still says these are not the reader's words.
+    expect(fillOf("ship it")).toContain("bg-primary/25");
+  });
+
+  /**
+   * **A second machine you own is yours**, and this is the case `typedHere` could not see: it
+   * matches the machine this GUI is connected to directly, so every unattributed turn mirrored from
+   * another of the reader's own hosts (§5 fan-out) was drawn as a stranger's.
+   *
+   * Two machines are advertised deliberately, which is what makes the case load-bearing --
+   * `selectLocalMachineId` is `undefined` with more than one, so the old rule claims nothing here.
+   * Compare the case three above, whose machines carry no owner and where nothing is claimed still:
+   * ownership is evidence, and an unidentifiable local machine remains a guess.
+   */
+  it("claims a mirror from a second machine the reader owns", () => {
+    const store = createSessionStore();
+    const me = store.getState().userId;
+    store.getState().setMachines([
+      {
+        machineId: "studio", name: "Studio", online: true, capabilities: ["claude"],
+        lastSeenAt: "2026-06-09T10:00:00Z", ownerUserId: me, ownerName: "Me",
+      },
+      {
+        machineId: "laptop", name: "Laptop", online: true, capabilities: ["codex"],
+        lastSeenAt: "2026-06-09T10:00:00Z", ownerUserId: me, ownerName: "Me",
+      },
+    ]);
+    mirrorTurn(store, "laptop");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(fillOf("ship it")).toContain("bg-primary");
+    expect(fillOf("ship it")).not.toContain("bg-primary/25");
+    // `You`, not the reader's own display name: the panel withholds the author exactly here, so the
+    // one turn nobody else's transcript has to agree with keeps the shorter label.
+    expect(speakerOf("ship it")).toBe("You");
+  });
+
+  /**
+   * A relay too old to name an owner, or an owner row it could not read. The label says only what is
+   * known -- a person typed this, not the agent -- and invents neither a name nor a stranger.
+   */
+  it("keeps the plain human label when the relay named no owner", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+      { machineId: "laptop", name: "Laptop", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+    ]);
+    mirrorTurn(store, "laptop");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(speakerOf("ship it")).toBe("Human");
+  });
+
   /**
    * **A session that has stopped is not a session that cannot be continued.**
    *

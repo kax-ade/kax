@@ -126,7 +126,7 @@ export function MachinesSection() {
                 until the access fetch lands, and this row has no padding of its own, so no gap is
                 left behind.
 
-                On this user's own machines the mark is the sharing padlock rather than the permission
+                On this user's own machines the mark is the sharing toggle rather than the permission
                 glyph — the shortcut to the switch the Permissions page below also sets. */}
             <div className="px-6">
               <MachineAccessMark machineId={machine.machineId} />

@@ -400,9 +400,20 @@ const App = lazy(async () => {
  * guess from the OS it is rendering on (#33). A scenario page opened from Linux therefore renders
  * these machines' trees exactly as one opened from Windows does.
  */
+/**
+ * The three fixture hosts, and **their owners**, which the mirror shots are labelled from: a
+ * mirrored transcript carries no author, so the heading over those turns is the machine's owner.
+ *
+ * Deliberately one of each state. The studio is the reader's own, so its unattributed turns are
+ * `You`. The laptop is a colleague's, which is what `mirror-remote-turns` photographs — the case
+ * that used to read "Another person". The lab box names no owner at all, fixturing a relay older
+ * than the field, and that is why the fallback label is still reachable in a screenshot.
+ */
 const MACHINES = [
-  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows"),
-  machine("machine-laptop", "Travel Laptop", true, ["codex"], "windows"),
+  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows", undefined,
+    { userId: "gui-scenario", name: "Scenario User" }),
+  machine("machine-laptop", "Travel Laptop", true, ["codex"], "windows", undefined,
+    { userId: "u-priya", name: "Priya Raman" }),
   machine("machine-lab", "Offline Lab Box", false, ["claude"], "windows"),
 ];
 
@@ -3380,13 +3391,13 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
 }
 
 /**
- * The sharing padlock beside the permission glyph, so the substitution can be seen rather than
+ * The sharing toggle beside the permission glyph, so the substitution can be seen rather than
  * described.
  *
  * The same three-machine fixture as {@link seedMachineAccessIcons}, and the comparison is the point:
- * two of the rows are **this user's own** machines, so they wear the padlock the third does not.
+ * two of the rows are **this user's own** machines, so they wear the toggle the third does not.
  *
- * - **Studio** is owned and shared: `LockOpen`, and colleagues can reach it at whatever the grid says.
+ * - **Studio** is owned and shared: `Users`, and colleagues can reach it at whatever the grid says.
  * - **Travel Laptop** is owned and *not* shared: `Lock`, which is the state every machine starts in
  *   after `00011_machine_sharing.sql` and the one the shot exists to make visible.
  * - **Shared Build Box** belongs to somebody else, so there is no switch to offer and the row keeps
@@ -3396,7 +3407,7 @@ function seedMachineAccessIcons(store: StoreApi<SessionState>): void {
  * `write`, so the permission cannot be what distinguishes the rows; what does is whether the access
  * row carried a `shared` member at all, which the relay sends to the owner alone.
  */
-function seedMachineSharingPadlocks(store: StoreApi<SessionState>): void {
+function seedMachineSharingMarks(store: StoreApi<SessionState>): void {
   seedMachineAccessIcons(store);
   store.getState().setMachineAccess([
     { machineId: "machine-studio", permission: "write", shared: true },
@@ -7973,7 +7984,13 @@ export const SCENARIOS: Scenario[] = [
         }),
       ]);
       store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+      // `seedMachineSettings` files this machine in the *local* context, so it is this box -- which
+      // is what makes the link to Settings > Connection appear at all. See `useLocalMachineId`.
+      return renderComponent(
+        store,
+        controller,
+        <MachineSettingsPage route={machineSettingsRoute("general")} onOpenSettings={() => {}} />,
+      );
     },
   },
   {
@@ -7991,6 +8008,23 @@ export const SCENARIOS: Scenario[] = [
         }),
       ]);
       store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+    },
+  },
+  {
+    id: "machine-settings-general-old-relay",
+    title: "Machine Settings — general, relay too old",
+    description:
+      "The reported bug, as it now reads: a relay that predates PATCH /machines/{id} sends no "
+      + "defaultName and no manage, and the page blames the relay instead of telling the owner they "
+      + "lack a permission they hold.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      // No `defaultName`, no `nameOverridden` — the shape an older relay produces.
+      seedMachines(store, [machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows")]);
+      // `write` with no `manage`, which is also what that relay answers.
+      store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write" }]);
       return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
     },
   },
@@ -8719,8 +8753,10 @@ export const SCENARIOS: Scenario[] = [
     id: "mirror-remote-turns",
     title: "Occupied - typed on another machine",
     description:
-      "The same unattributed transcript, read from a machine the reader is not sitting at: "
-      + "somebody else typed it, so it stays on the left.",
+      "The same unattributed transcript, read from a machine the reader is not sitting at. The "
+      + "turns carry no author, so the heading is the machine's owner - the only person who can "
+      + "reach that host's keyboard. It used to say \"Another person\", which claimed a stranger "
+      + "from a flag that only meant \"not established as yours\".",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       // Local context first: this is the machine the GUI runs on. The relay context below then
@@ -10191,12 +10227,12 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "machine-sharing-padlocks",
-    title: "Machine Sharing Padlocks",
-    description: "Your own machines wear the sharing padlock where somebody else's wears the permission glyph: one shared, one not, one not yours.",
+    id: "machine-sharing-marks",
+    title: "Machine Sharing Marks",
+    description: "Your own machines wear the sharing mark where somebody else's wears the permission glyph: one shared, one not, one not yours.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "dark" });
-      seedMachineSharingPadlocks(store);
+      seedMachineSharingMarks(store);
       return renderComponent(store, withoutRelayDial(controller), sidebarFrame());
     },
   },

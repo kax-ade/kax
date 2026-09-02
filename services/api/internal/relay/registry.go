@@ -502,7 +502,7 @@ func (s *Server) announceMachineOnline(ctx context.Context, machineID string) {
 	}
 	s.broadcast(machineRooms(machine), registryMachineOnline{
 		Type:    "registry.machine.online",
-		Machine: toMachineInfo(machine, s.machines.advertisement(machineID), true),
+		Machine: toMachineInfo(machine, s.machines.advertisement(machineID), true, newOwnerNames(s.store).of(ctx, machine)),
 	})
 }
 
@@ -521,8 +521,13 @@ func (s *Server) announceMachineUpdated(ctx context.Context, machineID string) {
 		return
 	}
 	s.broadcast(machineRooms(machine), registryMachineUpdated{
-		Type:    "registry.machine.updated",
-		Machine: toMachineInfo(machine, s.machines.advertisement(machineID), s.machines.online(machineID)),
+		Type: "registry.machine.updated",
+		Machine: toMachineInfo(
+			machine,
+			s.machines.advertisement(machineID),
+			s.machines.online(machineID),
+			newOwnerNames(s.store).of(ctx, machine),
+		),
 	})
 }
 

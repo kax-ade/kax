@@ -32,8 +32,16 @@ export const workspace = {
     searchTitle: "Search all chats",
     settingsTitle: "Workspace settings",
     membersTitle: "Members",
-    /** Interpolated with the page's own title, so the button says what it closes. */
-    closeAria: "close {{page}}",
+    /**
+     * The `<` in the header names its destination, not the page it leaves.
+     *
+     * There is no `x` and no window to shut: dismissing a page puts the conversation back. Two
+     * strings rather than one interpolated with the page's title, because the two backs land in
+     * different places - see `WorkspacePageHost`'s `backOf`.
+     */
+    backAria: "back to the conversation",
+    /** The one page reachable from another page goes up to it instead. */
+    backToSettingsAria: "back to workspace settings",
   },
   /**
    * The headings on the settings page, one per section.

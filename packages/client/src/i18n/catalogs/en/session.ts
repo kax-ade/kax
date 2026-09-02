@@ -633,9 +633,18 @@ export const session = {
     toolFailed: "failed",
     toolRunning: "running",
     agentSpeaker: "Agent",
-    unnamedSpeaker: "A person",
+    /**
+     * A human turn with no identity behind it — and the **only** thing said about one, which is why
+     * it reads as a role rather than as a person.
+     *
+     * Paired with `agentSpeaker` deliberately: person-versus-agent is all this label has to carry
+     * once there is no name, and it is the one distinction a linear read of the column cannot do
+     * without. It replaced a second string, `anotherPerson` ("Another person"), which said the same
+     * thing plus one claim nothing had established — that the speaker is somebody *else*. See
+     * `humanSpeaker`.
+     */
+    unnamedSpeaker: "Human",
     you: "You",
-    anotherPerson: "Another person",
     viewportAria: "transcript",
     /**
      * The seam at the top of a live transcript. Deliberately **not**

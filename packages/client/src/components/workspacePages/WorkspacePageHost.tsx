@@ -14,23 +14,34 @@
  *
  * The chat underneath is never unmounted, so going back to it costs nothing and keeps its scroll.
  *
- * # Dismissal
+ * # Back, not close
  *
- * Three ways out, and the third is the interesting one:
+ * The editor area is not a window manager: it shows the one thing you opened, and there is nothing
+ * to be "closed" out of it - dismissing a page puts the conversation back, which is somewhere rather
+ * than nowhere. So the chrome says that instead of pretending otherwise: a `<` on the **left** of the
+ * header, where a reader looks for the way back, and no `x` on the right, which read as "shut this
+ * window" and had no window to shut.
  *
- * - the close button,
- * - `Escape`,
+ * Three ways back, and the third is the interesting one:
+ *
+ * - the back button,
+ * - `Escape`, which is the same gesture on the keyboard and therefore the *same* handler - not a
+ *   second one that happens to agree today,
  * - **the active session changing.** One rule covering every route into a conversation - a chat-list
  *   row, a search hit, a restored session - rather than a close call at each of those call sites,
  *   which is a list that would go out of date the first time a fourth route was added.
+ *
+ * Where back *goes* is one step, never a stack: `route.ts` has no history, and the only page reachable
+ * from another page carries a `returnTo` naming where it came from. See {@link backOf}.
  */
 
 import { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import {
   closeWorkspacePage,
+  openWorkspacePage,
   useWorkspaceRoute,
   type PlainWorkspacePageId,
   type WorkspaceRoute,
@@ -46,7 +57,21 @@ const TITLES: Record<PlainWorkspacePageId, MessageKey> = {
   members: "workspace.page.membersTitle",
 };
 
-export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
+export function WorkspacePageHost({
+  fetchImpl,
+  onOpenSettings,
+}: {
+  fetchImpl?: typeof fetch;
+  /**
+   * Open the app's own settings at a section. Passed straight through to the machine page, which is
+   * the only one that offers a way there — see its General section.
+   *
+   * A prop rather than the module slot `route.ts` uses, because the reason that slot exists does not
+   * apply: this host is rendered by `AppShell` in ordinary JSX, so the handler can simply be handed
+   * down. The slot is for callers that have no parent to take it from.
+   */
+  onOpenSettings?: (section: "connection") => void;
+}) {
   const t = useT();
   const route = useWorkspaceRoute();
   const activeSessionId = useSessionState((s) => s.activeSessionId);
@@ -97,6 +122,10 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
 
   useEffect(() => {
     if (!route) return;
+    // Bound to a local, not read off `route` inside the listener: the guard above narrows the value
+    // and not the closed-over variable, and the effect is keyed on `route` anyway, so a fresh
+    // listener is installed for every route this could have read.
+    const open = route;
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key !== "Escape") return;
       /*
@@ -106,7 +135,7 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
        * `defaultPrevented` is the signal a nearer handler has already claimed it.
        */
       if (event.defaultPrevented) return;
-      closeWorkspacePage();
+      goBack(open);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -114,6 +143,7 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
 
   if (!route) return null;
   const title = titleOf(route, t);
+  const back = backOf(route);
 
   return (
     <div
@@ -128,16 +158,26 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
       data-cadre-workspace-page={route.page}
       className="absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
+      {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
+          opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-2">
+        {/*
+          First in the row, and therefore first in the tab order too: the way out of a page is the
+          control a reader reaches for before they have read anything in it.
+
+          The label names the *destination* rather than the page being left, because a bare `<` cannot
+          say which of the two backs this is - the machine page opened from Machines goes up to the
+          settings page, and every other route in goes to the conversation.
+        */}
         <button
           type="button"
-          aria-label={t("workspace.page.closeAria", { page: title })}
+          aria-label={t(back.labelKey)}
           className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => closeWorkspacePage()}
+          onClick={back.go}
         >
-          <X className="h-4 w-4" aria-hidden />
+          <ChevronLeft className="h-4 w-4" aria-hidden />
         </button>
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
       </div>
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
@@ -155,7 +195,7 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           on every rail click, which is the regression its "asks the machine once" test fences.
         */}
         {route.page === "machine" ? (
-          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
+          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} onOpenSettings={onOpenSettings} />
         ) : null}
       </div>
     </div>
@@ -174,4 +214,33 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
   return route.page === "machine"
     ? t("machine.settings.pageTitle", { machine: route.machineName })
     : t(TITLES[route.page]);
+}
+
+/**
+ * Where back goes from here, and what to call it.
+ *
+ * One step, not a stack. `route.ts` keeps no history because it does not need one: three of the four
+ * pages are opened from the sidebar with the conversation still on screen underneath, so back is
+ * simply putting that conversation back. The fourth - one machine's settings, opened from the
+ * Machines section of the workspace settings page - is the single page reachable from another page,
+ * and it carries the anchor it came from rather than a history that would need a rule for what
+ * happens when the workspace changes under it.
+ *
+ * A pair rather than two functions, so the label and the action cannot disagree: a `<` that says
+ * "back to workspace settings" and lands on the chat is worse than either.
+ */
+function backOf(route: WorkspaceRoute): { labelKey: MessageKey; go: () => void } {
+  if (route.page === "machine" && route.returnTo !== undefined) {
+    const { returnTo } = route;
+    return {
+      labelKey: "workspace.page.backToSettingsAria",
+      go: () => openWorkspacePage("settings", returnTo),
+    };
+  }
+  return { labelKey: "workspace.page.backAria", go: () => closeWorkspacePage() };
+}
+
+/** The back gesture itself, for the keyboard route in. */
+function goBack(route: WorkspaceRoute): void {
+  backOf(route).go();
 }

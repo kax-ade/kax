@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -129,7 +131,7 @@ func TestAnAbsentAdapterListIsNotAnEmptyOne(t *testing.T) {
 	}
 
 	// ...and what reaches the wire preserves the difference: an omitted key, not `[]`.
-	encoded, err := json.Marshal(toMachineInfo(Machine{ID: "m-1"}, MachineAdvertisement{}, true))
+	encoded, err := json.Marshal(toMachineInfo(Machine{ID: "m-1"}, MachineAdvertisement{}, true, ""))
 	if err != nil {
 		t.Fatalf("cannot encode a MachineInfo: %v", err)
 	}
@@ -167,7 +169,7 @@ func TestAnAbsentModelListIsNotAnEmptyOne(t *testing.T) {
 		t.Fatalf("an explicit empty models became absent")
 	}
 
-	encoded, err := json.Marshal(toMachineInfo(Machine{ID: "m-1"}, MachineAdvertisement{}, true))
+	encoded, err := json.Marshal(toMachineInfo(Machine{ID: "m-1"}, MachineAdvertisement{}, true, ""))
 	if err != nil {
 		t.Fatalf("cannot encode a MachineInfo: %v", err)
 	}
@@ -210,6 +212,7 @@ func TestAModelListIsCopiedOntoMachineInfoVerbatim(t *testing.T) {
 		Machine{ID: "m-1"},
 		MachineAdvertisement{Capabilities: message.Capabilities, Models: message.Models},
 		true,
+		"",
 	)
 	if len(info.Models) != 2 || info.Models[0].ID != "opus" {
 		t.Fatalf("MachineInfo.models = %+v", info.Models)
@@ -343,4 +346,56 @@ func TestADaemonCannotClaimItsViewersAreVerified(t *testing.T) {
 	if len(message.Viewers) != 1 || message.Viewers[0].Verified != nil {
 		t.Fatalf("a daemon's `verified` survived the decode: %+v", message.Viewers)
 	}
+}
+
+// The memo is the whole reason `ownerNames` is a type, so it gets a case: a person's machines are
+// nearly always all theirs, and a per-row read would issue one identical statement per machine in
+// the roster. Counted rather than asserted by inspection -- a memo that quietly stopped working
+// would be invisible in every other test here, because the answers would all still be right.
+func TestOneOwnerIsResolvedOncePerBatch(t *testing.T) {
+	t.Parallel()
+	store := &countingNames{names: map[string]string{"u-1": "Ada"}}
+	owners := newOwnerNames(store)
+	ctx := context.Background()
+
+	for range 3 {
+		if name := owners.of(ctx, Machine{ID: "m", OwnerUserID: "u-1"}); name != "Ada" {
+			t.Fatalf("ownerName = %q, want Ada", name)
+		}
+	}
+	if store.calls != 1 {
+		t.Errorf("resolved one owner with %d reads, want 1", store.calls)
+	}
+
+	// A *failed* read is memoized too, and for the same reason: retrying per row turns one missing
+	// user into one query per machine. Cheap to get wrong, since the answer is identical either way.
+	for range 3 {
+		if name := owners.of(ctx, Machine{ID: "m", OwnerUserID: "u-gone"}); name != "" {
+			t.Fatalf("an unreadable owner resolved to %q, want empty", name)
+		}
+	}
+	if store.calls != 2 {
+		t.Errorf("an unreadable owner took %d reads in total, want 2", store.calls)
+	}
+
+	// A machine with no owner at all asks nothing.
+	if name := owners.of(ctx, Machine{ID: "m"}); name != "" || store.calls != 2 {
+		t.Errorf("an unowned machine resolved to %q after %d reads, want empty after 2", name, store.calls)
+	}
+}
+
+// countingNames is a Store that answers display names and counts the asking. The embedded interface
+// is nil: every other method would panic, which is the point -- `ownerNames` must touch exactly one.
+type countingNames struct {
+	Store
+	names map[string]string
+	calls int
+}
+
+func (c *countingNames) FindUserDisplayName(_ context.Context, userID string) (string, error) {
+	c.calls++
+	if name, ok := c.names[userID]; ok {
+		return name, nil
+	}
+	return "", fmt.Errorf("%w: user %q", ErrNotFound, userID)
 }

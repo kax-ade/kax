@@ -570,6 +570,79 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     // The file previewer's placeholder pane, on the same schedule and for the same reason: its
     // serializer has to exist before the editor part restores a persisted previewer column.
     const previewReady = registerPreviewPane();
+    /*
+      Settled rather than awaited, and settled *here* so that nothing below has to remember to.
+
+      Both of those calls register something before they resolve, so from this line on there are
+      registry entries this attempt is responsible for even though it cannot name them yet. Every
+      failure path below therefore goes through `adoptSiblings()` first - the dynamic imports
+      included, and the synchronous registry writes especially, since a write that throws is
+      exactly the case where these two are still in flight and would otherwise be abandoned.
+
+      `allSettled` also never rejects, which is what marks both rejections handled: awaiting the
+      two in sequence would leave the second one's rejection unobserved whenever the first rejected
+      first.
+    */
+    const siblings = Promise.allSettled([markdownReady, previewReady]);
+
+    /**
+     * Everything this attempt has registered, in the order it registered it.
+     *
+     * Its own list rather than three names because it is *owned*: either the returned `dispose()`
+     * releases it or {@link releaseRegistrations} does, and both hand ownership over as they go.
+     */
+    const registrations: Disposable[] = [];
+
+    /**
+     * Undo every registry write this attempt made.
+     *
+     * `splice`, not a plain walk: the list is emptied as it is released, so a second call - a
+     * double `dispose()`, or a `dispose()` racing the failure path - cannot delete an entry that a
+     * *later* `initSessionPanes()` has since registered under the same id. These disposables are
+     * `Map.delete` closures over a registry keyed by type id; they do not know which attempt made
+     * them, and would unregister a live one just as happily.
+     */
+    function releaseRegistrations(): void {
+      for (const entry of registrations.splice(0)) entry.dispose();
+    }
+
+    /**
+     * Wait for the two registrations started at the top and take ownership of whichever landed.
+     *
+     * Safe to release rather than merely to forget: both of those disposables clear their own
+     * module memo, so a later `registerMarkdownEditor()` re-registers instead of handing back a
+     * dead handle.
+     *
+     * Idempotent, because both the failure paths and the success path call it and the second call
+     * must not add the same handles twice - `releaseRegistrations` would then dispose each of them
+     * twice, and the second dispose could take out a *later* attempt's entry under the same id.
+     */
+    let adoptedSiblings = false;
+    async function adoptSiblings(): Promise<Awaited<typeof siblings>> {
+      const outcomes = await siblings;
+      if (!adoptedSiblings) {
+        adoptedSiblings = true;
+        for (const outcome of outcomes) {
+          if (outcome.status === "fulfilled") registrations.push(outcome.value);
+        }
+      }
+      return outcomes;
+    }
+
+    /*
+      Routed through the cleanup as well, because a dynamic import is a failure path like any
+      other - a chunk that does not arrive rejects here, above every registry write this function
+      makes but *below* the two it has already started. Leaving it out would make the sentence
+      above false in the one place nothing else covers.
+    */
+    const loaded = await Promise.all([
+      import("@codingame/monaco-vscode-views-service-override"),
+      import("@codingame/monaco-vscode-api"),
+    ]).catch(async (err: unknown) => {
+      await adoptSiblings();
+      releaseRegistrations();
+      throw err;
+    });
     const [
       {
         EditorPane,
@@ -582,10 +655,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         isEditorPartVisible,
       },
       { getService, IEditorService, IEditorGroupsService },
-    ] = await Promise.all([
-      import("@codingame/monaco-vscode-views-service-override"),
-      import("@codingame/monaco-vscode-api"),
-    ]);
+    ] = loaded;
 
     /**
      * Carries a `sessionId` and a `cadre-session:` resource that is **identity,
@@ -935,8 +1005,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       }
     }
 
-    const registrations = [
-      registerEditorPane(SESSION_EDITOR_TYPE_ID, "Session", SessionEditorPane, [SessionEditorInput]),
+    /**
+     * Thunks rather than one array literal, because a literal evaluates every element before
+     * anything can hold the results: a throw from the second call would strand the first call's
+     * handle with no way to release it. All three throw on a duplicate id, so that is this same
+     * defect one layer up rather than a hypothetical one.
+     */
+    const pending: (() => Disposable)[] = [
+      () =>
+        registerEditorPane(SESSION_EDITOR_TYPE_ID, "Session", SessionEditorPane, [
+          SessionEditorInput,
+        ]),
       /**
        * The untyped -> typed direction, which is what makes reopen-closed-editor
        * work at all: `reopenLastClosedEditor` calls `openEditor` with the stored
@@ -947,76 +1026,87 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        * something else, and glob-confined to `cadre-session:` so it cannot claim
        * anything it does not own.
        */
-      registerEditor(
-        SESSION_RESOURCE_GLOB,
-        {
-          id: SESSION_EDITOR_TYPE_ID,
-          label: "Session",
-          // The type wants all three arms. Only `editor` does anything: the
-          // resolver filters registrations out of the diff and merge paths when
-          // they supply no `createDiffEditorInput`/`createMergeEditorInput`, and
-          // we supply neither because a session has no text to compare. So these
-          // are a declaration of intent, not a guarantee - the guarantee that a
-          // `cadre-session:` resource cannot be opened as something else is
-          // `canSupportResource` plus the glob, below.
-          priority: {
-            editor: RegisteredEditorPriority.exclusive,
-            diff: RegisteredEditorPriority.exclusive,
-            merge: RegisteredEditorPriority.exclusive,
+      () =>
+        registerEditor(
+          SESSION_RESOURCE_GLOB,
+          {
+            id: SESSION_EDITOR_TYPE_ID,
+            label: "Session",
+            // The type wants all three arms. Only `editor` does anything: the
+            // resolver filters registrations out of the diff and merge paths when
+            // they supply no `createDiffEditorInput`/`createMergeEditorInput`, and
+            // we supply neither because a session has no text to compare. So these
+            // are a declaration of intent, not a guarantee - the guarantee that a
+            // `cadre-session:` resource cannot be opened as something else is
+            // `canSupportResource` plus the glob, below.
+            priority: {
+              editor: RegisteredEditorPriority.exclusive,
+              diff: RegisteredEditorPriority.exclusive,
+              merge: RegisteredEditorPriority.exclusive,
+            },
           },
-        },
-        // The glob decides the scheme; this decides the *shape*. Without it a
-        // request for `cadre-session:/` - which matches the glob - would reach a
-        // factory with no session to build, and a throw inside `resolveEditor`
-        // would surface as a broken `openEditor` rather than as "no editor for
-        // this resource".
-        { canSupportResource: (resource: URI) => sessionRefFromResource(resource) !== undefined },
-        {
-          createEditorInput: ({ resource }: { resource: URI }) => {
-            const ref = sessionRefFromResource(resource);
-            if (!ref) throw new Error(`not a session resource: ${resource.toString()}`);
-            // Reuse the live input when this session is already open somewhere: a
-            // second instance would be a second tab for one conversation, which
-            // is the whole thing collapsing the views into one tab removes.
-            return { editor: findInput(ref.sessionId) ?? track(new SessionEditorInput(ref.sessionId)) };
-          },
-        } as unknown as Parameters<typeof registerEditor>[3],
-      ),
-      registerEditorSerializer(
-        SESSION_EDITOR_TYPE_ID,
-        // Cast: the serializer's `deserialize` is declared to return `EditorInput`,
-        // a class this module cannot name statically without an eager VS Code
-        // import. It returns a `SessionEditorInput`, which *is* one.
-        class {
-          /** See {@link sessionEditorIsPersistable}: draft tabs are deliberately not remembered. */
-          canSerialize(editor: unknown): boolean {
-            return sessionEditorIsPersistable((editor as SessionEditorInput).sessionId);
-          }
-          serialize(editor: unknown): string | undefined {
-            const input = editor as SessionEditorInput;
-            return serializeSessionEditor({ sessionId: input.sessionId, kind: input.view });
-          }
-          /**
-           * A session that no longer exists still restores: at restore time the
-           * daemon has not answered yet, so "unknown" and "gone" are
-           * indistinguishable. The tab comes back and `SessionPanel` renders its
-           * "this session is no longer available" state once the connection
-           * proves it is gone - which is strictly better than dropping the tab,
-           * because a dropped tab looks like data loss and cannot be reopened.
-           *
-           * A payload this build does not understand is a different case and gets
-           * the opposite answer; a payload from a build that predates view kinds
-           * is a third, and is migrated. Both live in
-           * {@link deserializeSessionEditor}.
-           */
-          deserialize(_instantiationService: unknown, raw: string) {
-            const ref = deserializeSessionEditor(raw);
-            if (!ref) return undefined;
-            return track(new SessionEditorInput(ref.sessionId, ref.kind));
-          }
-        } as unknown as Parameters<typeof registerEditorSerializer>[1],
-      ),
+          // The glob decides the scheme; this decides the *shape*. Without it a
+          // request for `cadre-session:/` - which matches the glob - would reach a
+          // factory with no session to build, and a throw inside `resolveEditor`
+          // would surface as a broken `openEditor` rather than as "no editor for
+          // this resource".
+          { canSupportResource: (resource: URI) => sessionRefFromResource(resource) !== undefined },
+          {
+            createEditorInput: ({ resource }: { resource: URI }) => {
+              const ref = sessionRefFromResource(resource);
+              if (!ref) throw new Error(`not a session resource: ${resource.toString()}`);
+              // Reuse the live input when this session is already open somewhere: a
+              // second instance would be a second tab for one conversation, which
+              // is the whole thing collapsing the views into one tab removes.
+              const existing = findInput(ref.sessionId);
+              return { editor: existing ?? track(new SessionEditorInput(ref.sessionId)) };
+            },
+          } as unknown as Parameters<typeof registerEditor>[3],
+        ),
+      () =>
+        registerEditorSerializer(
+          SESSION_EDITOR_TYPE_ID,
+          // Cast: the serializer's `deserialize` is declared to return `EditorInput`,
+          // a class this module cannot name statically without an eager VS Code
+          // import. It returns a `SessionEditorInput`, which *is* one.
+          class {
+            /** See {@link sessionEditorIsPersistable}: draft tabs are deliberately not remembered. */
+            canSerialize(editor: unknown): boolean {
+              return sessionEditorIsPersistable((editor as SessionEditorInput).sessionId);
+            }
+            serialize(editor: unknown): string | undefined {
+              const input = editor as SessionEditorInput;
+              return serializeSessionEditor({ sessionId: input.sessionId, kind: input.view });
+            }
+            /**
+             * A session that no longer exists still restores: at restore time the
+             * daemon has not answered yet, so "unknown" and "gone" are
+             * indistinguishable. The tab comes back and `SessionPanel` renders its
+             * "this session is no longer available" state once the connection
+             * proves it is gone - which is strictly better than dropping the tab,
+             * because a dropped tab looks like data loss and cannot be reopened.
+             *
+             * A payload this build does not understand is a different case and gets
+             * the opposite answer; a payload from a build that predates view kinds
+             * is a third, and is migrated. Both live in
+             * {@link deserializeSessionEditor}.
+             */
+            deserialize(_instantiationService: unknown, raw: string) {
+              const ref = deserializeSessionEditor(raw);
+              if (!ref) return undefined;
+              return track(new SessionEditorInput(ref.sessionId, ref.kind));
+            }
+          } as unknown as Parameters<typeof registerEditorSerializer>[1],
+        ),
     ];
+
+    try {
+      for (const register of pending) registrations.push(register());
+    } catch (err) {
+      await adoptSiblings();
+      releaseRegistrations();
+      throw err;
+    }
 
     function track(input: SessionEditorInput): SessionEditorInput {
       openInputs.add(input);
@@ -1029,13 +1119,46 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       return input;
     }
 
-    const markdownEditor = await markdownReady;
-    const previewPane = await previewReady;
-    const editorService = await getService(IEditorService);
-    const groupsService = await getService(IEditorGroupsService);
-    // The editor part restores its persisted layout during `initialize`; opening
-    // before that finishes races the restore.
-    await groupsService.mainPart.whenRestored;
+    /*
+      Everything above this line is a registry *write*; everything below it can reject. That
+      combination is a trap, and it is the one the "could not open the new chat" report walked into.
+
+      `registerEditorPane`, `registerEditor` and `registerEditorSerializer` all throw on a duplicate
+      type id - the serializer's message is literally "A editor serializer with type ID
+      'cadre.sessionEditor' was already registered." A rejection down here drops the memo (the
+      `.catch` at the bottom, deliberately: a cached failure could never be retried), so the next
+      `openSessionEditor` re-runs this whole body and reaches those three calls again with the ids
+      they already hold. The second attempt therefore dies *at the registration* rather than at
+      whatever actually went wrong, and every attempt after it dies the same way. What a user sees
+      is one real failure, then "already registered" for the life of the page.
+
+      So an attempt that is going to reject undoes its own registry writes first. That is sound
+      rather than hopeful: `EditorFactoryRegistry.registerEditorSerializer` returns a disposable that
+      deletes both the constructor and the instance entry, and the pane and resolver registrations
+      are the same shape, so a retry starts from the registry the first attempt found.
+
+      `adoptSiblings()` rather than two sequential `await`s: both promises were *started* together
+      above, so if the markdown one rejects the preview one still resolves to a live registration,
+      and awaiting them in order would leak exactly the disposable this block exists to release.
+      Whatever landed joins `registrations` for the same reason - from here on there is one list of
+      things this attempt owns, and either the returned `dispose()` releases it or a catch does.
+    */
+    const [editorService, groupsService] = await (async () => {
+      const [markdown, preview] = await adoptSiblings();
+      try {
+        if (markdown.status === "rejected") throw markdown.reason;
+        if (preview.status === "rejected") throw preview.reason;
+        const editors = await getService(IEditorService);
+        const groups = await getService(IEditorGroupsService);
+        // The editor part restores its persisted layout during `initialize`; opening
+        // before that finishes races the restore.
+        await groups.mainPart.whenRestored;
+        return [editors, groups] as const;
+      } catch (err) {
+        releaseRegistrations();
+        throw err;
+      }
+    })();
 
     /**
      * Wait until the editor part is on screen.
@@ -1134,9 +1257,9 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         return findInput(sessionId)?.isDirty() ?? false;
       },
       dispose() {
-        for (const registration of registrations) registration.dispose();
-        markdownEditor.dispose();
-        previewPane.dispose();
+        // The markdown editor's and the previewer's registrations are in this list too: they
+        // were pushed there as they resolved, so that a failed start could release them.
+        releaseRegistrations();
         api = undefined;
       },
     };

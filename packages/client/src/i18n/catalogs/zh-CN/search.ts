@@ -17,6 +17,18 @@ export const search = {
     unresolved: "{{problem}} 不带这个筛选条件就等于搜索全部，所以本次没有搜索。",
     errorAria: "搜索错误",
   },
+  options: {
+    heading: "搜索选项",
+    listAria: "搜索选项",
+    machine: "只搜该机器",
+    in: "只搜该对话",
+    from: "谁说的 - me、agent、tool、system",
+    before: "该日期或更早",
+    after: "该日期或更晚",
+    during: "就在那一天",
+    has: "消息中包含什么 - code、file、link、tool、error",
+    kind: "原始事件类型",
+  },
   tokens: {
     heading: "过滤条件",
     machine: "machine:名称 - 只搜该机器",

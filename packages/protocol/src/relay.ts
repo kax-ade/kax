@@ -79,6 +79,29 @@ export const MachineInfo = z.object({
   nameOverridden: z.boolean().optional(),
   online: z.boolean(),
   lastSeenAt: Timestamp,
+  /**
+   * Who owns this machine, and what to call them.
+   *
+   * **Not the same disclosure as {@link MachineOwnerResponse}**, which is owner-only because it
+   * serves *key material* — the identity a daemon seals grants to. This pair is a name and an id,
+   * and it travels to exactly the principals who already receive the row at all: the relay only
+   * builds a `MachineInfo` for somebody the ownership/share/workspace disjunction admits
+   * (`ListMachinesForUser`). Telling a person who can read a machine's sessions whose sessions
+   * they are is strictly less than it has already told them.
+   *
+   * It exists because a **mirrored** session records no author. The vendor transcript files carry
+   * no identity for whoever typed, and CADRE sharing is relay-level — a grantee gets `fs.*` and
+   * session access, never a shell — so the human at that machine's keyboard is its owner. This is
+   * what lets a reader see whose words they are instead of a placeholder. See
+   * `packages/client/src/components/transcript/viewer.tsx`.
+   *
+   * Both optional, and for different reasons. `ownerUserId` is absent on a relay that predates the
+   * field (readers must not treat that as "unowned"); `ownerName` is *additionally* absent whenever
+   * the relay could not resolve the name — an owner row that has since been deleted — because a
+   * roster that failed to load over one missing display name would be the worse outcome.
+   */
+  ownerUserId: UserId.optional(),
+  ownerName: z.string().optional(),
   capabilities: z.array(Vendor).default([]),
   /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
   adapters: MachineCapabilitiesField,

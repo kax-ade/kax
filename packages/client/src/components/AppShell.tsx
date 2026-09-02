@@ -483,7 +483,7 @@ export function AppShell() {
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
-          <WorkspacePageHost />
+          <WorkspacePageHost onOpenSettings={openSettings} />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />

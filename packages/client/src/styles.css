@@ -28,6 +28,13 @@
     --control-h: 2.25rem;
     --row-py: 0.45rem;
 
+    /* What the user agent paints with, for the window before `theme/apply.ts` runs. See the note
+       in that file: custom properties colour only what our own rules paint, and native `<select>`
+       popups, form-control internals, autofill and non-`.scrollbar-monaco` scrollbars read this
+       instead. Kept in step with `applyTheme` for the same reason the `--accent` literals below
+       are - a disagreement here is a flash of light native chrome on every cold start. */
+    color-scheme: light;
+
     --background: #ffffff; --foreground: #17171c;
     --card: #f7f7f8; --card-foreground: #17171c;
     --popover: #e5e5e7; --popover-foreground: #17171c;
@@ -37,6 +44,9 @@
     --accent: #17171c14; --accent-foreground: #17171c;
     --destructive: #c0362c; --destructive-foreground: #ffffff;
     --border: #e7e7ec; --input: #e7e7ec; --ring: #4f6bff;
+    /* The hairline between a piece of chrome and the content under it. See the note above the
+       `.dark` twin. */
+    --divider: #17171c0f;
     --color-ok: #1a8f5a; --color-warn: #9a6a12;
 
     /* Scrollbar slider colors mirror Monaco's `vs` (light) theme tokens. */
@@ -47,6 +57,8 @@
   }
 
   .dark {
+    color-scheme: dark;
+
     --background: #0e0e12; --foreground: #ededf3;
     --card: #16161c; --card-foreground: #ededf3;
     --popover: #27272d; --popover-foreground: #ededf3;
@@ -56,6 +68,23 @@
     --accent: #ededf314; --accent-foreground: #ededf3;
     --destructive: #ef6a5e; --destructive-foreground: #ffffff;
     --border: #26262f; --input: #26262f; --ring: #6d7cff;
+    /* Discord's convention, and the reason this is not `--border`: a divider is a *wash of the
+       foreground at low alpha*, not a colour of its own. `--border` is opaque and has to stay
+       legible as the edge of an input or a card - `theme/builtins` holds it to 1.13-1.28 against
+       the surfaces - which is far more than a rule separating a header from the page under it
+       needs, and reads as a drawn line rather than a seam.
+
+       ~6% either way, the same shape as the `--accent` wash two lines up. Alpha rather than a
+       composited literal is what makes one value correct on every surface the header could sit
+       on, and it is also why `theme/resolve.ts` does not theme this token: a fixed wash of
+       near-black darkens any light palette and a fixed wash of near-white lightens any dark one
+       by the same small amount, so there is nothing for a palette to say about it. `.dark` picks
+       the direction; that is the whole of the theming it needs.
+
+       1px is the floor - a fractional `0.5px` border rounds up to a whole device pixel at
+       dpr 1, which is the Tauri window at 100% scaling - so "thinner" is bought with alpha
+       rather than width. */
+    --divider: #ededf30d;
     --color-ok: #3ecb8a; --color-warn: #e0a84a;
 
     /* Scrollbar slider colors mirror Monaco's `vs-dark` theme tokens. */
@@ -70,6 +99,67 @@
      border color to the themed token (this is what `shadcn init` adds; we skipped init).
      Any explicit `border-*` color utility still wins via the utilities layer. */
   * { border-color: var(--border); }
+
+  /* Native `<select>`: two engines, two very different amounts of control.
+
+     The option list has always been the platform's, not ours. `color-scheme` (above, and
+     `theme/apply.ts`) stops it being painted light on a dark palette, and author `background-color`
+     / `color` on `option` reach the list in Chromium - but the *highlight* on the hovered and
+     selected rows does not. That one is drawn by the platform in the system accent, which is the
+     blue that appeared over the palette no matter what we set.
+
+     `appearance: base-select` is the only lever that removes it, because it replaces the platform
+     popup with real in-page DOM: `::picker(select)` is an element in the top layer, `option` is an
+     ordinary box, and `:hover` / `:checked` become ordinary selectors. Engines that do not know the
+     value drop the declaration and keep the native popup, which is the graceful half - they still
+     get `color-scheme` and the `--popover` options below, exactly as before.
+
+     Colours follow the app's own menu convention rather than inventing one: `dropdown-menu.tsx` and
+     the Radix `ui/select.tsx` both highlight with `bg-accent` + `text-accent-foreground`, so these
+     do too, and a native select now reads the same as every other menu in the app. Note this
+     reverses an earlier note here that `--accent` was unusable: that was true while the popup was
+     the platform's and an 8% wash had nothing of ours to composite against. Inside `::picker` the
+     surface underneath is `--popover`, which we paint, so the wash lands correctly.
+
+     Two things this still deliberately does not do:
+
+     - **It does not set a background on the `<select>` itself.** All eleven call sites already
+       choose one, and they disagree on purpose: `bg-background` where the control sits on a card,
+       and `bg-accent` where it sits *in* a popover and `--background` would make it vanish (see
+       the note in `UserProfile.tsx`). A background here would be overridden by those utilities
+       anyway, and writing one would only suggest otherwise.
+     - **It stays in `@layer base`.** A `text-*` utility at a call site still wins, which is what
+       lets a disabled or muted select say so. */
+  select { color: var(--foreground); appearance: base-select; }
+
+  select::picker(select) {
+    appearance: base-select;
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 0.25rem;
+    box-shadow: 0 10px 30px -10px rgb(0 0 0 / 0.45);
+  }
+
+  /* `--popover` is kept on the option, not moved onto the picker alone, because it is also what
+     dresses the *native* list on engines that ignored `base-select` above. */
+  select option {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+  }
+
+  /* `:checked` before `:hover` so the pointer still wins on the row that is already selected. */
+  select option:checked { background-color: var(--popover); }
+  select option:hover,
+  select option:focus,
+  select option:checked:hover,
+  select option:checked:focus {
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+  }
 
   html, body, #root { height: 100%; }
   /* The app shell is a fixed h-screen layout; only inner regions scroll. */
@@ -177,11 +267,14 @@
    Three rules, because "un-apply the vendor outline" and "leave a focus indicator on
    every control" are not the same instruction, and an earlier pass here conflated them.
 
-   (1) The field. Its outline goes for good, mouse *and* keyboard - the indicator moved to
-   the card, which is the box that carries the radius. `COMPOSER_CARD` draws `--ring` at
-   `has-[textarea:focus]`, so this rule takes the square rectangle away from something that
-   is still indicated; it is not a suppression on its own. Removing the card's ring without
-   also removing this rule leaves the field with no indicator in the shell.
+   (1) The field. Its outline goes for good, mouse *and* keyboard - the indicator is the
+   card's own edge and bevel, on the box that carries the radius. `COMPOSER_CARD` firms that
+   edge and adds a `box-shadow` at `has-[textarea:focus]`, so this rule takes a square
+   rectangle away from something that is still indicated; it is not a suppression on its own.
+   It is also what keeps the blue rectangle gone: delete this rule and the vendor's outline
+   returns on the field, which is the whole reason the card was reshaped. The card itself
+   draws no outline (see `composer-chrome.ts`), so those two are the only indicators here - a
+   deliberate WCAG 2.4.13 trade, recorded there.
 
    (2) Plain buttons - the paperclip and Send, which carry `FOCUS_RING`, i.e. a
    `:focus-visible` variant. On a mouse click `:focus-visible` does not match, our ring does

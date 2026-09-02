@@ -8,6 +8,20 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
     return (
       <input
         type={type}
+        /*
+          Not one of the 23 call sites is prose: they hold machine names, base URLs, filesystem
+          paths, model ids, workspace names, passwords. A red squiggle under `gpt-5.6-sol` or
+          `/home/me/src` is noise on every one of them, so the primitive says so once instead of
+          each field remembering to. It sits before the spread, so a caller that ever does want a
+          spell-checked field just passes `spellCheck`.
+
+          `autoComplete` deliberately gets no default here. "Off for everything" reads like the
+          matching tidy-up and is the opposite: this primitive is what draws the sign-in email and
+          password fields, and those need real tokens (`username`, `current-password`) for a
+          password manager to fill them at all. They already carry them; a blanket default would
+          have quietly overridden exactly the fields that must not be off.
+        */
+        spellCheck={false}
         className={cn(
           // No edge: a field is a *slot*, drawn by its fill rather than by a ring. `bg-accent` is
           // the one token that can do this in a primitive, because it is the only translucent one -

@@ -174,6 +174,12 @@ export function RecoverWithCode({
             <Input
               id="signin-recovery-code"
               aria-label={t("signin.recoveryStep.codeAria")}
+              /* A recovery code is a one-time credential, and this is the field a password manager
+                 should offer to fill rather than treat as a new password to save. `characters`
+                 stops a phone's keyboard fighting the `toUpperCase` below - without it the first
+                 letter of each group is typed lower case and rewritten on every keystroke. */
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
               value={code}
               placeholder="ABCD-EFGH-JKLM-NPQR"
               onChange={(event) => setCode(event.target.value.toUpperCase())}

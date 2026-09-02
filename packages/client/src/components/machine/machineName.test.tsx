@@ -31,7 +31,45 @@ function machineRow(overrides: Partial<MachineInfo> = {}): MachineInfo {
   };
 }
 
-function mount(row: MachineInfo, manage: boolean) {
+const RELAY_URL = "http://relay.test";
+const SERVER_ID = `${RELAY_URL}#u-1`;
+const RELAY_USER = {
+  serverId: SERVER_ID,
+  relayUrl: RELAY_URL,
+  userId: "u-1",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Tester",
+  relayOnly: true,
+};
+
+/**
+ * The page for a machine that is **not** this box: the viewed machine lives in a relay context and
+ * the local roster holds a different one.
+ *
+ * The default mount below puts its machine in the *local* context, which makes it this box — fine
+ * for every other case here and exactly wrong for the link, whose whole question is which box the
+ * settings page would edit.
+ */
+function mountSomebodyElsesMachine(row: MachineInfo, onOpenSettings: (section: "connection") => void) {
+  const store = createSessionStore();
+  store.getState().setMachines([machineRow({ machineId: "m-this-box", name: "Mine" })], "local");
+  store.getState().addServer(RELAY_USER);
+  store.getState().ensureContextForServer(RELAY_USER);
+  store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+  store.getState().setMachines([row], SERVER_ID);
+  store.getState().setMachineAccess([{ machineId: row.machineId, permission: "write", manage: true }], SERVER_ID);
+  render(
+    <AppProvider value={{ store, controller: { renameMachine: vi.fn(async () => {}) } as unknown as Controller }}>
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: row.machineId, machineName: row.name, section: "general", nonce: 1 }}
+        onOpenSettings={onOpenSettings}
+      />
+    </AppProvider>,
+  );
+}
+
+function mount(row: MachineInfo, manage: boolean, onOpenSettings?: (section: "connection") => void) {
   const store = createSessionStore();
   store.getState().setMachines([row]);
   // `write` in both cases: the point is that the *manage* set is what moves, so a test that also
@@ -42,6 +80,7 @@ function mount(row: MachineInfo, manage: boolean) {
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
         route={{ page: "machine", machineId: row.machineId, machineName: row.name, section: "general", nonce: 1 }}
+        onOpenSettings={onOpenSettings}
       />
     </AppProvider>,
   );
@@ -179,6 +218,49 @@ describe("machine settings, general", () => {
 
     await waitFor(() => { expect(screen.getByText("Renamed.")).toBeTruthy(); });
     expect(nameField().value).not.toBe("half typed");
+  });
+
+  /**
+   * **The reported bug.** Against a relay that predates `PATCH /machines/{id}`, the owner was told
+   * "only the machine's owner and this workspace's admins can rename it" -- a permission claim, made
+   * to the one person it is false of, in a state where nothing had refused anything.
+   *
+   * Such a relay sends no `defaultName` (a current one always does; the column is NOT NULL), which
+   * is how the page can tell without a version number.
+   */
+  it("blames the relay, not the reader, when the relay is too old to rename", () => {
+    // No `defaultName`, and no `manage` in the access answer: exactly what an older relay produces.
+    mount(machineRow(), false);
+
+    expect(renameButton().disabled).toBe(true);
+    expect(screen.getByText(/relay is too old to rename/)).toBeTruthy();
+    expect(screen.queryByText(/Only the machine's owner/)).toBeNull();
+  });
+
+  /**
+   * The way *to* the page that sets the default — offered only for the box that page would set it
+   * on, because Settings > Connection edits **this** machine whatever machine is on screen.
+   */
+  it("links to the settings page for the box this window runs on", async () => {
+    const user = userEvent.setup();
+    const opened = vi.fn();
+    mount(machineRow({ defaultName: "Studio", nameOverridden: false }), true, opened);
+
+    await user.click(screen.getByText("Open Settings > Connection"));
+    expect(opened).toHaveBeenCalledWith("connection");
+  });
+
+  /**
+   * And **not** for anybody else's machine, which is the half that matters: the link would open a
+   * page that edits this box while claiming to be about theirs, and report success.
+   */
+  it("offers no link for a machine that is not this box", () => {
+    const opened = vi.fn();
+    mountSomebodyElsesMachine(machineRow({ defaultName: "Studio", nameOverridden: false }), opened);
+
+    expect(screen.queryByText("Open Settings > Connection")).toBeNull();
+    // The line still says where it is set, naming *that* machine rather than this app's settings.
+    expect(screen.getByText(/Set on that machine, in its own Settings/)).toBeTruthy();
   });
 
   /** A failed rename is reported where the reader is looking, and does not claim success. */

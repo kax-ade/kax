@@ -39,6 +39,26 @@ export const search = {
     unresolved: "{{problem}} Searching without that filter would search everything, so nothing was searched.",
     errorAria: "search error",
   },
+  /**
+   * The search-options popup: the list of filters the box understands, offered under the caret the
+   * moment it lands there. Discord's flow, and the reason these strings are not the `tokens.*`
+   * ones: a cheat-sheet line is a whole sentence with the syntax inside it, and a popup row is a
+   * two-column thing - the filter on the left, what it does on the right - so the syntax must not
+   * be repeated in the prose or every row reads it twice.
+   */
+  options: {
+    heading: "Search options",
+    /** The `aria-label` of the popup in its filter-list mode, distinct from the value list's. */
+    listAria: "search options",
+    machine: "only that machine",
+    in: "only that conversation",
+    from: "who said it - me, agent, tool, system",
+    before: "on or before that date",
+    after: "on or after that date",
+    during: "on that day",
+    has: "what the message contains - code, file, link, tool, error",
+    kind: "the raw event kind",
+  },
   tokens: {
     heading: "Filters",
     machine: "machine:name - only that machine",
