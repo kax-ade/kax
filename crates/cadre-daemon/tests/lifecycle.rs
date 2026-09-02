@@ -311,6 +311,59 @@ async fn active_sessions_counts_running_ones_not_the_whole_roster() {
     assert_eq!(h.manager.active_session_count(), 1);
 }
 
+/// A restart destroys the bindings **this daemon** executes and nothing else, so that is what the
+/// count is a count of.
+///
+/// `status` alone cannot say it: a discovered conversation is `running` from the moment it is
+/// listed, because the status describes the transcript's writer and not a process of ours. Counting
+/// on it reports every `claude` and `codex` the user has open in a terminal as something the restart
+/// would kill. Measured on the author's machine before this was fixed: "4 running sessions will be
+/// stopped", all four of them mirrors nobody had taken over, and none of which a restart touches.
+/// The awakened mirror at the end is the other half — once this daemon executes it, it counts.
+#[tokio::test]
+async fn active_sessions_excludes_conversations_this_daemon_does_not_execute() {
+    let probe = MutableProbe::new(Some(process_occupant()));
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+    );
+    let mirror = h.manager.list_session_summaries().pop().unwrap();
+    assert_eq!(
+        mirror.status,
+        SessionStatus::Running,
+        "a mirror must be listed as running, or this test proves nothing"
+    );
+    assert_eq!(mirror.state, SessionState::Occupied);
+    assert_eq!(h.manager.active_session_count(), 0, "somebody else's terminal is not ours to stop");
+
+    // Ours, beside theirs: only ours is counted.
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    assert_eq!(h.manager.active_session_count(), 1);
+
+    // The occupant exits. Still not ours, still not counted.
+    probe.set(None);
+    h.manager.refresh_liveness().await;
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+    assert_eq!(h.manager.active_session_count(), 1);
+
+    // Awakened here, so now a restart would kill it — and now it counts.
+    h.manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+    assert_eq!(h.manager.active_session_count(), 2);
+}
+
 /// Nothing running is the state in which a restart is free, so it has to be reported exactly — a
 /// prompt that says "1 session will be stopped" on an idle daemon is the same lie as one that says
 /// zero on a busy one.
