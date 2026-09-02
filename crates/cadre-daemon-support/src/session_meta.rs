@@ -1,12 +1,21 @@
-//! Per-session metadata a *person* chose: the name they typed, and whether they filed it away.
+//! Per-session metadata a *person* chose: the name they typed, whether they filed it away, and
+//! which chat they started it from as a subagent.
 //!
-//! Two fields, one mechanism, one table. `done` arrived first
+//! Three fields, one mechanism, one table. `done` arrived first
 //! (`docs/superpowers/specs/2026-08-22-session-done-design.md`, D9 and §3.4) in a `~/.cadre/done.json`
 //! of its own, and the spec recorded `session.rename` as the neighbouring bug it was deliberately not
 //! fixing: a user-chosen name was in-memory only and was silently replaced by the directory basename
 //! on the next restart. Fixing rename with a *second* store would have been two mechanisms for one
 //! class of data, so both now live in `session_meta` inside `cadre.db`, loaded once at daemon boot
 //! into a [`SessionMetaSet`] and written through whenever either field changes.
+//!
+//! `parent_session_id` (`docs/superpowers/specs/2026-09-02-subagents-design.md` §2.2) is the third,
+//! and the one that is a gesture's *consequence* rather than the gesture itself: a person starts a
+//! subagent from a chat, and the link is what lets the child list under that chat after a restart.
+//! It lives here for the same reasons the other two do — keyed by `session_id`, needed synchronously
+//! while a summary is built, bounded — and a table of its own would have been a second copy of the
+//! cap and the eviction order to keep in step. Unlike the other two it is write-once: nothing
+//! re-parents a session and nothing clears the link.
 //!
 //! # Why `session_id` and not `conversation_id`
 //!
@@ -139,6 +148,9 @@ pub struct SessionMetaRecord {
     /// same as the empty string: absent leaves `basename(cwd)` (or the spawn's own name) standing.
     pub name: Option<String>,
     pub done: bool,
+    /// The session this one was started from as a subagent, if it was one. Write-once: see the
+    /// module doc.
+    pub parent_session_id: Option<String>,
     pub updated_at: String,
 }
 
@@ -147,7 +159,7 @@ impl SessionMetaRecord {
     /// never renamed costs a row instead of leaving a `done = 0` tombstone to be read back for ever.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && !self.done
+        self.name.is_none() && !self.done && self.parent_session_id.is_none()
     }
 }
 
@@ -307,6 +319,28 @@ impl SessionMetaSet {
         })
     }
 
+    /// The session this one was started from as a subagent, if any.
+    #[must_use]
+    pub fn parent(&self, session_id: &str) -> Option<&str> {
+        self.get(session_id).and_then(|record| record.parent_session_id.as_deref())
+    }
+
+    /// Record which session this one was started from, and say whether anything changed.
+    ///
+    /// Same contract as [`Self::set_done`]. The link is write-once in intent — the daemon sets it in
+    /// the same breath as it registers the child — but the set does not enforce that: a spawn that
+    /// lands on an id somebody already named (`session.fork` reuses one) must still be able to say
+    /// which chat it belongs to, and refusing here would make that a silent no-op.
+    pub fn set_parent(&mut self, session_id: &str, parent_session_id: &str, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.parent_session_id.as_deref() == Some(parent_session_id) {
+                return false;
+            }
+            record.parent_session_id = Some(parent_session_id.to_string());
+            true
+        })
+    }
+
     /// Say that this session **still exists**, and move its record to the back of the queue.
     ///
     /// This is what turns the cap from "forget whatever was written longest ago" into "forget
@@ -369,6 +403,7 @@ impl SessionMetaSet {
                 session_id: session_id.to_string(),
                 name: None,
                 done: false,
+                parent_session_id: None,
                 updated_at: now.to_string(),
             },
         };
@@ -490,6 +525,7 @@ pub async fn fold_legacy_done_file(
             session_id,
             name: None,
             done: true,
+            parent_session_id: None,
             // `now`, because the file records no time of its own. It is later than the table's
             // timestamps and sits *earlier* in the queue, which is only consistent because the write
             // order is what the store reads back (see `SessionMetaStore::load`).
@@ -530,6 +566,7 @@ mod tests {
             session_id: session_id.to_string(),
             name: None,
             done: true,
+            parent_session_id: None,
             updated_at: at.to_string(),
         }
     }
@@ -554,6 +591,21 @@ mod tests {
         assert!(!set.set_name("s-1", "the deploy one", T), "the same name again changes nothing");
         assert!(set.set_name("s-1", "the other one", T));
         assert_eq!(set.name("s-1"), Some("the other one"));
+    }
+
+    #[test]
+    fn set_parent_reports_whether_anything_changed_and_keeps_the_row() {
+        let mut set = SessionMetaSet::default();
+        assert_eq!(set.parent("s-child"), None);
+        assert!(set.set_parent("s-child", "s-parent", T));
+        assert!(!set.set_parent("s-child", "s-parent", T), "the same parent again changes nothing");
+        assert_eq!(set.parent("s-child"), Some("s-parent"));
+        // A row that carries only a parent still says something, so it is not the tombstone
+        // `is_empty` deletes: un-doing the child must not orphan it.
+        set.set_done("s-child", true, T);
+        set.set_done("s-child", false, T);
+        assert_eq!(set.parent("s-child"), Some("s-parent"));
+        assert_eq!(set.len(), 1);
     }
 
     #[test]
@@ -751,6 +803,7 @@ mod tests {
                 session_id: "s-1".to_string(),
                 name: Some("the deploy one".to_string()),
                 done: false,
+                parent_session_id: None,
                 updated_at: T.to_string(),
             }])
             .await
@@ -798,6 +851,7 @@ mod tests {
                 session_id: "s-named".to_string(),
                 name: Some("the deploy one".to_string()),
                 done: false,
+                parent_session_id: None,
                 updated_at: T.to_string(),
             }])
             .await

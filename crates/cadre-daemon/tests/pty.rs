@@ -178,6 +178,7 @@ fn spawn(mode: Option<SessionMode>) -> ClientCommand {
     args.adapter_id = None;
     args.mode = mode;
     ClientCommand::SessionSpawn(SessionSpawn {
+        parent_session_id: None,
         r#type: SessionSpawn::TYPE.to_string(),
         machine_id: "m".to_string(),
         vendor: Vendor::Claude,

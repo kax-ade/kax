@@ -99,6 +99,7 @@ fn build(refusal: Option<&str>) -> Harness {
 
 fn spawn(cwd: Option<&str>, target: Option<SpawnTarget>) -> ClientCommand {
     ClientCommand::SessionSpawn(SessionSpawn {
+        parent_session_id: None,
         r#type: SessionSpawn::TYPE.to_string(),
         machine_id: "m".to_string(),
         vendor: Vendor::Claude,

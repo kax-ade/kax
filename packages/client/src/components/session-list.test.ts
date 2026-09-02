@@ -617,6 +617,24 @@ describe("buildChatListModel entries", () => {
     expect(model.entries[1]!.path).toBe("D:/scratch/api");
   });
 
+  it("lists a subagent under its parent's surfaces, not as a row of its own", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-1", { projectId: "p-1" }),
+        session("s-1a", { projectId: "p-1", parentSessionId: "s-1" }),
+        // Its parent is not in this roster, so this one keeps its row - hiding it would leave no
+        // way to reach a running process.
+        session("s-orphan", { projectId: "p-1", parentSessionId: "s-gone" }),
+      ],
+      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      transcripts: new Map(),
+    });
+
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1", "s-orphan"]);
+    expect(model.entries[0]!.sessionCount).toBe(2);
+  });
+
   it("keeps a registered project with no sessions - it is what the user set up", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],

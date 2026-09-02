@@ -1,10 +1,17 @@
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
 import { useT } from "../i18n/index.js";
 import { requestSearch } from "../search/intent.js";
+import { subagentsOf } from "../store/subagents.js";
+import { openSubagent as openSubagent_ } from "./openSubagent.js";
+import { sessionTitle } from "./session-list.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
+
+/** Product names, untranslated - the same table `SubagentStrip` and `SessionPanel` keep. */
+const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 /**
  * What the file previewer shows before there is a file in it.
@@ -93,14 +100,28 @@ const workbenchOpen: PreviewOpen = {
 export function PreviewEmpty({
   open = workbenchOpen,
   search = workbenchSearch,
+  openSubagent = openSubagent_,
 }: {
   open?: PreviewOpen;
   search?: PreviewSearch;
+  /** Opens a subagent's tab in this column. Injected so the tests need no workbench. */
+  openSubagent?: (sessionId: string) => void | Promise<void>;
 }) {
   const t = useT();
   const session = useSessionState((state) =>
     state.activeSessionId === undefined ? undefined : state.sessions.get(state.activeSessionId),
   );
+  /**
+   * Every subagent of the active chat, running or not - this column is where a subagent opens, so
+   * its empty state is where the whole list lives (spec §2.5). The strip under the chat's board shows
+   * only what is running; a finished delegation is still worth reading, and this is the one place it
+   * is listed. Empty when the chat has none, and the section below is omitted rather than rendered
+   * bare: the page is the previewer's empty state first.
+   */
+  const subagents = useSessionState(useShallow((state) =>
+    state.activeSessionId === undefined ? [] : subagentsOf(state.sessions.values(), state.activeSessionId),
+  ));
+  const transcripts = useSessionState((state) => state.transcripts);
   /**
    * The machine being browsed, **captured when the picker opens** rather than read when a row is
    * clicked. The rows on screen were listed from one machine, and the active chat can change while
@@ -133,6 +154,43 @@ export function PreviewEmpty({
       data-cadre-preview-empty
       className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
     >
+      {session !== undefined && subagents.length > 0 ? (
+        <section
+          data-testid="preview-subagents"
+          aria-label={t("session.subagents.allTitle", { title: sessionTitle(session, transcripts) })}
+          className="mb-2 w-full max-w-[48ch] rounded-md border border-border text-left text-xs"
+        >
+          <h2 className="truncate border-b border-border px-2 py-1 text-muted-foreground">
+            {t("session.subagents.allTitle", { title: sessionTitle(session, transcripts) })}
+          </h2>
+          <ul role="list" className="px-2 py-1">
+            {/* Newest first: the one just started is the one being looked for. */}
+            {[...subagents].reverse().map((child) => (
+              <li key={child.sessionId}>
+                <button
+                  type="button"
+                  data-testid="preview-subagent-row"
+                  data-session-id={child.sessionId}
+                  onClick={() => void openSubagent(child.sessionId)}
+                  className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+                >
+                  <span className="shrink-0 text-muted-foreground">{VENDOR_LABELS[child.vendor] ?? child.vendor}</span>
+                  <span className="truncate">{sessionTitle(child, transcripts)}</span>
+                  <span
+                    className={`ml-auto shrink-0 ${child.status === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {child.status === "running"
+                      ? t("session.subagents.statusRunning")
+                      : child.status === "error"
+                        ? t("session.subagents.statusError")
+                        : t("session.subagents.statusEnded")}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <p className="text-sm text-foreground">{t("misc.previewEmpty.noFileOpen")}</p>
       <p className="max-w-[36ch] text-xs text-muted-foreground">
         {t("misc.previewEmpty.filesAppearHere")}

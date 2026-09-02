@@ -16,6 +16,7 @@ import {
   type ProjectGroup,
 } from "./machine-overview.js";
 import { machineSessionWindowSpan, type MachineSessionView } from "../store/machineSessionView.js";
+import { topLevelSessions } from "../store/subagents.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -823,9 +824,12 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
-    machines, machineNames = {}, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
+    machines, machineNames = {}, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine,
     contextKind = "local",
   } = input;
+  // A subagent is listed under the chat that started it (`SubagentStrip`, the previewer's empty
+  // page), not beside it - see `topLevelSessions` for the one case that still lists a child here.
+  const sessions = topLevelSessions(input.sessions);
   const groups = groupSessionsByMachine(machines, sessions, projects);
 
   /** Every daemon project, so an org checkout can resolve to the record its actions address. */

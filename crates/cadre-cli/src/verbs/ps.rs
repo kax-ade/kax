@@ -337,6 +337,7 @@ mod tests {
         title_pending: None,
             // Absent means not done; `ps` neither reads nor prints the flag.
             done: None,
+            parent_session_id: None,
             endpoint: None,
             last_seq: -1,
             machine_id: machine_id.into(),

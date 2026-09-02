@@ -31,7 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** One live registration. Identity is the object, so disposing removes this one and no other. */
 interface Entry {
-  kind: "pane" | "resolver" | "serializer" | "markdown" | "preview";
+  kind: "pane" | "resolver" | "serializer" | "markdown" | "preview" | "subagent";
   key: string;
 }
 
@@ -57,10 +57,10 @@ function register(kind: Entry["kind"], key: string): { dispose(): void } {
 }
 
 /** Which of the two async registrations is made to fail on its first attempt. */
-let failFirst: "markdown" | "preview" | undefined;
+let failFirst: "markdown" | "preview" | "subagent" | undefined;
 /** Make the serializer throw once for a reason *other* than a duplicate, to fail mid-sequence. */
 let failSerializerOnce = false;
-const attempts = { markdown: 0, preview: 0 };
+const attempts = { markdown: 0, preview: 0, subagent: 0 };
 
 vi.mock("./host.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./host.js")>()),
@@ -92,6 +92,20 @@ vi.mock("./previewPane.js", () => ({
     const handle = register("preview", "cadre.previewPlaceholder");
     return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
   },
+}));
+
+// The third sibling, mocked the same way and for the same reason - see `subagentPane.tsx`.
+vi.mock("./subagentPane.js", () => ({
+  registerSubagentPane: () => {
+    attempts.subagent += 1;
+    if (failFirst === "subagent" && attempts.subagent === 1) {
+      return Promise.reject(new Error("subagent pane failed to register"));
+    }
+    const handle = register("subagent", "cadre.subagentEditor");
+    return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
+  },
+  setSubagentLabelSource: () => {},
+  refreshSubagentLabels: () => {},
 }));
 
 vi.mock("@codingame/monaco-vscode-views-service-override", () => ({
@@ -140,8 +154,8 @@ function workbenchApi() {
 
 vi.mock("@codingame/monaco-vscode-api", workbenchApi);
 
-/** Pane, resolver, serializer, markdown, preview - what one complete start holds. */
-const FULL_START = 5;
+/** Pane, resolver, serializer, markdown, preview, subagent - what one complete start holds. */
+const FULL_START = 6;
 
 /*
   The default 5s is not enough for this file when the suite runs it beside 240 others.
@@ -163,6 +177,7 @@ describe("a workbench start that fails after the registry writes", () => {
     registered.length = 0;
     attempts.markdown = 0;
     attempts.preview = 0;
+    attempts.subagent = 0;
     failFirst = "markdown";
     failSerializerOnce = false;
     vi.resetModules();
@@ -205,6 +220,14 @@ describe("a workbench start that fails after the registry writes", () => {
     const { initSessionPanes } = await import("./panes.js");
 
     await expect(initSessionPanes()).rejects.toThrow("preview pane failed to register");
+    expect(registered).toEqual([]);
+  });
+
+  it("releases the other two siblings when the subagent pane is the one that fails", async () => {
+    failFirst = "subagent";
+    const { initSessionPanes } = await import("./panes.js");
+
+    await expect(initSessionPanes()).rejects.toThrow("subagent pane failed to register");
     expect(registered).toEqual([]);
   });
 

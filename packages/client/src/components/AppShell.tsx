@@ -29,6 +29,7 @@ import {
   refreshSessionTitleBars,
   setSessionLabelSource,
 } from "../workbench/panes.js";
+import { openSubagentEditor } from "../workbench/subagentPane.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
 import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../workbench/buddyLayout.js";
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
@@ -181,6 +182,28 @@ export function AppShell() {
     };
   }, [activeId]);
 
+  /**
+   * Subagents that have just landed open **beside** the active session, then leave the queue.
+   *
+   * The same shape as the effect above, and separate from it on purpose: that one keys on
+   * `activeSessionId` and a subagent never becomes the active session (`subagentPane.tsx`). The
+   * controller queues them because it cannot import the workbench; this is where the workbench is
+   * reachable.
+   */
+  const subagentsToOpen = useSessionState((s) => s.subagentsToOpen);
+  useEffect(() => {
+    if (subagentsToOpen.length === 0) return;
+    // Taken **by id, before the opens resolve**: a child landing while these are still opening is
+    // not swept out with them, and none of these is opened twice by the re-run its removal causes.
+    const batch = [...subagentsToOpen];
+    store.getState().takeSubagentsToOpen(batch);
+    for (const sessionId of batch) {
+      void openSubagentEditor(sessionId).catch((error: unknown) => {
+        reportWorkbenchProblem("Could not open the subagent", error);
+      });
+    }
+  }, [store, subagentsToOpen]);
+
   useEffect(() => {
     // Guarded here as well as inside `initSessionPanes`, and the duplication is the point: the
     // callee samples the *global* flag while this effect closes over the *rendered* value, and the
@@ -286,6 +309,8 @@ export function AppShell() {
         read: (sessionId) => store.getState().buddyReferences.get(sessionId),
         write: (sessionId, memory) => store.getState().rememberBuddyReferences(sessionId, memory),
       },
+      // For a remembered *subagent* tab, which no file service can stat. See `subagentExists`.
+      sessionExists: (sessionId) => store.getState().sessions.has(sessionId),
       report: reportWorkbenchProblem,
       onSwap: ({ dropped, missing }) => {
         // §5: a truncation that says nothing reads as "we remembered everything". A
