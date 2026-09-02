@@ -12,6 +12,7 @@ const NEWER = { commit: "ccccccc", committedAt: "2026-08-30T12:00:00+00:00" };
 function status(
   build: { commit: string; committedAt: string } | undefined,
   nonce = "boot-1",
+  cadreVersion = "0.1.0",
 ): DaemonStatus {
   return {
     state: "running",
@@ -24,7 +25,7 @@ function status(
       logFile: "C:/Users/dev/.cadre/logs/daemon.log",
       startedBy: "app",
       nonce,
-      cadreVersion: "0.1.0",
+      cadreVersion,
       protocolVersion: "0.1.0",
       nodeVersion: "none",
       capabilities: ["claude"],
@@ -37,10 +38,10 @@ function controls(overrides: Partial<LocalDaemonControls> = {}): LocalDaemonCont
   return { ...INERT_LOCAL_DAEMON, available: true, status: status(OLDER), ...overrides };
 }
 
-function mount(daemon: LocalDaemonControls, app: typeof APP | null = APP) {
+function mount(daemon: LocalDaemonControls, app: typeof APP | null = APP, appVersion = "0.1.0") {
   return render(
     <LocalDaemonContext.Provider value={daemon}>
-      <StaleEngineNotice appBuild={app} />
+      <StaleEngineNotice appBuild={app} appVersion={appVersion} />
     </LocalDaemonContext.Provider>,
   );
 }
@@ -83,7 +84,7 @@ describe("StaleEngineNotice", () => {
     // Same boot, a fresh poll: still dismissed.
     rerender(
       <LocalDaemonContext.Provider value={controls({ status: status(OLDER, "boot-1") })}>
-        <StaleEngineNotice appBuild={APP} />
+        <StaleEngineNotice appBuild={APP} appVersion="0.1.0" />
       </LocalDaemonContext.Provider>,
     );
     expect(screen.queryByRole("alert")).toBeNull();
@@ -91,7 +92,7 @@ describe("StaleEngineNotice", () => {
     // A restart that did not help: a new boot, still stale, so it is said again.
     rerender(
       <LocalDaemonContext.Provider value={controls({ status: status(OLDER, "boot-2") })}>
-        <StaleEngineNotice appBuild={APP} />
+        <StaleEngineNotice appBuild={APP} appVersion="0.1.0" />
       </LocalDaemonContext.Provider>,
     );
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -118,6 +119,23 @@ describe("StaleEngineNotice", () => {
 
     mount(controls({ status: { state: "stopped", url: "ws://127.0.0.1:7878", canStart: true } }));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  /**
+   * A released update moves both the version and the commit, so without this every update would
+   * raise two banners for one fact — and this one's Restart has no confirmation step, which would
+   * hand the reader a way around the session-loss prompt `DaemonUpdateNotice` exists to put in
+   * front of them. The version notice is the one that speaks; this stays for the checkout case,
+   * where the commit moves and the version does not.
+   */
+  it("yields to the version notice when the engine's release differs from the app's", () => {
+    mount(controls({ status: status(OLDER, "boot-1", "0.1.0") }), APP, "0.2.0");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("still speaks in a checkout, where the version matches and only the commit moved", () => {
+    mount(controls({ status: status(OLDER, "boot-1", "0.2.0") }), APP, "0.2.0");
+    expect(screen.getByRole("alert")).toBeTruthy();
   });
 
   /** Nothing is gated on this. It is a diagnostic beside the app, never a door in front of it. */

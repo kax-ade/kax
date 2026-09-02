@@ -907,17 +907,30 @@ impl SessionManager {
         self.inner.with_state(|state| state.sessions.keys())
     }
 
-    /// How many sessions are running **right now** — `daemon.info`'s `activeSessions`, and through
-    /// it the number an update prompt states before it offers to stop this daemon.
+    /// How many sessions **this daemon is executing right now** — `daemon.info`'s `activeSessions`,
+    /// and through it the number an update prompt states before it offers to stop this daemon.
     ///
-    /// Filtered to [`SessionStatus::Running`] rather than reported as a roster size, because a
-    /// roster is mostly `ended` — 26 of 28 on the author's machine. Telling a user that restarting
-    /// will destroy twenty-six conversations when it will destroy two is not a conservative error:
-    /// it teaches them the warning is noise, and the next one they ignore is the true one.
+    /// This is the `alive` count, and both halves of that word are load-bearing:
+    ///
+    /// - [`SessionStatus::Running`] rather than the roster size, because a roster is mostly
+    ///   `ended` — 26 of 28 on the author's machine.
+    /// - A binding of **ours** ([`State::executes`]) rather than any running row, because a
+    ///   discovered conversation is `running` from the moment it is listed — its status describes
+    ///   the terminal that owns it, not a process of this daemon's — and a restart does not touch
+    ///   those. Measured before this was fixed: "4 running sessions will be stopped", all four of
+    ///   them somebody's own `claude`, none of which the restart would have stopped.
+    ///
+    /// Overstating is not the conservative error in either case. Telling a user that restarting
+    /// will destroy twenty-six conversations when it will destroy two teaches them the warning is
+    /// noise, and the next one they ignore is the true one.
     #[must_use]
     pub fn active_session_count(&self) -> usize {
         self.inner.with_state(|state| {
-            state.summaries.values().filter(|s| s.status == SessionStatus::Running).count()
+            state
+                .summaries
+                .values()
+                .filter(|s| s.status == SessionStatus::Running && state.executes(&s.session_id))
+                .count()
         })
     }
 

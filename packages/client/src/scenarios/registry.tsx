@@ -4000,7 +4000,12 @@ function daemonRunning(
       logFile: DAEMON_LOG_FILE,
       startedBy,
       nonce: DAEMON_NONCE,
-      cadreVersion: "0.1.0",
+      // The version this harness was built as, not a literal: a fixture frozen at `0.1.0` became a
+      // *version-skewed* daemon the day the app moved to 0.2.0, and `StaleEngineNotice` yields to
+      // that skew — so the stale-engine scenario went blank for a reason that had nothing to do
+      // with the engine's build. A daemon that matches the app is the ordinary case; a scenario
+      // about version skew has to arrange its own.
+      cadreVersion: BUILD_VERSION,
       protocolVersion,
       // What `cadred` actually answers: a static Rust binary spawns `claude`/`codex` directly and
       // resolves no Node interpreter. The fixture used to claim a `v22.14.0` no daemon reports,

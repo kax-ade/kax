@@ -1,7 +1,21 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gotoScenario } from "./_ready";
 import { newChatOnMachine } from "./_newChat.js";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const TAURI_CONF = resolve(here, "..", "src-tauri", "tauri.conf.json");
+
+/**
+ * The version this build ships, read where `vite.config.ts` reads it. The fixture daemon reports
+ * the same value (a matched daemon is the ordinary case), so an assertion on the versions line has
+ * to follow the product version rather than freeze one — the literal `0.1.0` it used to carry was
+ * true for every build ever made until the 0.2 line, and then false for all of them.
+ */
+const APP_VERSION: string = JSON.parse(readFileSync(TAURI_CONF, "utf8")).version;
 
 /**
  * The bubble a turn's text is drawn in.
@@ -1271,7 +1285,7 @@ test("a daemon this app started offers Stop and names no origin", async ({ page 
   // The daemon's own version under its own name, and no Node: `cadred` spawns `claude`/`codex`
   // directly, so `nodeVersion` is the sentinel and the segment is dropped. This used to read
   // `node none (rust cadred 0.0.0)` — cadred's version inside the Node field.
-  await expect(block.getByLabel("daemon versions")).toHaveText("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+  await expect(block.getByLabel("daemon versions")).toHaveText(`cadred ${APP_VERSION} · protocol 0.1.0 - claude, codex`);
   await expect(page.getByLabel("stop daemon")).toBeVisible();
   await expect(page.getByLabel("daemon origin")).toHaveCount(0);
   // Restart travels with Stop. This daemon's protocol matches the app's, which used to be enough
