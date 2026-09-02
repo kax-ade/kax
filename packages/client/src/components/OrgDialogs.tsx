@@ -48,6 +48,7 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
           <Label className="text-xs">{t("project.orgDialogs.nameLabel")}</Label>
           <input
             aria-label={t("project.orgDialogs.nameAria")}
+            spellCheck={false}
             className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
