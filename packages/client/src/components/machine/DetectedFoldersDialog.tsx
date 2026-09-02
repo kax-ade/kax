@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useT, type MessageKey } from "../../i18n/index.js";
-import { folderName, normalizePath } from "../machine-overview.js";
+import { normalizePath } from "../machine-overview.js";
 import { relativeTime, type DiscoveredFolder } from "../session-list.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog.js";
@@ -145,23 +145,31 @@ export function DetectedFoldersDialog({
               groups.map((rows) => (
                 <section key={rows.key} aria-label={rows.key || undefined} className="flex flex-col gap-1 pb-2">
                   {rows.key === "" ? null : (
-                    <h5 className="flex items-baseline gap-2 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    // `h3`: the dialog's own title is Radix's `h2`, and a heading two levels down
+                    // from it would read as a skipped level in the outline.
+                    <h3 className="flex items-baseline gap-2 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                       <span className="break-all">{rows.key}</span>
                       <span className="shrink-0 font-normal normal-case tabular-nums">
                         {t("machine.folders.folderCount", { count: rows.folders.length })}
                       </span>
-                    </h5>
+                    </h3>
                   )}
                   <ul className="flex flex-col gap-1">
-                    {rows.folders.map((folder) => (
+                    {rows.folders.map((folder) => {
+                      // Empty for a stamp that will not parse; the line is then left out rather than
+                      // reading "last used " with nothing after it.
+                      const when = relativeTime(folder.lastActiveAt, now);
+                      return (
                       <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{folderName(folder.path)}</span>
+                          {/* `name`, which is also what the Name sort and the filter read, so the
+                              three cannot disagree about what a row is called. */}
+                          <span className="block truncate font-medium">{folder.name}</span>
                           <span className="block break-all text-[10px] text-muted-foreground">{folder.path}</span>
                         </span>
                         <span className="shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
                           <span className="block">{t("machine.folders.sessionCount", { count: folder.sessionCount })}</span>
-                          <span className="block">{t("machine.folders.lastUsed", { when: relativeTime(folder.lastActiveAt, now) })}</span>
+                          {when === "" ? null : <span className="block">{t("machine.folders.lastUsed", { when })}</span>}
                         </span>
                         <Button
                           variant="outline"
@@ -173,7 +181,8 @@ export function DetectedFoldersDialog({
                           {t("machine.folders.add")}
                         </Button>
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 </section>
               ))

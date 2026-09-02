@@ -51,6 +51,10 @@ describe("parentOf", () => {
     ["C:/Users", "C:"],
     ["/home", "/"],
     ["D:\\", "D:"],
+    // A root is its own parent rather than an empty string or a bare `\\server`.
+    ["/", "/"],
+    ["\\\\nas\\projects", "\\\\nas\\projects"],
+    ["\\\\nas\\projects\\cadre", "\\\\nas\\projects"],
   ])("gives the parent of %s", (path, expected) => {
     expect(parentOf(path)).toBe(expected);
   });
@@ -121,6 +125,42 @@ describe("arrangeDetected", () => {
       ["D:/games", ["D:/games/daodun-godot"]],
       ["D:/scratch", ["D:/scratch/api"]],
     ]);
+  });
+
+  /**
+   * One directory, two spellings: a session started from a shell that says `c:\work` and one from a
+   * tool that says `C:/Work`. Bucketed by the normalized key, they are siblings under one heading;
+   * keyed raw, they were two groups for one folder.
+   */
+  it("puts differently spelled parents under one heading", () => {
+    const twins = [folder("c:\\work\\alpha", 1), folder("C:/Work/beta", 1), folder("\\\\NAS\\Share\\x", 1), folder("//nas/share/y", 1)];
+    expect(paths(arrangeDetected(twins, { query: "", sort: "sessions", group: "parent" }))).toEqual([
+      ["\\\\NAS\\Share", ["\\\\NAS\\Share\\x", "//nas/share/y"]],
+      ["c:\\work", ["c:\\work\\alpha", "C:/Work/beta"]],
+    ]);
+    expect(paths(arrangeDetected(twins, { query: "", sort: "sessions", group: "location" }))).toEqual([
+      ["\\\\NAS\\Share", ["\\\\NAS\\Share\\x", "//nas/share/y"]],
+      ["C:", ["c:\\work\\alpha", "C:/Work/beta"]],
+    ]);
+  });
+
+  /**
+   * A stamp that will not parse must not make the comparator lie. `Date.parse` gives `NaN`, and
+   * `NaN || tieBreak` falls through to the path for *some* pairs -- a non-transitive comparator whose
+   * output depends on the engine's sort. Through a clock that floors to zero, an unparseable stamp is
+   * simply oldest, and the order is the same everywhere.
+   */
+  it("sorts an unparseable last-used stamp as oldest rather than at random", () => {
+    const rows = [
+      folder("D:/a", 1, "not a date"),
+      folder("D:/b", 1, "2026-06-10T00:00:00.000Z"),
+      folder("D:/c", 1, "2026-06-20T00:00:00.000Z"),
+    ];
+    for (const order of [rows, [rows[2]!, rows[0]!, rows[1]!], [rows[1]!, rows[2]!, rows[0]!]]) {
+      expect(paths(arrangeDetected(order, { query: "", sort: "recent", group: "none" }))).toEqual([
+        ["", ["D:/c", "D:/b", "D:/a"]],
+      ]);
+    }
   });
 
   it("applies the filter before grouping, so an emptied group is not shown", () => {

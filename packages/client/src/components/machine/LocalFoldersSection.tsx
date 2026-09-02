@@ -115,16 +115,6 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
 
   const [browseOpen, setBrowseOpen] = useState(false);
   const [detectedOpen, setDetectedOpen] = useState(false);
-  /*
-    Both closed again when the page changes machine. The page is keyed on `machineId` by its host, so
-    this is usually a remount and the state resets on its own -- but a caller that renders this
-    section off a *reassigned* machine id would otherwise carry one machine's open dialog over to the
-    next, listing folders that belong to somebody else's box.
-  */
-  useEffect(() => {
-    setBrowseOpen(false);
-    setDetectedOpen(false);
-  }, [machineId]);
   const [notice, setNotice] = useState<string | undefined>();
 
   /**
@@ -165,6 +155,20 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
     setConfirm(undefined);
   }, []);
   useEffect(() => () => settle(false), [settle]);
+  /*
+    Everything transient goes back to rest when the page changes machine: both dialogs, the move
+    confirm (declined, as closing it would), and the outcome line. The page is keyed on `machineId`
+    by its host, so this is usually a remount and the state resets on its own -- but a caller that
+    renders this section off a *reassigned* machine id would otherwise carry one machine's open
+    dialog, or the sentence about a folder it registered, over to the next machine's page. Raised
+    by an independent review; the confirm and the notice were the two it found still standing.
+  */
+  useEffect(() => {
+    setBrowseOpen(false);
+    setDetectedOpen(false);
+    setNotice(undefined);
+    settle(false);
+  }, [machineId, settle]);
 
   const confirmMove = useCallback(
     (path: string) => (claim: FolderClaim) =>
@@ -306,24 +310,36 @@ export function LocalFoldersSection({ machineId, machineName }: { machineId: str
             {t("machine.folders.browse")}
           </Button>
           {/*
-            Disabled, with the reason as its `title`, when there is nothing to show -- a dialog that
-            opens onto an empty list is a click that answers nothing. The count is not on the label:
-            the dialog is one click away and says how many.
+            Disabled when there is nothing to show -- a dialog that opens onto an empty list is a
+            click that answers nothing. The count is not on the label: the dialog is one click away
+            and says how many.
           */}
           <Button
             variant="outline"
             size="sm"
             disabled={!writable || discoveredHere.length === 0}
-            title={discoveredHere.length === 0 ? t("machine.folders.detectedNone") : undefined}
             onClick={() => setDetectedOpen(true)}
           >
             {t("machine.folders.detected")}
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">{t("machine.folders.addHint")}</p>
+        <p className="text-xs text-muted-foreground">
+          {t("machine.folders.addHint")}
+          {/*
+            The reason the second button is grey, on the page rather than in a `title`: a disabled
+            control takes no focus and a tooltip needs a pointer, so a `title` alone leaves a keyboard
+            or screen-reader user with a dead button and no sentence. Raised by an independent review.
+          */}
+          {discoveredHere.length === 0 ? <> {t("machine.folders.detectedNone")}</> : null}
+        </p>
       </div>
 
-      {notice ? (
+      {/*
+        Hidden while the detected dialog is up, which renders the same line itself: the dialog is
+        modal, so this copy would be `aria-hidden` anyway, and when it closes the line appears here
+        once rather than having been announced twice.
+      */}
+      {notice && !detectedOpen ? (
         <p role="status" className="text-xs text-muted-foreground">
           {notice}
         </p>

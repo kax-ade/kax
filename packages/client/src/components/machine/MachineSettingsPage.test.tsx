@@ -415,11 +415,13 @@ describe("MachineSettingsPage - local folders", () => {
     expect(screen.getByText("Every folder with a session in it is already registered.")).toBeTruthy();
   });
 
-  it("disables the detected button, with the reason, when nothing is detected", () => {
+  it("disables the detected button, and says why on the page, when nothing is detected", () => {
     renderModal(seed(), stubController());
     const button = screen.getByText("Select from detected…").closest("button") as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    expect(button.title).toBe("Every folder with a session in it is already registered.");
+    // Visible text, not a `title`: a disabled button takes no focus, so a tooltip alone would leave
+    // a keyboard reader with a grey control and no sentence.
+    expect(screen.getByText(/Every folder with a session in it is already registered\./)).toBeTruthy();
   });
 
   /*

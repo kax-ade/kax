@@ -59,6 +59,11 @@ export function locationOf(path: string): string {
  */
 export function parentOf(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
+  // A root is its own parent: `/`, and a UNC share (`\\server\share`), which has no directory above
+  // it that a path could name. Neither reaches this list -- `registrableFolder` refuses roots -- so
+  // this is the function keeping its own promise rather than a case the dialog meets.
+  if (trimmed === "") return "/";
+  if (/^[\\/]{2}[^\\/]+[\\/][^\\/]+$/.test(trimmed)) return trimmed;
   const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   if (cut < 0) return trimmed;
   if (cut === 0) return "/";
@@ -66,12 +71,24 @@ export function parentOf(path: string): string {
   return trimmed.slice(0, cut);
 }
 
+/** A clock that never yields `NaN`, so a comparator built on it stays transitive. */
+function time(iso: string): number {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+const byPath = (a: DiscoveredFolder, b: DiscoveredFolder): number =>
+  normalizePath(a.path).localeCompare(normalizePath(b.path));
+
 const BY: Record<DetectedSort, (a: DiscoveredFolder, b: DiscoveredFolder) => number> = {
   // Busiest first, path breaking ties: the order `buildChatListModel` already emits, restated so a
   // list that was re-sorted by another key can come back to it.
-  sessions: (a, b) => b.sessionCount - a.sessionCount || normalizePath(a.path).localeCompare(normalizePath(b.path)),
-  recent: (a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt) || normalizePath(a.path).localeCompare(normalizePath(b.path)),
-  name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || normalizePath(a.path).localeCompare(normalizePath(b.path)),
+  sessions: (a, b) => b.sessionCount - a.sessionCount || byPath(a, b),
+  // Through `time`, not `Date.parse`: a `NaN` difference is falsy, so one unparseable stamp would
+  // fall through to the path comparison for some pairs and not others -- a comparator that is not
+  // transitive, and a sort whose output depends on the engine. Raised by an independent review.
+  recent: (a, b) => time(b.lastActiveAt) - time(a.lastActiveAt) || byPath(a, b),
+  name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || byPath(a, b),
 };
 
 const KEY: Record<DetectedGroup, (folder: DiscoveredFolder) => string> = {
@@ -89,14 +106,21 @@ export function arrangeDetected(folders: readonly DiscoveredFolder[], how: Detec
   const kept = needle === ""
     ? [...folders]
     : folders.filter((folder) => normalizePath(folder.path).includes(needle) || folder.name.toLowerCase().includes(needle));
-  const groups = new Map<string, DiscoveredFolder[]>();
+  /*
+    Bucketed by the *normalized* key, shown under the first spelling met. Two sessions in one
+    directory can spell it `C:\Work\x` and `c:/work/y` -- different tools, different casing of the
+    drive -- and a `Map` keyed on the raw parent would put siblings under two headings for one
+    folder. Raised by an independent review.
+  */
+  const groups = new Map<string, DetectedGroupRows>();
   for (const folder of kept) {
     const key = KEY[how.group](folder);
-    const held = groups.get(key);
-    if (held) held.push(folder);
-    else groups.set(key, [folder]);
+    const canonical = normalizePath(key);
+    const held = groups.get(canonical);
+    if (held) held.folders.push(folder);
+    else groups.set(canonical, { key, folders: [folder] });
   }
   return [...groups.entries()]
-    .sort(([a], [b]) => normalizePath(a).localeCompare(normalizePath(b)))
-    .map(([key, rows]) => ({ key, folders: rows.sort(BY[how.sort]) }));
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, rows]) => ({ key: rows.key, folders: rows.folders.sort(BY[how.sort]) }));
 }
