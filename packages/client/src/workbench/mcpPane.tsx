@@ -156,17 +156,22 @@ export function registerMcpPane(): Promise<McpPaneApi> {
      * `CommandsRegistry` alone is invisible in the palette; it has to be contributed to
      * `MenuId.CommandPalette` too, and with no `when` (see the markdown pane for why).
      */
+    let disposed = false;
     void (async () => {
       const [{ MenuRegistry, MenuId }, { CommandsRegistry }] = await Promise.all([
         import("@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions"),
         import("@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"),
       ]);
-      registrations.push(
+      const late = [
         CommandsRegistry.registerCommand(OPEN_MCP_PANE_COMMAND, () => void open()),
         MenuRegistry.appendMenuItem(MenuId.CommandPalette, {
           command: { id: OPEN_MCP_PANE_COMMAND, title: "MCP: Show Servers" },
         }),
-      );
+      ];
+      // A workbench torn down while these were loading has already emptied `registrations`;
+      // pushing there now would leave two entries nobody can reach.
+      if (disposed) for (const entry of late) entry.dispose();
+      else registrations.push(...late);
     })().catch((error: unknown) => {
       console.warn("[cadre] the MCP pane's command did not register", error);
     });
@@ -174,6 +179,7 @@ export function registerMcpPane(): Promise<McpPaneApi> {
     return {
       open,
       dispose() {
+        disposed = true;
         for (const entry of registrations.splice(0)) entry.dispose();
         // The memo goes with them, or a workbench torn down and started again in one page gets
         // this object back with its registrations already disposed.

@@ -444,6 +444,10 @@ const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
 /// slow answer costs nothing and an answer that never comes must not pin the client.
 const MCP_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How many 50ms polls [`on_mcp_startup`]'s list task spends waiting for the thread id — two
+/// seconds, far longer than a `thread/start` answer takes and far shorter than a server startup.
+const MCP_LIST_THREAD_ID_POLLS: usize = 40;
+
 /// One `mcpServer/startupStatus/updated`, folded into the roster and republished.
 ///
 /// The whole roster goes out after every change, because the event is a replacement. When the
@@ -479,10 +483,23 @@ fn on_mcp_startup(
     let roster = Arc::clone(roster);
     let session_mcp = Arc::clone(session_mcp);
     let sink = sink.clone();
-    let thread_id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let thread_id = Arc::clone(thread_id);
     tokio::spawn(async move {
+        // **Wait for the thread id, bounded.** A fast server reports `ready` while `thread/start`
+        // is still being answered, and a list asked without `threadId` answers from the global
+        // config — the servers this session added are not in it (measured). So the id is polled
+        // for rather than read once; a `None` after the bound means the thread never started,
+        // and the global list is the honest fallback.
+        let mut id = None;
+        for _ in 0..MCP_LIST_THREAD_ID_POLLS {
+            id = thread_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            if id.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         let mut params = json!({ "detail": "toolsAndAuthOnly" });
-        if let Some(thread_id) = thread_id {
+        if let Some(thread_id) = id {
             params["threadId"] = json!(thread_id);
         }
         // A failure here loses a tool count and nothing else: the roster already said the server
@@ -1179,6 +1196,53 @@ mod tests {
                   "error": "MCP client for `probe` failed to start: MCP startup failed: program not found" },
             ] })
         );
+    }
+
+    /*
+        **A server that is ready before the thread has an id is still listed under that id.** The
+        recorded 0.149.1 sequence emits the startup notifications *while* `thread/start` is being
+        answered, so a fast server's `ready` can land before the answer that names the thread. A
+        list asked at that instant without `threadId` answers from the global config, and the
+        servers this session added are not in it — so the list task waits for the id instead of
+        reading it once. Falsified by reverting to the single read: the request then carries no
+        `threadId` and this fails on the `params` comparison.
+    */
+    #[tokio::test]
+    async fn a_ready_before_the_thread_id_arrives_still_asks_about_this_thread() {
+        let transport = ScriptedTransport::new(None);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move {
+            assert!(feeding.wrote(1).await, "initialize was never sent");
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
+            assert!(feeding.wrote(3).await, "initialized + thread/start were never sent");
+            // The notification first, the answer that names the thread only afterwards.
+            feeding.feed(json!({ "jsonrpc": "2.0", "method": MCP_STARTUP_STATUS, "params": {
+                "threadId": "t-late", "name": "docs", "status": "ready", "error": null, "failureReason": null,
+            } }));
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            feeding.feed(json!({ "jsonrpc": "2.0", "id": 2, "result": { "thread": { "id": "t-late" } } }));
+        });
+        let (_session, mut events) = adapter
+            .start(with_mcp(json!({ "docs": { "type": "http", "url": "https://d/mcp" } })))
+            .await
+            .expect("the handshake to complete");
+        driver.await.unwrap();
+
+        let ready = next_of(&mut events, EventKind::McpStatus).await;
+        assert_eq!(ready.data["servers"][0]["status"], json!("connected"));
+        for _ in 0..100 {
+            if transport.sent().iter().any(|m| m.get("method") == Some(&json!("mcpServerStatus/list"))) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let sent = transport.sent();
+        let list = sent
+            .iter()
+            .find(|m| m.get("method") == Some(&json!("mcpServerStatus/list")))
+            .expect("mcpServerStatus/list was never asked");
+        assert_eq!(list["params"]["threadId"], json!("t-late"), "{list}");
     }
 
     /// `model/list` is asked, and **after** the handshake rather than inside it.
