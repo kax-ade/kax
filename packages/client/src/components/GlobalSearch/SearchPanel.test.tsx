@@ -222,20 +222,179 @@ describe("SearchPanel", () => {
     expect(await screen.findByRole("option", { name: /Studio/ })).toBeDefined();
   });
 
-  it("does not open that list for a query it was handed rather than typed", async () => {
+  it("does not offer a token's values for a query it was handed rather than typed", async () => {
     setup();
 
     // The mailbox `Ctrl+Shift+F` and the scoped `in:<session>` action both publish through. The
-    // caret is nowhere, so the leading `from:me` is a token nobody is editing - and a panel that
-    // opens with a suggestion list already hanging under an untouched box is asking a question the
-    // user did not ask.
+    // caret is nowhere, so the leading `from:me` is a token nobody is editing - and a box that came
+    // up offering senders for it would be answering a question the user did not ask.
     await act(async () => requestSearch({ query: "from:me deploy", run: false }));
 
     const box = screen.getByLabelText("search query") as HTMLInputElement;
     await waitFor(() => expect(box.value).toBe("from:me deploy"));
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox", { name: "filter suggestions" })).toBeNull();
+    // What *is* open is the filter list, which is the honest answer to "I have just arrived here":
+    // the chord focused the box, and focus is what Discord's flow opens the options on.
+    expect(screen.getByRole("listbox", { name: "search options" })).toBeDefined();
     // Focused on mount, so the chord lands the user somewhere they can type.
     expect(document.activeElement).toBe(box);
+  });
+
+  /**
+   * The scoped action runs a search *and* takes the keyboard, and focus is what opens the popup.
+   *
+   * So the one gesture that fetches an answer would have covered it with a list of filters. This is
+   * why the dismissal is the panel's rather than the bar's Enter handler's: three of the four ways
+   * a search starts never touch that handler, and this is the one where it shows.
+   */
+  it("does not leave the popup over the results of a search it was asked to run", async () => {
+    const { searchSessions } = setup();
+
+    await act(async () => requestSearch({ query: "deploy", run: true }));
+
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "open relay rollout" })).toBeDefined();
+    // Focused, so the user can retype - and *not* wearing a filter list over the answer.
+    expect(document.activeElement).toBe(screen.getByLabelText("search query"));
+    expect(screen.queryByRole("listbox", { name: "search options" })).toBeNull();
+  });
+
+  /**
+   * Discord's opening move: the caret arrives and the vocabulary is already on screen.
+   *
+   * The whole point of the popup is that the grammar is *discovered*, not known. An empty box with
+   * nothing under it teaches nobody that `from:` exists, and the syntax card further down the page
+   * is not where a person who has just clicked into a search box is looking.
+   */
+  it("opens the search options the moment the box is focused, before anything is typed", async () => {
+    const { user } = setup();
+
+    await user.click(screen.getByLabelText("search query"));
+
+    const list = await screen.findByRole("listbox", { name: "search options" });
+    const rows = [...list.querySelectorAll('[role="option"]')].map((row) => row.textContent);
+    expect(rows.join(" ")).toContain("from:");
+    expect(rows.join(" ")).toContain("machine:");
+    // `session:` is a synonym of `in:` in the grammar and deliberately not a second row here: two
+    // rows doing one thing asks the reader to choose between them.
+    expect(rows.filter((row) => row?.startsWith("session:"))).toEqual([]);
+  });
+
+  /**
+   * A word that names no filter must not empty the list.
+   *
+   * Somebody typing `deploy` is searching, not failing to complete, and a popup that vanished on
+   * the first real search term would take the grammar off screen exactly when a user is still
+   * deciding how to narrow. A word that *is* a filter's prefix does narrow it - that is completion.
+   */
+  it("keeps the options list under a search term and narrows it under a filter's prefix", async () => {
+    const { user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("deploy");
+    const whole = await screen.findByRole("listbox", { name: "search options" });
+    expect(whole.querySelectorAll('[role="option"]').length).toBeGreaterThan(1);
+
+    await user.clear(box);
+    await user.paste("fr");
+    await waitFor(() => {
+      const narrowed = screen.getByRole("listbox", { name: "search options" });
+      const rows = [...narrowed.querySelectorAll('[role="option"]')].map((row) => row.textContent);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toContain("from:");
+    });
+  });
+
+  /**
+   * Picking a filter writes it and then offers what it can take, in one gesture.
+   *
+   * The caret has to land *inside* the token it just wrote, which is what flips the popup from the
+   * filter list to that filter's values. A caret one character further on is in the space after the
+   * token, the popup would fall back to the options list, and the user would be offered `machine:`
+   * again having just chosen it.
+   */
+  it("writes the filter and offers its values when an option is taken", async () => {
+    const { user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("mach");
+    const option = await screen.findByRole("option", { name: /machine:/ });
+    await user.click(option);
+
+    // The half-typed name is replaced rather than glued to: `mach` was a prefix of this filter.
+    await waitFor(() => expect(box.value).toBe("machine: "));
+    expect(await screen.findByRole("option", { name: /Studio/ })).toBeDefined();
+  });
+
+  /**
+   * A filter taken while a real term is typed must not eat the term.
+   *
+   * `deploy` is not a half-typed `from`, it is the thing the user came here to look for, and an
+   * option that replaced the word under the caret would delete it. So the filter is appended and
+   * the term survives - which is also the only order that leaves a searchable sentence behind.
+   */
+  it("appends the filter instead of swallowing a search term it does not complete", async () => {
+    const { user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("deploy");
+    await user.click(await screen.findByRole("option", { name: /from:/ }));
+
+    await waitFor(() => expect(box.value).toBe("deploy from: "));
+  });
+
+  /**
+   * Enter is what leaves the popup: it runs the search and puts the list away.
+   *
+   * Half of what Enter is for is seeing the answer, and a filter list hanging over the results
+   * would cover the very thing it helped find. Typing asks for it back, so the dismissal is a pause
+   * rather than a door shut for the session.
+   */
+  it("closes the popup when the search runs, and reopens it when typing resumes", async () => {
+    const { searchSessions, user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("deploy");
+    await screen.findByRole("listbox", { name: "search options" });
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("listbox", { name: "search options" })).toBeNull());
+    // And the results the Enter was pressed for are underneath it.
+    expect(await screen.findByRole("button", { name: "open relay rollout" })).toBeDefined();
+
+    await user.paste(" more");
+    expect(await screen.findByRole("listbox", { name: "search options" })).toBeDefined();
+  });
+
+  /**
+   * Leaving the box and coming back must not leave a highlight behind.
+   *
+   * `navigated` is what makes Enter defer to the highlighted row instead of searching, and blur
+   * did not clear it: arrow onto `from:`, click away, click back, and the box would look untouched
+   * while an Enter meant for "search what I typed" typed a filter at somebody instead. Focus is a
+   * fresh arrival at the list, so the highlight goes back to being a default.
+   */
+  it("forgets a highlight the user arrowed to before leaving the box", async () => {
+    const { searchSessions, user } = setup();
+    const box = screen.getByLabelText("search query") as HTMLInputElement;
+
+    await user.click(box);
+    await user.paste("deploy");
+    await screen.findByRole("listbox", { name: "search options" });
+    await user.keyboard("{ArrowDown}");
+
+    box.blur();
+    await user.click(box);
+    await user.keyboard("{Enter}");
+
+    expect(box.value).toBe("deploy");
+    await waitFor(() => expect(searchSessions).toHaveBeenCalledTimes(1));
   });
 
   it("puts the caret straight after the token it just completed", async () => {
@@ -305,6 +464,9 @@ describe("SearchPanel", () => {
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    // Closed and *staying* closed: the keyup of this very press reads the caret back, and a popup
+    // gated on the caret alone reopened over its own dismissal - so Escape could never reach the
+    // branch below and the first press looked like the key had been ignored.
     // The query survives the press that only closed a dropdown; losing it would be the worse
     // surprise, and it is the whole reason these are two presses.
     expect(box.value).toBe("machine:Stu");
@@ -328,11 +490,16 @@ describe("SearchPanel", () => {
     };
     window.addEventListener("keydown", listen);
     try {
-      // Empty box, no completion list: there is nothing here for Escape to do.
       await user.click(screen.getByLabelText("search query"));
+      // The first press has something to do: focus opened the options popup, so Escape closes it
+      // and claims the key - that is how a dropdown gets to close without the page going with it.
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+      // The second has nothing. An empty box, no popup, and the page must get its key.
       await user.keyboard("{Escape}");
 
-      expect(claimed).toEqual([false]);
+      expect(claimed).toEqual([true, false]);
     } finally {
       window.removeEventListener("keydown", listen);
     }
