@@ -187,10 +187,16 @@ export class AssetStudioTransfers {
 
     const workspace = this.#workspaceFor(identity);
     if (workspace === undefined) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
-    const stagingPath = stagingPathIn(workspace, randomPluginToken());
+    const staging = stagingPathIn(workspace, randomPluginToken());
+    const stagingPath = staging.file;
     const controller = new AbortController();
     this.#pendingWrites.add(controller);
     try {
+      // `fs.writeFile`'s `create` makes the file, never its parents, and a fresh workspace has no
+      // `.cadre/asset-studio/.import-tmp/` yet -- the first upload into any project failed here
+      // with ENOENT until the directory was asked for first. Recursive, so a half-existing chain
+      // is not an error either.
+      await this.#fs.mkdir(identity.machineId, staging.dir, { recursive: true, signal: controller.signal });
       await this.#fs.writeFile(identity.machineId, stagingPath, bytes, {
         create: true,
         overwrite: true,
@@ -393,12 +399,12 @@ export class AssetStudioTransfers {
 }
 
 /**
- * Put a private staging name below an absolute session workspace without borrowing this page's OS
- * path rules. The workspace came from the addressed daemon, so its own spelling decides the
+ * Put a private staging name (and the directory it goes in) below an absolute session workspace
+ * without borrowing this page's OS path rules. The workspace came from the addressed daemon, so its own spelling decides the
  * separator; both slash forms are accepted for a Windows drive, while a POSIX path must begin at
  * `/`. UNC roots stay UNC rather than being normalized into a different path.
  */
-function stagingPathIn(workspace: string, id: string): string {
+function stagingPathIn(workspace: string, id: string): { dir: string; file: string } {
   const root = workspace;
   if (root.trim().length === 0) throw new Error(ASSET_TRANSFER_WORKSPACE_MISSING_MESSAGE);
   const windowsDrive = /^[a-zA-Z]:[\\/]/.test(root);
@@ -409,9 +415,10 @@ function stagingPathIn(workspace: string, id: string): string {
   const separator = (windowsDrive || unc) && root.includes("\\") ? "\\" : "/";
   const withoutTrailing = root.replace(/[\\/]+$/, "");
   const base = withoutTrailing || "/";
-  return base === "/"
-    ? `/.cadre/asset-studio/.import-tmp/${id}`
-    : `${base}${separator}.cadre${separator}asset-studio${separator}.import-tmp${separator}${id}`;
+  const dir = base === "/"
+    ? "/.cadre/asset-studio/.import-tmp"
+    : `${base}${separator}.cadre${separator}asset-studio${separator}.import-tmp`;
+  return { dir, file: `${dir}${separator}${id}` };
 }
 
 /**

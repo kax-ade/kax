@@ -255,11 +255,29 @@ function pushDownload(
   return total;
 }
 
-/** The `fs.writeFile` command a staged upload sends, and the `fs.writeFile.result` that answers it. */
-function writeCommand(fake: ReturnType<typeof createFakeEngine>): ClientCommandMsg & { type: "fs.writeFile" } {
-  const command = fake.sent.find((c) => c.type === "fs.writeFile");
-  if (command === undefined) throw new Error("no fs.writeFile was sent");
-  return command as ClientCommandMsg & { type: "fs.writeFile" };
+/**
+ * Answer the `fs.mkdir` a staged upload sends first, then return the `fs.writeFile` that follows.
+ * The directory is asked for before a byte is written: `fs.writeFile` creates a file, not its
+ * parents, and the first upload into a fresh workspace has no `.import-tmp/` yet.
+ */
+async function writeCommand(fake: ReturnType<typeof createFakeEngine>): Promise<ClientCommandMsg & { type: "fs.writeFile" }> {
+  const mkdir = await vi.waitFor(() => {
+    const found = fake.sent.find((c) => c.type === "fs.mkdir");
+    if (found === undefined) throw new Error("no fs.mkdir was sent");
+    return found as ClientCommandMsg & { type: "fs.mkdir" };
+  });
+  expect(fake.sent.some((c) => c.type === "fs.writeFile")).toBe(false);
+  expect(mkdir.recursive).toBe(true);
+  fake.emit({ type: "fs.mkdir.result", requestId: mkdir.requestId, machineId: mkdir.machineId, path: mkdir.path });
+  const command = await vi.waitFor(() => {
+    const found = fake.sent.find((c) => c.type === "fs.writeFile");
+    if (found === undefined) throw new Error("no fs.writeFile was sent");
+    return found as ClientCommandMsg & { type: "fs.writeFile" };
+  });
+  // The file goes exactly one segment below the directory that was just made.
+  expect(command.path.startsWith(`${mkdir.path}`)).toBe(true);
+  expect(command.path.slice(mkdir.path.length)).toMatch(/^[\\/][^\\/]+$/);
+  return command;
 }
 
 function writeResult(command: { requestId: string; machineId: string; path: string }, bytes: number): DaemonEventMsg {
@@ -273,7 +291,7 @@ describe("AssetStudioTransfers upload", () => {
 
     const pending = transfers.upload(IDENTITY, { projectId: "p1", fileName: "hero.png" }, bytes);
 
-    const write = writeCommand(fake);
+    const write = await writeCommand(fake);
     expect(write.path.split("/").at(-1)).toMatch(UUID);
     expect(write.path).toMatch(/^\/workspace\/game\/\.cadre\/asset-studio\/\.import-tmp\//);
     expect(write.path).not.toContain("hero.png"); // the picked name never becomes part of the path
@@ -313,7 +331,7 @@ describe("AssetStudioTransfers upload", () => {
   it("uses an absolute Windows session workspace rather than a browser-relative path", async () => {
     const { fake, transfers } = setup("C:\\work\\game");
     const pending = transfers.upload(IDENTITY, { projectId: "p1", fileName: "hero.png" }, pattern(8));
-    const write = writeCommand(fake);
+    const write = await writeCommand(fake);
 
     expect(write.path).toMatch(/^C:\\work\\game\\\.cadre\\asset-studio\\\.import-tmp\\/);
     expect(write.path.split("\\").at(-1)).toMatch(UUID);
@@ -369,7 +387,7 @@ describe("AssetStudioTransfers upload", () => {
   it("surfaces a plugin.error from importPath as the generic failure and keeps nothing pending", async () => {
     const { fake, client, transfers } = setup();
     const pending = transfers.upload(IDENTITY, { projectId: "p1", fileName: "a.png" }, pattern(8));
-    fake.emit(writeResult(writeCommand(fake), 8));
+    fake.emit(writeResult(await writeCommand(fake), 8));
 
     const command = await vi.waitFor(() => {
       const found = fake.calls().find((c) => c.method === "importPath");
@@ -401,7 +419,7 @@ describe("AssetStudioTransfers upload", () => {
   it("fails an upload still waiting on importPath when the client is disposed", async () => {
     const { fake, transfers } = setup();
     const pending = transfers.upload(IDENTITY, { projectId: "p1", fileName: "a.png" }, pattern(8));
-    fake.emit(writeResult(writeCommand(fake), 8));
+    fake.emit(writeResult(await writeCommand(fake), 8));
     await vi.waitFor(() => {
       if (!fake.calls().some((c) => c.method === "importPath")) throw new Error("not yet");
     });
