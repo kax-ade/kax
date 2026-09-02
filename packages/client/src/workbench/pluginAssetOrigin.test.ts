@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  isSelfContainedPluginDocument,
   pluginAssetOriginState,
   resetPluginAssetOriginForTest,
   resolvePluginAssetOrigin,
@@ -7,99 +8,52 @@ import {
   whenPluginAssetOriginResolved,
 } from "./pluginAssetOrigin.js";
 
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: { invoke(command: string, args?: unknown): Promise<unknown> };
-  }
+const SELF_CONTAINED = `<!DOCTYPE html><html><head><style>body{margin:0}</style>
+<script type="module">const studio = 1;</script></head><body><div id="root"></div></body></html>`;
+const CHUNKED = `<!DOCTYPE html><html><head><script type="module" crossorigin src="/assets/entry-AAA.js"></script></head></html>`;
+
+function fetchAnswering(status: number, body: string): typeof fetch {
+  return vi.fn(async () => ({ ok: status === 200, text: async () => body })) as unknown as typeof fetch;
 }
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-
-beforeEach(() => {
-  resetPluginAssetOriginForTest();
-});
-
 afterEach(() => {
-  delete window.__TAURI_INTERNALS__;
   resetPluginAssetOriginForTest();
-  vi.restoreAllMocks();
 });
 
-describe("pluginAssetOriginState", () => {
-  it("starts pending before resolution runs", () => {
+describe("isSelfContainedPluginDocument", () => {
+  it("accepts an inline module script and refuses a document that still fetches one", () => {
+    expect(isSelfContainedPluginDocument(SELF_CONTAINED)).toBe(true);
+    expect(isSelfContainedPluginDocument(CHUNKED)).toBe(false);
+    expect(isSelfContainedPluginDocument("<!DOCTYPE html><p>nothing</p>")).toBe(false);
+  });
+});
+
+describe("resolvePluginAssetOrigin", () => {
+  it("starts pending, then settles once to the fetched document as srcdoc", async () => {
     expect(pluginAssetOriginState()).toEqual({ kind: "pending" });
+    const fetchImpl = fetchAnswering(200, SELF_CONTAINED);
+    const woke = whenPluginAssetOriginResolved();
+    await resolvePluginAssetOrigin("/plugin-frames/asset-studio.html", fetchImpl);
+    await woke;
+    expect(pluginAssetOriginState()).toEqual({ kind: "ready", srcdoc: SELF_CONTAINED });
+    expect(fetchImpl).toHaveBeenCalledWith("/plugin-frames/asset-studio.html");
+    await resolvePluginAssetOrigin("/plugin-frames/asset-studio.html", fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("resolves to same-origin with no Tauri bridge at all -- a browser tab, scenarios, jsdom", async () => {
-    await resolvePluginAssetOrigin();
-    expect(pluginAssetOriginState()).toEqual({ kind: "same-origin" });
-  });
-
-  it("refuses a legacy same-origin answer from any Tauri build", async () => {
-    window.__TAURI_INTERNALS__ = { invoke: vi.fn() };
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockResolvedValue({ kind: "sameOrigin" });
-    await resolvePluginAssetOrigin();
+  it("blocks on a 404, on a chunked document, and on a fetch that throws -- never a frame at this origin", async () => {
+    await resolvePluginAssetOrigin("/x", fetchAnswering(404, ""));
+    expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
+    resetPluginAssetOriginForTest();
+    await resolvePluginAssetOrigin("/x", fetchAnswering(200, CHUNKED));
+    expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
+    resetPluginAssetOriginForTest();
+    await resolvePluginAssetOrigin("/x", (async () => { throw new Error("offline"); }) as unknown as typeof fetch);
     expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
   });
 
-  it("resolves to the isolated loopback URL a packaged build reports", async () => {
-    window.__TAURI_INTERNALS__ = { invoke: vi.fn() };
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockResolvedValue({
-      kind: "isolated",
-      url: "http://127.0.0.1:54321/deadbeef/asset-studio.html",
-    });
-    await resolvePluginAssetOrigin();
-    expect(pluginAssetOriginState()).toEqual({
-      kind: "isolated",
-      url: "http://127.0.0.1:54321/deadbeef/asset-studio.html",
-    });
-  });
-
-  it("never falls back to same-origin when the command rejects under a real Tauri bridge", async () => {
-    window.__TAURI_INTERNALS__ = { invoke: vi.fn() };
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockRejectedValue(new Error("the isolated plugin asset server failed to start"));
-    await resolvePluginAssetOrigin();
-    // "blocked", never "same-origin": a packaged build must not silently regain the vulnerable
-    // tauri://localhost path just because the loopback server failed to start.
-    expect(pluginAssetOriginState()).toEqual({ kind: "blocked" });
-  });
-
-  it("is idempotent -- a second call while resolved does not re-invoke", async () => {
-    window.__TAURI_INTERNALS__ = { invoke: vi.fn() };
-    const { invoke } = await import("@tauri-apps/api/core");
-    vi.mocked(invoke).mockResolvedValue({
-      kind: "isolated",
-      url: "http://127.0.0.1:3000/asset-studio.html",
-    });
-    await resolvePluginAssetOrigin();
-    await resolvePluginAssetOrigin();
-    expect(invoke).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("whenPluginAssetOriginResolved", () => {
-  it("resolves immediately once the state is already settled", async () => {
-    setPluginAssetOriginForTest({ kind: "same-origin" });
-    await expect(whenPluginAssetOriginResolved()).resolves.toBeUndefined();
-  });
-
-  it("waits for a pending resolution and wakes every waiter once it settles", async () => {
-    let waiterOneDone = false;
-    let waiterTwoDone = false;
-    const waiterOne = whenPluginAssetOriginResolved().then(() => {
-      waiterOneDone = true;
-    });
-    const waiterTwo = whenPluginAssetOriginResolved().then(() => {
-      waiterTwoDone = true;
-    });
-    expect(waiterOneDone).toBe(false);
-    expect(waiterTwoDone).toBe(false);
-    setPluginAssetOriginForTest({ kind: "isolated", url: "http://127.0.0.1:1/nonce/asset-studio.html" });
-    await Promise.all([waiterOne, waiterTwo]);
-    expect(waiterOneDone).toBe(true);
-    expect(waiterTwoDone).toBe(true);
+  it("lets a test force the state", () => {
+    setPluginAssetOriginForTest({ kind: "ready", srcdoc: "<p>x</p>" });
+    expect(pluginAssetOriginState()).toEqual({ kind: "ready", srcdoc: "<p>x</p>" });
   });
 });

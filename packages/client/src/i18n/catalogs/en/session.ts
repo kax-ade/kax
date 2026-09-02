@@ -535,6 +535,12 @@ export const session = {
     doneMarked: "Filed as done.",
     doneCleared: "Back in the list.",
     undo: "Undo",
+    /** The plugins menu's icon button, and its title. */
+    plugins: "Plugins",
+    /** The menu with nothing to open: the bundled plugins are all off for this machine. */
+    pluginsNone: "No plugins are enabled on this machine.",
+    /** The menu's last item: the Plugins section of this machine's settings page. */
+    managePlugins: "Manage plugins…",
   },
 
   archivedSessionView: {

@@ -254,11 +254,12 @@ export class PluginFrameController {
       }
       return;
     }
-    const src = assetOrigin.kind === "isolated" ? assetOrigin.url : relativeSrc;
-    this.createFrame(target, src);
+    // The self-contained frame document `pluginAssetOrigin.ts` fetched -- as `srcdoc`, never a URL
+    // on this window's own origin, which Tauri's IPC would treat as local.
+    this.createFrame(target, assetOrigin.srcdoc);
   }
 
-  private createFrame(target: PluginFrameTarget, src: string): void {
+  private createFrame(target: PluginFrameTarget, srcdoc: string): void {
     const iframe = document.createElement("iframe");
     // `allow-scripts` plus `allow-downloads` (the studio saves exports from its own document) -- no `allow-same-origin`, which is what makes this an opaque
     // origin with no access to this page's DOM, storage or Tauri globals. Set as an attribute
@@ -296,7 +297,7 @@ export class PluginFrameController {
     this.unregisterClose = registerPluginInstanceClose({ ...target, instanceId: identity.instanceId }, () => {
       this.closeTab(target);
     });
-    iframe.src = src;
+    iframe.srcdoc = srcdoc;
     this.host?.appendChild(iframe);
     this.iframe = iframe;
   }

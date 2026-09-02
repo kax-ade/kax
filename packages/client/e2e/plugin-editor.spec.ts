@@ -17,6 +17,7 @@
  */
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
+import { openAssetStudio } from "./_plugin-menu.js";
 import { gotoScenario, reloadWorkbenchForRestore } from "./_ready";
 import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
 
@@ -52,7 +53,7 @@ test.describe("plugin editor tab", () => {
     expect(before[1]!.typeIds).not.toContain("cadre.pluginEditor");
     expect(before[1]!.typeIds).toHaveLength(1);
 
-    await page.getByRole("button", { name: "Asset Studio" }).click();
+    await openAssetStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
     // Still two groups. Asset Studio's tab joined the file's group rather than opening a third.
@@ -105,14 +106,13 @@ test.describe("plugin editor tab", () => {
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
-    const action = page.getByRole("button", { name: "Asset Studio" });
-    await action.click();
+    await openAssetStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     const afterFirst = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
     const pluginTabCount = (typeIds: string[]) => typeIds.filter((id) => id === "cadre.pluginEditor").length;
     expect(afterFirst.map((group) => pluginTabCount(group.typeIds)).reduce((a, b) => a + b, 0)).toBe(1);
 
-    await action.click();
+    await openAssetStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     const afterSecond = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
     expect(afterSecond.map((group) => pluginTabCount(group.typeIds)).reduce((a, b) => a + b, 0)).toBe(1);
@@ -125,7 +125,7 @@ test.describe("plugin editor tab", () => {
   test("survives a reload, restored by its own serializer", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await page.getByRole("button", { name: "Asset Studio" }).click();
+    await openAssetStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     expect(
       (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
@@ -162,7 +162,7 @@ test.describe("plugin editor tab", () => {
   test("disabling the plugin closes its editor tab immediately", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await page.getByRole("button", { name: "Asset Studio" }).click();
+    await openAssetStudio(page);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     expect(
       (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))

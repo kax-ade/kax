@@ -920,6 +920,11 @@ export function attachPluginBridge(
 }
 
 /** A per-pane cryptographically random instance id -- never `Math.random()`, which is not a CSPRNG. */
+/** A random hex token for a host that may lack `crypto.randomUUID` (a non-secure WKWebView page). */
+export function randomPluginToken(): string {
+  return randomPluginInstanceId();
+}
+
 export function randomPluginInstanceId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   const bytes = new Uint8Array(16);

@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { SessionHeader } from "./SessionHeader.js";
+import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
 
 /**
  * `registerPluginEditor()` reaches for the VS Code service graph, which this file never stands
@@ -660,29 +662,40 @@ describe("SessionHeader", () => {
   });
 });
 
-describe("SessionHeader - plugin actions", () => {
-  it("offers no plugin action before any roster has been read", () => {
+describe("SessionHeader - plugins menu", () => {
+  function mountWith(plugins: MachinePluginStateMsg[] | undefined) {
     const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
+    if (plugins) store.getState().setMachinePlugins("m-1", plugins);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
-    expect(screen.queryByRole("button", { name: "Asset Studio" })).toBeNull();
+    return userEvent.setup();
+  }
+
+  afterEach(() => {
+    resetWorkspacePage();
   });
 
-  it("offers no plugin action while the plugin is bundled but disabled", () => {
-    const store = createSessionStore();
-    store.getState().setMachines([{ machineId: "m-1", name: "m-1", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
-    store.getState().setMachinePlugins("m-1", [assetStudioPlugin(false)]);
-    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
-    expect(screen.queryByRole("button", { name: "Asset Studio" })).toBeNull();
+  it("lists no plugin before any roster has been read, and says so", async () => {
+    const user = mountWith(undefined);
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
+    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
+    expect(screen.getByText("No plugins are enabled on this machine.")).toBeDefined();
   });
 
-  it("offers the editor contribution's own title once the plugin is enabled", async () => {
-    const store = createSessionStore();
-    store.getState().setMachines([{ machineId: "m-1", name: "m-1", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
-    store.getState().setMachinePlugins("m-1", [assetStudioPlugin(true)]);
-    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
+  it("lists a bundled-but-disabled plugin nowhere, and routes to this machine's plugin settings instead", async () => {
+    const user = mountWith([assetStudioPlugin(false)]);
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
+    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
 
-    const button = screen.getByRole("button", { name: "Asset Studio" });
-    await act(async () => { fireEvent.click(button); });
+    await user.click(screen.getByRole("menuitem", { name: "Manage plugins…" }));
+    expect(getWorkspaceRoute()).toMatchObject({ page: "machine", machineId: "m-1", machineName: "studio-box", section: "plugins" });
+    expect(pluginEditorOpen).not.toHaveBeenCalled();
+  });
+
+  it("opens the editor contribution under its own title once the plugin is enabled", async () => {
+    const user = mountWith([assetStudioPlugin(true)]);
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
+    await user.click(screen.getByRole("menuitem", { name: "Asset Studio" }));
 
     expect(pluginEditorOpen).toHaveBeenCalledWith(
       { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-plugin" },

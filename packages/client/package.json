@@ -9,8 +9,8 @@
     "predev": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
     "dev": "vite",
     "prescenarios": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
-    "build": "tsc -b && vite build",
-    "build:web": "tsc -b && vite build --mode web",
+    "build": "tsc -b && vite build -c vite.plugin.config.ts && vite build",
+    "build:web": "tsc -b && vite build -c vite.plugin.config.ts && vite build --mode web",
     "build:sidecar": "node scripts/pack-sidecar.mjs",
     "bundle:budget": "node scripts/bundle-budget.mjs",
     "bundle:report": "node scripts/bundle-budget.mjs --report",
@@ -21,7 +21,7 @@
     "test:packaged": "playwright test --config playwright.packaged.config.ts",
     "test:pty-live": "playwright test --config playwright.pty-live.config.ts",
     "scenarios": "vite --port 3100 --strictPort",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri.mjs",
     "bundle:size": "node scripts/installer-size.mjs"
   },
   "dependencies": {
