@@ -259,6 +259,19 @@ export interface Controller {
     machineId?: string,
     firstMessage?: string,
   ): void;
+  /**
+   * Start a subagent of `parentSessionId` — a `vendor` session on the parent's machine, in the
+   * parent's folder, linked to it (`docs/superpowers/specs/2026-09-02-subagents-design.md`).
+   *
+   * No cwd and no target go on the wire: the daemon has the parent's row and inherits from it. No
+   * first message either — the child is opened beside the parent the moment its `created` arrives
+   * ({@link SessionState.subagentToOpen}) with its own composer, which is where the brief is typed.
+   * Unlike {@link Controller.spawn} this does **not** make the new session active: a subagent is
+   * something open next to the conversation, not the conversation.
+   *
+   * A parent the roster does not hold sends nothing and reports a {@link SpawnFailure}.
+   */
+  spawnSubagent(parentSessionId: string, vendor: Vendor): void;
   openSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
   /**
@@ -987,6 +1000,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * fail-safe direction rather than a missing feature.
    */
   const pendingFirstMessages = new Map<string, { text: string; machineId: string | undefined }>();
+  /**
+   * Subagent spawns in flight, `requestId` → the parent that asked.
+   *
+   * Correlated **strictly**, like {@link pendingFirstMessages} and for the same reason: the answer
+   * decides which pane opens beside which chat, and opening a colleague's session next to ours (or
+   * ours next to nothing) is worse than a strip whose buttons stay disabled until a `created` that
+   * names our id arrives. Every daemon this client ships against echoes the id.
+   */
+  const pendingSubagentSpawns = new Map<string, string>();
+  /** Drain a subagent spawn's entry on any answer, and let the strip re-enable its buttons. */
+  function settleSubagentSpawn(requestId: string): void {
+    const parentSessionId = pendingSubagentSpawns.get(requestId);
+    if (parentSessionId === undefined) return;
+    pendingSubagentSpawns.delete(requestId);
+    store.getState().setSubagentSpawning(parentSessionId, false);
+  }
   const nextSpawnRequestId = (): string => {
     const entropy = `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`;
     const requestId = `spawn-${entropy}-${++msgCounter}`;
@@ -2355,6 +2384,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     for (const [requestId, held] of [...pendingFirstMessages]) {
       if (held.machineId === machineId) pendingFirstMessages.delete(requestId);
     }
+    // A subagent spawn is addressed to its parent's machine; that machine leaving is its answer.
+    const sessions = store.getState().sessions;
+    for (const [requestId, parentSessionId] of [...pendingSubagentSpawns]) {
+      if (sessions.get(parentSessionId)?.machineId === machineId) settleSubagentSpawn(requestId);
+    }
   }
 
   /**
@@ -2708,6 +2742,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * wrote.
        */
       if (answeredRequest !== undefined) pendingFirstMessages.delete(answeredRequest);
+      // A refused subagent spawn re-enables the strip that asked for it; the reason lands in the
+      // same banner every other refused spawn uses, below.
+      if (answeredRequest !== undefined) settleSubagentSpawn(answeredRequest);
       // Floored at zero: a correlated refusal is authoritative on its own, so it must not drive the
       // count negative when the fallback gate would not have fired for it.
       spawnsAwaitingAnswer = Math.max(0, spawnsAwaitingAnswer - 1);
@@ -2893,6 +2930,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           sendInput(event.sessionId, first.text);
           if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
         }
+      }
+      /**
+       * A subagent landed: hand it to the shell to open **beside** its parent.
+       *
+       * Strictly by `requestId`, like the draft's message above - the fallback-by-position that
+       * `pendingSpawnRequests` allows itself is for a banner, and this decides which pane opens. Not
+       * `openSession`: that would make the child the active session, and the whole point of a subagent
+       * pane is that the parent stays the conversation the window is about.
+       */
+      if (event.requestId !== undefined && pendingSubagentSpawns.has(event.requestId)) {
+        settleSubagentSpawn(event.requestId);
+        if (!alreadyKnown) store.getState().setSubagentToOpen(event.sessionId);
       }
     }
     // The connection has proved it can route these sessions - see `pendingResume`. Under fan-out
@@ -3445,6 +3494,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // whichever spawn succeeded next - the same mistake the refusal path at `handle` avoids.
         pendingFirstMessages.delete(requestId);
         spawnUndelivered(machineId ?? "local");
+      }
+    },
+    spawnSubagent(parentSessionId, vendor) {
+      const parent = store.getState().sessions.get(parentSessionId);
+      if (parent === undefined) {
+        // Nothing to inherit from and nothing to list the child under, so the daemon would refuse it
+        // too - said here, with the id, rather than as a round trip that ends in the same banner.
+        store.getState().setSpawnFailure({ sessionId: parentSessionId, reason: `unknown parent session ${parentSessionId}` });
+        return;
+      }
+      // Deliberately **not** `selectOnNextCreate`: the child opens beside the parent, not instead of
+      // it (see `subagentToOpen`). The wait and the banner are shared with every other spawn.
+      spawnsAwaitingAnswer += 1;
+      store.getState().setSpawnFailure(undefined);
+      const requestId = nextSpawnRequestId();
+      // Registered before the send, for `spawnTo`'s reason: a direct daemon connection can deliver
+      // the `created` inside `engine.send`.
+      pendingSubagentSpawns.set(requestId, parentSessionId);
+      store.getState().setSubagentSpawning(parentSessionId, true);
+      if (!engine.send({
+        type: "session.spawn", machineId: parent.machineId, vendor, parentSessionId, args: {}, requestId,
+      })) {
+        settleSubagentSpawn(requestId);
+        spawnUndelivered(parent.machineId);
       }
     },
     openSession,

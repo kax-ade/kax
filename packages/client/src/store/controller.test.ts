@@ -2882,6 +2882,93 @@ describe("a draft chat's first message", () => {
   });
 
   /**
+   * `spawnSubagent`: the spawn names the parent and nothing else, and its answer opens the child
+   * **beside** the parent rather than making it the active session.
+   */
+  describe("spawnSubagent", () => {
+    const parent = (): DaemonEventMsg => ({
+      type: "session.list.result",
+      sessions: [{
+        sessionId: "s-parent", machineId: "m-7", vendor: "claude", cwd: "/repo", name: "repo", status: "running",
+        startedAt: "2026-09-02T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
+      }],
+    });
+
+    it("sends a spawn on the parent's machine that names the parent and no folder", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire(parent());
+      controller.openSession("s-parent");
+
+      controller.spawnSubagent("s-parent", "codex");
+
+      const spawn = engine.sent.find((c) => c.type === "session.spawn");
+      expect(spawn).toMatchObject({ machineId: "m-7", vendor: "codex", parentSessionId: "s-parent" });
+      expect(spawn).not.toHaveProperty("cwd");
+      expect(spawn).not.toHaveProperty("target");
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(true);
+      expect(store.getState().spawnFailure).toBeUndefined();
+    });
+
+    it("hands the created child to the shell to open, and leaves the parent active", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire(parent());
+      controller.openSession("s-parent");
+      controller.spawnSubagent("s-parent", "claude");
+
+      engine.fire(createdFor(requestIdOf(engine), "s-child"));
+
+      expect(store.getState().subagentToOpen).toBe("s-child");
+      expect(store.getState().activeSessionId).toBe("s-parent");
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(false);
+    });
+
+    it("ignores a created that answers somebody else's request", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire(parent());
+      controller.spawnSubagent("s-parent", "claude");
+
+      engine.fire(createdFor("spawn-theirs-1", "s-theirs"));
+
+      expect(store.getState().subagentToOpen).toBeUndefined();
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(true);
+    });
+
+    it("re-enables the strip on a refusal and shows the reason", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire(parent());
+      controller.spawnSubagent("s-parent", "claude");
+
+      engine.fire({
+        type: "session.event", sessionId: "s-dead", seq: -1, ts: "2026-09-02T09:30:00.000Z", requestId: requestIdOf(engine),
+        event: { kind: "error", data: { message: "no adapter for vendor claude" } },
+      });
+
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(false);
+      expect(store.getState().subagentToOpen).toBeUndefined();
+      expect(store.getState().spawnFailure?.reason).toBe("no adapter for vendor claude");
+    });
+
+    it("sends nothing for a parent the roster does not hold", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+
+      controller.spawnSubagent("s-nope", "claude");
+
+      expect(engine.sent.filter((c) => c.type === "session.spawn")).toHaveLength(0);
+      expect(store.getState().spawnFailure?.reason).toContain("s-nope");
+    });
+  });
+
+  /**
    * **A refused spawn does not send the message, and does not clear the draft.**
    *
    * The failure notice is already on screen; the one thing that must survive a spawn that failed is
