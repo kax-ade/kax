@@ -644,6 +644,82 @@ mod codex {
         );
     }
 
+    /// **new** — the same process moved on to another thread between the snapshot and the stop
+    /// (an interactive `codex` after `/new`). The conversation the reader asked about is free, and
+    /// the pid now holds a *different* one, so signalling it would end the wrong conversation.
+    /// The stop reports success and signals nothing.
+    #[tokio::test]
+    async fn does_not_signal_a_pid_that_has_moved_on_to_another_thread() {
+        let dir = locks(&["thread-a.lock"]);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = CodexLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                holders: Box::new(|_| Some(vec![4242])),
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        probes.refresh().await;
+        let occupant = probes.occupant_of(Vendor::Codex, "thread-a").expect("occupant");
+        assert_eq!(occupant.pid, Some(4242));
+
+        // Between the snapshot and the click: A released, B taken, same pid.
+        std::fs::remove_file(dir.join("thread-a.lock")).unwrap();
+        dir.write("thread-b.lock", "");
+
+        assert_eq!(probes.stop(Vendor::Codex, &occupant).await, None);
+        assert!(
+            stopped.lock().unwrap().is_empty(),
+            "it signalled a process that no longer holds the conversation it was asked about"
+        );
+        // ...and B is still B's: the pid is reported as its occupant, untouched.
+        assert_eq!(
+            probes.occupant_of(Vendor::Codex, "thread-b").map(|o| o.pid),
+            Some(Some(4242))
+        );
+    }
+
+    /// **new** — a lock directory that cannot be read at stop time is *no answer*, and is refused.
+    /// Reading it as "released" would report a take-over as successful on the strength of a read
+    /// that failed, and the awakening would proceed to a second writer.
+    #[tokio::test]
+    async fn refuses_when_the_lock_directory_cannot_be_read_at_stop_time() {
+        let dir = locks(&["thread-a.lock"]);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = CodexLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                holders: Box::new(|_| Some(vec![4242])),
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        probes.refresh().await;
+        let occupant = probes.occupant_of(Vendor::Codex, "thread-a").expect("occupant");
+
+        std::fs::remove_dir_all(dir.path()).unwrap();
+
+        let refusal = probes
+            .stop(Vendor::Codex, &occupant)
+            .await
+            .expect("a refusal");
+        assert!(refusal.contains("could not read"), "{refusal}");
+        assert!(stopped.lock().unwrap().is_empty());
+    }
+
     /// **new** — the occupant is from an old snapshot; the lock it named is gone. Nothing to do.
     #[tokio::test]
     async fn reports_success_without_signalling_when_the_lock_is_already_released() {

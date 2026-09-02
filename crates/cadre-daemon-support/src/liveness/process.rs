@@ -342,26 +342,35 @@ mod platform {
                 if rc != ERROR_MORE_DATA && rc != ERROR_SUCCESS {
                     return None;
                 }
-                let mut infos: Vec<RM_PROCESS_INFO> =
-                    vec![RM_PROCESS_INFO::default(); needed as usize];
-                count = needed;
-                if RmGetList(
-                    session,
-                    &mut needed,
-                    &mut count,
-                    infos.as_mut_ptr(),
-                    &mut reasons,
-                ) != ERROR_SUCCESS
-                {
-                    return None;
+                // The set of holders can grow between the sizing call and the filling one, in
+                // which case the second call answers `ERROR_MORE_DATA` with a new `needed`. A
+                // few rounds cover that; a file whose holders keep growing faster than this can
+                // ask is not a lock file, and `None` is the right answer for it.
+                let mut infos: Vec<RM_PROCESS_INFO> = Vec::new();
+                for _ in 0..4 {
+                    infos.resize(needed as usize, RM_PROCESS_INFO::default());
+                    count = needed;
+                    match RmGetList(
+                        session,
+                        &mut needed,
+                        &mut count,
+                        infos.as_mut_ptr(),
+                        &mut reasons,
+                    ) {
+                        ERROR_SUCCESS => {
+                            infos.truncate(count as usize);
+                            return Some(
+                                infos
+                                    .iter()
+                                    .map(|info| i64::from(info.Process.dwProcessId))
+                                    .collect(),
+                            );
+                        }
+                        ERROR_MORE_DATA => continue,
+                        _ => return None,
+                    }
                 }
-                infos.truncate(count as usize);
-                Some(
-                    infos
-                        .iter()
-                        .map(|info| i64::from(info.Process.dwProcessId))
-                        .collect(),
-                )
+                None
             })();
             RmEndSession(session);
             result
@@ -394,9 +403,18 @@ mod platform {
 
     /// Who has `path` open, by walking `/proc/<pid>/fd` — the same read `lsof` does on Linux.
     ///
-    /// Only this user's processes are readable there, which is the right scope: a Codex the
-    /// reader can take over is one they own. Compared canonically on both sides, since a lock
-    /// taken through a symlinked home would otherwise never match its own fd target.
+    /// **A process this walk cannot look inside is skipped, and the answer is still `Some`.**
+    /// That is deliberate and it is the scope, not a hole in it: `/proc/<pid>/fd` is readable
+    /// only for the caller's own processes, so an unreadable one belongs to another user — and
+    /// a Codex another user is running is not one this reader could stop anyway. Answering
+    /// `None` whenever any pid on the box was somebody else's would blind the probe on every
+    /// multi-user machine, for processes it was never going to name. A per-fd `read_link` that
+    /// fails is an fd closed mid-walk, which is the same non-answer.
+    ///
+    /// Compared canonically on both sides, since a lock taken through a symlinked home would
+    /// otherwise never match its own fd target. A path that will not canonicalize is a lock
+    /// that vanished before the question was asked, and `None` ("could not ask") is the honest
+    /// answer for it rather than an empty list.
     #[cfg(target_os = "linux")]
     pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
         let wanted = std::fs::canonicalize(path).ok()?;
@@ -429,8 +447,12 @@ mod platform {
             .arg(path)
             .output()
             .ok()?;
-        // `lsof` exits 1 when nothing holds the file, with empty output; that is an answer, not a
-        // failure. A missing binary is the `ok()?` above.
+        // `lsof` exits 0 with holders listed and 1 when nothing holds the file; both are answers.
+        // Anything else - a permission failure, an argument it did not like - is not, and must not
+        // be read as "nobody holds it". A missing binary is the `ok()?` above.
+        if !matches!(output.status.code(), Some(0 | 1)) {
+            return None;
+        }
         Some(
             String::from_utf8_lossy(&output.stdout)
                 .lines()

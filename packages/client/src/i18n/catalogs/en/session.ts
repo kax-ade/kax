@@ -33,10 +33,9 @@ export const session = {
      * is the answer.
      */
     composerResumes:
-      "This is a {{vendor}} session that has exited - it was run to completion or closed, and "
-      + "nothing is running it now. You can resume it here in CADRE: sending a message starts "
-      + "{{vendor}} again on this same conversation, and it continues from where it left off. "
-      + "Nothing is forked and nothing is lost.",
+      "This is a {{vendor}} session that has exited - nothing is running it now. You can resume it "
+      + "here in CADRE: sending a message starts {{vendor}} again on this same conversation, and it "
+      + "continues from where it left off. Nothing is forked and nothing is lost.",
     resumesAria: "session resumes on send",
     /**
      * The one conversation that really cannot be continued, phrased as what to do instead.
@@ -95,16 +94,26 @@ export const session = {
       "Another program outside CADRE is running this conversation right now (process {{pid}}, "
       + "working in {{cwd}}), so it is read-only here.",
     takeOverStopsProcess: "Take over (stops that process)",
+    /**
+     * "Cannot be asked" is there for Windows, where the daemon refuses outright rather than asking
+     * (`DefaultProcessProbe::request_stop` returns false: the only stop the platform offers kills
+     * a process mid-write). The sentence has to be true on both platforms, and "asks it to exit"
+     * alone is not.
+     */
     takeOverPidCaveat:
       "Taking over asks process {{pid}} to finish what it is writing and exit, then continues this "
-      + "conversation in CADRE. If it will not exit, CADRE leaves it alone and tells you.",
+      + "conversation in CADRE. If it cannot be asked, or will not exit, CADRE leaves it running "
+      + "and tells you.",
     /**
      * Found but not identified. "Cannot tell which one" is the honest limit and it stays, but it
      * is no longer the whole sentence: the reader is told what it means for them (read-only) and,
      * in the caveat, what they can do about it (close it there, then take over here).
+     *
+     * "Appears to be", not "is": what CADRE has is the vendor's own writer lock with no process
+     * behind it that CADRE could name - and a lock left behind by a crash looks exactly the same.
      */
     occupiedUnnamed:
-      "Another program outside CADRE is running this conversation right now, but CADRE cannot "
+      "Another program outside CADRE appears to be running this conversation, but CADRE cannot "
       + "tell which one, so it is read-only here.",
     takeOverCta: "Take over",
     takeOverUnnamedCaveat:

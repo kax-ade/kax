@@ -2,7 +2,7 @@
 export const session = {
   sessionPanel: {
     composerResumes:
-      "这是一个已经退出的 {{vendor}} 会话——它已运行完毕或被关闭，当前没有任何进程在运行它。你可以在 CADRE 中直接恢复：发送消息会在同一段对话上重新启动 {{vendor}}，从中断处接着进行。不会分叉，也不会丢失任何内容。",
+      "这是一个已经退出的 {{vendor}} 会话——当前没有任何进程在运行它。你可以在 CADRE 中直接恢复：发送消息会在同一段对话上重新启动 {{vendor}}，从中断处接着进行。不会分叉，也不会丢失任何内容。",
     resumesAria: "发送即恢复会话",
     composerNoAdoption:
       "{{vendor}} 对话一旦停止，CADRE 就无法重新启动它：{{vendor}} 通过 Agent Client Protocol 驱动，而 CADRE 的 ACP 驱动只能开启新对话，无法重新进入既有对话。请在此文件夹中新建一个 {{vendor}} 会话——它从第一轮起就归 CADRE 管理。",
@@ -22,8 +22,8 @@ export const session = {
       "CADRE 之外的另一个程序正在运行这段对话（进程 {{pid}}，工作目录 {{cwd}}），因此这里只能只读查看。",
     takeOverStopsProcess: "接管（会停止该进程）",
     takeOverPidCaveat:
-      "接管会请求进程 {{pid}} 写完当前内容后退出，然后在 CADRE 中继续这段对话。若它不肯退出，CADRE 不会强行处理，并会告知你。",
-    occupiedUnnamed: "CADRE 之外的另一个程序正在运行这段对话，但 CADRE 无法判断是哪一个进程，因此这里只能只读查看。",
+      "接管会请求进程 {{pid}} 写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并告知你。",
+    occupiedUnnamed: "CADRE 之外的另一个程序似乎正在运行这段对话，但 CADRE 无法判断是哪一个进程，因此这里只能只读查看。",
     takeOverCta: "接管",
     takeOverUnnamedCaveat: "由于 CADRE 无法判断是哪个进程，它不会替你停止任何东西。请先在那个程序里关闭这段对话，再回到这里接管。",
     holderIsYou: "键盘在你手中",

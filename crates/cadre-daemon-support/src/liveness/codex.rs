@@ -108,13 +108,23 @@ impl CodexLiveness {
         self.snapshot.read().expect("codex snapshot").clone()
     }
 
-    /// How many of the held locks this pid holds. One is a conversation; more is a program.
-    fn locks_held_by(&self, pid: i64) -> usize {
+    /// The threads this pid holds the lock for, or `None` when the directory could not be read.
+    ///
+    /// `None` and an empty list are different answers and `stop` treats them differently: an
+    /// empty list is "released, nothing to stop", and an unreadable directory is "cannot say",
+    /// which is a reason to refuse rather than to report success.
+    fn threads_held_by(&self, pid: i64) -> Option<Vec<String>> {
         match self.snapshot() {
             RegistrySnapshot::Known { live } => {
-                live.values().filter(|entry| entry.pid == pid).count()
+                let mut held: Vec<String> = live
+                    .values()
+                    .filter(|entry| entry.pid == pid)
+                    .map(|entry| entry.session_id.clone())
+                    .collect();
+                held.sort();
+                Some(held)
             }
-            RegistrySnapshot::Unknown { .. } => 0,
+            RegistrySnapshot::Unknown { .. } => None,
         }
     }
 }
@@ -256,26 +266,48 @@ impl LivenessProbe for CodexLiveness {
             ));
         }
 
-        // **Re-verified before anything is signalled.** The occupant came from a snapshot that may
-        // be seconds old; if that lock was released and its thread re-taken by another process in
-        // the interval, signalling the old pid would end an unrelated program.
+        // **Re-verified before anything is signalled, against the thread and not just the pid.**
+        // The occupant names a pid and nothing else - `SessionOccupant` carries no thread id - so
+        // the snapshot it was read from is what says *which* conversation that pid was holding.
+        // Read that first, then refresh, then require the pid to still hold the same thread:
+        //
+        // - the lock released and nothing new taken: nothing to stop, and nothing is signalled;
+        // - the same process moved on to another thread (an interactive `codex` after `/new`):
+        //   this conversation is free, and stopping the pid would end the *other* one;
+        // - the pid reused by an unrelated program: it holds no codex lock at all, so it is
+        //   never signalled - which is the check `procStart` does for Claude, done with the lock.
+        //
+        // The pre-refresh set has to name exactly one thread, or there is no way to know which of
+        // them the reader meant; two or more falls through to the same refusal as below.
+        let before = self.threads_held_by(pid);
         self.refresh().await;
-        match self.locks_held_by(pid) {
-            0 => return None, // already gone; nothing to stop
-            1 => {}
-            // **One process, many conversations — the Codex desktop app.** Its `app-server` holds
-            // every open thread's lock (measured: pid 101676 held the lock this feature was
-            // written against, and is the app). Stopping it would end all of them to free one,
-            // which is not what the reader asked for and not something to do on their behalf.
-            others => {
-                return Some(format!(
-                    "pid {pid} is running {} other codex conversation{} as well as this one, so \
-                     stopping it would end those too — close this conversation in that codex \
-                     instead, then try again",
-                    others - 1,
-                    if others - 1 == 1 { "" } else { "s" }
-                ))
-            }
+        let Some(after) = self.threads_held_by(pid) else {
+            // An unreadable directory is *no answer*, not an empty one. Reporting success here
+            // would let the take-over proceed to a second writer on the strength of a read that
+            // failed, so it is refused - the one place `Unknown` is not read as `dead`.
+            return Some(format!(
+                "CADRE could not read codex's lock directory ({}) to confirm what pid {pid} is \
+                 running, so it will not stop it — check the directory and try again",
+                self.dir.display()
+            ));
+        };
+        // No earlier read to compare against (a stop asked for before the first refresh, which
+        // the daemon never does): the fresh read is the only word on what the pid holds.
+        let before = before.unwrap_or_else(|| after.clone());
+        let thread = match before.as_slice() {
+            [] => return None, // released before the stop was asked for; nothing to stop
+            [thread] => thread,
+            others => return Some(holds_others(pid, others.len())),
+        };
+        if !after.iter().any(|held| held == thread) {
+            return None; // released in the interval; whatever the pid runs now is not this
+        }
+        // **One process, many conversations — the Codex desktop app.** Its `app-server` holds
+        // every open thread's lock (measured: pid 101676 held the lock this feature was written
+        // against, and is the app). Stopping it would end all of them to free one, which is not
+        // what the reader asked for and not something to do on their behalf.
+        if after.len() > 1 {
+            return Some(holds_others(pid, after.len()));
         }
 
         stop_pid(
@@ -286,6 +318,17 @@ impl LivenessProbe for CodexLiveness {
         )
         .await
     }
+}
+
+/// The refusal for a pid that holds `held` thread locks, `held >= 2`.
+fn holds_others(pid: i64, held: usize) -> String {
+    let others = held - 1;
+    format!(
+        "pid {pid} is running {others} other codex conversation{} as well as this one, so \
+         stopping it would end those too — close this conversation in that codex instead, then \
+         try again",
+        if others == 1 { "" } else { "s" }
+    )
 }
 
 /// Dispatch to the probe that owns a vendor. Refreshes all of them; the roster spans vendors.
