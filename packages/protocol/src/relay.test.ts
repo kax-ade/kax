@@ -129,6 +129,33 @@ describe("relay schemas", () => {
     expect(MachineInfo.safeParse({ ...base, pathStyle: "vms" }).success).toBe(true);
   });
 
+  /**
+   * Who owns a machine, which is how a **mirrored** session's turns get a speaker at all: the vendor
+   * transcript files record no author, and only the owner can reach that host's keyboard.
+   *
+   * The two absences are independent and both have to survive, because they mean different things
+   * to the reader. No `ownerUserId` is a relay too old to say (never "unowned"); an `ownerUserId`
+   * with no `ownerName` is an owner whose user row the relay could not read, and the id alone is
+   * still worth having — a reader compares it against their own to decide whether the words are
+   * theirs, which works with no name at all.
+   */
+  it("carries a machine's owner, and survives either half being absent", () => {
+    const base = { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-10T12:00:00.000+00:00" };
+    expect(MachineInfo.parse(base).ownerUserId).toBeUndefined();
+    expect(MachineInfo.parse(base).ownerName).toBeUndefined();
+
+    const named = { ...base, ownerUserId: "u-2", ownerName: "Grace" };
+    expect(MachineInfo.parse(named)).toEqual({ ...named, capabilities: [] });
+
+    const nameless = { ...base, ownerUserId: "u-2" };
+    expect(MachineInfo.parse(nameless).ownerUserId).toBe("u-2");
+    expect(MachineInfo.parse(nameless).ownerName).toBeUndefined();
+
+    // An empty id is not an owner. `UserId` is `.min(1)`, so this is refused rather than admitted as
+    // a machine owned by "" -- which a reader with no id of their own could have matched against.
+    expect(MachineInfo.safeParse({ ...base, ownerUserId: "" }).success).toBe(false);
+  });
+
   it("accepts uplink messages", () => {
     const hello = {
       type: "uplink.hello",

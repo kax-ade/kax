@@ -3184,6 +3184,12 @@
         "lastSeenAt": {
           "$ref": "#/$defs/Timestamp"
         },
+        "ownerUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "ownerName": {
+          "type": "string"
+        },
         "capabilities": {
           "type": "array",
           "items": {

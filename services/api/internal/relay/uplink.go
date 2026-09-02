@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"time"
@@ -750,10 +751,23 @@ type MachineInfo struct {
 	// NameOverridden says whether Name is this workspace's choice rather than DefaultName. Sent
 	// unconditionally rather than `omitempty`, because `false` is a real answer here and dropping
 	// the key would make "not overridden" indistinguishable from "relay too old to know".
-	NameOverridden bool     `json:"nameOverridden"`
-	Online         bool     `json:"online"`
-	LastSeenAt     string   `json:"lastSeenAt"`
-	Capabilities   []Vendor `json:"capabilities"`
+	NameOverridden bool   `json:"nameOverridden"`
+	Online         bool   `json:"online"`
+	LastSeenAt     string `json:"lastSeenAt"`
+	// OwnerUserID and OwnerName are who owns this machine. **Not the disclosure
+	// `GET /machines/{id}/owner` withholds** -- that route is owner-only because it serves the key
+	// material a daemon seals grants to, and this is a name and an id sent only to principals
+	// `ListMachinesForUser` already admits. A mirrored session records no author (the vendor
+	// transcript files carry none) and only the owner can reach that machine's keyboard, so this is
+	// what lets a reader be told whose words they are.
+	//
+	// Both `omitempty`, and the empties mean different things a reader must not conflate: an empty
+	// OwnerUserID is a machine row with no owner at all (only the fixtures have one), while an
+	// empty OwnerName is an owner whose user row could not be read. Neither is an error here --
+	// see `ownerNames.of`.
+	OwnerUserID  string   `json:"ownerUserId,omitempty"`
+	OwnerName    string   `json:"ownerName,omitempty"`
+	Capabilities []Vendor `json:"capabilities"`
 	// Adapters is omitted entirely when the machine never advertised modes. Never `[]` in that
 	// case: `omitempty` on a nil slice drops the key, which is the only spelling that means "not
 	// advertised" identically on both implementations.
@@ -770,7 +784,7 @@ type MachineInfo struct {
 
 // toMachineInfo is `advertisements.ts`'s builder: the one place a MachineInfo is made, so the
 // registry broadcast and any future REST list cannot drift apart.
-func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool) MachineInfo {
+func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool, ownerName string) MachineInfo {
 	capabilities := advertised.Capabilities
 	if capabilities == nil {
 		capabilities = []Vendor{}
@@ -786,6 +800,8 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 		// UTC with a `Z` offset, which is what `new Date(ms).toISOString()` produces and what
 		// `Timestamp`'s `{offset:true}` requires. Millisecond precision, matching the column.
 		LastSeenAt:   machine.LastSeenAt.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+		OwnerUserID:  machine.OwnerUserID,
+		OwnerName:    ownerName,
 		Capabilities: capabilities,
 		Adapters:     advertised.Adapters,
 		// Copied verbatim and never interpreted, exactly as `adapters` is: which models a machine
@@ -794,6 +810,46 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 		Models:    advertised.Models,
 		PathStyle: advertised.PathStyle,
 	}
+}
+
+// ownerNames resolves the display name `MachineInfo.OwnerName` carries, memoized across one batch.
+//
+// The memo is the reason this is a type rather than a function. `GET /machines` builds a row per
+// machine and a person's machines almost all share an owner, so a per-row read would be the same
+// statement N times for one answer. A batch is short-lived by construction -- one request, or one
+// broadcast -- which is also what makes the staleness question moot: nothing here outlives the
+// response it is building.
+//
+// **A failed lookup is an empty name, never an error.** A missing user row is a real state (an
+// owner deleted while their machine survives, and the fixtures' unowned machines), and the
+// alternative is a roster that fails to load because one display name could not be read. The
+// posture matches `permission_routes.go`, which skips a row whose user is gone rather than failing
+// the pane, and `server.go`'s presence join, which falls back rather than refusing.
+type ownerNames struct {
+	store Store
+	seen  map[string]string
+}
+
+func newOwnerNames(store Store) *ownerNames {
+	return &ownerNames{store: store, seen: map[string]string{}}
+}
+
+// of answers the display name for a machine's owner, or "" when there is none to have.
+func (o *ownerNames) of(ctx context.Context, machine Machine) string {
+	if machine.OwnerUserID == "" {
+		return ""
+	}
+	if name, cached := o.seen[machine.OwnerUserID]; cached {
+		return name
+	}
+	name, err := o.store.FindUserDisplayName(ctx, machine.OwnerUserID)
+	if err != nil {
+		// Cached as empty deliberately: a batch that could not read this owner once will not read
+		// it on the next row either, and retrying per machine turns one missing row into N queries.
+		name = ""
+	}
+	o.seen[machine.OwnerUserID] = name
+	return name
 }
 
 // MachineAdvertisement is what one machine's uplink last said it can run. See

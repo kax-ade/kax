@@ -33,6 +33,32 @@ export interface ViewerIdentity {
    * conservative answer as before.
    */
   ownsUnattributed?: boolean;
+  /**
+   * Who typed an **unattributed** turn, when that can be established from outside the transcript.
+   *
+   * The machine's owner, in practice, and the inference is the machine's rather than the message's:
+   * a mirrored session's turns were typed at that host's keyboard, and CADRE sharing is relay-level
+   * -- a grantee is given `fs.*` and session access, never a shell -- so the only person who can
+   * have typed them is the person who owns the host. `MachineInfo.ownerUserId`/`ownerName` is where
+   * that comes from; `SessionPanel` is the only caller that can answer it.
+   *
+   * # Why this is not simply folded into `ownsUnattributed`
+   *
+   * They answer different questions and one of them has a third state. `ownsUnattributed` is a
+   * boolean the *layout* consumes -- which fill, which claim of authorship -- and its false branch
+   * has always meant "not established as yours" rather than "somebody else's". This is the name to
+   * print, and it is absent in three unrelated situations: a viewer with no session (the archive
+   * reader), a relay too old to send the field, and an owner row the relay could not read. All
+   * three fall back to the label that says only what is known.
+   *
+   * **Left undefined when the owner is the reader.** Not an oversight: the reader's own turns are
+   * already `ownsUnattributed`, and letting the name through would print their display name where
+   * the transcript says `You`. The precedence rule that a real name beats `you` (see
+   * `humanSpeaker`) is about *attributed* turns in a shared session, where a column mixing "You"
+   * with everyone else's names disagrees with every other participant's copy. A mirrored session
+   * has exactly one human in it and no such column.
+   */
+  unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
 }
 
 const ViewerContext = createContext<ViewerIdentity>({});
@@ -40,11 +66,31 @@ const ViewerContext = createContext<ViewerIdentity>({});
 export function ViewerProvider({
   userId,
   ownsUnattributed = false,
+  unattributedAuthor,
   children,
 }: ViewerIdentity & { children: ReactNode }) {
-  // Memoized on the two primitives: a fresh object per render would re-render every consumer of
-  // the context on every store tick, which for a transcript is every streamed line.
-  const value = useMemo(() => ({ userId, ownsUnattributed }), [userId, ownsUnattributed]);
+  /*
+    Memoized on **primitives**, never on `unattributedAuthor` itself: a fresh object per render
+    would re-render every consumer of the context on every store tick, which for a transcript is
+    every streamed line -- and a caller that builds the author inline (`{ userId, name }`) hands us
+    a new object each time, so depending on it directly would defeat the memo without looking like
+    it. Destructured to the two strings the value is actually built from.
+  */
+  const authorUserId = unattributedAuthor?.userId;
+  const authorName = unattributedAuthor?.name;
+  const value = useMemo(
+    () => ({
+      userId,
+      ownsUnattributed,
+      // Rebuilt rather than forwarded, so the identity of the context value tracks the strings.
+      // Dropped entirely when neither half is known: `useUserTurn` then sees the same `undefined`
+      // an archive reader gives it.
+      ...(authorUserId !== undefined || authorName !== undefined
+        ? { unattributedAuthor: { userId: authorUserId, name: authorName } }
+        : {}),
+    }),
+    [userId, ownsUnattributed, authorUserId, authorName],
+  );
   return <ViewerContext.Provider value={value}>{children}</ViewerContext.Provider>;
 }
 

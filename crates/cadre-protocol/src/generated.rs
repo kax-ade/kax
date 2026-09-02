@@ -3124,6 +3124,10 @@ pub struct MachineInfo {
     #[serde(rename = "nameOverridden", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub name_overridden: Option<bool>,
     pub online: bool,
+    #[serde(rename = "ownerName", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub owner_name: Option<String>,
+    #[serde(rename = "ownerUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub owner_user_id: Option<UserId>,
     /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
     /// rejecting the enclosing message, matching zod. See `OPEN_ENUMS` in `codegen.rs`.
     ///
