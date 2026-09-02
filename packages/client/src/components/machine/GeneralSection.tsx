@@ -1,11 +1,51 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useController } from "../../react/context.js";
-import { useT } from "../../i18n/index.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
-import { useMachineManageable } from "../MachinePermissionIcon.js";
+import { useMachineAccessState, useMachineManageable, type MachineWriteAccess } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+
+/**
+ * Why the rename is disabled, or `undefined` when it is not — **four refusals, not one**.
+ *
+ * The single sentence this replaces was a permission claim, and it was made in three states where
+ * the relay had claimed nothing at all. A machine's *owner*, against a relay too old to serve
+ * `PATCH /machines/{id}`, was told "only the owner and this workspace's admins can rename it" — a
+ * statement that is both false and unactionable, and the bug this function exists to close.
+ *
+ * The states, in precedence order:
+ *
+ * - **`local`** — no relay in front of this machine. The name is a row on a relay, so there is
+ *   nothing here to rename; `renameMachine` would throw for want of an active server.
+ * - **`unsupported`** — the relay answered about this machine and sent no `defaultName`. A current
+ *   relay always sends one (`toMachineInfo` reads a `NOT NULL` column), so its absence means the
+ *   relay predates renaming — and it has no `PATCH /machines/{id}` either. Detected from the roster
+ *   row rather than from a version, because the row is the thing that actually knows.
+ * - **`checking` / `unknown`** — `GET /machines/access` has not answered, or failed. These are facts
+ *   about the *fetch*, never about the lattice, so neither may be worded as a refusal. `unknown`
+ *   carries a retry, because the access fetch has none of its own and a lock with no way out is a
+ *   dead end — the argument `MachineAccessNotice` makes, which cannot help here: this reader's
+ *   *permission* is `write`, so that notice renders nothing.
+ * - **`denied`** — the relay resolved a role and it was not enough. The only one of the four that is
+ *   a statement about permissions, and now the only one worded as one.
+ *
+ * A pure function so the precedence is testable without mounting anything.
+ */
+export function renameBlock(
+  access: MachineWriteAccess,
+  manageable: boolean,
+  /** `false` when the roster row is present and carries no `defaultName`. See `unsupported`. */
+  relayKnowsRenames: boolean,
+): { key: MessageKey; retry: boolean } | undefined {
+  if (access === "local") return { key: "machine.settings.renameLocal", retry: false };
+  if (!relayKnowsRenames) return { key: "machine.settings.renameUnsupported", retry: false };
+  if (access === "checking") return { key: "machine.settings.accessChecking", retry: false };
+  if (access === "unknown") return { key: "machine.settings.accessUnknown", retry: true };
+  if (!manageable) return { key: "machine.settings.renameDenied", retry: false };
+  return undefined;
+}
 
 /**
  * **What this workspace calls a machine** — the one field, and the reset beside it.
@@ -67,6 +107,15 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
   */
   const defaultName = machine?.defaultName === "" ? undefined : machine?.defaultName;
   const overridden = machine?.nameOverridden ?? false;
+  /*
+    Absent `defaultName` means "too old to rename" only once there is a row to have carried it. A
+    machine whose roster entry has not arrived yet has said nothing either way, and calling that an
+    old relay would greet every page open with the wrong sentence.
+  */
+  const relayKnowsRenames = machine === undefined || defaultName !== undefined;
+  const access = useMachineAccessState(machineId);
+  const blocked = renameBlock(access, manageable, relayKnowsRenames);
+  const [rechecking, setRechecking] = useState(false);
 
   const [name, setName] = useState(current);
   const [busy, setBusy] = useState(false);
@@ -145,7 +194,7 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
             aria-label={t("machine.settings.nameAria")}
             className="max-w-xs"
             value={name}
-            disabled={!manageable || busy}
+            disabled={blocked !== undefined || busy}
             onChange={(event) => {
               dirty.current = true;
               setName(event.target.value);
@@ -155,8 +204,8 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
             type="submit"
             variant="outline"
             aria-label={t("machine.settings.renameAria")}
-            disabled={!manageable || busy || !changed}
-            title={manageable ? undefined : t("machine.settings.renameDenied")}
+            disabled={blocked !== undefined || busy || !changed}
+            title={blocked === undefined ? undefined : t(blocked.key)}
           >
             {t("machine.settings.rename")}
           </Button>
@@ -170,7 +219,7 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
               type="button"
               variant="ghost"
               aria-label={t("machine.settings.resetNameAria")}
-              disabled={!manageable || busy}
+              disabled={blocked !== undefined || busy}
               onClick={() => void submit(null)}
             >
               {t("machine.settings.resetName")}
@@ -193,12 +242,37 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
           for the reader this line is for is `write` -- so it renders nothing, and they would be left
           with a greyed-out field and no reason at all. A disabled control with no addressee reads as
           a broken page rather than as a permission, which is the argument that notice itself makes.
+
+          Which sentence it is comes from `renameBlock`, because "you may not" was being said in
+          three states where nothing had refused anything.
         */}
-        {manageable ? null : (
+        {blocked === undefined ? null : (
           <p role="status" className="text-xs text-muted-foreground">
-            {t("machine.settings.renameDenied")}
+            {t(blocked.key)}
           </p>
         )}
+        {/*
+          The way out of `unknown`, which is otherwise a lock with no key: the access fetch has no
+          automatic retry by design, so the surface the missing answer inconveniences is the one that
+          asks again. Same seam and same swallowed failure as `MachineAccessNotice`'s button -- a
+          retry that fails again lands the reader back on the same sentence, which is the honest
+          rendering rather than a second voice saying it.
+        */}
+        {blocked?.retry === true ? (
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={rechecking}
+              onClick={() => {
+                setRechecking(true);
+                void controller.refreshMachineAccess().finally(() => { setRechecking(false); });
+              }}
+            >
+              {t("machine.settings.accessRetry")}
+            </Button>
+          </div>
+        ) : null}
         {error === undefined ? null : (
           <p aria-label={t("machine.settings.renameErrorAria")} className="text-xs text-destructive">
             {error}
@@ -209,6 +283,28 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
             {t("machine.settings.renameSaved")}
           </p>
         ) : null}
+      </div>
+
+      {/*
+        **The machine's own name, as a field of its own.**
+
+        It was only ever inside the helper sentence above, which reads as prose about a rule rather
+        than as the value it names -- and the value is half the model: this is what every workspace
+        that has not renamed the machine is called, and it is what Reset returns to. Somebody who has
+        just set it in Settings > Connection comes here to see that it took.
+
+        Read-only, and pointing at where it *is* set rather than offering a second editor: it lives
+        in the daemon's own config, so the only place it can be written is the app running on that
+        box. Two editors for one value is how they come to disagree.
+      */}
+      <div className="flex flex-col gap-1">
+        <Label className="text-xs font-medium text-muted-foreground">
+          {t("machine.settings.defaultNameLabel")}
+        </Label>
+        <p aria-label={t("machine.settings.defaultNameAria")} className="text-sm">
+          {defaultName ?? t("machine.settings.defaultNameUnknown")}
+        </p>
+        <span className="text-[10px] text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
       </div>
     </div>
   );
