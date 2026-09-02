@@ -839,9 +839,7 @@ impl State {
         let Some(summary) = self.summaries.get(session_id) else {
             return SessionState::Dead;
         };
-        if self.origins.get(session_id) == Some(&Origin::Spawned)
-            || self.conversation_of.contains_key(session_id)
-        {
+        if self.executes(session_id) {
             return if summary.status == SessionStatus::Running {
                 SessionState::Alive
             } else {
@@ -855,12 +853,24 @@ impl State {
         }
     }
 
+    /// Is this conversation one **this daemon** executes — the first of [`Self::state_of`]'s two
+    /// questions, on its own?
+    ///
+    /// True for a session CADRE spawned and for a discovered one it has since awakened or taken
+    /// over. It is an ownership fact rather than a liveness one: a spawned session whose process
+    /// has exited still answers `true` here and reads `dead` through `status`. Kept separate from
+    /// `state_of` because the update prompt needs exactly this half — what a restart of this
+    /// daemon would kill — and must not be answered `occupied` for the terminals a restart leaves
+    /// alone.
+    pub(crate) fn executes(&self, session_id: &str) -> bool {
+        self.origins.get(session_id) == Some(&Origin::Spawned)
+            || self.conversation_of.contains_key(session_id)
+    }
+
     /// What occupies a session this daemon does not execute, or `None` for "nothing I can see".
     pub fn occupant_of(&self, session_id: &str) -> Option<SessionOccupant> {
         let summary = self.summaries.get(session_id)?;
-        if self.origins.get(session_id) == Some(&Origin::Spawned)
-            || self.conversation_of.contains_key(session_id)
-        {
+        if self.executes(session_id) {
             return None;
         }
         let native_id = self
