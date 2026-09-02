@@ -24,6 +24,18 @@
         "userAgent"
       ]
     },
+    "ClientRequest|mcpServerStatus/list|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|mcpServerStatus/list|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "data"
+      ]
+    },
     "ClientRequest|model/list|params": {
       "alternatives": 1,
       "present": true,
@@ -152,6 +164,17 @@
       ]
     },
     "ServerNotification|item/started|result": {
+      "present": false
+    },
+    "ServerNotification|mcpServer/startupStatus/updated|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "name",
+        "status"
+      ]
+    },
+    "ServerNotification|mcpServer/startupStatus/updated|result": {
       "present": false
     },
     "ServerNotification|thread/started|params": {
@@ -316,6 +339,32 @@
         "string"
       ]
     },
+    "ClientRequest|mcpServerStatus/list|params|detail": {
+      "present": true,
+      "stringValues": [
+        "full",
+        "toolsAndAuthOnly"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|mcpServerStatus/list|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|mcpServerStatus/list|result|data": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
     "ClientRequest|model/list|result|data": {
       "present": true,
       "stringValues": [],
@@ -342,6 +391,14 @@
         "null",
         "object",
         "string"
+      ]
+    },
+    "ClientRequest|thread/resume|params|config": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
       ]
     },
     "ClientRequest|thread/resume|params|cwd": {
@@ -385,6 +442,14 @@
         "null",
         "object",
         "string"
+      ]
+    },
+    "ClientRequest|thread/start|params|config": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
       ]
     },
     "ClientRequest|thread/start|params|cwd": {
@@ -537,6 +602,43 @@
         "subAgentActivity",
         "userMessage",
         "webSearch"
+      ],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|mcpServer/startupStatus/updated|params|error": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ServerNotification|mcpServer/startupStatus/updated|params|failureReason": {
+      "present": true,
+      "stringValues": [
+        "reauthenticationRequired"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ServerNotification|mcpServer/startupStatus/updated|params|name": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|mcpServer/startupStatus/updated|params|status": {
+      "present": true,
+      "stringValues": [
+        "cancelled",
+        "failed",
+        "ready",
+        "starting"
       ],
       "types": [
         "string"

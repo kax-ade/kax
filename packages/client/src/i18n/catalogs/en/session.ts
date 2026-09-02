@@ -671,6 +671,43 @@ export const session = {
     stop: "Stop the loop",
   },
 
+  /**
+   * The session's MCP servers: the one-line strip above the composer and the column it opens.
+   * Read-only in this cut — every string describes what a vendor reported, none offers to change it.
+   */
+  mcp: {
+    stripAria: "MCP servers",
+    /** The strip's whole sentence when nothing is wrong. */
+    connected_one: "{{count}} MCP server connected",
+    connected_other: "{{count}} MCP servers connected",
+    /** Appended when some are not: `2 MCP servers connected · 1 failed`. */
+    broken_one: "{{count}} failed",
+    broken_other: "{{count}} failed",
+    pending_one: "{{count}} starting",
+    pending_other: "{{count}} starting",
+    /** Nothing connected yet and nothing broken — everything still starting. */
+    noneYet: "No MCP servers connected",
+    open: "Show the MCP servers",
+    paneTitle: "MCP servers",
+    /** No session in front of the column. */
+    noSession: "Open a session to see its MCP servers.",
+    /** A session the vendor has said nothing about — PTY mode, an older daemon, a mirror. */
+    unknown: "This session has not reported its MCP servers.",
+    unknownHint: "Claude reports them on start in SDK mode; a terminal-mode or mirrored session does not.",
+    /** The vendor said: none. */
+    none: "This session has no MCP servers.",
+    statusConnected: "connected",
+    statusPending: "starting",
+    statusFailed: "failed",
+    statusNeedsAuth: "needs sign-in",
+    statusDisabled: "disabled",
+    originSession: "this session",
+    originVendor: "machine config",
+    tools_one: "{{count}} tool",
+    tools_other: "{{count}} tools",
+    readOnly: "Read-only. Servers are configured where the session was started.",
+  },
+
   transcript: {
     /**
      * The header on a run of the model's reasoning. Deliberately *not* `agent.thinking`, which is

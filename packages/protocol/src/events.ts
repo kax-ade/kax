@@ -910,6 +910,57 @@ export const LoopData = z.object({
 export type LoopData = z.infer<typeof LoopData>;
 
 /**
+ * Where one MCP server stands, in claude's vocabulary — which is adopted rather than invented
+ * because it is the one both vendors can be mapped onto without loss:
+ *
+ * | CADRE        | claude `system/init`  | codex `mcpServer/startupStatus/updated` |
+ * |--------------|-----------------------|-----------------------------------------|
+ * | `pending`    | `pending`             | `starting`                              |
+ * | `connected`  | `connected`           | `ready`                                 |
+ * | `failed`     | `failed`              | `failed`                                |
+ * | `needs-auth` | `needs-auth`          | `failed` + `reauthenticationRequired`   |
+ * | `disabled`   | `disabled`            | `cancelled`                             |
+ *
+ * `pending` is **not a failure**: claude reports a remote server with a cached tool list as pending
+ * until its first call, and a dropped connection returns to pending while it reconnects. An open
+ * enum so a vendor's next state degrades to unknown instead of failing the whole roster.
+ */
+export const McpServerStatus = openEnum(["pending", "connected", "failed", "needs-auth", "disabled"]);
+export type McpServerStatus = z.infer<typeof McpServerStatus>;
+
+/**
+ * Who declared an MCP server: `session` is CADRE's own `SpawnArgs.mcpServers`, `vendor` is the
+ * CLI's ambient configuration (`~/.codex/config.toml`, a `.mcp.json`), which CADRE reads back but
+ * did not write. The split is what lets a client say *your* server failed versus *the machine's*
+ * did — the fix for each is in a different place.
+ */
+export const McpServerOrigin = openEnum(["session", "vendor"]);
+export type McpServerOrigin = z.infer<typeof McpServerOrigin>;
+
+/** One MCP server as the session sees it. */
+export const McpServerState = z.object({
+  name: z.string(),
+  status: McpServerStatus,
+  origin: McpServerOrigin.optional(),
+  /** How many tools it advertises, once connected. Absent when the vendor has not said. */
+  tools: z.number().int().nonnegative().optional(),
+  /** The vendor's own words about a failure, verbatim. Render as text, never as markup. */
+  error: z.string().optional(),
+});
+export type McpServerState = z.infer<typeof McpServerState>;
+
+/**
+ * The `data` of an `mcp_status` event — every MCP server the session has, every time.
+ *
+ * **Complete every time**, as {@link PlanData} is: an empty `servers` means *there are none*, not
+ * *nothing changed*. Sorted by name by the emitter so two rosters compare as arrays.
+ */
+export const McpStatusData = z.object({
+  servers: z.array(McpServerState),
+});
+export type McpStatusData = z.infer<typeof McpStatusData>;
+
+/**
  * The `data` of an `agent_thought_chunk` event — a piece of the model's own reasoning.
  *
  * Text only. ACP's chunk carries a full `ContentBlock` (text, image, audio, embedded

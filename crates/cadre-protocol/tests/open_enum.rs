@@ -180,6 +180,9 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
     // whatever state that vendor invented next, `AutomationSource` because an unknown source must
     // survive to be rendered read-only rather than vanish into `None` and be mistaken for one CADRE
     // owns, and `AutomationOrigin` because a turn nobody typed must still say *something* about
-    // where it came from even when the reader predates the reason.
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 18);
+    // where it came from even when the reader predates the reason, plus the two the MCP roster
+    // adds: `McpServerStatus` because a vendor's next connection state must degrade to unknown
+    // rather than fail the whole roster, and `McpServerOrigin` for the same reason as
+    // `AutomationSource` — an origin nobody recognises still has to render.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 20);
 }

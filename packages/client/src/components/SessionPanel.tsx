@@ -23,6 +23,8 @@ import { QueueStrip } from "./transcript/QueueStrip.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
 import { SubagentStrip } from "./SubagentStrip.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
+import { McpStrip } from "./transcript/McpStrip.js";
+import { openMcpPane } from "../workbench/openMcp.js";
 import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
@@ -1493,6 +1495,12 @@ export function SessionPanel({
           onResume={() => controller.setLoopStatus(sessionId, "active")}
           onStop={() => controller.setLoopStatus(sessionId, "cleared")}
         />
+        {/*
+          Between the loop and the board, by the same rule: the MCP roster is a fact about the
+          session's *equipment*, set at start and rarely changing, so it moves slower than the plan
+          and faster than nothing but the loop. One line — the list is the column it opens.
+        */}
+        <McpStrip events={events} onOpen={() => void openMcpPane()} />
         <AgentBoard events={events} />
         {/*
           Below the board: the plan and the Task-tool rows above are what the *model* decided; these are

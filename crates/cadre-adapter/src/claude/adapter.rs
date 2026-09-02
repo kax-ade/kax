@@ -26,6 +26,7 @@
 //! which the gate silently never fires looks exactly like a session in which no tool needed one.
 //! It is surfaced as an `error` event rather than swallowed.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -337,10 +338,34 @@ impl AgentAdapter for ClaudeAdapter {
         // The pump. Owns the SDK event stream and the correlation table; the session object below
         // only ever *reads* the table, so there is one writer.
         let pending = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
-        tokio::spawn(pump(sdk_events, sink.clone(), Arc::clone(&pending)));
+        let session_mcp: Arc<BTreeSet<String>> = Arc::new(opts.mcp_servers.keys().cloned().collect());
+        tokio::spawn(pump(sdk_events, sink.clone(), Arc::clone(&pending), session_mcp));
 
         Ok((Box::new(ClaudeSdkSession { session, pending, _sink: sink }), events))
     }
+}
+
+/// Stamp each row of an `mcp_status` roster with where its server was declared.
+///
+/// The normalizer cannot do this: it sees the frame and not the spawn request. The rule is by name
+/// — a server CADRE named in `SpawnArgs.mcpServers` is `session`, anything else the CLI reports is
+/// `vendor`. Under this adapter's `--setting-sources=` the second set is *usually* empty (measured:
+/// user-scope `~/.claude.json` servers and a project `.mcp.json` are both excluded by it), but not
+/// always — claude.ai connectors load independently of setting sources, and `cliArgs` may carry a
+/// second `--mcp-config` — so the stamp is decided per row rather than assumed for the frame.
+///
+/// Any event that is not a roster passes through untouched.
+fn stamp_mcp_origin(mut event: crate::types::NormalizedEvent, session_mcp: &BTreeSet<String>) -> crate::types::NormalizedEvent {
+    if event.kind != EventKind::McpStatus {
+        return event;
+    }
+    if let Some(servers) = event.data.get_mut("servers").and_then(serde_json::Value::as_array_mut) {
+        for server in servers {
+            let ours = server.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| session_mcp.contains(name));
+            server["origin"] = json!(if ours { "session" } else { "vendor" });
+        }
+    }
+    event
 }
 
 /// Drain the SDK's event stream onto CADRE's, until the CLI closes.
@@ -353,12 +378,13 @@ async fn pump(
     mut sdk_events: cadre_claude_sdk::Events,
     pump_sink: EventSink,
     pump_pending: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    session_mcp: Arc<BTreeSet<String>>,
 ) {
     while let Some(event) = sdk_events.next().await {
         match event {
             cadre_claude_sdk::Event::Message(msg) => {
                 for ev in normalize_sdk_message(&msg) {
-                    pump_sink.push(ev);
+                    pump_sink.push(stamp_mcp_origin(ev, &session_mcp));
                 }
             }
             cadre_claude_sdk::Event::PermissionRequest(ask) => {
@@ -568,8 +594,11 @@ fn claude_options(executable: String, opts: &SpawnOptions) -> cadre_claude_sdk::
     for (key, value) in &opts.env {
         options = options.env(key, value);
     }
+    // The bare map: `build_args` adds the `{"mcpServers": …}` envelope itself, and adding it here
+    // too registered one server named `mcpServers` and none of the real ones
+    // (`tests::the_mcp_map_reaches_the_command_line_wrapped_exactly_once`).
     if !opts.mcp_servers.is_empty() {
-        options.mcp_servers = Some(json!({ "mcpServers": opts.mcp_servers }));
+        options.mcp_servers = Some(json!(opts.mcp_servers));
     }
     // `cliArgs` is the untyped escape hatch, appended verbatim and last, exactly as the `pty`
     // adapter does — and refused upstream for the identity flags for the same reason.
@@ -729,6 +758,53 @@ mod tests {
         );
     }
 
+    /*
+        **The per-conversation MCP map reaches `--mcp-config` under the key the CLI reads.**
+
+        Two layers each owned "wrap it in `mcpServers`": this function did, and
+        `ClaudeOptions::build_args` does — its field is documented as *the map*, and it adds the
+        envelope itself. The result was `{"mcpServers":{"mcpServers":{…}}}`: one server literally
+        named `mcpServers`, with no `command` and no `url`, and none of the servers the caller
+        actually asked for. Nothing asserted the argv, so a feature the protocol models in full
+        (`SpawnArgs.mcpServers`, `BindingSpec.mcp`, a T1 rebind tier) shipped without ever having
+        registered a server. Parsed back rather than string-compared so key order cannot fail it.
+    */
+    #[test]
+    fn the_mcp_map_reaches_the_command_line_wrapped_exactly_once() {
+        let mut opts = SpawnOptions::new(".");
+        opts.mcp_servers.insert(
+            "weather".into(),
+            serde_json::from_value(json!({
+                "command": "npx",
+                "args": ["-y", "weather-mcp"],
+                "env": { "API_KEY": "k" }
+            }))
+            .unwrap(),
+        );
+        let args = claude_options("/nonexistent/claude".to_string(), &opts).build_args();
+        let at = args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .unwrap_or_else(|| panic!("no --mcp-config in {args:?}"));
+        let config: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        let servers = config["mcpServers"]
+            .as_object()
+            .unwrap_or_else(|| panic!("--mcp-config has no mcpServers object: {config}"));
+        assert_eq!(
+            servers.keys().collect::<Vec<_>>(),
+            ["weather"],
+            "the CLI registers one server per key of mcpServers, so a stray envelope is a bogus \
+             server and a lost real one: {config}"
+        );
+        assert_eq!(servers["weather"]["command"], "npx", "{config}");
+        assert_eq!(servers["weather"]["args"], json!(["-y", "weather-mcp"]), "{config}");
+
+        // And an empty map adds nothing: `--mcp-config` with no servers is noise on the argv.
+        let bare = claude_options("/nonexistent/claude".to_string(), &SpawnOptions::new("."))
+            .build_args();
+        assert!(!bare.iter().any(|a| a == "--mcp-config"), "{bare:?}");
+    }
+
     /// The plumbing between the catalog and the advertisement, which is what turns a filed outcome
     /// into something a client can read.
     ///
@@ -803,7 +879,7 @@ mod tests {
             std::time::Duration::from_millis(50),
         );
         let (sink, mut events) = queue::channel();
-        tokio::spawn(pump(sdk_events, sink, Arc::new(Mutex::new(Default::default()))));
+        tokio::spawn(pump(sdk_events, sink, Arc::new(Mutex::new(Default::default())), Arc::default()));
 
         let mut body = json!({
             "subtype": "can_use_tool",
@@ -851,6 +927,70 @@ mod tests {
         // never sets the field would otherwise have every ask asserting something it never said.
         let raised = prompt_for(json!({})).await;
         assert!(raised.data.get("requiresUserInteraction").is_none(), "{}", raised.data);
+    }
+
+    /*
+        **Who declared each server is stamped on the roster, through the production pump.**
+
+        The frame is `system/init` as the CLI emits it; the spawn request named `weather` and
+        nothing else. `weather` is therefore `session`, and `connector`, which the CLI reports but
+        CADRE never asked for — a claude.ai connector, say, which loads regardless of
+        `--setting-sources` — is `vendor`. The distinction is what lets a client say *your* server
+        failed versus *the machine's*, and the fix for each is in a different place.
+
+        Driven through `pump` rather than by calling `stamp_mcp_origin` directly, for the reason
+        `prompt_for` gives: a helper the pump might not call proves nothing about the events that
+        reach the daemon.
+    */
+    #[tokio::test]
+    async fn the_roster_reaching_the_daemon_says_which_servers_were_cadres() {
+        let (session_stdin, cli_reader) = tokio::io::duplex(1 << 16);
+        let (mut cli_writer, session_stdout) = tokio::io::duplex(1 << 16);
+        drop(cli_reader);
+        let (session, sdk_events) = cadre_claude_sdk::Session::over_streams(
+            session_stdin,
+            session_stdout,
+            None,
+            Arc::new(std::sync::Mutex::new(String::new())),
+            std::time::Duration::from_millis(50),
+        );
+        let (sink, mut events) = queue::channel();
+        let ours: BTreeSet<String> = ["weather".to_string()].into_iter().collect();
+        tokio::spawn(pump(sdk_events, sink, Arc::new(Mutex::new(Default::default())), Arc::new(ours)));
+
+        let frame = json!({
+            "type": "system", "subtype": "init", "session_id": "s-1", "cwd": "/w",
+            "mcp_servers": [
+                { "name": "connector", "status": "connected" },
+                { "name": "weather", "status": "failed" },
+            ],
+            "tools": ["mcp__connector__search"],
+        });
+        {
+            use tokio::io::AsyncWriteExt as _;
+            cli_writer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+            cli_writer.flush().await.unwrap();
+        }
+        let mut raised = Vec::new();
+        for _ in 0..2 {
+            raised.push(
+                tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                    .await
+                    .expect("the pump never forwarded the init frame")
+                    .expect("the event stream closed"),
+            );
+        }
+        drop(session);
+
+        assert_eq!(raised[0].kind, EventKind::Status, "{raised:?}");
+        assert_eq!(raised[1].kind, EventKind::McpStatus, "{raised:?}");
+        assert_eq!(
+            raised[1].data,
+            json!({ "servers": [
+                { "name": "connector", "status": "connected", "tools": 1, "origin": "vendor" },
+                { "name": "weather", "status": "failed", "origin": "session" },
+            ] }),
+        );
     }
 
     #[test]
