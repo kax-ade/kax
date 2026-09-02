@@ -69,6 +69,7 @@ fn claude_args() -> SpawnArgs {
 
 fn spawn_with(args: SpawnArgs) -> ClientCommand {
     ClientCommand::SessionSpawn(SessionSpawn {
+        parent_session_id: None,
         r#type: SessionSpawn::TYPE.to_string(),
         machine_id: "m".to_string(),
         vendor: Vendor::Claude,

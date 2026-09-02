@@ -213,6 +213,7 @@ async fn live_terminal_bytes_cross_the_channel() {
     manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
+                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,

@@ -205,6 +205,25 @@ impl SessionManager {
             return;
         };
 
+        // A subagent's parent, checked before the folder is decided because it is where the folder
+        // may come from. Refused when this daemon has no row for it: a child listed under a parent
+        // nothing can see is a process nobody can find. `summaries` rather than `sessions`, because a
+        // dead or mirrored conversation is a perfectly good thing to delegate from.
+        let parent = match command.parent_session_id.as_deref() {
+            None => None,
+            Some(parent_id) => {
+                let parent = self.inner.with_state(|state| state.summaries.get(parent_id).cloned());
+                match parent {
+                    Some(parent) => Some(parent),
+                    None => {
+                        let message = format!("unknown parent session {parent_id}");
+                        self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+                        return;
+                    }
+                }
+            }
+        };
+
         // `target` resolution (project / worktree). Injected rather than reached for, because the
         // project registry lives in another crate and the manager's only interest in it is one
         // question: which directory, and under which project, does this target name?
@@ -212,6 +231,14 @@ impl SessionManager {
         let mut project_id = None;
         let mut worktree_id = None;
         let mut r#ref = None;
+        // A subagent that names neither a folder nor a target works where its parent works. The
+        // daemon has the parent's row, so it fills the blank rather than making every client rebuild
+        // a spawn target out of a summary. An explicit `cwd` or `target` still wins.
+        if let Some(parent) = parent.as_ref().filter(|_| cwd.is_none() && command.target.is_none()) {
+            cwd = Some(parent.cwd.clone());
+            project_id = parent.project_id.clone();
+            worktree_id = parent.worktree_id.clone();
+        }
         if let (Some(target), Some(resolver)) =
             (command.target.as_ref(), self.inner.deps.resolve_target.clone())
         {
@@ -305,6 +332,17 @@ impl SessionManager {
         if command.vendor == Vendor::Claude {
             args.extra.insert("sessionId".to_string(), Value::String(session_id.clone()));
         }
+        // Recorded **before** `start_managed`, because that is where `apply_session_meta` builds the
+        // child's row and the link has to be in the set for it to land on the `created` this spawn
+        // answers with. Persisted afterwards, and only if the session actually registered — a spawn
+        // the adapter refused leaves an in-memory row the cap evicts first, not a table row.
+        let linked = match parent.as_ref() {
+            Some(parent) => self.inner.with_state(|state| {
+                let now = state.now();
+                state.session_meta.set_parent(&session_id, &parent.session_id, &now)
+            }),
+            None => false,
+        };
         self.start_managed(
             &session_id,
             adapter.as_ref(),
@@ -319,10 +357,14 @@ impl SessionManager {
                 project_id,
                 worktree_id,
                 owner_user_id: Some(owner_user_id),
+                // The archive's lineage field means "forked from", and a subagent is not a fork.
                 parent_session_id: None,
             },
         )
         .await;
+        if linked && self.inner.with_state(|state| state.summaries.contains_key(&session_id)) {
+            self.persist_session_meta(&session_id).await;
+        }
     }
 
     pub(crate) async fn start_managed(

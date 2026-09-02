@@ -238,6 +238,7 @@ async fn spawn_with(options: FakeAdapterOptions, args: SpawnArgs) -> Harness {
     manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
+                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor,
@@ -1219,6 +1220,7 @@ async fn refuses_a_second_live_binding_for_a_conversation_it_is_already_executin
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
+                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
@@ -1759,6 +1761,7 @@ async fn lists_a_managed_session_only_for_its_owning_binding() {
     manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
+                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
