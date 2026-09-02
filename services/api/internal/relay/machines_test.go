@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -447,6 +448,70 @@ func TestAMachinePrincipalSeesOnlyItself(t *testing.T) {
 	gone := harness.call(t, http.MethodGet, "/machines", "machine:m-nope", nil)
 	if gone.Status != http.StatusOK || gone.Body != "[]" {
 		t.Fatalf("an unenrolled machine token got %d %q, want 200 []", gone.Status, gone.Body)
+	}
+}
+
+// A machine's owner is named to everybody the row already reaches, and the point of the case is the
+// **contrast with `/owner`**: the same principal, the same machine, one route refusing and the other
+// answering. That is not an inconsistency to be tidied away. `/owner` serves the key material a
+// daemon seals grants to, so it is owner-only; this is a display name, and a workspace admin who can
+// already read the machine's sessions may be told whose sessions they are.
+//
+// It exists for the mirrored transcript, which records no author at all (the vendor files carry
+// none). Without it the desktop labels somebody's own words as a stranger's.
+func TestTheMachineListNamesEachMachinesOwner(t *testing.T) {
+	harness := newMachineHarness(t)
+
+	listed := harness.call(t, http.MethodGet, "/machines", testAdmin, nil)
+	var visible []MachineInfo
+	listed.json(t, &visible)
+	if len(visible) != 1 {
+		t.Fatalf("a workspace admin sees %v, want one machine", visible)
+	}
+	if visible[0].OwnerUserID != testOwner {
+		t.Errorf("ownerUserId = %q, want %q", visible[0].OwnerUserID, testOwner)
+	}
+	if visible[0].OwnerName != "Owner" {
+		t.Errorf("ownerName = %q, want %q", visible[0].OwnerName, "Owner")
+	}
+
+	// The narrower route, unchanged, for the same caller and machine.
+	refused := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/owner", testAdmin, nil)
+	if refused.Status != http.StatusUnauthorized {
+		t.Errorf("GET /owner answered a workspace admin %d, want 401 -- the key route must stay owner-only",
+			refused.Status)
+	}
+}
+
+// An owner whose user row is gone keeps the id and loses the name, and the listing still loads.
+// Failing the whole roster over one unreadable display name would be the worse trade, and the id is
+// still worth sending: a reader compares it against their own to decide whether the words are
+// theirs, which works with no name at all.
+func TestAnUnreadableOwnerOmitsTheNameAndKeepsTheID(t *testing.T) {
+	harness := newMachineHarnessOver(t, NewFixtureStore(Fixture{
+		Machines: []FixtureMachine{
+			{ID: "m-ghost", OwnerUserID: "u-ghost", WorkspaceID: testWorkspace, Name: "ghost", Shared: true},
+		},
+		WorkspaceMembers: []FixtureMember{{WorkspaceID: testWorkspace, UserID: testAdmin, Role: RoleAdmin}},
+		Users:            []FixtureUser{{ID: testAdmin, DisplayName: "Admin", PublicKey: "pk-admin"}},
+	}))
+
+	listed := harness.call(t, http.MethodGet, "/machines", testAdmin, nil)
+	if listed.Status != http.StatusOK {
+		t.Fatalf("the listing answered %d, want 200 despite the missing owner row", listed.Status)
+	}
+	var visible []MachineInfo
+	listed.json(t, &visible)
+	if len(visible) != 1 || visible[0].OwnerUserID != "u-ghost" {
+		t.Fatalf("visible = %+v, want the ghost-owned machine with its owner id", visible)
+	}
+	if visible[0].OwnerName != "" {
+		t.Errorf("ownerName = %q, want empty", visible[0].OwnerName)
+	}
+	// Omitted rather than sent as `""`: the schema has it optional, and a blank name would render
+	// as an empty speaker heading instead of falling back to the label that says what is known.
+	if strings.Contains(listed.Body, "ownerName") {
+		t.Errorf("an unresolvable ownerName reached the wire: %s", listed.Body)
 	}
 }
 

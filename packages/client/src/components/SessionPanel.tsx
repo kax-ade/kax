@@ -624,6 +624,42 @@ export function SessionPanel({
   const machine = useSessionState(
     useShallow((s) => (session === undefined ? undefined : s.machines.get(session.machineId))),
   );
+  /**
+   * Who typed the turns a transcript does not attribute, and whether that is the reader.
+   *
+   * A mirrored session records no author at all -- the vendor transcript files carry none -- and the
+   * answer comes from the *host* rather than from the message: those turns were typed at that
+   * machine's keyboard, and CADRE sharing is relay-level (a grantee is given `fs.*` and session
+   * access, never a shell), so nobody but the machine's owner can have typed them.
+   * `MachineInfo.ownerUserId`/`ownerName` is the roster row read just above.
+   *
+   * # Two things this fixes, and they are separate
+   *
+   * **`typedHere` was too narrow.** It matches the machine this GUI is connected to directly, which
+   * is the only machine a client with no relay has -- but a second machine you own, reached over one
+   * (§5 fan-out), is just as much yours, and every unattributed turn on it was drawn as a stranger's.
+   * Ownership answers that without a new request, because the roster already carries it.
+   *
+   * **A turn that is not the reader's now has a name.** It used to have only the boolean, and the
+   * label rendered its false branch as "Another person" -- a claim about a third party derived from
+   * a flag that only ever meant "not established as yours".
+   *
+   * # Why the name is withheld exactly when `ownsUnattributed` holds
+   *
+   * That is the condition under which the label says `You`, and printing the reader's own display
+   * name there would be a different change to a different rule. Outside it the owner's name goes
+   * through even when the owner *is* the reader -- an unattributed turn in a session CADRE has since
+   * taken over is one they typed before the takeover, and their name is a better heading for it than
+   * a role noun. See `humanSpeaker` for why `you` is the narrower answer.
+   */
+  const ownerUserId = machine?.ownerUserId;
+  const ownedByReader = ownerUserId !== undefined && userId !== undefined && ownerUserId === userId;
+  const ownsUnattributed =
+    session !== undefined && session.tracked !== true && (typedHere || ownedByReader);
+  const unattributedAuthor =
+    ownerUserId === undefined || ownsUnattributed
+      ? undefined
+      : { userId: ownerUserId, name: machine?.ownerName };
   const terminal = session === undefined
     ? { supported: true }
     : terminalAvailability(machine, session.vendor);
@@ -1343,7 +1379,8 @@ export function SessionPanel({
         disabled={!writable}
         attachments={attachments}
         viewerUserId={userId}
-        ownsUnattributed={typedHere}
+        ownsUnattributed={ownsUnattributed}
+        unattributedAuthor={unattributedAuthor}
         onReachedStart={loadOlder}
       >
         {/*

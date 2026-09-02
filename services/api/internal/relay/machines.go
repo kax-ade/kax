@@ -353,7 +353,7 @@ func (m *MachineRoutes) listMachines(w http.ResponseWriter, r *http.Request, pri
 			m.storeFailure(w, err, "a machine principal's own row")
 			return
 		}
-		writeJSON(w, http.StatusOK, []MachineInfo{m.toInfo(machine)})
+		writeJSON(w, http.StatusOK, []MachineInfo{m.toInfo(ctx, newOwnerNames(m.deps.Store), machine)})
 		return
 	}
 
@@ -362,15 +362,23 @@ func (m *MachineRoutes) listMachines(w http.ResponseWriter, r *http.Request, pri
 		m.storeFailure(w, err, "the machines visible to a user")
 		return
 	}
+	// One memo for the whole list, which is the point of it: a user's machines are usually all
+	// theirs, so this resolves one display name however many rows come back.
+	owners := newOwnerNames(m.deps.Store)
 	infos := make([]MachineInfo, 0, len(machines))
 	for _, machine := range machines {
-		infos = append(infos, m.toInfo(machine))
+		infos = append(infos, m.toInfo(ctx, owners, machine))
 	}
 	writeJSON(w, http.StatusOK, infos)
 }
 
-func (m *MachineRoutes) toInfo(machine Machine) MachineInfo {
-	return toMachineInfo(machine, m.deps.Liveness.advertisement(machine.ID), m.deps.Liveness.online(machine.ID))
+func (m *MachineRoutes) toInfo(ctx context.Context, owners *ownerNames, machine Machine) MachineInfo {
+	return toMachineInfo(
+		machine,
+		m.deps.Liveness.advertisement(machine.ID),
+		m.deps.Liveness.online(machine.ID),
+		owners.of(ctx, machine),
+	)
 }
 
 // ---- PATCH /machines/{id} ----
@@ -450,7 +458,7 @@ func (m *MachineRoutes) renameMachine(w http.ResponseWriter, r *http.Request, pr
 		m.storeFailure(w, err, "a machine row")
 		return
 	}
-	writeJSON(w, http.StatusOK, m.toInfo(machine))
+	writeJSON(w, http.StatusOK, m.toInfo(ctx, newOwnerNames(m.deps.Store), machine))
 }
 
 // ---- GET /machines/access ----

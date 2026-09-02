@@ -320,6 +320,10 @@ mod tests {
             default_name: None,
             name_overridden: None,
             online,
+            // Absent for the same reason as `default_name`: `cadre ps` prints a table of machines
+            // and never asks who owns one. The desktop's transcript is the only reader.
+            owner_user_id: None,
+            owner_name: None,
             path_style: None,
         }
     }

@@ -400,9 +400,20 @@ const App = lazy(async () => {
  * guess from the OS it is rendering on (#33). A scenario page opened from Linux therefore renders
  * these machines' trees exactly as one opened from Windows does.
  */
+/**
+ * The three fixture hosts, and **their owners**, which the mirror shots are labelled from: a
+ * mirrored transcript carries no author, so the heading over those turns is the machine's owner.
+ *
+ * Deliberately one of each state. The studio is the reader's own, so its unattributed turns are
+ * `You`. The laptop is a colleague's, which is what `mirror-remote-turns` photographs — the case
+ * that used to read "Another person". The lab box names no owner at all, fixturing a relay older
+ * than the field, and that is why the fallback label is still reachable in a screenshot.
+ */
 const MACHINES = [
-  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows"),
-  machine("machine-laptop", "Travel Laptop", true, ["codex"], "windows"),
+  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows", undefined,
+    { userId: "gui-scenario", name: "Scenario User" }),
+  machine("machine-laptop", "Travel Laptop", true, ["codex"], "windows", undefined,
+    { userId: "u-priya", name: "Priya Raman" }),
   machine("machine-lab", "Offline Lab Box", false, ["claude"], "windows"),
 ];
 
@@ -8742,8 +8753,10 @@ export const SCENARIOS: Scenario[] = [
     id: "mirror-remote-turns",
     title: "Occupied - typed on another machine",
     description:
-      "The same unattributed transcript, read from a machine the reader is not sitting at: "
-      + "somebody else typed it, so it stays on the left.",
+      "The same unattributed transcript, read from a machine the reader is not sitting at. The "
+      + "turns carry no author, so the heading is the machine's owner - the only person who can "
+      + "reach that host's keyboard. It used to say \"Another person\", which claimed a stranger "
+      + "from a flag that only meant \"not established as yours\".",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       // Local context first: this is the machine the GUI runs on. The relay context below then
