@@ -31,6 +31,7 @@ import { sessionRefFromResource } from "./panes.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { installPreviewSplit } from "./splitGuard.js";
+import { subagentRefFromResource } from "./subagentPane.js";
 
 interface Disposable {
   dispose(): void;
@@ -59,6 +60,27 @@ export interface BuddyLayoutDeps {
   memory: BuddyMemoryStore;
   report(what: string, error: unknown): void;
   onSwap?(report: BuddySwapReport): void;
+  /**
+   * Whether the roster still holds a session, for I4's "does this remembered reference still
+   * exist" check on a **subagent** tab (`subagentPane.tsx`). Those are references with a resource,
+   * so the memory records them like files - but `cadre-subagent:` has no file system provider, and
+   * asking `IFileService` would throw, read as "gone", and quietly drop the tab on every session
+   * switch. See {@link subagentExists}.
+   */
+  sessionExists(sessionId: string): boolean;
+}
+
+/**
+ * The `exists` answer for a remembered reference: the store for a subagent, the file service for
+ * everything else. Split out so the one rule this file adds is a unit test rather than a workbench.
+ */
+export function subagentExists(
+  resource: string,
+  deps: { sessionExists(sessionId: string): boolean },
+  parse: (resource: string) => URI,
+): boolean | undefined {
+  const ref = subagentRefFromResource(parse(resource));
+  return ref === undefined ? undefined : deps.sessionExists(ref.sessionId);
 }
 
 /**
@@ -192,6 +214,8 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       for (const [group, editors] of perGroup) await group.closeEditors(editors);
     },
     async exists(resource) {
+      const held = subagentExists(resource, deps, (raw) => Uri.parse(raw));
+      if (held !== undefined) return held;
       return fileService.exists(Uri.parse(resource));
     },
     async openReference(resource, { active }) {

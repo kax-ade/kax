@@ -57,6 +57,7 @@ import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { registerPreviewPane } from "./previewPane.js";
+import { refreshSubagentLabels, registerSubagentPane, setSubagentLabelSource } from "./subagentPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -127,6 +128,8 @@ let labelSource: LabelSource = () => undefined;
  */
 export function setSessionLabelSource(source: LabelSource): void {
   labelSource = source;
+  // A subagent tab is named the way its session row is, on the same schedule.
+  setSubagentLabelSource(source);
   refreshSessionLabels();
 }
 
@@ -250,6 +253,7 @@ export function mountedSessionPanes(): string[] {
 
 export function refreshSessionLabels(): void {
   for (const input of openInputs) input.refreshLabel();
+  refreshSubagentLabels();
 }
 
 /**
@@ -570,20 +574,22 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     // The file previewer's placeholder pane, on the same schedule and for the same reason: its
     // serializer has to exist before the editor part restores a persisted previewer column.
     const previewReady = registerPreviewPane();
+    // The subagent pane, for the same reason again: a persisted subagent tab needs its serializer in
+    // place before the restore, and its resolver before buddy mode's memory reopens one by resource.
+    const subagentReady = registerSubagentPane();
     /*
       Settled rather than awaited, and settled *here* so that nothing below has to remember to.
 
-      Both of those calls register something before they resolve, so from this line on there are
-      registry entries this attempt is responsible for even though it cannot name them yet. Every
+      All three of those calls register something before they resolve, so from this line on there
+      are registry entries this attempt is responsible for even though it cannot name them yet. Every
       failure path below therefore goes through `adoptSiblings()` first - the dynamic imports
       included, and the synchronous registry writes especially, since a write that throws is
-      exactly the case where these two are still in flight and would otherwise be abandoned.
+      exactly the case where these are still in flight and would otherwise be abandoned.
 
-      `allSettled` also never rejects, which is what marks both rejections handled: awaiting the
-      two in sequence would leave the second one's rejection unobserved whenever the first rejected
-      first.
+      `allSettled` also never rejects, which is what marks every rejection handled: awaiting them in
+      sequence would leave a later one's rejection unobserved whenever an earlier one rejected first.
     */
-    const siblings = Promise.allSettled([markdownReady, previewReady]);
+    const siblings = Promise.allSettled([markdownReady, previewReady, subagentReady]);
 
     /**
      * Everything this attempt has registered, in the order it registered it.
@@ -1144,10 +1150,11 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       things this attempt owns, and either the returned `dispose()` releases it or a catch does.
     */
     const [editorService, groupsService] = await (async () => {
-      const [markdown, preview] = await adoptSiblings();
+      const [markdown, preview, subagent] = await adoptSiblings();
       try {
         if (markdown.status === "rejected") throw markdown.reason;
         if (preview.status === "rejected") throw preview.reason;
+        if (subagent.status === "rejected") throw subagent.reason;
         const editors = await getService(IEditorService);
         const groups = await getService(IEditorGroupsService);
         // The editor part restores its persisted layout during `initialize`; opening
