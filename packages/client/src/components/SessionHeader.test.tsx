@@ -1,10 +1,22 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { SessionHeader } from "./SessionHeader.js";
+
+/**
+ * `registerPluginEditor()` reaches for the VS Code service graph, which this file never stands
+ * up -- the same reason every other workbench-touching component test in this codebase mocks its
+ * one seam rather than trying to boot a real editor part. `open` is the one method the header
+ * calls; asserting its arguments is the whole of what this file can prove about the click, and the
+ * pane/bridge behaviour it triggers is `pluginPane.test.ts` / `pluginBridge.test.ts`'s job.
+ */
+const pluginEditorOpen = vi.fn(async () => {});
+vi.mock("../workbench/pluginPane.js", () => ({
+  registerPluginEditor: async () => ({ open: pluginEditorOpen, dispose: () => {} }),
+}));
 
 function makeController(): Controller {
   const fns = {
@@ -93,6 +105,33 @@ function seedGit(store: ReturnType<typeof createSessionStore>) {
   store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
   store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [primary, feature] });
 }
+
+function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
+  return {
+    manifest: {
+      id: "asset-studio",
+      name: "Asset Studio",
+      version: "0.1.0",
+      permissions: ["network", "storage"],
+      contributions: [
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+      ],
+    },
+    enabled,
+  };
+}
+
+const plainSession: SessionSummary = {
+  sessionId: "s-plugin",
+  machineId: "m-1",
+  vendor: "claude",
+  cwd: "/notes",
+  name: "Notes",
+  status: "running",
+  startedAt: "2026-06-09T10:00:00Z",
+  lastSeq: 0,
+  state: "alive" as const,
+};
 
 describe("SessionHeader", () => {
   it("renames the session inline on blur", () => {
@@ -618,5 +657,37 @@ describe("SessionHeader", () => {
 
     expect(screen.getByDisplayValue("Notes")).toBeDefined();
     expect(screen.queryByRole("button", { name: /^merge$/i })).toBeNull();
+  });
+});
+
+describe("SessionHeader - plugin actions", () => {
+  it("offers no plugin action before any roster has been read", () => {
+    const store = createSessionStore();
+    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
+    expect(screen.queryByRole("button", { name: "Asset Studio" })).toBeNull();
+  });
+
+  it("offers no plugin action while the plugin is bundled but disabled", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "m-1", name: "m-1", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
+    store.getState().setMachinePlugins("m-1", [assetStudioPlugin(false)]);
+    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
+    expect(screen.queryByRole("button", { name: "Asset Studio" })).toBeNull();
+  });
+
+  it("offers the editor contribution's own title once the plugin is enabled", async () => {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "m-1", name: "m-1", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
+    store.getState().setMachinePlugins("m-1", [assetStudioPlugin(true)]);
+    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
+
+    const button = screen.getByRole("button", { name: "Asset Studio" });
+    await act(async () => { fireEvent.click(button); });
+
+    expect(pluginEditorOpen).toHaveBeenCalledWith(
+      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-plugin" },
+      "m-1",
+      "Asset Studio",
+    );
   });
 });

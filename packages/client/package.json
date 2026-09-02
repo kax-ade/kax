@@ -27,6 +27,7 @@
   "dependencies": {
     "@assistant-ui/react": "0.15.8",
     "@cadre/crypto": "workspace:*",
+    "@cadre/asset-studio-plugin": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
     "@codingame/monaco-vscode-api": "36.0.0",

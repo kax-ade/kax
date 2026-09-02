@@ -13,6 +13,8 @@ build/
 # produced by `pnpm --filter @cadre/client build:sidecar`. A copy of a `crates/target` artifact,
 # and a placeholder of zero bytes in a checkout that has not run it (src-tauri/build.rs).
 packages/client/src-tauri/binaries/
+packages/client/src-tauri/plugin-bundles/
+packages/client/src-tauri/.node-cache/
 
 # Logs
 *.log

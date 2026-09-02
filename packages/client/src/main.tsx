@@ -23,6 +23,8 @@ import { buildChatListModel } from "./components/session-list.js";
 // `fsProvider` statically imports VS Code's `uri`, `event` and `files` modules.
 import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
+import { installPluginHost } from "./plugins/hostInstall.js";
+import { resolvePluginAssetOrigin } from "./workbench/pluginAssetOrigin.js";
 import "./fonts.js";
 import "./styles.css";
 
@@ -58,6 +60,15 @@ installGlobalErrorReporting();
  * booted. `entry-target.test.ts` keeps the entry and the declared baseline in step.
  */
 async function main(): Promise<void> {
+  /*
+   * Kicked off first and never awaited here: a plugin tab cannot open until a session exists and
+   * a machine's roster says its plugin is enabled, which is many steps of this boot away, while
+   * this is one local IPC round trip. `PluginFrameController` (`workbench/pluginPane.ts`) is what
+   * actually waits on it, and only once someone opens a plugin editor. See `pluginAssetOrigin.ts`
+   * for why a plugin frame must never be created before this settles in a packaged build.
+   */
+  void resolvePluginAssetOrigin();
+
   /*
    * Config and credentials before the store, both of them.
    *
@@ -167,6 +178,20 @@ async function main(): Promise<void> {
      */
     onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
   });
+
+  /**
+   * The one seam a sandboxed plugin frame reaches the app through, installed for the page.
+   *
+   * Here rather than anywhere under `workbench/` because that tree may not import the store, and
+   * here rather than in a React provider because there is exactly one of it and it outlives every
+   * mount: `retryWorkbench` below remounts the whole tree, and a runtime that went with it would
+   * take every open plugin tab's authority with it. `plugins/hostInstall.ts` holds the whole of
+   * what it does -- the role rule, the two clients, the download -- so this stays one call.
+   *
+   * The disposer is deliberately dropped. See that module's header: the engine, the store and the
+   * controller beside it have no teardown either, and `pagehide` is not one.
+   */
+  installPluginHost({ engine, store, sendInput: (sessionId, text) => controller.sendInput(sessionId, text) });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.
   bootstrapPlatformThemes(store, platform);

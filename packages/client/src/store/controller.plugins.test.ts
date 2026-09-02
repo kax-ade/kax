@@ -1,0 +1,567 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createSessionStore } from "./store.js";
+import { createController, LOCAL_MACHINE } from "./controller.js";
+import { hasMachinePlugins, machinePlugin, resetPluginRegistry } from "../workbench/pluginRegistry.js";
+import { emptyContext } from "./context.js";
+
+/**
+ * `machine.plugins.read` / `.setEnabled`, the pair the Machine Settings -> Plugins page edits a
+ * plugin's enable state through. Mirrors `controller.models.test.ts`: same pending-map shape, same
+ * correlation and cleanup rules, checked here for the plugin roster specifically rather than
+ * assumed from the models suite passing.
+ */
+function makeEngine() {
+  const handlers = new Set<(e: any) => void>();
+  return {
+    send: vi.fn(() => true),
+    onEvent(fn: any) { handlers.add(fn); return () => handlers.delete(fn); },
+    sendBinary: vi.fn(() => false),
+    onBinary: vi.fn(() => () => {}),
+    canReceiveBinary: () => true,
+    connect: vi.fn(),
+    connectWith: vi.fn(),
+    disconnect: vi.fn(),
+    transportInfo: () => undefined,
+    status: () => "connected" as const,
+    emit(e: any) { for (const fn of [...handlers]) fn(e); },
+  };
+}
+
+function harness(options: { fsTimeoutMs?: number } = {}) {
+  const engine = makeEngine();
+  const store = createSessionStore();
+  const controller = createController(store, engine as any, options);
+  const sent = () => (engine.send.mock.calls.at(-1) as unknown as any[] | undefined)?.[0];
+  return { engine, controller, sent, store };
+}
+
+function machineRow(machineId: string) {
+  return { machineId, name: machineId, online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" };
+}
+
+/** Every `machine.plugins.read` this engine has been handed, oldest first. */
+function pluginReads(engine: ReturnType<typeof makeEngine>) {
+  return (engine.send.mock.calls as unknown as any[][])
+    .map((call) => call[0])
+    .filter((cmd) => cmd?.type === "machine.plugins.read");
+}
+
+/** A connected store holding `ids` as ordinary (non-local) online machines. */
+function seedConnected(store: ReturnType<typeof createSessionStore>, ...ids: string[]) {
+  store.getState().setMachines(ids.map(machineRow));
+  store.getState().setConnection("connected");
+}
+
+const ASSET_STUDIO_MANIFEST = {
+  id: "asset-studio",
+  name: "Asset Studio",
+  version: "0.1.0",
+  permissions: ["network", "storage"] as const,
+  contributions: [
+    { kind: "editor" as const, id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+  ],
+};
+
+describe("controller machine.plugins", () => {
+  it("rejects plugin settings in a relay context without touching the transport", async () => {
+    const { controller, engine, store } = harness();
+    store.getState().upsertContext(emptyContext("relay", "relay-1"));
+    store.getState().setActiveScope({ contextId: "relay-1" });
+    store.getState().setMachines([machineRow("m-1")]);
+    store.getState().setConnection("connected");
+
+    await expect(controller.readMachinePlugins("m-1")).rejects.toThrow(/local machine/);
+    await expect(controller.setMachinePluginEnabled("m-1", "asset-studio", true)).rejects.toThrow(/local machine/);
+    expect(pluginReads(engine)).toHaveLength(0);
+    expect(engine.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "machine.plugins.setEnabled" }));
+  });
+
+  it("reads a machine's plugin roster over the command and resolves on the matching result", async () => {
+    const { controller, engine, sent } = harness();
+    const p = controller.readMachinePlugins("m-1");
+    const cmd = sent();
+    expect(cmd.type).toBe("machine.plugins.read");
+    expect(cmd.machineId).toBe("m-1");
+    expect(typeof cmd.requestId).toBe("string");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: cmd.requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await expect(p).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+  });
+
+  it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
+
+    const p = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const cmd = sent();
+    expect(cmd.type).toBe("machine.plugins.setEnabled");
+    expect(cmd.machineId).toBe("m-1");
+    expect(cmd.pluginId).toBe("asset-studio");
+    expect(cmd.enabled).toBe(true);
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: cmd.requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    await p;
+
+    expect(store.getState().machines.get("m-1")!.plugins).toEqual([
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
+    ]);
+    // Only the machine that answered is updated.
+    expect("plugins" in store.getState().machines.get("m-2")!).toBe(false);
+  });
+
+  it("applies an unsolicited roster broadcast from another local window", () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
+
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-2",
+      revision: 4,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+
+    expect(store.getState().machines.get("m-2")!.plugins).toEqual([
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
+    ]);
+    expect(machinePlugin("m-2", "asset-studio")?.enabled).toBe(false);
+    expect("plugins" in store.getState().machines.get("m-1")!).toBe(false);
+  });
+
+  it("forgets store and workbench plugin authority when the connection is disconnected", async () => {
+    const { controller, engine, store } = harness();
+    store.getState().upsertContext(emptyContext("relay", "relay-1"));
+    store.getState().setActiveScope({ contextId: "relay-1" });
+    store.getState().setMachines([machineRow("m-1")]);
+    store.getState().setConnection("connected");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      revision: 1,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    expect(store.getState().machines.get("m-1")?.plugins).toHaveLength(1);
+    expect(hasMachinePlugins("m-1")).toBe(true);
+
+    await controller.disconnect();
+
+    expect(store.getState().machines.has("m-1")).toBe(true);
+    expect("plugins" in store.getState().machines.get("m-1")!).toBe(false);
+    expect(hasMachinePlugins("m-1")).toBe(false);
+  });
+
+  it("orders another window's broadcast against this window's in-flight write by daemon revision", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+    const requestId = sent().requestId;
+
+    // Another window's older write is delivered first. Its global revision, not this controller's
+    // local issue counter, is the only order that can compare these two operations.
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      revision: 6,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      revision: 7,
+      requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+
+    await write;
+    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+
+    // A delayed copy of the older broadcast cannot roll the final roster back.
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      revision: 6,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+  });
+
+  it("accepts revision zero after reconnecting to a restarted daemon", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+
+    const beforeRestart = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      revision: 7,
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    await beforeRestart;
+    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+
+    await controller.disconnect();
+    store.getState().setMachines([machineRow("m-1")]);
+    store.getState().setConnection("connected");
+
+    const afterRestart = controller.readMachinePlugins("m-1");
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      revision: 0,
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await afterRestart;
+
+    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(false);
+    expect(store.getState().machines.get("m-1")!.plugins).toEqual([
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: false },
+    ]);
+  });
+
+  it("rejects a correlated roster that names a different machine", async () => {
+    const { controller, engine, sent, store } = harness();
+    store.getState().setMachines([machineRow("m-1"), machineRow("m-2")]);
+    const read = controller.readMachinePlugins("m-1");
+
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-2",
+      requestId: sent().requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+
+    await expect(read).rejects.toThrow(/named m-2, expected m-1/);
+    expect("plugins" in store.getState().machines.get("m-1")!).toBe(false);
+    expect("plugins" in store.getState().machines.get("m-2")!).toBe(false);
+  });
+
+  it("does not let a read that lands late overwrite a newer write", async () => {
+    const { controller, engine, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    const requestIdOf = (index: number) => (engine.send.mock.calls[index] as unknown as any[])[0].requestId;
+
+    const read = controller.readMachinePlugins("m-1");
+    const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+
+    engine.emit({
+      type: "machine.plugins.result",
+      requestId: requestIdOf(1),
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    engine.emit({
+      type: "machine.plugins.result",
+      requestId: requestIdOf(0),
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await Promise.all([read, write]);
+
+    expect(store.getState().machines.get("m-1")!.plugins).toEqual([
+      { manifest: ASSET_STUDIO_MANIFEST, enabled: true },
+    ]);
+    await expect(read).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+  });
+
+  it("leaves the roster alone when a result answers nothing this client asked", async () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([machineRow("m-1")]);
+    engine.emit({ type: "machine.plugins.result", requestId: "not-ours", plugins: [] });
+    expect("plugins" in store.getState().machines.get("m-1")!).toBe(false);
+  });
+
+  it("times out rather than hanging when nothing answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller } = harness({ fsTimeoutMs: 50 });
+      const p = controller.readMachinePlugins("m-1");
+      vi.advanceTimersByTime(100);
+      await expect(p).rejects.toThrow(/machine\.plugins\.read m-1 timeout/);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rejects at once when the command could not leave", async () => {
+    const { controller, engine } = harness();
+    engine.send.mockReturnValue(false);
+    await expect(controller.readMachinePlugins("m-1")).rejects.toThrow(/no connection/);
+  });
+
+  it("rejects with the daemon's sentence when a setEnabled is refused", async () => {
+    const { controller, engine, sent } = harness();
+    const p = controller.setMachinePluginEnabled("m-1", "no-such-plugin", true);
+    const requestId = sent().requestId;
+    // `crates/cadred/src/plugins.rs` answers an unknown id, or a non-owner write, with an error on
+    // the `vcs` sentinel carrying the command's id rather than a result.
+    engine.emit({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: -1,
+      ts: "2026-08-21T00:00:00.000Z",
+      requestId,
+      event: { kind: "error", data: { message: "\"no-such-plugin\" is not a plugin this machine has" } },
+    });
+    await expect(p).rejects.toThrow(/not a plugin this machine has/);
+  });
+
+  it("does not let a refused plugins write cancel a pending folder registration", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, engine } = harness({ fsTimeoutMs: 50 });
+      const add = controller.addDaemonProject("m-1", "/p");
+      const addId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
+      const write = controller.setMachinePluginEnabled("m-1", "asset-studio", true);
+      const writeId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
+      engine.emit({
+        type: "session.event",
+        sessionId: "vcs",
+        seq: -1,
+        ts: "",
+        requestId: writeId,
+        event: { kind: "error", data: { message: "owner only" } },
+      });
+      await expect(write).rejects.toThrow(/owner only/);
+      engine.emit({
+        type: "project.lifecycle",
+        change: "added",
+        requestId: addId,
+        project: {
+          projectId: "p-1",
+          machineId: "m-1",
+          name: "p",
+          path: "/p",
+          vcs: { kind: "git", refKind: "branch", capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false } },
+          defaultRef: "main",
+          health: "ok",
+        },
+      });
+      await expect(add).resolves.toMatchObject({ projectId: "p-1" });
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+/**
+ * The roster the workbench reads is not fetched by the page that displays it -- it is fetched
+ * automatically, once per machine per connection, off a store subscription. These cover the wiring
+ * rather than the command: who is asked, who is *not*, and what the phase map does with an answer
+ * that never comes. See `reconcileMachinePlugins` for why the trigger is the machine row.
+ */
+describe("controller automatic plugin roster", () => {
+  beforeEach(() => {
+    // Module-level state shared by every controller in the process; a roster left by the previous
+    // case would make `hasMachinePlugins` answer for a machine this one never asked about.
+    resetPluginRegistry();
+  });
+
+  it("waits for daemon.info.result before asking the local machine, then asks once, under the id it was told", () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([{ ...LOCAL_MACHINE }], "local");
+    store.getState().setConnection("connected");
+    // The seed row still claims `"local"`, which is a placeholder until the daemon states its id.
+    expect(pluginReads(engine)).toHaveLength(0);
+
+    engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
+
+    const reads = pluginReads(engine);
+    expect(reads).toHaveLength(1);
+    expect(reads[0].machineId).toBe("m-local");
+  });
+
+  it("asks under the seed id when the daemon is too old to state one, on the result that settles it", () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([{ ...LOCAL_MACHINE }], "local");
+    store.getState().setConnection("connected");
+    expect(pluginReads(engine)).toHaveLength(0);
+
+    // No `machineId`: a daemon that predates the field, whose id really is `"local"`. The row is
+    // rewritten in place under the same id, so the read has to be issued by the reconciliation that
+    // write triggers -- which is why the flag is set *before* it and not after.
+    engine.emit({ type: "daemon.info.result", capabilities: [] });
+
+    const reads = pluginReads(engine);
+    expect(reads).toHaveLength(1);
+    expect(reads[0].machineId).toBe("local");
+  });
+
+  it("asks once however many store updates and repeated results follow", async () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([{ ...LOCAL_MACHINE }], "local");
+    store.getState().setConnection("connected");
+    engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
+    const requestId = pluginReads(engine)[0].requestId;
+
+    // Still `pending`: more rows, more results, more unrelated traffic.
+    engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
+    store.getState().setConnection("connected");
+    store.getState().setMachines([{ ...LOCAL_MACHINE, machineId: "m-local" }], "local");
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    engine.emit({
+      type: "machine.plugins.result",
+      requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    await Promise.resolve();
+
+    // And now `known`, which is just as quiet.
+    store.getState().setConnection("connected");
+    store.getState().setMachines([{ ...LOCAL_MACHINE, machineId: "m-local" }], "local");
+    engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
+    expect(pluginReads(engine)).toHaveLength(1);
+    expect(machinePlugin("m-local", "asset-studio")?.enabled).toBe(true);
+  });
+
+  it("hands an explicit read the request already in flight rather than issuing a second", async () => {
+    const { controller, engine, store } = harness();
+    seedConnected(store, "m-1");
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    const explicit = controller.readMachinePlugins("m-1");
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    engine.emit({
+      type: "machine.plugins.result",
+      requestId: pluginReads(engine)[0].requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    await expect(explicit).resolves.toEqual({ plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }] });
+
+    // A roster already known is still re-read on demand: Settings asking again is a refresh.
+    void controller.readMachinePlugins("m-1").catch(() => {});
+    expect(pluginReads(engine)).toHaveLength(2);
+  });
+
+  it("holds a timed-out read as failed rather than re-asking on every store update, and re-asks when the machine returns", async () => {
+    vi.useFakeTimers();
+    try {
+      const { engine, store } = harness({ fsTimeoutMs: 50 });
+      seedConnected(store, "m-1");
+      expect(pluginReads(engine)).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      // Fifty notifications is what a transcript looks like; none of them may become a command.
+      for (let i = 0; i < 50; i++) store.getState().setConnection("connected");
+      expect(pluginReads(engine)).toHaveLength(1);
+
+      // The machine going away forgets the failure, and its return is the edge that asks again.
+      store.getState().setMachines([{ ...machineRow("m-1"), online: false }]);
+      expect(pluginReads(engine)).toHaveLength(1);
+      store.getState().setMachines([machineRow("m-1")]);
+      expect(pluginReads(engine)).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not storm when the command cannot leave, and asks again on the next connection", async () => {
+    const { controller, engine, store } = harness();
+    engine.send.mockReturnValue(false);
+    seedConnected(store, "m-1");
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    await Promise.resolve();
+    for (let i = 0; i < 50; i++) store.getState().setConnection("connected");
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    // A deliberate disconnect forgets every roster and every failure, so the redial starts clean.
+    engine.send.mockReturnValue(true);
+    await controller.disconnect();
+    expect(pluginReads(engine)).toHaveLength(1);
+    seedConnected(store, "m-1");
+    expect(pluginReads(engine)).toHaveLength(2);
+  });
+
+  it("does not re-read a known roster on the socket being disconnected, then reads once on reconnect", async () => {
+    const { controller, engine, store } = harness();
+    seedConnected(store, "m-1");
+    const first = pluginReads(engine)[0];
+    engine.emit({
+      type: "machine.plugins.result",
+      machineId: "m-1",
+      requestId: first.requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    await Promise.resolve();
+    expect(hasMachinePlugins("m-1")).toBe(true);
+
+    await controller.disconnect();
+
+    expect(pluginReads(engine)).toHaveLength(1);
+    expect(hasMachinePlugins("m-1")).toBe(false);
+    seedConnected(store, "m-1");
+    expect(pluginReads(engine)).toHaveLength(2);
+  });
+
+  it("forgets the local daemon's settled id on a disconnect, so the redial waits for daemon.info again", async () => {
+    const { controller, engine, store } = harness();
+    store.getState().setMachines([{ ...LOCAL_MACHINE }], "local");
+    store.getState().setConnection("connected");
+    engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    await controller.disconnect();
+
+    // The redial seeds the placeholder row again. Nothing may be asked under it: the id this
+    // connection will report has not been stated yet, and the last one belonged to the socket
+    // that was handed back.
+    store.getState().setMachines([{ ...LOCAL_MACHINE }], "local");
+    store.getState().setConnection("connected");
+    expect(pluginReads(engine)).toHaveLength(1);
+
+    engine.emit({ type: "daemon.info.result", machineId: "m-local", capabilities: [] });
+    const reads = pluginReads(engine);
+    expect(reads).toHaveLength(2);
+    expect(reads[1].machineId).toBe("m-local");
+  });
+
+  it("holds a refused read as failed too, without re-asking", async () => {
+    const { engine, store } = harness();
+    seedConnected(store, "m-1");
+    const requestId = pluginReads(engine)[0].requestId;
+    engine.emit({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: -1,
+      ts: "2026-08-21T00:00:00.000Z",
+      requestId,
+      event: { kind: "error", data: { message: "plugins are not available on this machine" } },
+    });
+    await Promise.resolve();
+
+    for (let i = 0; i < 50; i++) store.getState().setConnection("connected");
+    expect(pluginReads(engine)).toHaveLength(1);
+    expect(hasMachinePlugins("m-1")).toBe(false);
+  });
+
+  it("reads each machine on its own and settles both into the store and the workbench registry", async () => {
+    const { engine, store } = harness();
+    seedConnected(store, "m-1", "m-2");
+
+    const reads = pluginReads(engine);
+    expect(reads.map((cmd) => cmd.machineId)).toEqual(["m-1", "m-2"]);
+
+    engine.emit({
+      type: "machine.plugins.result",
+      requestId: reads[1].requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }],
+    });
+    engine.emit({
+      type: "machine.plugins.result",
+      requestId: reads[0].requestId,
+      plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }],
+    });
+    await Promise.resolve();
+
+    expect(store.getState().machines.get("m-1")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }]);
+    expect(store.getState().machines.get("m-2")!.plugins).toEqual([{ manifest: ASSET_STUDIO_MANIFEST, enabled: false }]);
+    expect(machinePlugin("m-1", "asset-studio")?.enabled).toBe(true);
+    expect(machinePlugin("m-2", "asset-studio")?.enabled).toBe(false);
+
+    // Both are `known`, so neither is asked again by the flood of updates the results themselves made.
+    expect(pluginReads(engine)).toHaveLength(2);
+  });
+});

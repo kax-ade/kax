@@ -1,0 +1,67 @@
+/**
+ * Where a plugin editor contribution's code is loaded from -- **a URL this build chose, never one
+ * a manifest supplied.**
+ *
+ * # The manifest's `entry` is not a URL and must not become one
+ *
+ * `PluginContributionEditor.entry` (`packages/protocol/src/plugins.ts`) is "where the host loads a
+ * UI contribution's code from, relative to the plugin's own bundle", and Asset Studio's says
+ * `asset-studio.html`. It is tempting to hand that to `iframe.src`, and it would be the single worst
+ * line in this feature: even a malformed local manifest could otherwise choose a URL loaded into
+ * this page. `//evil.example/x.js` is a protocol-relative absolute URL that a naive
+ * `/plugins/${entry}` join does not defuse, and even a fully sanitised same-origin path is a
+ * manifest picking which of this build's files runs.
+ *
+ * So `entry` is not read here at all. A plugin's editor UI is something **this bundle ships**, and
+ * this table is the whole of what it is willing to load: a fixed, hard-coded, same-origin URL per
+ * (plugin, contribution) pair, with no interpolation of manifest data into it. A contribution
+ * this build does not bundle gets no frame -- see `pluginPane.ts`'s `PluginFrameController`, which
+ * treats an unbundled editor exactly as it treats a pending roster: nothing is built.
+ *
+ * # Why a URL rather than the `srcdoc` this replaced
+ *
+ * `srcdoc` was the right placeholder while there was nothing to load, and it is the wrong carrier
+ * for a real bundle: the document would have to be a string in this module (so the UI could not be
+ * a compiled entry point at all), and the inline `<script>` it needs is refused by
+ * `script-src 'self'` in the packaged app's CSP (`src-tauri/tauri.conf.json`). A same-origin
+ * document is served, parsed and cached by the browser like any other. Development has no shipped
+ * CSP; packaged builds replace this path with the isolated loopback URL before creating a frame.
+ *
+ * The frame is still sandboxed to `allow-scripts` with **no** `allow-same-origin`, so "same-origin
+ * URL" describes only where the bytes came from: the document that runs them has an opaque origin,
+ * cannot read this page's DOM, storage, cookies or Tauri globals, and reaches the host through
+ * exactly one transferred `MessagePort`.
+ */
+
+import { ASSET_STUDIO_EDITOR_CONTRIBUTION, ASSET_STUDIO_PLUGIN_ID } from "../plugins/assetStudioContract.js";
+
+/**
+ * The bundled Asset Studio editor document.
+ *
+ * Root-relative rather than bare (`asset-studio.html`), because the frame is created from a page
+ * whose own URL varies -- `index.html` in the app, `scenarios.html` under the screenshot and e2e
+ * harness -- and a relative URL would resolve against whichever of those is showing. Declared as
+ * a rollup input in `vite.config.ts`, so it exists as a real document in both the desktop bundle
+ * and the web build.
+ */
+export const ASSET_STUDIO_BUNDLE_URL = "/asset-studio.html";
+
+/**
+ * Every editor contribution this build ships a bundle for. A `Map` with literal keys and literal
+ * values: nothing is computed, so there is no input to this table at all.
+ */
+const BUNDLES = new Map<string, string>([
+  [`${ASSET_STUDIO_PLUGIN_ID} ${ASSET_STUDIO_EDITOR_CONTRIBUTION}`, ASSET_STUDIO_BUNDLE_URL],
+]);
+
+/**
+ * The document to load for one (plugin, contribution) pair, or `undefined` for a contribution this
+ * build does not bundle.
+ *
+ * `undefined` is the ordinary answer for a manifest this build does not bundle. The roster still
+ * lists the plugin and Machine Settings still shows it; what it does not get is a frame.
+ */
+export function pluginBundleUrl(pluginId: string, contributionId: string): string | undefined {
+  return BUNDLES.get(`${pluginId} ${contributionId}`);
+}
+
