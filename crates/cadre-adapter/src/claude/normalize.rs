@@ -20,7 +20,11 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
         Some("user") => blocks_of(raw).iter().flat_map(user_block).collect(),
         Some("system") => {
             let phase = msg.get("subtype").and_then(Value::as_str).unwrap_or("system");
-            vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": phase }))]
+            let mut out = vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": phase }))];
+            if phase == "init" {
+                out.extend(init_mcp_status(msg));
+            }
+            out
         }
         Some("result") => {
             if msg.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
@@ -125,6 +129,73 @@ pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
     // only one of them fixed.
     let entries = plan_entries(todos, "content", snake_case_status)?;
     Some(NormalizedEvent::new(EventKind::Plan, json!({ "entries": entries })))
+}
+
+/// The `mcp_status` roster a `system/init` frame carries, read out of the frame's fields.
+///
+/// One helper for both normalizers, for the reason [`todo_write_plan`] gives. Three fields of the
+/// frame take part (all measured against `claude` 2.1.251, `--output-format stream-json`):
+///
+/// - `mcp_servers: [{name, status}]` — every server the CLI tried, with `status` in exactly the
+///   vocabulary [`cadre_protocol::generated::McpServerStatus`] adopted, so it is carried verbatim.
+/// - `mcp_server_errors: [{name, type, message}]` — `--mcp-config` entries the CLI *refused* before
+///   trying (unknown type, a URL with no type, a reserved name). They are **absent from
+///   `mcp_servers`**, so without this they would be the one failure the roster could not show; each
+///   becomes a `failed` row carrying the CLI's message. Present only when non-empty (v2.1.219+).
+/// - `tools: ["mcp__<server>__<tool>", …]` — from which each server's tool count is derived. The
+///   CLI folds a server's name into the tool name by replacing anything outside `[A-Za-z0-9_-]`
+///   with `_` (`plugin:playwright:playwright` → `mcp__plugin_playwright_playwright__…`), which
+///   [`tool_name_stem`] reproduces. A count is only attached when it is positive: a connected
+///   server with no tools and a pending one whose tools are not listed yet look the same here,
+///   and `0` would claim the first.
+///
+/// **No roster, no event.** A `system/init` with no `mcp_servers` key at all — an older CLI, or a
+/// fixture cut down to the fields under test — says nothing about MCP, and an `mcp_status` is a
+/// *replacement*, so emitting `servers: []` for it would report that the session has none.
+///
+/// Origin is not decided here: the normalizer sees the frame and not the spawn request, so which
+/// names CADRE asked for is stamped by the adapter (`adapter::stamp_mcp_origin`). The transcript
+/// path has no spawn request to consult and leaves it absent.
+fn init_mcp_status(fields: &serde_json::Map<String, Value>) -> Option<NormalizedEvent> {
+    let listed = fields.get("mcp_servers")?.as_array()?;
+    let tools: Vec<&str> = fields
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| tools.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut servers: Vec<Value> = listed
+        .iter()
+        .filter_map(|server| {
+            let name = server.get("name")?.as_str()?;
+            let status = server.get("status").and_then(Value::as_str).unwrap_or("pending");
+            let mut row = json!({ "name": name, "status": status });
+            let prefix = format!("mcp__{}__", tool_name_stem(name));
+            let count = tools.iter().filter(|tool| tool.starts_with(&prefix)).count();
+            if count > 0 {
+                row["tools"] = json!(count);
+            }
+            Some(row)
+        })
+        .collect();
+    if let Some(errors) = fields.get("mcp_server_errors").and_then(Value::as_array) {
+        for error in errors {
+            let Some(name) = error.get("name").and_then(Value::as_str) else { continue };
+            let mut row = json!({ "name": name, "status": "failed" });
+            if let Some(message) = error.get("message").and_then(Value::as_str) {
+                row["error"] = json!(message);
+            }
+            servers.push(row);
+        }
+    }
+    servers.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Some(NormalizedEvent::new(EventKind::McpStatus, json!({ "servers": servers })))
+}
+
+/// A server name as it appears inside an `mcp__<server>__<tool>` tool name. See [`init_mcp_status`].
+fn tool_name_stem(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect()
 }
 
 fn blocks_of(msg: &Value) -> Vec<Value> {
@@ -248,7 +319,11 @@ pub fn normalize_sdk_message(msg: &cadre_claude_sdk::Message) -> Vec<NormalizedE
             })
             .collect(),
         Message::System(m) => {
-            vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": m.subtype }))]
+            let mut out = vec![NormalizedEvent::new(EventKind::Status, json!({ "phase": m.subtype }))];
+            if m.subtype == "init" {
+                out.extend(init_mcp_status(&m.extra));
+            }
+            out
         }
         Message::Result(m) => {
             if m.is_error {
@@ -295,6 +370,94 @@ mod tests {
             panic!("the SDK wire router did not read this as a message");
         };
         assert_eq!(normalize_claude(&raw), normalize_sdk_message(&typed));
+
+        // The `system/init` frame, whose MCP fields both normalizers now read. Held in the same
+        // fence for the same reason as `thinking` above.
+        let init = init_frame();
+        let cadre_claude_sdk::Inbound::Message(typed_init) =
+            cadre_claude_sdk::Inbound::from_value(init.clone())
+        else {
+            panic!("the SDK wire router did not read the init frame as a message");
+        };
+        assert_eq!(normalize_claude(&init), normalize_sdk_message(&typed_init));
+    }
+
+    /// A `system/init` as `claude` 2.1.251 emits it, cut to the fields the roster reads. Recorded,
+    /// not invented: the plugin server's tool spelling and the `mcp_server_errors` shape are the
+    /// CLI's own.
+    fn init_frame() -> Value {
+        json!({
+            "type": "system", "subtype": "init", "session_id": "s-1", "cwd": "/w",
+            "model": "claude-fable-5-1", "permissionMode": "default",
+            "mcp_servers": [
+                { "name": "plugin:playwright:playwright", "status": "connected" },
+                { "name": "perforce", "status": "connected" },
+                { "name": "monolith", "status": "failed" },
+                { "name": "later", "status": "pending" },
+            ],
+            "mcp_server_errors": [
+                { "name": "broken", "type": "url_missing_type", "message": "URL servers need a type" },
+            ],
+            "tools": [
+                "Bash", "Read",
+                "mcp__plugin_playwright_playwright__browser_click",
+                "mcp__plugin_playwright_playwright__browser_snapshot",
+                "mcp__perforce__modify_files",
+                "mcp__perforce__query_files",
+                "mcp__perforce__query_streams",
+            ],
+        })
+    }
+
+    /*
+        **The roster a session's init frame carries reaches the log**, which is the claude half of
+        the defect `mcp_status` exists for: this frame used to collapse to `{phase: "init"}`, so a
+        session whose only server had failed was indistinguishable from one with none.
+
+        Everything asserted here was measured, not read off a docs page: the tool-name folding of a
+        plugin server's colons, the `mcp_server_errors` rows being absent from `mcp_servers`, and
+        the vocabulary matching CADRE's without a mapping table.
+    */
+    #[test]
+    fn an_init_frame_yields_the_mcp_roster_beside_its_status() {
+        let events = normalize_claude(&init_frame());
+        assert_eq!(events.len(), 2, "status first, roster beside it: {events:?}");
+        assert_eq!(events[0].kind, EventKind::Status);
+        assert_eq!(events[0].data, json!({ "phase": "init" }));
+        assert_eq!(events[1].kind, EventKind::McpStatus);
+        assert_eq!(
+            events[1].data,
+            json!({ "servers": [
+                // Refused by config validation: never in `mcp_servers`, so it would otherwise be
+                // the one failure the roster could not show.
+                { "name": "broken", "status": "failed", "error": "URL servers need a type" },
+                // Pending and no tools listed yet: no count, rather than a `0` claiming none.
+                { "name": "later", "status": "pending" },
+                { "name": "monolith", "status": "failed" },
+                { "name": "perforce", "status": "connected", "tools": 3 },
+                // The CLI spells this server `plugin_playwright_playwright` inside a tool name.
+                { "name": "plugin:playwright:playwright", "status": "connected", "tools": 2 },
+            ] }),
+            "sorted by name, statuses verbatim, tool counts by folded prefix",
+        );
+    }
+
+    /// A replacement event must not be minted from silence: an init frame with no `mcp_servers`
+    /// key says nothing about MCP, and `servers: []` would say *there are none*.
+    #[test]
+    fn an_init_frame_without_a_roster_yields_only_its_status() {
+        let events = normalize_claude(&json!({ "type": "system", "subtype": "init", "session_id": "s" }));
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, EventKind::Status);
+
+        // And an *empty* roster is a statement the CLI made, and is carried.
+        let none = normalize_claude(&json!({ "type": "system", "subtype": "init", "mcp_servers": [] }));
+        assert_eq!(none.len(), 2, "{none:?}");
+        assert_eq!(none[1].data, json!({ "servers": [] }));
+
+        // Other system subtypes carry no roster whatever fields they have.
+        let other = normalize_claude(&json!({ "type": "system", "subtype": "compact_boundary", "mcp_servers": [] }));
+        assert_eq!(other.len(), 1, "{other:?}");
     }
 
     /// The whole point of the promotion: a Claude session's checklist arrives as a `plan`, and the
