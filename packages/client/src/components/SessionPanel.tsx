@@ -594,8 +594,12 @@ export function SessionPanel({
    * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
    * a person, and a header that read "cancelled" over the very prompt asking them was the same
    * defect as the mirror case below, from a different edge.
+   *
+   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
+   * turn whose last word was `requires_action` before it died would otherwise hold the header open
+   * for good.
    */
-  const roundOpen = activity.kind !== "idle";
+  const roundOpen = !dead && activity.kind !== "idle";
   /**
    * Whether `roundOpen === false` is a fact or an absence.
    *

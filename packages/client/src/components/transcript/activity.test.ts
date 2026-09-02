@@ -27,6 +27,16 @@ describe("lifecycleKnown", () => {
     expect(lifecycleKnown([running(1), ...mirror.map((e) => ({ ...e, seq: e.seq + 1 })), idle(4)])).toBe(true);
     expect(lifecycleKnown([])).toBe(false);
   });
+
+  it("does not let an earlier round's edge speak for the newest one", () => {
+    // A conversation CADRE ran and a person then resumed in a terminal: edges up to the resume,
+    // none after. The round in flight is as unknown as a mirror's, whatever came before it.
+    expect(
+      lifecycleKnown([running(1), idle(2), evt(3, "user_message", { text: "again" }), call(4, "t-2", "Bash", {})]),
+    ).toBe(false);
+    // The edge that settles a round lands below its prompt, so a round the daemon saw is known.
+    expect(lifecycleKnown([evt(1, "user_message", { text: "go" }), running(2), idle(3)])).toBe(true);
+  });
 });
 
 describe("sessionActivity", () => {
