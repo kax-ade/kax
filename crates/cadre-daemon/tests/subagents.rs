@@ -110,6 +110,67 @@ async fn refuses_a_parent_the_daemon_cannot_see() {
     assert_eq!(h.manager.list_session_summaries(), Vec::new());
 }
 
+/// A spawn the adapter refuses leaves no link behind. The link is recorded only once the agent has
+/// started: recorded earlier it would be a metadata row for a session that never existed, and the
+/// next rename or setDone would write it to the table and charge it against the cap. (Raised by an
+/// independent review.)
+#[tokio::test]
+async fn a_refused_spawn_leaves_no_link_behind() {
+    use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
+    use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
+
+    let path = temp_db("refused");
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    // Two adapters for one vendor: the parent starts on `fake`, the child names `broken`, whose
+    // `start` fails - the refusal that arrives *after* the parent check and the folder decision.
+    let working = FakeAdapter::new(FakeAdapterOptions { id: "fake".to_string(), keep_open: true, ..FakeAdapterOptions::default() });
+    let broken = FakeAdapter::new(FakeAdapterOptions {
+        id: "broken".to_string(),
+        start_error: Some("the CLI exited before it spoke".to_string()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = AdapterRegistry::new();
+    registry.register(working);
+    registry.register(broken);
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.new_id = seq_ids(&["s-parent", "s-child"]);
+    deps.now = Arc::new(|| common::T.to_string());
+    deps.session_meta_store = Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>);
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    manager.hydrate_session_meta().await;
+    let owner = ctx("conn", Some(ALICE), &out);
+
+    manager.handle(spawn(Some("/repo"), None, Vendor::Claude), &owner).await;
+    let mut child = spawn(None, Some("s-parent"), Vendor::Claude);
+    if let ClientCommand::SessionSpawn(cmd) = &mut child {
+        cmd.args.adapter_id = Some("broken".to_string());
+    }
+    manager.handle(child, &owner).await;
+    assert!(out.errors().iter().any(|e| e.contains("exited before it spoke")), "{:?}", out.errors());
+
+    // Nothing for the child anywhere: not on the roster, and not in the table after a later gesture
+    // flushes the whole set.
+    assert!(manager.list_session_summaries().iter().all(|s| s.session_id != "s-child"));
+    manager
+        .handle(
+            ClientCommand::SessionRename(cadre_protocol::generated::SessionRename {
+                r#type: cadre_protocol::generated::SessionRename::TYPE.to_string(),
+                session_id: "s-parent".to_string(),
+                name: "Renamed".to_string(),
+                request_id: None,
+            }),
+            &owner,
+        )
+        .await;
+    let rows = store.load().await.expect("load");
+    assert!(rows.iter().any(|r| r.session_id == "s-parent"), "the rename itself was written: {rows:?}");
+    assert!(rows.iter().all(|r| r.session_id != "s-child"), "{rows:?}");
+    manager.stop_all().await;
+}
+
 fn temp_db(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cadre-subagents-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

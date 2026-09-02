@@ -183,24 +183,26 @@ export function AppShell() {
   }, [activeId]);
 
   /**
-   * A subagent that has just landed opens **beside** the active session, then the request is cleared.
+   * Subagents that have just landed open **beside** the active session, then leave the queue.
    *
    * The same shape as the effect above, and separate from it on purpose: that one keys on
    * `activeSessionId` and a subagent never becomes the active session (`subagentPane.tsx`). The
-   * controller sets `subagentToOpen` because it cannot import the workbench; this is where the
-   * workbench is reachable.
+   * controller queues them because it cannot import the workbench; this is where the workbench is
+   * reachable.
    */
-  const subagentToOpen = useSessionState((s) => s.subagentToOpen);
+  const subagentsToOpen = useSessionState((s) => s.subagentsToOpen);
   useEffect(() => {
-    if (!subagentToOpen) return;
-    const sessionId = subagentToOpen;
-    // Cleared before the open resolves, so a second child landing while the first is still opening
-    // is not lost to a stale-value check - each request is consumed exactly once.
-    store.getState().setSubagentToOpen(undefined);
-    void openSubagentEditor(sessionId).catch((error: unknown) => {
-      reportWorkbenchProblem("Could not open the subagent", error);
-    });
-  }, [store, subagentToOpen]);
+    if (subagentsToOpen.length === 0) return;
+    // Taken **by id, before the opens resolve**: a child landing while these are still opening is
+    // not swept out with them, and none of these is opened twice by the re-run its removal causes.
+    const batch = [...subagentsToOpen];
+    store.getState().takeSubagentsToOpen(batch);
+    for (const sessionId of batch) {
+      void openSubagentEditor(sessionId).catch((error: unknown) => {
+        reportWorkbenchProblem("Could not open the subagent", error);
+      });
+    }
+  }, [store, subagentsToOpen]);
 
   useEffect(() => {
     // Guarded here as well as inside `initSessionPanes`, and the duplication is the point: the

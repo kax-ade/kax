@@ -47,6 +47,10 @@ pub(crate) struct StartParams {
     pub owner_user_id: Option<String>,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
+    /// The session this one is a **subagent** of (`session.spawn { parentSessionId }`). Not the
+    /// field above: a fork's parent is lineage for the archive, a subagent's parent is a link on
+    /// the child's own summary, recorded in `session_meta` once the adapter has actually started.
+    pub subagent_of: Option<String>,
 }
 
 /// `SpawnArgs` split into the binding (§2) and the adapter passthrough.
@@ -332,17 +336,6 @@ impl SessionManager {
         if command.vendor == Vendor::Claude {
             args.extra.insert("sessionId".to_string(), Value::String(session_id.clone()));
         }
-        // Recorded **before** `start_managed`, because that is where `apply_session_meta` builds the
-        // child's row and the link has to be in the set for it to land on the `created` this spawn
-        // answers with. Persisted afterwards, and only if the session actually registered — a spawn
-        // the adapter refused leaves an in-memory row the cap evicts first, not a table row.
-        let linked = match parent.as_ref() {
-            Some(parent) => self.inner.with_state(|state| {
-                let now = state.now();
-                state.session_meta.set_parent(&session_id, &parent.session_id, &now)
-            }),
-            None => false,
-        };
         self.start_managed(
             &session_id,
             adapter.as_ref(),
@@ -359,12 +352,10 @@ impl SessionManager {
                 owner_user_id: Some(owner_user_id),
                 // The archive's lineage field means "forked from", and a subagent is not a fork.
                 parent_session_id: None,
+                subagent_of: parent.map(|parent| parent.session_id),
             },
         )
         .await;
-        if linked && self.inner.with_state(|state| state.summaries.contains_key(&session_id)) {
-            self.persist_session_meta(&session_id).await;
-        }
     }
 
     pub(crate) async fn start_managed(
@@ -441,6 +432,17 @@ impl SessionManager {
             );
             summary.project_id = p.project_id.clone();
             summary.worktree_id = p.worktree_id.clone();
+            // The subagent link, recorded **here** rather than before the adapter was asked: a spawn
+            // the adapter refuses must not leave a row for a session that never existed, which the
+            // next rename or setDone would have written to the table and charged against the cap.
+            // Before `apply_session_meta`, which is what stamps it onto the `created` below.
+            let linked = match &p.subagent_of {
+                Some(parent) => {
+                    let now = state.now();
+                    state.session_meta.set_parent(session_id, parent, &now)
+                }
+                None => false,
+            };
             // Rehydration, and it runs **after** `spawned_summary` deliberately: a spawn *can* land
             // on an id somebody has already named or filed — `session.fork` and an awakening both
             // reuse one — and a stored name has to beat the one this spawn supplied, because it is
@@ -473,9 +475,14 @@ impl SessionManager {
             );
             let published = summary.clone();
             state.register(session_id, summary, started, p.binding_id.clone(), None);
-            (conversation_id, published)
+            (conversation_id, published, linked)
         });
-        let (opened, summary) = opened;
+        let (opened, summary, linked) = opened;
+        // The link is in the set and on the registered row by the time the guard dropped; what is
+        // left is the table, written the way every other session-meta change is.
+        if linked {
+            self.persist_session_meta(session_id).await;
+        }
         // Outside the guard, because it awaits — the rule this crate is built on. The binding row is
         // metadata: a store that fails must not take the live session down with it, so the failure
         // goes into the session's own stream and the agent keeps running.
@@ -1981,6 +1988,9 @@ impl SessionManager {
                 worktree_id: plan.summary.worktree_id.clone(),
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 parent_session_id: None,
+                // Awakening re-runs a conversation under its own id; a stored link is rehydrated by
+                // `apply_session_meta`, not re-declared here.
+                subagent_of: None,
             },
         )
         .await;

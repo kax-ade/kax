@@ -2921,7 +2921,7 @@ describe("a draft chat's first message", () => {
 
       engine.fire(createdFor(requestIdOf(engine), "s-child"));
 
-      expect(store.getState().subagentToOpen).toBe("s-child");
+      expect(store.getState().subagentsToOpen).toEqual(["s-child"]);
       expect(store.getState().activeSessionId).toBe("s-parent");
       expect(store.getState().subagentSpawning.has("s-parent")).toBe(false);
     });
@@ -2935,7 +2935,7 @@ describe("a draft chat's first message", () => {
 
       engine.fire(createdFor("spawn-theirs-1", "s-theirs"));
 
-      expect(store.getState().subagentToOpen).toBeUndefined();
+      expect(store.getState().subagentsToOpen).toEqual([]);
       expect(store.getState().subagentSpawning.has("s-parent")).toBe(true);
     });
 
@@ -2952,8 +2952,77 @@ describe("a draft chat's first message", () => {
       });
 
       expect(store.getState().subagentSpawning.has("s-parent")).toBe(false);
-      expect(store.getState().subagentToOpen).toBeUndefined();
+      expect(store.getState().subagentsToOpen).toEqual([]);
       expect(store.getState().spawnFailure?.reason).toBe("no adapter for vendor claude");
+    });
+
+    /**
+     * The answer went with the socket. Every other pending-spawn map is emptied on teardown, and this
+     * one is a disabled pair of buttons as well as a map entry - left alone, the strip under that
+     * chat would stay disabled for the life of the page.
+     */
+    it("re-enables the strip when the connection is torn down before the daemon answers", async () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire(parent());
+      controller.spawnSubagent("s-parent", "claude");
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(true);
+
+      await controller.disconnect();
+
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(false);
+      // And the stale request no longer claims the next created that happens to echo its id.
+      engine.fire(createdFor(requestIdOf(engine), "s-late"));
+      expect(store.getState().subagentsToOpen).toEqual([]);
+    });
+
+    /**
+     * Two chats, two spawns, two answers in one batch - a single slot kept the second and lost the
+     * first. Both are queued, in the order they landed.
+     */
+    it("queues every child that lands, so two answers in one batch both open", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire({
+        type: "session.list.result",
+        sessions: [
+          { sessionId: "s-p1", machineId: "m-7", vendor: "claude", cwd: "/a", name: "a", status: "running",
+            startedAt: "2026-09-02T09:00:00.000Z", lastSeq: -1, state: "alive" as const },
+          { sessionId: "s-p2", machineId: "m-7", vendor: "claude", cwd: "/b", name: "b", status: "running",
+            startedAt: "2026-09-02T09:00:00.000Z", lastSeq: -1, state: "alive" as const },
+        ],
+      });
+      controller.spawnSubagent("s-p1", "claude");
+      controller.spawnSubagent("s-p2", "codex");
+
+      engine.fire(createdFor(requestIdOf(engine, 0), "s-c1"));
+      engine.fire(createdFor(requestIdOf(engine, 1), "s-c2"));
+
+      expect(store.getState().subagentsToOpen).toEqual(["s-c1", "s-c2"]);
+      store.getState().takeSubagentsToOpen(["s-c1"]);
+      expect(store.getState().subagentsToOpen).toEqual(["s-c2"]);
+    });
+
+    /**
+     * A daemon too old to echo `requestId` still answers. Strict correlation would leave the buttons
+     * disabled for ever; the fallback settles the oldest spawn and opens nothing.
+     */
+    it("re-enables the strip on an uncorrelated refusal, and opens nothing", () => {
+      const store = createSessionStore();
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      engine.fire(parent());
+      controller.spawnSubagent("s-parent", "claude");
+
+      engine.fire({
+        type: "session.event", sessionId: "s-dead", seq: -1, ts: "2026-09-02T09:30:00.000Z",
+        event: { kind: "error", data: { message: "cwd does not exist" } },
+      });
+
+      expect(store.getState().subagentSpawning.has("s-parent")).toBe(false);
+      expect(store.getState().subagentsToOpen).toEqual([]);
     });
 
     it("sends nothing for a parent the roster does not hold", () => {
