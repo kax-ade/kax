@@ -321,6 +321,7 @@ export function TranscriptRuntimeProvider({
   disabled = false,
   viewerUserId,
   ownsUnattributed = false,
+  unattributedAuthor,
   onReachedStart,
   children,
 }: {
@@ -343,10 +344,16 @@ export function TranscriptRuntimeProvider({
    */
   viewerUserId?: string | undefined;
   /**
-   * Whether turns that name no author are the reader's. True for a session CADRE is not executing, on
-   * this machine, where the unnamed human at the keyboard is the reader; see `viewer.tsx`.
+   * Whether turns that name no author are the reader's. True for a session CADRE is not executing on
+   * a machine the reader owns, where the unnamed human at the keyboard is the reader; see
+   * `viewer.tsx`.
    */
   ownsUnattributed?: boolean;
+  /**
+   * Who typed the turns that name no author, when the session can say. The machine's owner; see
+   * `ViewerIdentity.unattributedAuthor`, and `SessionPanel` for how it is derived.
+   */
+  unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
   /**
    * The reader has reached the top of everything this client holds.
    *
@@ -537,7 +544,11 @@ export function TranscriptRuntimeProvider({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <WindowContext.Provider value={liveWindow}>
-        <ViewerProvider userId={viewerUserId} ownsUnattributed={ownsUnattributed}>
+        <ViewerProvider
+          userId={viewerUserId}
+          ownsUnattributed={ownsUnattributed}
+          unattributedAuthor={unattributedAuthor}
+        >
           {children}
         </ViewerProvider>
       </WindowContext.Provider>
@@ -762,10 +773,10 @@ function UserMessage() {
 /**
  * What to call the human whose turn this is.
  *
- * A mirrored transcript records no identity for whoever typed, so `name` is legitimately empty. The
- * *visible* label stays absent in that case - inventing a heading would look like a participant -
- * but a linear reading still has to distinguish this turn from the agent's, so it falls back to a
- * description of what is known rather than to a fabricated name.
+ * A mirrored transcript records no identity for whoever typed, so `name` is legitimately empty --
+ * but `useUserTurn` fills it from the machine's owner where the session can say who that is, which
+ * is the ordinary case now. The fallback is for the three situations where nobody can: the archive
+ * reader, a relay too old to send the field, and an owner row the relay could not read.
  *
  * `t` is a parameter rather than the module-scope binding: the caller is a component, and taking the
  * hook's `t` is what re-renders this label when the language changes.
@@ -780,7 +791,22 @@ function humanSpeaker(t: TFunction, name: string, mine: boolean): string {
     from their own keyboard.
   */
   if (name.length > 0) return name;
-  return mine ? t("session.transcript.you") : t("session.transcript.anotherPerson");
+  if (mine) return t("session.transcript.you");
+  /*
+    **One label for "a human, and that is all that is known", and it must not claim more than that.**
+
+    This used to read "Another person", which asserted two things nothing here had established: that
+    somebody exists to be named, and that they are somebody *else*. It came from `mine`, whose false
+    branch means "not established as yours" rather than "theirs" — false is also what an archive
+    reader and a bare mount get, so the conservative default was being rendered as a positive claim.
+    Mirror a session from your own second machine and the app called your own words a stranger's.
+
+    `Human` instead, which pairs with `agentSpeaker` on the other side of the column. That contrast
+    is the only thing this label is load-bearing for once the name is missing — position stopped
+    distinguishing people (see `UserMessage`), so a linear reading needs to tell a person's turn from
+    the agent's and needs nothing else from a string that has no name behind it.
+  */
+  return t("session.transcript.unnamedSpeaker");
 }
 
 const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;

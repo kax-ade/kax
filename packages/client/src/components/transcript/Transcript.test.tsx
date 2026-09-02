@@ -25,6 +25,7 @@ function mount(
     disabled?: boolean;
     viewerUserId?: string;
     ownsUnattributed?: boolean;
+    unattributedAuthor?: { userId?: string; name?: string };
   } = {},
 ) {
   return render(
@@ -659,11 +660,68 @@ describe("transcript rendering", () => {
     expect(container.querySelector("details")).not.toBeNull();
   });
 
-  /** No attribution at all means there is nothing to label - and no invented name to label with. */
-  it("labels an unattributed turn with nothing rather than a placeholder", () => {
+  /**
+   * A turn nobody can attribute is headed `Human`, which claims exactly one thing: a person typed
+   * this rather than the agent. That contrast is what the heading is load-bearing for, since
+   * position stopped distinguishing people.
+   *
+   * It replaced `Another person`, and the reason that string had to go is that it asserted a
+   * *stranger*. Nothing here establishes one -- this is the archive reader's case, and a relay too
+   * old to name an owner, and an owner row that could not be read.
+   */
+  it("falls back to Human when nobody can say who typed", () => {
     mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9" });
     expect(screen.getByText("ship it")).toBeDefined();
+    expect(screen.getByText("Human")).toBeDefined();
+    expect(screen.queryByText(/another person/i)).toBeNull();
     expect(screen.queryByText(/unknown/i)).toBeNull();
+  });
+
+  /**
+   * The mirrored case as it actually renders now: the vendor file records no author, so the label
+   * comes from the machine's owner. Only that host's owner can reach its keyboard, which is what
+   * makes the substitution sound.
+   *
+   * The **card** is asserted alongside the name because it is the second half of the fix: the id
+   * turns a heading that was dead text into something a reader can click to ask "who is this".
+   */
+  it("names an unattributed turn after the machine's owner", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], {
+      viewerUserId: "u-9",
+      unattributedAuthor: { userId: "u-2", name: "Grace" },
+    });
+    expect(screen.getByText("Grace")).toBeDefined();
+    expect(screen.getByLabelText("about Grace")).toBeDefined();
+    expect(screen.queryByText("Human")).toBeNull();
+    // Still not the reader's: naming the author says nothing about whose turn it is.
+    expect(bubbleFor("ship it").className).toContain("bg-primary/25");
+  });
+
+  /**
+   * An owner the relay could name but could not resolve a *name* for keeps the fallback rather than
+   * printing a raw user id, and gets no card either - `SpeakerName` has nothing to head it with.
+   */
+  it("keeps the fallback for an owner with an id and no name", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], {
+      viewerUserId: "u-9",
+      unattributedAuthor: { userId: "u-2" },
+    });
+    expect(screen.getByText("Human")).toBeDefined();
+    expect(screen.queryByLabelText(/^about/)).toBeNull();
+  });
+
+  /**
+   * A name with no id behind it - a relay that resolved the display name for an owner row it has
+   * since lost - heads the turn as plain text. The same posture an `@mention` minted on a foreign
+   * relay gets: print what is known, open no card about an id nothing can resolve.
+   */
+  it("heads a turn with an owner name that carries no id, without a card", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], {
+      viewerUserId: "u-9",
+      unattributedAuthor: { name: "Grace" },
+    });
+    expect(screen.getByText("Grace")).toBeDefined();
+    expect(screen.queryByLabelText("about Grace")).toBeNull();
   });
 
   /**
@@ -675,6 +733,22 @@ describe("transcript rendering", () => {
     mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9", ownsUnattributed: true });
     expect(turnFor("ship it").className).toContain("items-end");
     expect(bubbleFor("ship it").className).toContain("bg-primary");
+    expect(screen.getByText("You")).toBeDefined();
+  });
+
+  /**
+   * `You`, not the reader's own display name, and the caller is what guarantees it: `SessionPanel`
+   * withholds `unattributedAuthor` exactly when the turn is the reader's. Asserted here rather than
+   * only there because the provider is the seam a future caller would get wrong -- passing both
+   * would silently swap `You` for a name, and the precedence rule inside `humanSpeaker` would let it.
+   */
+  it("says You rather than a name for a session the reader owns", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], {
+      viewerUserId: "u-2",
+      ownsUnattributed: true,
+    });
+    expect(screen.getByText("You")).toBeDefined();
+    expect(screen.queryByText("Human")).toBeNull();
   });
 
   /*
@@ -699,6 +773,20 @@ describe("transcript rendering", () => {
     });
     expect(bubbleFor("ship it").className).toContain("bg-primary/25");
     expect(screen.getByText("Grace")).toBeDefined();
+  });
+
+  /**
+   * The machine's owner is an inference about the *host*; a stamped author is a fact about the
+   * *message*. So a turn CADRE attributed keeps its author even where the owner is known and
+   * differs - which is every turn typed through the desktop on somebody else's shared machine.
+   */
+  it("lets a stamped author outrank the machine's owner", () => {
+    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })], {
+      viewerUserId: "u-9",
+      unattributedAuthor: { userId: "u-5", name: "Dave" },
+    });
+    expect(screen.getByText("Grace")).toBeDefined();
+    expect(screen.queryByText("Dave")).toBeNull();
   });
 
   /** A user turn after an agent turn is a new block, whoever spoke last. */
@@ -1380,15 +1468,30 @@ describe("transcript accessibility", () => {
   });
 
   /**
-   * A mirrored transcript records no identity for whoever typed. There is nothing to *invent* a name
-   * from, so the label describes what is known — and it is drawn, because with the side no longer
-   * distinguishing the agent from a person, a bubble with no heading at all would be the one row
-   * whose speaker is unstated on screen.
+   * A turn nobody can attribute — no author on the message and no owner from the session, which is
+   * the archive reader's case. The label describes what is known and no more, and it is drawn:
+   * with the side no longer distinguishing the agent from a person, a bubble with no heading at all
+   * would be the one row whose speaker is unstated on screen.
+   *
+   * `Human` and not `Another person`, which claimed a stranger nothing here establishes.
    */
   it("calls an unattributed human turn what it is instead of inventing a participant", () => {
     mount([evt(0, "user_message", { text: "mirrored, nobody recorded who typed" })]);
-    expect(allSpeakers()).toEqual(["Another person"]);
-    expect(visibleSpeakers()).toEqual(["Another person"]);
+    expect(allSpeakers()).toEqual(["Human"]);
+    expect(visibleSpeakers()).toEqual(["Human"]);
+  });
+
+  /**
+   * ...and the ordinary mirrored case, which now has a name in it: the session supplies the host's
+   * owner, so the accessible heading names a person rather than a role. Screen-reader parity is the
+   * point of asserting both trees — the name is the identification for every reader.
+   */
+  it("announces the machine's owner for a mirrored turn", () => {
+    mount([evt(0, "user_message", { text: "mirrored, typed by the owner" })], {
+      unattributedAuthor: { userId: "u-2", name: "Grace" },
+    });
+    expect(allSpeakers()).toEqual(["Grace"]);
+    expect(visibleSpeakers()).toEqual(["Grace"]);
   });
 
   /** The reader's own unattributed turn — the session they are driving from their own keyboard. */

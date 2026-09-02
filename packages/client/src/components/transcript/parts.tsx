@@ -352,15 +352,48 @@ export interface UserTurn {
  * an unknown reader claims nothing. An **unattributed** one - a mirrored transcript, where the
  * vendor file records no identity for whoever typed - has no id to compare, so ownership comes
  * from the session instead: see `ViewerIdentity.ownsUnattributed`.
+ *
+ * # The session can also supply the *author* of an unattributed turn
+ *
+ * It used to supply only the boolean, and a turn that was not the reader's stayed nameless -- which
+ * the label then rendered as "Another person", a claim about a stranger from a flag whose false
+ * branch only ever meant "not established as yours". A mirrored session's turns were typed at the
+ * host's keyboard and nobody but its owner has one, so `ViewerIdentity.unattributedAuthor` names
+ * them and this substitutes it. The substitution is **only** for a turn that carries no author of
+ * its own: a stamped identity always wins, because the machine's owner is an inference about the
+ * host and a stamped author is a fact about the message.
  */
 export function useUserTurn(): UserTurn {
   const authorId = useAuiState(selectAuthorId);
   const authorName = useAuiState(selectAuthorName);
   const grouped = useAuiState(selectGroupedWithPrevious);
-  const { userId: viewerUserId, ownsUnattributed = false } = useViewer();
+  const { userId: viewerUserId, ownsUnattributed = false, unattributedAuthor } = useViewer();
   // Name as well as id: a turn carrying only a display name is still attributed to *somebody*, so
   // it must not fall through to the session-level rule and be claimed by the reader.
   const attributed = authorId.length > 0 || authorName.length > 0;
+  /*
+    **The name is what licenses the substitution, not the id.** An owner id with no display name
+    behind it (the relay could not read the user row) is not something this can head a turn with,
+    and passing the id alone was actively worse than passing nothing: the label falls back to the
+    role noun, `SpeakerName` still sees an id, and the reader gets a profile card announced as
+    "about Human". So the two travel together or not at all.
+
+    An id is still optional in the other direction -- a name the relay resolved for an owner row it
+    has since lost heads the turn as plain text, exactly as an `@mention` minted on a foreign relay
+    does. Print what is known; open no card about an id nothing can resolve.
+  */
+  if (!attributed && unattributedAuthor?.name !== undefined && unattributedAuthor.name.length > 0) {
+    return {
+      name: unattributedAuthor.name,
+      // Present, so the heading becomes a `UserCard` trigger: this is what turns a mirrored
+      // session's speaker from dead text into something a reader can click.
+      userId: unattributedAuthor.userId ?? "",
+      // Still the session's answer. The author being *known* says nothing about whose it is: the
+      // provider withholds the name for the reader's own machine precisely so that `You` survives.
+      mine: ownsUnattributed,
+      grouped,
+    };
+  }
   return {
     // No placeholder: a turn with no attribution at all says nothing, which is the truth. An
     // invented "Unknown" heading over every turn of a mirrored session would be noise, and worse,

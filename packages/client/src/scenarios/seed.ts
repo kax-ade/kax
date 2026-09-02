@@ -171,6 +171,14 @@ export function machine(
    * section renders its "we cannot say what the default is" line for.
    */
   names?: { defaultName?: string; nameOverridden?: boolean },
+  /**
+   * Who owns this machine, which is what a **mirrored** transcript is labelled from: those turns
+   * carry no author, and only the owner can reach that host's keyboard.
+   *
+   * Omit it to fixture a relay that predates the field — a real state, and the one the fallback
+   * label exists for, so at least one fixture machine should keep it absent.
+   */
+  owner?: { userId: string; name?: string },
 ): MachineInfo {
   return {
     machineId: id,
@@ -181,6 +189,8 @@ export function machine(
     ...(pathStyle === undefined ? {} : { pathStyle }),
     ...(names?.defaultName === undefined ? {} : { defaultName: names.defaultName }),
     ...(names?.nameOverridden === undefined ? {} : { nameOverridden: names.nameOverridden }),
+    ...(owner === undefined ? {} : { ownerUserId: owner.userId }),
+    ...(owner?.name === undefined ? {} : { ownerName: owner.name }),
   };
 }
 
