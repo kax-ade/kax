@@ -114,6 +114,8 @@ export const OPEN_ENUM_EXPORTS = [
   "GoalStatus",
   "InjectedSpanKind",
   "LoopStatus",
+  "McpServerOrigin",
+  "McpServerStatus",
   "ModeRefusalReason",
   "ModelHarvestOutcome",
   "PermissionWithdrawalCause",

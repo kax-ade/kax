@@ -259,6 +259,15 @@ pub fn domain(kind: EventKind) -> Domain {
                   fact about *who drives the session* rather than a payload needing a variant. \
                   Not projected for that reason, and not projectable by adding `_meta` either.",
         },
+        EventKind::McpStatus => Domain::Excluded {
+            reason: ExclusionReason::ElsewhereInAcp,
+            why: "The session's MCP roster and where each server stands. In ACP, MCP servers \
+                  are something the *client* hands the agent on `session/new` (`mcpServers`), \
+                  so the client already knows the roster and there is no `SessionUpdate` \
+                  telling it one; whether a server actually came up is reported nowhere in v1. \
+                  CADRE learns the roster from the vendor rather than declaring it, which is \
+                  the inverse direction, and a notification with no variant to land in.",
+        },
         EventKind::Error => Domain::Excluded {
             reason: ExclusionReason::ElsewhereInAcp,
             why: "A failure or a refusal. ACP reports failures as JSON-RPC errors and turn \
@@ -604,6 +613,7 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         | EventKind::PermissionWithdrawn
         | EventKind::Goal
         | EventKind::Loop
+        | EventKind::McpStatus
         | EventKind::BindingChanged => None,
     }
 }

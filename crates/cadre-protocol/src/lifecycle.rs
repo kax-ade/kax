@@ -664,6 +664,11 @@ impl Lifecycle {
             // indirection is deliberate — the turn is what runs, and the state is only a note
             // about why.
             EventKind::Goal | EventKind::Loop => (Trigger::Ignore, None),
+            // The MCP roster is session inventory, not work: claude reports it before the first
+            // turn and codex re-reports it as each server comes up, neither of which is the
+            // agent doing anything. A `Start` here would show a session `running` on a server
+            // handshake, with nothing due that could settle it.
+            EventKind::McpStatus => (Trigger::Ignore, None),
         }
     }
 

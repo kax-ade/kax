@@ -116,5 +116,19 @@ export const EventKind = z.enum([
    * A replacement, as `goal` is.
    */
   "loop",
+  /**
+   * The MCP servers this session has, and where each one stands — see {@link McpStatusData}.
+   *
+   * Both vendors report this and both reports were **discarded** at the adapter: claude's
+   * `system/init` frame carries `mcp_servers: [{name, status}]` and collapsed to
+   * `{phase: "init"}`; codex's `mcpServer/startupStatus/updated` notifications fell through the
+   * `_ => Vec::new()` arm. So a session whose only MCP server failed to start looked exactly like a
+   * session with none, and the protocol's own `SpawnArgs.mcpServers` had no visible effect.
+   *
+   * A **replacement**, never a delta, as `plan` and `goal` are: the newest event is the whole
+   * roster. A vendor that reports one server at a time (codex) is folded by its adapter before it
+   * reaches the log, so a reader never has to reconcile.
+   */
+  "mcp_status",
 ]);
 export type EventKind = z.infer<typeof EventKind>;
