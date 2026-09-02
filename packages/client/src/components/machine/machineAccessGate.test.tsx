@@ -1,4 +1,4 @@
-import type { MachineModel, MachineProvider, ProjectInfo } from "@cadre/protocol";
+import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -105,12 +105,21 @@ function mount(where: "local" | "relay", seed?: (store: ReturnType<typeof create
     { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
   ]);
   store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
+  // One unclaimed folder, so "Select from detected…" has something to open onto and its disabled
+  // state below is the access gate's doing rather than an empty list's.
+  store.getState().applyEvent({
+    type: "session.list.result",
+    sessions: [{
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "D:/scratch/api", name: "", status: "running",
+      startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive",
+    } as SessionSummary],
+  });
   seed?.(store);
   const controller = stubController();
   render(
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
-        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "folders", nonce: 1 }}
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "general", nonce: 1 }}
       />
     </AppProvider>,
   );
@@ -131,6 +140,7 @@ describe("machine settings, when the relay has not answered", () => {
     mount("relay", (store) => { store.getState().setMachineAccessFailed(SERVER_ID); });
     expect(disabled("stop tracking C:/work/cadre")).toBe(true);
     expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText("Select from detected…").closest("button") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(UNKNOWN)).toBeTruthy();
   });
 
@@ -196,6 +206,7 @@ describe("machine settings, when the relay has not answered", () => {
     mount("local", (store) => { store.getState().setMachineAccessFailed(); });
     expect(disabled("stop tracking C:/work/cadre")).toBe(false);
     expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByText("Select from detected…").closest("button") as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText(UNKNOWN)).toBeNull();
   });
 

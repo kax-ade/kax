@@ -255,6 +255,12 @@ export interface DiscoveredFolder {
   name: string;
   /** How many sessions on this machine are running there. */
   sessionCount: number;
+  /**
+   * When something last happened in any of those sessions, by the clock the chat list itself sorts
+   * on ({@link lastActivityAt}). What the detected-folders dialog means by "Last used": a folder
+   * with one recent session behind two old ones is recent.
+   */
+  lastActiveAt: string;
 }
 
 export interface ChatListModel {
@@ -949,14 +955,24 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         // there -- see its own note on why the filter stops at filesystem roots.
         if (cwd && group.known && registrableFolder(cwd)) {
           const key = `${group.machine.machineId}:${project.key}`;
+          // The newest across the bucket, not the first session's: the bucket is in no particular
+          // order, and "last used" has to survive an old session being listed ahead of a recent one.
+          let newest = "";
+          for (const s of project.sessions) {
+            const at = lastActivityAt(s, transcripts, liveEventAt);
+            if (time(at) > time(newest)) newest = at;
+          }
           const held = discovered.get(key);
-          if (held) held.sessionCount += project.sessions.length;
-          else {
+          if (held) {
+            held.sessionCount += project.sessions.length;
+            if (time(newest) > time(held.lastActiveAt)) held.lastActiveAt = newest;
+          } else {
             discovered.set(key, {
               machineId: group.machine.machineId,
               path: cwd,
               name: project.name,
               sessionCount: project.sessions.length,
+              lastActiveAt: newest,
             });
           }
         }

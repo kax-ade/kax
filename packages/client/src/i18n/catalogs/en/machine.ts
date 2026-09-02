@@ -93,7 +93,6 @@ export const machine = {
      * would be naming another surface from inside this one.
      */
     view: "View",
-    folders: "Local folders",
     /**
      * Renamed from "Models", because the page is no longer only a model list: a provider is *how a
      * vendor is authenticated* plus *which models that gets you*, and the second half is a property
@@ -283,11 +282,16 @@ export const machine = {
     saveFailed: "That change was not saved: {{message}}",
   },
 
+  /**
+   * The folders block of the General section (design 2026-09-02). It was a rail entry of its own,
+   * "Local folders", beside a General that held one field; the two are one section now, and this
+   * heading is what still says "folders" on the page.
+   */
   folders: {
-    /** What the whole section is for, above the first list. */
+    heading: "Local folders",
+    /** What the block is for, under its heading. */
     lead: "The folders you work in on {{machine}}.",
 
-    registeredHeading: "Registered",
     registeredEmpty: "Nothing is registered on this machine yet.",
     remove: "Remove",
     removeAria: "stop tracking {{path}}",
@@ -300,20 +304,48 @@ export const machine = {
      */
     checkoutNotRetracted: "The folder was removed from this machine, but the workspace still lists it. It will be cleared next time you remove it.",
 
-    discoveredHeading: "Discovered",
-    // Says why the folder is in the list, which is the whole reason the list exists: these are not
+    /**
+     * The two ways to add a folder, side by side: the browser for a folder you can point at, and
+     * the dialog for one CADRE has already seen work happening in. The second used to be a list on
+     * the page itself, capped at six with a "Show all"; on a machine with any history it buried
+     * Browse under a wall of one-offs, which is why it is behind a button now.
+     */
+    browse: "Browse…",
+    detected: "Select from detected…",
+    // The button's `title` while it is disabled for want of anything to show. It names the reason
+    // rather than leaving a grey button beside a live one.
+    detectedNone: "Every folder with a session in it is already registered.",
+    addHint: "Register a folder by browsing to it, or pick one sessions have already run in.",
+
+    detectedTitle: "Detected folders on {{machine}}",
+    // Says why a folder is in the list, which is the whole reason the list exists: these are not
     // suggestions, they are places work is already happening.
-    discoveredLead: "Sessions are running in these folders and nothing has claimed them.",
-    discoveredEmpty: "Every folder with a session in it is already registered.",
-    discoveredShowAll: "Show all {{count}}",
-    discoveredShowFewer: "Show fewer",
+    detectedLead: "Sessions have run in these folders and nothing has claimed them.",
+    detectedNoMatch: "Nothing detected matches “{{query}}”.",
+    filterAria: "filter detected folders",
+    filterPlaceholder: "Filter by name or path",
+    sortAria: "sort detected folders",
+    sortSessions: "Sessions",
+    sortRecent: "Last used",
+    sortName: "Name",
+    groupAria: "group detected folders",
+    groupNone: "No grouping",
+    /**
+     * "Location" rather than "Drive", because the same control has to be right on a Mac, where it
+     * groups by `/Volumes/<disk>` or the top-level folder. See `locationOf`.
+     */
+    groupLocation: "Location",
+    groupParent: "Parent folder",
+    folderCount_one: "{{count}} folder",
+    folderCount_other: "{{count}} folders",
+    done: "Done",
     add: "Add",
     addAria: "register {{path}}",
     sessionCount_one: "{{count}} session",
     sessionCount_other: "{{count}} sessions",
+    /** When the folder was last worked in, beside the count. `{{when}}` is `relativeTime`'s own text. */
+    lastUsed: "last used {{when}}",
 
-    browse: "Browse…",
-    browseHint: "Register any folder on this machine, whether or not anything is running in it.",
     // A path that is already in the list above. Not an error: browsing to a folder you already
     // registered is an ordinary way to arrive at it, and the honest answer is to say so.
     alreadyRegistered: "{{path}} is already registered here.",

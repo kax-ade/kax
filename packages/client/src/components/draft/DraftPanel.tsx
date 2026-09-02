@@ -549,7 +549,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                   openMachineSettings({
                     machineId,
                     machineName: machine?.name ?? host?.name ?? machineId,
-                    section: "folders",
+                    section: "general",
                   })
                 }
               />

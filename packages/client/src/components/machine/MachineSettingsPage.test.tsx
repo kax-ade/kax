@@ -147,7 +147,7 @@ function renderModal(store: ReturnType<typeof createSessionStore>, controller: C
   return render(
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
-        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "folders", nonce: 1 }}
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "general", nonce: 1 }}
       />
     </AppProvider>,
   );
@@ -322,12 +322,43 @@ describe("MachineRowMenu -> machine settings", () => {
       </AppProvider>,
     );
     await userEvent.click(await screen.findByLabelText("settings for Studio"));
-    // The rail, not the section heading: "Local folders" is both, and asserting on the text alone
-    // would match twice.
     expect(await screen.findByLabelText("machine settings sections")).toBeTruthy();
+    // Landed on General, which carries the folders (design 2026-09-02).
     expect(screen.getByText("The folders you work in on Studio.")).toBeTruthy();
     // The menu itself is gone - which is the point.
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+/**
+ * The detected list is a dialog (design 2026-09-02), so every case that used to click a row's Add on
+ * the page opens it first. The title is the assertion that it opened rather than the button merely
+ * toggling state.
+ */
+async function openDetected() {
+  await userEvent.click(screen.getByText("Select from detected…"));
+  await screen.findByText("Detected folders on Studio");
+}
+
+describe("MachineSettingsPage - the rail", () => {
+  it("lists General, Permissions, Providers and View in that order, and lands on General", () => {
+    renderModal(seed(), stubController());
+    const rail = screen.getByLabelText("machine settings sections");
+    // Providers is a heading over three agent buttons, not a button, so the button list skips it and
+    // the heading is asserted by position among the text nodes instead.
+    expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "General", "Permissions", "Claude", "Codex", "Gemini", "View",
+    ]);
+    expect(within(rail).getByText("Providers").tagName).not.toBe("BUTTON");
+    expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
+    expect(within(rail).queryByRole("button", { name: "Local folders" })).toBeNull();
+  });
+
+  it("puts the machine's name and its folders on the one General page", () => {
+    renderModal(seed({ projects: [project()] }), stubController());
+    expect(screen.getByLabelText("machine name")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Local folders" })).toBeTruthy();
+    expect(screen.getByText("C:/work/cadre")).toBeTruthy();
   });
 });
 
@@ -348,11 +379,18 @@ describe("MachineSettingsPage - local folders", () => {
     expect(controller.removeProject).toHaveBeenCalledWith("p-1");
   });
 
-  it("quick-adds a discovered folder and drops it from the discovered list", async () => {
+  /*
+    **Detected folders are not on the page.** They were, capped at six, and the cap was an admission
+    that they did not belong there. The path appears only once the dialog is open.
+  */
+  it("keeps detected folders off the page until asked, then adds one and drops it from the list", async () => {
     const controller = stubController();
     const store = seed({ sessions: [session()] });
     renderModal(store, controller);
+    expect(screen.queryByText("D:/scratch/api")).toBeNull();
+    expect(screen.queryByLabelText("register D:/scratch/api")).toBeNull();
 
+    await openDetected();
     const add = screen.getByLabelText("register D:/scratch/api");
     await userEvent.click(add);
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "D:/scratch/api"));
@@ -371,7 +409,57 @@ describe("MachineSettingsPage - local folders", () => {
       });
     });
     await waitFor(() => expect(screen.queryByLabelText("register D:/scratch/api")).toBeNull());
+    // The dialog is still open -- several folders can be added in one visit -- and says the list
+    // has run out rather than closing under the reader.
+    expect(screen.getByText("Detected folders on Studio")).toBeTruthy();
     expect(screen.getByText("Every folder with a session in it is already registered.")).toBeTruthy();
+  });
+
+  it("disables the detected button, and says why on the page, when nothing is detected", () => {
+    renderModal(seed(), stubController());
+    const button = screen.getByText("Select from detected…").closest("button") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    // Visible text, not a `title`: a disabled button takes no focus, so a tooltip alone would leave
+    // a keyboard reader with a grey control and no sentence.
+    expect(screen.getByText(/Every folder with a session in it is already registered\./)).toBeTruthy();
+  });
+
+  /*
+    The three controls the dialog adds over the list it replaced, driven end to end: the filter
+    narrows by path, the sort re-orders, the grouping puts a heading per drive. `arrangeDetected` is
+    tested on its own; this is the wiring from the controls to it.
+  */
+  it("filters, sorts and groups the detected folders", async () => {
+    const store = seed({
+      sessions: [
+        session({ sessionId: "s-1", cwd: "D:/scratch/api", startedAt: "2026-06-01T00:00:00.000Z" }),
+        session({ sessionId: "s-2", cwd: "D:/scratch/api", startedAt: "2026-06-01T00:00:00.000Z" }),
+        session({ sessionId: "s-3", cwd: "C:/Users/admin", startedAt: "2026-06-20T00:00:00.000Z" }),
+      ],
+    });
+    renderModal(store, stubController());
+    await openDetected();
+
+    const dialog = screen.getByRole("dialog");
+    const rows = () => within(dialog).getAllByLabelText(/^register /).map((b) => b.getAttribute("aria-label"));
+    // Grouped by location by default: `C:` before `D:` whatever the counts, each with its heading.
+    expect(within(dialog).getByRole("heading", { name: /^C:/ })).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { name: /^D:/ })).toBeTruthy();
+    expect(rows()).toEqual(["register C:/Users/admin", "register D:/scratch/api"]);
+
+    await userEvent.selectOptions(within(dialog).getByLabelText("group detected folders"), "none");
+    // Busiest first once the groups are gone.
+    expect(rows()).toEqual(["register D:/scratch/api", "register C:/Users/admin"]);
+    await userEvent.selectOptions(within(dialog).getByLabelText("sort detected folders"), "recent");
+    expect(rows()).toEqual(["register C:/Users/admin", "register D:/scratch/api"]);
+
+    await userEvent.type(within(dialog).getByLabelText("filter detected folders"), "scratch");
+    expect(rows()).toEqual(["register D:/scratch/api"]);
+    await userEvent.type(within(dialog).getByLabelText("filter detected folders"), "-nowhere");
+    expect(within(dialog).getByText("Nothing detected matches “scratch-nowhere”.")).toBeTruthy();
+
+    await userEvent.click(within(dialog).getByText("Done"));
+    await waitFor(() => expect(screen.queryByText("Detected folders on Studio")).toBeNull());
   });
 
   it("sends one registration when two routes reach the same folder at once", async () => {
@@ -389,15 +477,20 @@ describe("MachineSettingsPage - local folders", () => {
     } as unknown as Partial<Controller>);
     renderModal(seed({ sessions: [session()] }), controller);
 
+    await openDetected();
     const add = () => screen.getByLabelText("register D:/scratch/api") as HTMLButtonElement;
     await userEvent.click(add());
     await waitFor(() => expect(add().disabled).toBe(true));
+    // Back to the page for Browse: the dialog is modal, and the in-flight add outlives closing it.
+    await userEvent.click(screen.getByText("Done"));
+    await waitFor(() => expect(screen.queryByText("Detected folders on Studio")).toBeNull());
 
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     release();
+    await openDetected();
     await waitFor(() => expect(add().disabled).toBe(false));
     // Both claim-check against the same `allProjects` snapshot, so both would see `free`:
     // `addFolder` cannot catch this and the synchronous in-flight guard has to.
@@ -410,7 +503,7 @@ describe("MachineSettingsPage - local folders", () => {
     await userEvent.click(screen.getByText("Browse…"));
     // `PathPicker`, not a native dialog (D8): it browses the *machine* over the protocol.
     await waitFor(() => expect(controller.browseRoots).toHaveBeenCalledWith("m-1", { signal: expect.anything() }));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
   });
@@ -420,7 +513,7 @@ describe("MachineSettingsPage - local folders", () => {
     // Same folder, spelled the other way: the guard compares through `normalizePath`.
     renderModal(seed({ projects: [project({ path: "/home/U/" })] }), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
     expect(await screen.findByText("/home/u is already registered here.")).toBeTruthy();
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
@@ -443,7 +536,7 @@ describe("MachineSettingsPage - local folders", () => {
     });
     renderModal(seed({ projects: [project()] }), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     expect(await screen.findByText("/home/u belongs to cadre (C:/work/cadre), which is already registered.")).toBeTruthy();
@@ -456,7 +549,7 @@ describe("MachineSettingsPage - local folders", () => {
     });
     renderModal(seed(), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     expect(await screen.findByText("Registered repo (/home/u/repo), the repository that contains /home/u.")).toBeTruthy();
@@ -494,7 +587,7 @@ describe("MachineSettingsPage - local folders", () => {
     } as unknown as OrgTree;
     renderModal(seed({ org }), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
@@ -511,7 +604,7 @@ describe("MachineSettingsPage - local folders", () => {
     const controller = stubController();
     renderModal(seed(), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
@@ -548,7 +641,7 @@ describe("MachineSettingsPage - local folders", () => {
     } as unknown as OrgTree;
     renderModal(seed({ org }), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     await waitFor(() => expect(screen.queryByText("Move this folder?")).toBeNull());
@@ -581,7 +674,7 @@ describe("MachineSettingsPage - local folders", () => {
     } as unknown as OrgTree;
     renderModal(seed({ org }), controller);
     await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse m-1");
+    await screen.findByText("Browse Studio");
     await userEvent.click(screen.getByText("Select"));
 
     expect(await screen.findByText("Move this folder?")).toBeTruthy();
@@ -662,7 +755,7 @@ describe("MachineSettingsPage - providers", () => {
   /*
     A `vendor` on a route that is not asking for Providers is ignored.
 
-    The route can carry one alongside any section -- `{ section: "folders", vendor: "gemini" }` is a
+    The route can carry one alongside any section -- `{ section: "general", vendor: "gemini" }` is a
     legal object, because `vendor` is optional rather than tied to the section by the type. Adopting
     it there would park a selection nobody can see, which surfaces later as the rail landing on
     Gemini the first time it is clicked into Providers.
@@ -685,7 +778,7 @@ describe("MachineSettingsPage - providers", () => {
         <MachineSettingsPage
           route={{
             page: "machine", machineId: "m-1", machineName: "Studio",
-            section: "folders", vendor: "gemini", nonce: 1,
+            section: "general", vendor: "gemini", nonce: 1,
           }}
         />
       </AppProvider>,

@@ -177,7 +177,7 @@ export function MachineRowMenu({
           <DropdownMenuItem
             aria-label={t("session.chatList.machineSettingsAria", { machine: name })}
             title={t("session.chatList.machineSettingsTitle")}
-            onSelect={() => openMachineSettings({ machineId, machineName: name, section: "folders" })}
+            onSelect={() => openMachineSettings({ machineId, machineName: name, section: "general" })}
           >
             <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="text-sm">{t("session.chatList.machineSettingsTitle")}</span>
