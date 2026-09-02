@@ -244,7 +244,12 @@ impl LivenessProbe for CodexLiveness {
         changed
     }
 
-    async fn stop(&self, _vendor: Vendor, occupant: &SessionOccupant) -> Option<String> {
+    async fn stop(
+        &self,
+        _vendor: Vendor,
+        native_id: &str,
+        occupant: &SessionOccupant,
+    ) -> Option<String> {
         let pid = match (occupant.kind, occupant.pid) {
             (SessionOccupantKind::Process, Some(pid)) => pid,
             // Deliberately refuses rather than guessing. Stopping requires naming, and every
@@ -267,9 +272,8 @@ impl LivenessProbe for CodexLiveness {
         }
 
         // **Re-verified before anything is signalled, against the thread and not just the pid.**
-        // The occupant names a pid and nothing else - `SessionOccupant` carries no thread id - so
-        // the snapshot it was read from is what says *which* conversation that pid was holding.
-        // Read that first, then refresh, then require the pid to still hold the same thread:
+        // The occupant names a pid, and a pid is not a conversation: re-read the locks, then
+        // require the pid to still hold *this* thread's:
         //
         // - the lock released and nothing new taken: nothing to stop, and nothing is signalled;
         // - the same process moved on to another thread (an interactive `codex` after `/new`):
@@ -277,11 +281,11 @@ impl LivenessProbe for CodexLiveness {
         // - the pid reused by an unrelated program: it holds no codex lock at all, so it is
         //   never signalled - which is the check `procStart` does for Claude, done with the lock.
         //
-        // The pre-refresh set has to name exactly one thread, or there is no way to know which of
-        // them the reader meant; two or more falls through to the same refusal as below.
-        let before = self.threads_held_by(pid);
+        // Asked by id rather than inferred from the previous snapshot, because a refresh can land
+        // between the caller reading the occupant and this method reading the snapshot, and an
+        // inference from "what the pid held last time" would then be about the wrong time.
         self.refresh().await;
-        let Some(after) = self.threads_held_by(pid) else {
+        let Some(held) = self.threads_held_by(pid) else {
             // An unreadable directory is *no answer*, not an empty one. Reporting success here
             // would let the take-over proceed to a second writer on the strength of a read that
             // failed, so it is refused - the one place `Unknown` is not read as `dead`.
@@ -291,23 +295,15 @@ impl LivenessProbe for CodexLiveness {
                 self.dir.display()
             ));
         };
-        // No earlier read to compare against (a stop asked for before the first refresh, which
-        // the daemon never does): the fresh read is the only word on what the pid holds.
-        let before = before.unwrap_or_else(|| after.clone());
-        let thread = match before.as_slice() {
-            [] => return None, // released before the stop was asked for; nothing to stop
-            [thread] => thread,
-            others => return Some(holds_others(pid, others.len())),
-        };
-        if !after.iter().any(|held| held == thread) {
-            return None; // released in the interval; whatever the pid runs now is not this
+        if !held.iter().any(|thread| thread == native_id) {
+            return None; // released; whatever the pid runs now, it is not this conversation
         }
         // **One process, many conversations — the Codex desktop app.** Its `app-server` holds
         // every open thread's lock (measured: pid 101676 held the lock this feature was written
         // against, and is the app). Stopping it would end all of them to free one, which is not
         // what the reader asked for and not something to do on their behalf.
-        if after.len() > 1 {
-            return Some(holds_others(pid, after.len()));
+        if held.len() > 1 {
+            return Some(holds_others(pid, held.len()));
         }
 
         stop_pid(
@@ -370,13 +366,18 @@ impl LivenessProbe for VendorLiveness {
         results.into_iter().any(|changed| changed)
     }
 
-    async fn stop(&self, vendor: Vendor, occupant: &SessionOccupant) -> Option<String> {
+    async fn stop(
+        &self,
+        vendor: Vendor,
+        native_id: &str,
+        occupant: &SessionOccupant,
+    ) -> Option<String> {
         match self.probes.get(&vendor) {
             None => Some(format!(
                 "this daemon cannot stop a {} process",
                 vendor_name(vendor)
             )),
-            Some(probe) => probe.stop(vendor, occupant).await,
+            Some(probe) => probe.stop(vendor, native_id, occupant).await,
         }
     }
 }

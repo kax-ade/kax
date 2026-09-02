@@ -856,6 +856,16 @@ impl State {
     }
 
     /// What occupies a session this daemon does not execute, or `None` for "nothing I can see".
+    /// The vendor's own id for a conversation: the resume id a mirror was discovered under, or the
+    /// session id itself for a conversation this daemon named. The one the liveness probe is asked
+    /// with, and the one it is handed back when asked to stop.
+    pub fn native_id_of(&self, session_id: &str) -> String {
+        self.mirror_resume_ids
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| session_id.to_string())
+    }
+
     pub fn occupant_of(&self, session_id: &str) -> Option<SessionOccupant> {
         let summary = self.summaries.get(session_id)?;
         if self.origins.get(session_id) == Some(&Origin::Spawned)
@@ -863,11 +873,7 @@ impl State {
         {
             return None;
         }
-        let native_id = self
-            .mirror_resume_ids
-            .get(session_id)
-            .cloned()
-            .unwrap_or_else(|| session_id.to_string());
+        let native_id = self.native_id_of(session_id);
         // A PTY from a *previous* life of this daemon, still running. A `process` occupant and not
         // some third "another CADRE" category: its parent cadred is gone, so nothing is reading that
         // terminal and there is no counterparty to hand the right to write to. A PTY master cannot

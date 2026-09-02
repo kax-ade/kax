@@ -178,7 +178,17 @@ impl LivenessProbe for ClaudeLiveness {
         changed
     }
 
-    async fn stop(&self, _vendor: Vendor, occupant: &SessionOccupant) -> Option<String> {
+    /// `native_id` is not consulted here, and that is a property of the registry rather than an
+    /// omission: a `~/.claude/sessions/<pid>.json` entry names exactly one session for its pid, so
+    /// "the pid still describes the same process" (`procStart`, below) is already "the pid still
+    /// runs this conversation". Codex's one-lock-per-thread shape is what makes the id load-bearing
+    /// there.
+    async fn stop(
+        &self,
+        _vendor: Vendor,
+        _native_id: &str,
+        occupant: &SessionOccupant,
+    ) -> Option<String> {
         let pid = occupant.pid;
         if occupant.kind != SessionOccupantKind::Process || pid.is_none() {
             return Some(

@@ -62,7 +62,17 @@ pub trait LivenessProbe: Send + Sync {
     /// Stop the process named by a `process` occupant, the way design §5(b) requires: ask,
     /// **wait** so a CLI mid-write finishes its line, then verify it is gone by `pid` *and* its
     /// start token.
-    async fn stop(&self, vendor: Vendor, occupant: &SessionOccupant) -> Option<String>;
+    ///
+    /// `native_id` is the conversation the stop is about - the id [`LivenessProbe::occupant_of`]
+    /// was asked with. The occupant alone names a pid, and a pid is not a conversation: one Codex
+    /// process holds one lock per thread it runs and can move between threads, so a probe has to
+    /// re-read and confirm the pid still holds *this* one before it signals anything.
+    async fn stop(
+        &self,
+        vendor: Vendor,
+        native_id: &str,
+        occupant: &SessionOccupant,
+    ) -> Option<String>;
 }
 
 /// One `~/.claude/sessions/<pid>.json` entry, reduced to the fields that answer liveness.

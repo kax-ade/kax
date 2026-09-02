@@ -247,7 +247,7 @@ mod stop {
         });
         assert_eq!(
             probes
-                .stop(Vendor::Claude, &process_occupant(1234, None))
+                .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
                 .await,
             None
         );
@@ -267,7 +267,7 @@ mod stop {
             processes: Some(probe(FakeProcess::default())),
         });
         let refusal = probes
-            .stop(Vendor::Claude, &process_occupant(1234, None))
+            .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
             .await
             .expect("a refusal");
         assert!(refusal.contains("did not stop"), "{refusal}");
@@ -312,7 +312,7 @@ mod stop {
         });
         assert_eq!(
             probes
-                .stop(Vendor::Claude, &process_occupant(1234, None))
+                .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
                 .await,
             None
         );
@@ -329,7 +329,7 @@ mod stop {
             }),
         );
         let refusal = probes
-            .stop(Vendor::Claude, &process_occupant(1234, None))
+            .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
             .await
             .expect("a refusal");
         assert!(
@@ -359,7 +359,7 @@ mod stop {
             }),
         );
         let refusal = probes
-            .stop(Vendor::Claude, &process_occupant(1234, Some("THEN")))
+            .stop(Vendor::Claude, "sess-a", &process_occupant(1234, Some("THEN")))
             .await
             .expect("a refusal");
         assert!(refusal.contains("no longer the process CADRE saw"), "{refusal}");
@@ -388,7 +388,7 @@ mod stop {
         );
         assert_eq!(
             probes
-                .stop(Vendor::Claude, &process_occupant(1234, None))
+                .stop(Vendor::Claude, "sess-a", &process_occupant(1234, None))
                 .await,
             None
         );
@@ -402,6 +402,7 @@ mod stop {
         let refusal = probes
             .stop(
                 Vendor::Claude,
+                "sess-a",
                 &SessionOccupant {
                     kind: SessionOccupantKind::Unnamed,
                     pid: None,
@@ -440,7 +441,7 @@ mod stop {
         );
         for pid in [0, -1] {
             let refusal = probes
-                .stop(Vendor::Claude, &process_occupant(pid, None))
+                .stop(Vendor::Claude, "sess-a", &process_occupant(pid, None))
                 .await
                 .expect("a refusal");
             assert!(refusal.contains("not a process id"), "{refusal}");
@@ -569,7 +570,7 @@ mod codex {
     async fn refuses_to_stop_what_it_cannot_identify() {
         let probes = CodexLiveness::with_dir("/nope", probe(FakeProcess::default()));
         let refusal = probes
-            .stop(Vendor::Codex, &unnamed())
+            .stop(Vendor::Codex, "thread-a", &unnamed())
             .await
             .expect("a refusal");
         assert!(refusal.contains("cannot tell which one"), "{refusal}");
@@ -608,7 +609,7 @@ mod codex {
             })),
         });
         probes.refresh().await;
-        assert_eq!(probes.stop(Vendor::Codex, &named(4242)).await, None);
+        assert_eq!(probes.stop(Vendor::Codex, "thread-a", &named(4242)).await, None);
         assert_eq!(*asked.lock().unwrap(), vec![4242]);
     }
 
@@ -634,7 +635,7 @@ mod codex {
         );
         probes.refresh().await;
         let refusal = probes
-            .stop(Vendor::Codex, &named(7))
+            .stop(Vendor::Codex, "a", &named(7))
             .await
             .expect("a refusal");
         assert!(refusal.contains("2 other codex conversations"), "{refusal}");
@@ -674,7 +675,7 @@ mod codex {
         std::fs::remove_file(dir.join("thread-a.lock")).unwrap();
         dir.write("thread-b.lock", "");
 
-        assert_eq!(probes.stop(Vendor::Codex, &occupant).await, None);
+        assert_eq!(probes.stop(Vendor::Codex, "thread-a", &occupant).await, None);
         assert!(
             stopped.lock().unwrap().is_empty(),
             "it signalled a process that no longer holds the conversation it was asked about"
@@ -713,7 +714,7 @@ mod codex {
         std::fs::remove_dir_all(dir.path()).unwrap();
 
         let refusal = probes
-            .stop(Vendor::Codex, &occupant)
+            .stop(Vendor::Codex, "thread-a", &occupant)
             .await
             .expect("a refusal");
         assert!(refusal.contains("could not read"), "{refusal}");
@@ -738,7 +739,7 @@ mod codex {
                 ..FakeProcess::default()
             }),
         );
-        assert_eq!(probes.stop(Vendor::Codex, &named(4242)).await, None);
+        assert_eq!(probes.stop(Vendor::Codex, "thread-a", &named(4242)).await, None);
         assert!(stopped.lock().unwrap().is_empty());
     }
 
@@ -857,7 +858,7 @@ mod vendor_dispatch {
                 self.1.fetch_add(1, Ordering::SeqCst);
                 self.0
             }
-            async fn stop(&self, _: Vendor, _: &SessionOccupant) -> Option<String> {
+            async fn stop(&self, _: Vendor, _: &str, _: &SessionOccupant) -> Option<String> {
                 None
             }
         }
@@ -879,6 +880,7 @@ mod vendor_dispatch {
         let refusal = dispatch
             .stop(
                 Vendor::Codex,
+                "anything",
                 &SessionOccupant {
                     kind: SessionOccupantKind::Unnamed,
                     pid: None,

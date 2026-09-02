@@ -441,17 +441,23 @@ mod platform {
     /// `/proc`, and `proc_pidinfo` per pid is a larger binding than this question is worth.
     #[cfg(not(target_os = "linux"))]
     pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
+        // `-w` silences the warnings `lsof` otherwise writes about filesystems it cannot stat, so
+        // that anything on stderr below is an error about *this* question.
         let output = std::process::Command::new("lsof")
             .arg("-t")
+            .arg("-w")
             .arg("--")
             .arg(path)
             .output()
             .ok()?;
-        // `lsof` exits 0 with holders listed and 1 when nothing holds the file; both are answers.
-        // Anything else - a permission failure, an argument it did not like - is not, and must not
-        // be read as "nobody holds it". A missing binary is the `ok()?` above.
-        if !matches!(output.status.code(), Some(0 | 1)) {
-            return None;
+        // `lsof` exits 0 with holders listed, and 1 both when nothing holds the file *and* when it
+        // hit an error - the manual reserves no code for "no match". The two are told apart by
+        // stderr: a clean 1 is "nobody", a 1 with a complaint is "could not ask". Anything else is
+        // "could not ask" outright. A missing binary is the `ok()?` above.
+        match output.status.code() {
+            Some(0) => {}
+            Some(1) if output.stderr.iter().all(u8::is_ascii_whitespace) => {}
+            _ => return None,
         }
         Some(
             String::from_utf8_lossy(&output.stdout)
