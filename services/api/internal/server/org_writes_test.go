@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -365,17 +366,17 @@ func TestCreatingASecondCheckoutOfOneFolderAnswers409NamingTheHolder(t *testing.
 }
 
 /*
-	The same folder, filed in a second workspace, is allowed -- and this is the route that proves it.
+The same folder, filed in a second workspace, is allowed -- and this is the route that proves it.
 
-	Reachable because a machine can move: `m1` files a folder while it is in `w1`, moves to `w2`, and
-	`w2`'s owner then asks for the same folder under a project of their own. Under 00006's global
-	index this was a 409 that could not name its holder, because naming a project in another
-	workspace is the enumeration §C-8 exists to prevent -- so a machine that moved could not re-file
-	its own directories, and was told why in terms it could not act on.
+Reachable because a machine can move: `m1` files a folder while it is in `w1`, moves to `w2`, and
+`w2`'s owner then asks for the same folder under a project of their own. Under 00006's global
+index this was a 409 that could not name its holder, because naming a project in another
+workspace is the enumeration §C-8 exists to prevent -- so a machine that moved could not re-file
+its own directories, and was told why in terms it could not act on.
 
-	00008 scopes the index to a workspace. Both checkouts stand, each in its own workspace, and the
-	confidentiality question disappears with the refusal that raised it. Nothing here grants access:
-	the role lattice decides that at the machine layer, which is terminal.
+00008 scopes the index to a workspace. Both checkouts stand, each in its own workspace, and the
+confidentiality question disappears with the refusal that raised it. Nothing here grants access:
+the role lattice decides that at the machine layer, which is terminal.
 */
 func TestAFolderMayBeFiledInASecondWorkspace(t *testing.T) {
 	h := newOrgHarness(t, "org_checkout_second_workspace", orgHarnessOptions{})
@@ -392,14 +393,41 @@ func TestAFolderMayBeFiledInASecondWorkspace(t *testing.T) {
 	if second.Code != http.StatusOK {
 		t.Fatalf("answered %d, want 200: %s", second.Code, second.Body.String())
 	}
-	// The reply describes the row the caller asked for, under *their* project -- not the one in w1.
-	raw := second.Body.String()
-	if !strings.Contains(raw, `"projectId":"p2"`) {
-		t.Errorf("the created checkout is not filed under p2: %s", raw)
+	/*
+	   The reply describes the row the caller asked for, under *their* project -- not the one in w1.
+
+	   # Decoded and compared per member, **not** substring-searched
+
+	   This used to be `strings.Contains(raw, "w1")` over the whole body, and that is a flake with a
+	   measurable rate: the reply carries a freshly minted cuid, a cuid is 24 characters of `[a-z0-9]`,
+	   and roughly **1.75% of them contain the literal `w1` somewhere** -- about one run in fifty-seven.
+	   It failed exactly that way on `158debfb`, where the id was `cmtjw1iw5001bshz3qc2y3i7k`: `w1` at
+	   index 4, inside the id, with nothing leaked at all. A test that reddens `main` at random on a
+	   change that cannot reach it is worse than no test, because the next reader spends their time
+	   disproving their own diff.
+
+	   The leak this is *for* is a real one -- the reply must not name the workspace the caller is not
+	   in, nor the project inside it -- so the check stays and gets precise: decode, then compare each
+	   member's value for equality. A member that *is* "w1" is the leak; a member that merely spells it
+	   is an id.
+	*/
+	var reply map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &reply); err != nil {
+		t.Fatalf("the reply is not an object: %v (%s)", err, second.Body.String())
 	}
-	for _, leaked := range []string{"Project One", "w1"} {
-		if strings.Contains(raw, leaked) {
-			t.Errorf("the reply names %q, which belongs to a workspace this caller is not in: %s", leaked, raw)
+	if reply["projectId"] != "p2" {
+		t.Errorf("the created checkout is not filed under p2: %s", second.Body.String())
+	}
+	for member, value := range reply {
+		// `checkoutId` is the minted cuid and is the one member allowed to spell anything at all.
+		if member == "checkoutId" {
+			continue
+		}
+		for _, leaked := range []string{"Project One", "w1"} {
+			if value == leaked {
+				t.Errorf("the reply's %q is %q, which belongs to a workspace this caller is not in: %s",
+					member, leaked, second.Body.String())
+			}
 		}
 	}
 }
