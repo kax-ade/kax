@@ -65,6 +65,18 @@ test("the machine name opens settings, and View carries the order and horizon", 
   await expect(horizon.getByRole("radio", { name: "All time" })).toHaveAttribute("aria-checked", "true");
   await expect(horizon.getByRole("radio", { name: "Last 7 days" })).toHaveAttribute("aria-checked", "false");
 
+  /*
+    General, and the one thing about it that only the **whole app** can say.
+
+    The link to Settings > Connection is offered for the box this window runs on and nobody else's,
+    because that page edits *this* machine whatever machine is on screen. `machine-studio` is a
+    relay roster row and not this box, so there must be no link here -- and the assertions are paired
+    with a positive one so the absence cannot pass by the section having failed to render at all.
+  */
+  await settings.getByRole("button", { name: "General", exact: true }).click();
+  await expect(settings.getByLabel("machine's own name")).toBeVisible();
+  await expect(settings.getByRole("button", { name: /Open Settings/ })).toHaveCount(0);
+
   // And Escape puts the chat back, like every other workspace page.
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);

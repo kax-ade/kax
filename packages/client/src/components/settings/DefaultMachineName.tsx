@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useController, useSessionState } from "../../react/context.js";
+import { useController } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useT } from "../../i18n/index.js";
-import { LOCAL_CONTEXT_ID } from "../../store/store.js";
+import { useLocalMachineId } from "../../store/localMachine.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -38,15 +38,10 @@ export function DefaultMachineName() {
   const controller = useController();
   const daemon = useLocalDaemonControls();
   /*
-    The local roster's single row, which is this box.
-
-    `daemon.info.result.machineId` is what puts a real id there, and `"local"` is the seed the row
-    carries until that result lands. Either is addressable: the daemon does not check the id against
-    its own -- it can only answer for itself -- so the command is correctly routed under both.
+    The local roster's single row, which is this box. Shared with Machine Settings, which asks the
+    same question to decide whether it may link *here* -- see the hook.
   */
-  const machineId = useSessionState(
-    (s) => [...(s.contexts.get(LOCAL_CONTEXT_ID)?.machines.keys() ?? [])][0],
-  );
+  const machineId = useLocalMachineId();
 
   const [value, setValue] = useState("");
   const [hostname, setHostname] = useState("");

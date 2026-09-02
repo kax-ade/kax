@@ -46,7 +46,21 @@ const TITLES: Record<PlainWorkspacePageId, MessageKey> = {
   members: "workspace.page.membersTitle",
 };
 
-export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
+export function WorkspacePageHost({
+  fetchImpl,
+  onOpenSettings,
+}: {
+  fetchImpl?: typeof fetch;
+  /**
+   * Open the app's own settings at a section. Passed straight through to the machine page, which is
+   * the only one that offers a way there — see its General section.
+   *
+   * A prop rather than the module slot `route.ts` uses, because the reason that slot exists does not
+   * apply: this host is rendered by `AppShell` in ordinary JSX, so the handler can simply be handed
+   * down. The slot is for callers that have no parent to take it from.
+   */
+  onOpenSettings?: (section: "connection") => void;
+}) {
   const t = useT();
   const route = useWorkspaceRoute();
   const activeSessionId = useSessionState((s) => s.activeSessionId);
@@ -155,7 +169,7 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           on every rail click, which is the regression its "asks the machine once" test fences.
         */}
         {route.page === "machine" ? (
-          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
+          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} onOpenSettings={onOpenSettings} />
         ) : null}
       </div>
     </div>
