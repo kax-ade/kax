@@ -7037,6 +7037,9 @@
         "conversationId": {
           "$ref": "#/$defs/ConversationId"
         },
+        "parentSessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
         "requestId": {
           "$ref": "#/$defs/RequestId"
         }
@@ -7134,6 +7137,9 @@
         },
         "done": {
           "type": "boolean"
+        },
+        "parentSessionId": {
+          "$ref": "#/$defs/SessionId"
         }
       },
       "required": [

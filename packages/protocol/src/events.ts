@@ -370,6 +370,16 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * `docs/superpowers/specs/2026-08-22-session-done-design.md` §1 for why the word differs.
    */
   done: z.boolean().optional(),
+  /**
+   * The session this one was started **from**, when it is a subagent (see
+   * {@link SessionSpawn.parentSessionId}). Set at spawn, never changed, and remembered by the daemon
+   * across restarts, so a dead subagent still lists under its parent.
+   *
+   * Absent means "not a subagent" — the same rule as `done`, and for the same reason: there is no
+   * harmful default. A client that has never heard of the field lists the child as the ordinary
+   * session it is; one that has keeps it out of the top-level roster and under its parent instead.
+   */
+  parentSessionId: SessionId.optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
