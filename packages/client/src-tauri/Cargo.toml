@@ -3,7 +3,7 @@ name = "cadre-desktop"
 # Kept equal to `tauri.conf.json`'s `version` (the bundler prefers that one, and `getVersion()` in
 # the webview reports it). The drift test that used to hold the two together lived in the deleted
 # `packages/cli`; keeping them in step is a manual step until it is replaced. See CONTRIBUTING.md.
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [build-dependencies]
