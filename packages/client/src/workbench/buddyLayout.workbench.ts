@@ -28,6 +28,7 @@ import {
 import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { sessionRefFromResource } from "./panes.js";
+import { MCP_PANE_TYPE_ID } from "./mcpColumn.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { installPreviewSplit } from "./splitGuard.js";
@@ -167,6 +168,11 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // file and has no provider - with the flag that tells `planBuddyLayout` to close it once a real
     // file has taken its place. See `previewColumn.ts`.
     if (editor.typeId === PREVIEW_PLACEHOLDER_TYPE_ID) return { key, placeholder: true, ...dirty };
+    // The MCP column: no resource, and **not** a placeholder. Resource-less so I4 never tries to
+    // reopen `cadre-mcp:/status` as a file and never closes it on a session switch — it follows
+    // the active session by itself (`mcpPane.tsx`). Not flagged as a placeholder because a real
+    // file arriving must not close it: it is content, not an empty state waiting for some.
+    if (editor.typeId === MCP_PANE_TYPE_ID) return { key, ...dirty };
     return { key, ...(resource === undefined ? {} : { resource }), ...dirty };
   }
 
