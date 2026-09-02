@@ -67,9 +67,20 @@ export async function installAppUpdate(): Promise<void> {
 /**
  * How often a running app re-checks.
  *
- * Six hours. The bound worth reasoning about is not "how fast can a user get a release" — they get
- * it on next launch regardless — but how much pointless traffic a machine left open for a week
- * generates: this is four requests a day per client. Anything under an hour would be polling a file
- * that changes a few times a month.
+ * One hour. The bound worth reasoning about is not "how fast can a user get a release" — they get it
+ * on next launch regardless — but how much pointless traffic a machine left open for a week
+ * generates: this is 24 requests a day per client against a static JSON file on a CDN, which is
+ * nothing.
+ *
+ * It was six hours, on the reasoning that "anything under an hour would be polling a file that
+ * changes a few times a month". The premise stopped holding: the release workflow moved to the
+ * public releases repository and publishes on demand rather than nightly, and seven releases went
+ * out on 2026-09-02 alone. At six hours a machine left open would learn about at most four of them.
+ * An hour is the floor that reasoning already named, and the traffic argument is unchanged at it.
+ *
+ * **Shortening this does not make an update arrive sooner than the next launch**, and that is worth
+ * being clear about rather than implying otherwise. A timer tick only ever *surfaces the banner*:
+ * even with auto-install on, the install fires on the first check of a session and never on a tick,
+ * so that a machine is not restarted under someone mid-sentence. See `AppUpdateNotice`.
  */
-export const APP_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const APP_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;

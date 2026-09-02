@@ -63,15 +63,39 @@ export function AppUpdateNotice({
   const [failed, setFailed] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
 
+  /*
+    Whether the status on screen arrived at launch. The install effect below may act on that status
+    alone, so the origin has to travel with the result: a ref written just before `setStatus` is read
+    by the effect that status change triggers, and there is no render in between.
+
+    "Launch" is a *window*, not a counter, and it closes at the first timer tick. That is the
+    definition the rule actually rests on — launch time is the moment an interruption costs nothing,
+    and an hour in is not that moment whichever check the result came from — and it is also what makes
+    this survive `React.StrictMode` (`main.tsx`), which sets the effect up, tears it down and sets it
+    up again while refs live on: the rehearsal's check is cancelled and never applied, and the real
+    one still lands inside the window. A counter of calls would have labelled it a tick.
+
+    The same reasoning covers the other two ways a second check can start before the first tick — a
+    new `check` identity re-running this effect, and a launch check still in flight when the tick
+    fires. The former stays launch; the latter's late result does not, because the window has closed
+    by the time it lands.
+  */
+  const launchWindow = useRef(true);
+  const fromLaunch = useRef(false);
   useEffect(() => {
     let cancelled = false;
     const run = (): void => {
       void check().then((next) => {
-        if (!cancelled) setStatus(next);
+        if (cancelled) return;
+        fromLaunch.current = launchWindow.current;
+        setStatus(next);
       });
     };
     run();
-    const timer = setInterval(run, APP_UPDATE_CHECK_INTERVAL_MS);
+    const timer = setInterval(() => {
+      launchWindow.current = false;
+      run();
+    }, APP_UPDATE_CHECK_INTERVAL_MS);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -79,20 +103,24 @@ export function AppUpdateNotice({
   }, [check]);
 
   /*
-    The opted-in path: install as soon as a check finds something, which on the first check of a
-    session is launch time.
+    The opted-in path: install when the *launch* check finds something, and at no other time.
 
-    `firstStatus` rather than `status`, so this fires once per app run and not again six hours later
-    while the user is mid-sentence — the whole argument for launch-time is that it is the moment an
-    interruption costs nothing, and a timer tick is not that moment. A later check still surfaces the
-    banner, and the install then happens at the next launch.
+    Two guards, for two different reasons. `fromLaunch` is the rule itself: a timer tick that finds
+    an update an hour into someone's session surfaces the banner and nothing more, because the whole
+    argument for launch-time is that it is the moment an interruption costs nothing, and a tick is
+    not that moment — the install then happens at the next launch. `decided` makes the launch
+    decision final: without it, flipping the preference off and on in settings would re-arm this
+    effect while the launch status is still on screen and restart the app from a settings toggle.
+
+    The first version of this guard cleared a flag on the first *available* status rather than the
+    launch one, which let a `current` launch result leave it armed for the tick that later found the
+    release. The "does not install on a timer tick" case is what caught that.
   */
   const armed = auto && status.state === "available" && !installing && !failed;
-  const firstStatus = useRef(true);
+  const decided = useRef(false);
   useEffect(() => {
-    if (status.state !== "available") return;
-    if (!firstStatus.current) return;
-    firstStatus.current = false;
+    if (status.state !== "available" || !fromLaunch.current || decided.current) return;
+    decided.current = true;
     if (!armed) return;
     setInstalling(true);
     void install().catch(() => {
