@@ -128,6 +128,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
           <input
             id="new-org-project-name"
             aria-label={t("project.addProjectDialog.nameAria")}
+            spellCheck={false}
             className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -313,6 +314,8 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
               <input
                 id="new-project-path"
                 aria-label={t("project.addProjectDialog.pathAria")}
+                spellCheck={false}
+                autoComplete="off"
                 className={`min-w-0 flex-1 rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
                 // Not a key: a path shape, not a sentence, and it reads the same in every language.
                 placeholder="/absolute/path"
