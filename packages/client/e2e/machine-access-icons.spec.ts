@@ -181,6 +181,7 @@ test("machine settings are read-only when the relay says read", async ({ page })
 
   await expect(page.getByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeVisible();
   await expect(page.getByLabel("stop tracking C:/work/cadre")).toBeDisabled();
-  await expect(page.getByLabel("register D:/scratch/api")).toBeDisabled();
   await expect(page.getByRole("button", { name: "Browse…" })).toBeDisabled();
+  // The detected list is behind this button now, so it is the control that carries the gate.
+  await expect(page.getByRole("button", { name: "Select from detected…" })).toBeDisabled();
 });
