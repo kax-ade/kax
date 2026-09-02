@@ -188,29 +188,27 @@ describe("the pending This machine row", () => {
   });
 
   /*
-    Not "offline". The dot beside a pending row would otherwise say a machine that belongs here cannot
-    be reached, and the user's next move for that is to go look at the box - when the truth is that
-    nothing has added it yet, and the fix is the button right beside it.
+    Not "offline", which is how the original bug was reported: "my machine showed up but it's offline".
+    Saying that about a pending row sends the reader off to go look at the box, when the truth is that
+    nothing has added it yet and the fix is the button immediately beside it.
+
+    It used to be said by the row's own dot -- a hollow ring labelled "not on this server yet", drawn
+    deliberately unlike the filled `bg-muted-foreground` of a genuinely unreachable machine, because at
+    that point the colour *was* the message. Reachability is the ONLINE/OFFLINE heading now (design
+    2026-09-02), so the claim is made by position instead: the offer sits under neither, and there is no
+    dot left to contradict it.
+
+    Absence of the groups rather than document position, because with nothing else on the roster there
+    is no group to be positioned after -- and that is the state this row exists for.
   */
-  it("says the machine is not added rather than reporting it offline", () => {
+  it("files the offer under neither category rather than reporting it offline", () => {
     renderChats();
 
-    expect(screen.getByLabelText("not on this server yet")).toBeDefined();
+    for (const group of ["online machines", "offline machines"]) {
+      expect(screen.queryByRole("group", { name: group })).toBeNull();
+    }
     expect(screen.queryByLabelText("machine offline")).toBeNull();
-  });
-
-  /*
-    The sentence was right and the paint was not, which is how this shipped bug was reported: "my
-    machine showed up but it's offline". `bg-muted-foreground` is the offline swatch, so a pending row
-    drew a dot indistinguishable from an unreachable machine and only the `aria-label` disagreed.
-    Asserted on the class because here the colour *is* the message - there is no other output to read.
-  */
-  it("paints the pending dot as a hollow ring rather than the offline swatch", () => {
-    renderChats();
-
-    const dot = screen.getByLabelText("not on this server yet");
-    expect(dot.className).not.toContain("bg-muted-foreground");
-    expect(dot.className).toContain("border");
+    expect(screen.queryByLabelText("not on this server yet")).toBeNull();
   });
 
   it("offers nothing on a machine the relay already lists for this box", () => {
