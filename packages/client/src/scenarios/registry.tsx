@@ -7973,7 +7973,13 @@ export const SCENARIOS: Scenario[] = [
         }),
       ]);
       store.getState().setMachineAccess([{ machineId: "machine-studio", permission: "write", manage: true }]);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("general")} />);
+      // `seedMachineSettings` files this machine in the *local* context, so it is this box -- which
+      // is what makes the link to Settings > Connection appear at all. See `useLocalMachineId`.
+      return renderComponent(
+        store,
+        controller,
+        <MachineSettingsPage route={machineSettingsRoute("general")} onOpenSettings={() => {}} />,
+      );
     },
   },
   {

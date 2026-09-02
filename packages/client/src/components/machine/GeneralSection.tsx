@@ -3,6 +3,7 @@ import { useController } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { useMachineAccessState, useMachineManageable, type MachineWriteAccess } from "../MachinePermissionIcon.js";
+import { useLocalMachineId } from "../../store/localMachine.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -84,7 +85,21 @@ export function renameBlock(
  * a Reset from leaving the discarded text on screen beside "Renamed.". All three were found by an
  * independent review.
  */
-export function GeneralSection({ machineId, machineName }: { machineId: string; machineName: string }) {
+export function GeneralSection({
+  machineId,
+  machineName,
+  onOpenSettings,
+}: {
+  machineId: string;
+  machineName: string;
+  /**
+   * Open the app's own settings at a section — supplied by `AppShell`, which owns the dialog.
+   *
+   * Optional because a caller that renders this page directly (the scenarios, the tests) has no
+   * dialog to open, and the link is then simply absent rather than a button that does nothing.
+   */
+  onOpenSettings?: (section: "connection") => void;
+}) {
   const t = useT();
   const controller = useController();
   const manageable = useMachineManageable(machineId);
@@ -113,6 +128,15 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
     old relay would greet every page open with the wrong sentence.
   */
   const relayKnowsRenames = machine === undefined || defaultName !== undefined;
+  /*
+    Whether the machine on this page is the box this window is running on.
+
+    It decides the *link* below and nothing else. The default name lives in that machine's own
+    config, so Settings > Connection here edits **this** box -- sending somebody there to change a
+    colleague's machine would quietly edit the wrong one. See `useLocalMachineId` for why a false
+    negative (the same box under a second binding's id) is the safe direction to be wrong in.
+  */
+  const isThisBox = useLocalMachineId() === machineId;
   const access = useMachineAccessState(machineId);
   const blocked = renameBlock(access, manageable, relayKnowsRenames);
   const [rechecking, setRechecking] = useState(false);
@@ -304,7 +328,29 @@ export function GeneralSection({ machineId, machineName }: { machineId: string; 
         <p aria-label={t("machine.settings.defaultNameAria")} className="text-sm">
           {defaultName ?? t("machine.settings.defaultNameUnknown")}
         </p>
-        <span className="text-[10px] text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
+        <span className="text-[10px] text-muted-foreground">
+          {isThisBox ? t("machine.settings.defaultNameHintHere") : t("machine.settings.defaultNameHint")}
+        </span>
+        {/*
+          The way *to* the page that sets it, and only for the box that page would set it on.
+
+          A button rather than an anchor because the destination is a dialog this app owns rather
+          than a document with an address -- there is no URL to give a link, and `role="link"` on
+          something that navigates nowhere would promise one.
+        */}
+        {isThisBox && onOpenSettings !== undefined ? (
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              onClick={() => onOpenSettings("connection")}
+            >
+              {t("machine.settings.defaultNameOpenSettings")}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
