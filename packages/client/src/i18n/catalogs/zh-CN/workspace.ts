@@ -10,7 +10,8 @@ export const workspace = {
     searchTitle: "搜索所有对话",
     settingsTitle: "工作区设置",
     membersTitle: "成员",
-    closeAria: "关闭{{page}}",
+    backAria: "返回对话",
+    backToSettingsAria: "返回工作区设置",
   },
   section: {
     general: "常规",

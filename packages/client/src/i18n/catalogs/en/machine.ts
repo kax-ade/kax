@@ -22,12 +22,6 @@ export const machine = {
     navAria: "machine settings sections",
     closeAria: "close machine settings",
     /**
-     * The way back for the one caller that arrives from another page (workspace settings >
-     * Machines). Names the destination rather than saying "Back", because a reader who took three
-     * clicks to get here cannot be assumed to remember which of them this undoes.
-     */
-    backToWorkspace: "Workspace settings",
-    /**
      * The machine's identity: what this workspace calls it, over what its daemon advertises.
      *
      * "General" rather than "Name", because the section is the natural home for the next fact about

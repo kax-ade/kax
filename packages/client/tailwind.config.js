@@ -114,6 +114,7 @@ export default {
           foreground: paletteToken("--destructive-foreground"),
         },
         border: paletteToken("--border"),
+        divider: paletteToken("--divider"),
         input: paletteToken("--input"),
         ring: paletteToken("--ring"),
         ok: paletteToken("--color-ok"),
