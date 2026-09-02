@@ -14,11 +14,13 @@ import {
   UNTITLED_SESSION,
   applyMachineSessionView,
   buildChatListModel,
+  categorizeHosts,
   lastActivityAt,
   relativeTime,
   sessionTitle,
 } from "./session-list.js";
 import type { MachineSessionView } from "../store/machineSessionView.js";
+import type { HostGroup } from "./session-list.js";
 
 function machine(machineId: string, name: string, online = true): MachineInfo {
   return { machineId, name, online, capabilities: [], lastSeenAt: "2026-06-15T09:00:00.000Z" };
@@ -1584,5 +1586,89 @@ describe("applyMachineSessionView", () => {
     const listed = [spring, today];
     applyMachineSessionView(listed, view({ window: "all" }), noTranscripts, undefined, NOW);
     expect(ids(listed)).toEqual(["s-spring", "s-today"]);
+  });
+});
+
+/*
+  `categorizeHosts` is where the roster's *display* order lives, and it is a separate pass over
+  `hosts` rather than a sort of it on purpose: the build order that `buildChatListModel` produces is
+  load-bearing for `workbench/roots.ts`'s `explorerScope` and for most of the assertions above, and
+  none of that wants to be re-ordered because a machine went offline.
+*/
+describe("categorizeHosts", () => {
+  function group(over: Partial<HostGroup> = {}): HostGroup {
+    return { machineId: "m-1", name: "Studio", online: true, sessions: [], paths: [], known: true, ...over };
+  }
+  const names = (hosts: HostGroup[]) => hosts.map((h) => h.name);
+
+  it("splits the roster by reachability", () => {
+    const { online, offline } = categorizeHosts([
+      group({ machineId: "m-1", name: "Up", online: true }),
+      group({ machineId: "m-2", name: "Down", online: false }),
+    ]);
+    expect(names(online)).toEqual(["Up"]);
+    expect(names(offline)).toEqual(["Down"]);
+  });
+
+  /*
+    A machine the roster never described -- a checkout-only box, `known: false` -- has never reported
+    liveness either way, so it cannot honestly go under ONLINE. It goes under OFFLINE and keeps its own
+    per-row tooltip, which is the distinction `MachineRowMarks` is careful to make in words.
+  */
+  it("files a machine of unknown liveness under offline", () => {
+    const { online, offline } = categorizeHosts([group({ name: "Checkout", online: false, known: false })]);
+    expect(online).toEqual([]);
+    expect(names(offline)).toEqual(["Checkout"]);
+  });
+
+  /*
+    The enrol offer is in neither category. It offers to add *this* box to the server, so it is not a
+    roster machine and has no liveness to report -- `online: false` on it means "no relay identity",
+    not "unreachable", and filing it under OFFLINE would state something untrue about a box that is by
+    definition the one running the window.
+  */
+  it("keeps the enrol offer out of both categories", () => {
+    const { online, offline, pending } = categorizeHosts([
+      group({ machineId: PENDING_LOCAL_MACHINE_ID, name: "This machine", online: false, pending: true }),
+      group({ machineId: "m-2", name: "Studio" }),
+    ]);
+    expect(names(pending)).toEqual(["This machine"]);
+    expect(names(online)).toEqual(["Studio"]);
+    expect(offline).toEqual([]);
+  });
+
+  /*
+    Alphabetical *within* a category, and case-insensitively so -- hostnames are hand-typed, so a
+    lower-case `air` sorting after every capitalised name is the kind of ordering that reads as a bug
+    to the person who named the machine.
+  */
+  it("sorts each category by name, ignoring case", () => {
+    const { online, offline } = categorizeHosts([
+      group({ machineId: "m-1", name: "studio" }),
+      group({ machineId: "m-2", name: "Air" }),
+      group({ machineId: "m-3", name: "Zed", online: false }),
+      group({ machineId: "m-4", name: "beta", online: false }),
+    ]);
+    expect(names(online)).toEqual(["Air", "studio"]);
+    expect(names(offline)).toEqual(["beta", "Zed"]);
+  });
+
+  /*
+    Two machines can carry the same name -- nothing stops a reader calling two boxes "laptop" -- and a
+    comparator that answered 0 there would leave their order at the mercy of whichever phase of the
+    build inserted them. `machineId` breaks the tie so the same roster always draws the same way.
+  */
+  it("orders same-named machines stably, whatever order they arrive in", () => {
+    const a = group({ machineId: "m-a", name: "laptop" });
+    const b = group({ machineId: "m-b", name: "laptop" });
+    expect(categorizeHosts([a, b]).online.map((h) => h.machineId)).toEqual(["m-a", "m-b"]);
+    expect(categorizeHosts([b, a]).online.map((h) => h.machineId)).toEqual(["m-a", "m-b"]);
+  });
+
+  /* The model's own order is read elsewhere, so the presentation pass must not disturb it. */
+  it("leaves the caller's array alone", () => {
+    const hosts = [group({ machineId: "m-1", name: "Zed" }), group({ machineId: "m-2", name: "Air" })];
+    categorizeHosts(hosts);
+    expect(names(hosts)).toEqual(["Zed", "Air"]);
   });
 });

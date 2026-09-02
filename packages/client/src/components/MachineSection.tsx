@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { useT } from "../i18n/index.js";
+import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
@@ -8,7 +9,6 @@ import { MachineNewChatButton } from "./MachineNewChatButton.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { MachineRowMenu, type MenuAnchor } from "./MachineRowMenu.js";
 import { openMachineSettings } from "./workspacePages/route.js";
-import { MachineStatusDot } from "./MachineRowMarks.js";
 import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
@@ -64,19 +64,42 @@ export function useMachineSessionsPending(
  * # Two ends, and what each is for
  *
  * ```
- * ● Studio ⌂ ▾                    3 ⌨ +
+ * ONLINE
+ *   ⌨ Studio ⌂ ▾                  3 +
  * ```
  *
- * The left end **identifies** the machine, and it reads as one phrase in reading order: the swatch
- * that says whether you can reach it, the name, the mark for the box you are sitting at, then the
- * fold. The fold trails the name rather than leading it because it is a control *over this machine*
- * and putting it first made the leftmost thing on every row the one thing that is identical on all of
- * them -- the reader's eye had to skip a column to reach the names it came for.
+ * The left end **identifies** the machine, and it reads as one phrase in reading order: the mark for
+ * what you may do here, the name, the mark for the box you are sitting at, then the fold. The fold
+ * trails the name rather than leading it because it is a control *over this machine* and putting it
+ * first made the leftmost thing on every row the one thing that is identical on all of them -- the
+ * reader's eye had to skip a column to reach the names it came for.
  *
- * The right end is the machine's **state and its one action**, in that order: how many chats the
- * fold is hiding, what you may do here, and the `+` that starts a chat. The action is outermost,
- * where the pointer already is when it comes in from the edge, and because a glyph moving under the
- * cursor as the row's state changes is worse than a count that does.
+ * The right end is the machine's **count and its one action**: how many chats the fold is hiding, and
+ * the `+` that starts one. The action is outermost, where the pointer already is when it comes in
+ * from the edge, and because a glyph moving under the cursor as the row's state changes is worse
+ * than a count that does.
+ *
+ * # Liveness is not on this row at all
+ *
+ * There was a coloured swatch in front of the name for two releases, carrying reachability *and*
+ * access in one mark. It is gone (design 2026-09-02), and what removed it was the session rows one
+ * indent below: they draw the same 6px circle in the same `bg-ok` for whether a **chat** is running.
+ * Two unrelated questions, one picture, and nothing in the column to say which had been answered.
+ *
+ * So reachability moved out of the row and into its **position**: `ChatList` stacks the roster under
+ * ONLINE and OFFLINE headings (`categorizeHosts`), which leaves the dot beneath meaning exactly one
+ * thing. What the row kept is the *other* half of that swatch -- access -- and it inherited the
+ * leading slot, because it is now the only qualifier here and it qualifies the name it sits beside.
+ *
+ * The consequence worth knowing: **nothing on this row reports liveness at all**, not even the ink of
+ * the name. Two inks were tried first and read wrong: the row is `text-xs font-bold`, so darkening
+ * the online name turned it into the loudest thing in the pane and made every offline machine look
+ * like a disabled control rather than a machine you can still open (2026-09-02). The heading above
+ * the group already says which category the row is in, and it says it once for the whole group
+ * instead of once per row.
+ *
+ * So `host.online` is not read here. A section rendered on its own is a machine with no stated
+ * liveness, which is what the tests do and is honest.
  *
  * Everything at both ends is `shrink-0`, so the name is still the only thing that gives way. The
  * spacer between them is what holds the two apart -- the name grows into it, so it collapses first.
@@ -182,6 +205,24 @@ export function MachineSection({
       <h3
         ref={rowRef}
         className="group flex items-center gap-1.5 px-2 py-1 text-xs font-bold uppercase tracking-wide text-muted-foreground"
+        /*
+          **The one liveness claim left on the row**, and it is here because the category above it
+          cannot make it. A machine the roster never described (`known: false`) sits under OFFLINE
+          because that is where the reader looks for machines they cannot start work on -- but
+          "offline" is a report, and nobody reported anything about this one. The heading is a
+          coarser sentence than the truth, so the row keeps the finer one.
+
+          It was the `MachineStatusDot` tooltip until the dot came off this row (2026-09-02), which
+          is a regression this attribute repairs rather than a new idea: the split was designed with
+          the promise that the row would go on saying "liveness unknown", and for a few hours it did
+          not. `title` rather than `aria-label` deliberately -- the accessible name of a heading
+          comes from its content, so this reaches a screen reader as a *description* and leaves
+          `getByRole("heading", { name })` alone.
+
+          `pending` is excluded even though its `known` is false too: the enrol offer is filed under
+          neither category, so there is no coarse claim to qualify. See `categorizeHosts`.
+        */
+        title={host.pending !== true && !host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
         onContextMenu={
           menu
             ? (event) => {
@@ -205,19 +246,25 @@ export function MachineSection({
             : undefined
         }
       >
-        {/* Liveness *and* access, in one swatch and one sentence - see `MachineRowMarks`. The three
-            states were two here, so a machine the relay will refuse drew the same green dot as one
-            you can drive. */}
-        {/* `unknown` for any row the roster did not supply -- a synthetic group a session named, or a
-            checkout on a machine with no roster entry. Those carry `online: false` because the shape
-            demands a boolean, and saying "offline" on the strength of it is a claim about a machine
-            the relay has told us nothing about. */}
-        <MachineStatusDot
-          machineId={host.machineId}
-          online={host.online}
-          pending={host.pending}
-          unknown={!host.known && host.pending !== true}
-        />
+        {/* **Access leads the row**, where the liveness dot used to be (design 2026-09-02). It is the
+            only qualifier the row still carries -- liveness moved to the category heading above it --
+            and a mark saying whether you may *use* this machine belongs in front of the thing it
+            qualifies rather than eight columns away beside the `+`.
+
+            The wrapper is what reserves the column, and it is not decoration. `MachineAccessMark`
+            renders **nothing** until the relay answers, and nothing at all in a local context, so
+            without a fixed box every name in the list would sit 12px left of where it lands once
+            `GET /machines/access` does -- a roster that reflows as it loads. `h-3 w-3` is the glyph's
+            own size, so the box costs exactly what the glyph costs and the row's height is unchanged.
+
+            On a machine of *this user's own* it is the sharing padlock rather than the permission
+            glyph -- one component decides, so this row and the other two cannot disagree about which.
+            See `MachineAccessMark`. That padlock is a real button, which makes it this row's first tab
+            stop now; the name is one Tab further in. The permission glyph is a `role="img"` span and
+            takes no focus, so on everybody else's machine the name is still the first stop. */}
+        <span data-slot="access" className="flex h-3 w-3 shrink-0 items-center justify-center">
+          <MachineAccessMark machineId={host.machineId} />
+        </span>
         {/* No `flex-1`: the name takes the width it needs and the spacer below yields it, so a short
             name keeps its fold adjacent instead of stranding it half a row away.
 
@@ -242,7 +289,7 @@ export function MachineSection({
             type="button"
             aria-label={t("session.chatList.machineSettingsAria", { machine: host.name })}
             title={t("session.chatList.machineSettingsTitle")}
-            className={`min-w-0 rounded text-left hover:text-foreground hover:underline ${HIT_TARGET_24} ${FOCUS_RING}`}
+            className={cn("min-w-0 rounded text-left hover:text-foreground hover:underline", HIT_TARGET_24, FOCUS_RING)}
             onClick={() => openMachineSettings({ machineId: host.machineId, machineName: host.name, section: "folders" })}
           >
             <span className="block truncate">{host.name}</span>
@@ -317,14 +364,6 @@ export function MachineSection({
             {count}
           </span>
         )}
-        {/* Renders nothing until the relay has answered, which is why it needs no guard here: see its
-            own note on why "not asked yet" must not be painted as a refusal. On the row rather than
-            under it now, so the answer landing no longer changes the header's height.
-
-            On a machine of *this user's own* it is the sharing mark instead of the permission
-            glyph -- one component decides, so this row and the other two cannot disagree about
-            which. See `MachineAccessMark`. */}
-        <MachineAccessMark machineId={host.machineId} />
         {addSlot ?? <MachineNewChatButton machineId={host.machineId} name={host.name} known={host.known} />}
         {menu ? (
           <MachineRowMenu

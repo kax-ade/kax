@@ -48,21 +48,42 @@ test.describe("a machine only a session names", () => {
     await expect(spawn).toHaveAttribute("title", "DESKTOP-2ULEA0L is not in this workspace's machine list");
   });
 
-  test("reports its liveness as unknown rather than painting it offline", async ({ page }) => {
+  /*
+    A machine the roster never described has never reported liveness *either way*, and the chat list
+    has two groups and no third. It goes under OFFLINE -- "we have not heard from it" is nearer to
+    unreachable than to reachable, and ONLINE is the half a reader acts on, so a box that might not
+    answer must not be offered there.
+
+    This used to be a hollow dot on the row, whose emptiness was the whole claim: no fill, against the
+    filled grey of a genuinely offline machine and the filled green beside it. The dot went when
+    reachability became the heading (design 2026-09-02) -- it drew the same 6px circle in the same
+    green that the session rows one indent below draw for whether a *chat* is running, so the column
+    answered two questions and said which one neither time.
+
+    What the dot carried has not gone with it, though it did for a few hours: the row still says
+    "liveness unknown", now as its `title`, because a heading reading OFFLINE over a machine nobody
+    reported on is a claim the row has to walk back. What is genuinely lost is the *glance* -- it
+    takes a hover now instead of a colour. `MachineRowMarks` still draws the three-way mark on the
+    surface that has no categories to group by (`workspace/MachinesSection.tsx`).
+  */
+  test("files a machine of unknown liveness under offline rather than claiming it is up", async ({ page }) => {
     await gotoScenario(page, "machine-off-roster-session");
 
-    const unknown = page.getByRole("img", { name: "liveness unknown", exact: true });
-    await expect(unknown).toHaveCount(1);
+    const chats = page.getByLabel("chats", { exact: true });
+    const offline = chats.getByRole("group", { name: "offline machines" });
+    const row = offline.getByRole("heading", { name: /DESKTOP-2ULEA0L/i });
+    await expect(row).toBeVisible();
+    // The heading groups it with the unreachable; the row itself refuses to agree that it was
+    // reported down. Both halves, or the pane is confidently wrong about one machine in it.
+    await expect(row).toHaveAttribute("title", "liveness unknown");
+    await expect(
+      chats.getByRole("group", { name: "online machines" }).getByRole("heading", { name: /DESKTOP-2ULEA0L/i }),
+    ).toHaveCount(0);
 
-    /*
-      Hollow, which is what "nobody has said" looks like: no fill at all, as against the filled grey
-      an *offline* machine gets and the filled green beside it. Comparing to the online dot on the
-      same screen is what makes this a claim about the difference rather than about one hex value.
-    */
-    const fill = (name: string) =>
-      page.getByRole("img", { name, exact: true }).first().evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(await fill("liveness unknown")).toBe("rgba(0, 0, 0, 0)");
-    expect(await fill("machine online")).not.toBe("rgba(0, 0, 0, 0)");
+    // And no liveness dot came back with it, under any of the sentences it used to be able to say.
+    for (const name of ["liveness unknown", "machine online", "machine offline"]) {
+      await expect(chats.getByRole("img", { name, exact: true })).toHaveCount(0);
+    }
 
     // No refusal invented either. `GET /machines/access` has no row for a machine it cannot list, and
     // an unanswered question must not be drawn as "no access".

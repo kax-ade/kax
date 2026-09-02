@@ -175,6 +175,22 @@ export const session = {
   chatList: {
     sectionAria: "chats",
     heading: "Chats",
+    /**
+     * The two headings the machine roster is stacked under, and the groups they name.
+     *
+     * Liveness is carried by *position* now rather than by a dot on the row -- see `categorizeHosts`
+     * for why. Which makes these headings the only place the fact is stated, so they are words rather
+     * than a colour: a reader who cannot tell the two greys apart still reads the group they are in.
+     *
+     * Sentence case here and uppercased by CSS, like `heading` above it. The `*Aria` pair is what the
+     * `role="group"` wrapper carries; the visible label is `aria-hidden` beside it, so the group is
+     * announced once and named as a set of machines rather than as the bare adjective a sighted
+     * reader can take from context.
+     */
+    categoryOnline: "Online",
+    categoryOnlineAria: "online machines",
+    categoryOffline: "Offline",
+    categoryOfflineAria: "offline machines",
     unavailableAria: "chats unavailable",
     connecting: "Connecting to the daemon - your projects and conversations will appear here.",
     disconnected:
