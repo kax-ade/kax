@@ -33,6 +33,7 @@ import { SendFailureNotice } from "./SendFailureNotice.js";
 import { SessionViewSwitch } from "./SessionViewSwitch.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { useController, useSessionState } from "../react/context.js";
+import { isFeatureEnabled } from "../features.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
 import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
@@ -419,9 +420,15 @@ export function SessionPanel({
           // `unnamed`: found, and carrying no pid. "Found" is the word doing the work - this is not
           // the old "cannot tell", and offering to stop a process picked by vendor name could end
           // any of the reader's other sessions.
+          //
+          // `occupant.detail` is **not** rendered any more. It is the daemon's own English ("a
+          // codex process holds this conversation's writer lock, though CADRE cannot see which
+          // one"), written for a log line, and it was standing in for the caveat here - so a
+          // reader got the same fact twice in two registers, one of them untranslated. The
+          // translated sentence says what to do about it, which the detail never did.
           says: t("session.sessionPanel.occupiedUnnamed"),
           action: t("session.sessionPanel.takeOverCta"),
-          caveat: occupant?.detail ?? t("session.sessionPanel.takeOverUnnamedCaveat"),
+          caveat: t("session.sessionPanel.takeOverUnnamedCaveat"),
         };
 
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
@@ -772,29 +779,15 @@ export function SessionPanel({
     status !== "running" || isPty || canEnterPty
       ? undefined
       : occupied
-        ? {
-            // Names the process, and says what taking over *does to it*. The old copy said only
-            // "take it over ... if that terminal is idle", which put the burden of knowing on the
-            // reader; CADRE knows the pid, so it says the pid and says it will be stopped.
-            //
-            // **The gate clause that used to be appended here has moved to the badge.** It was
-            // there so that a reader was not invited to take over for a terminal they would not get,
-            // and that answer is still one click away on the title row - where it is *always*
-            // reachable, rather than only from the arm the reader happened to land in. Appending a
-            // *machine* diagnosis was never allowed here and still is not: "something outside CADRE
-            // is running this session (pid 4821)" beside "this machine cannot run Claude at all"
-            // states both that the vendor is running and that it cannot, and that state is
-            // reachable (a daemon whose `PATH` does not find the executable a user's shell does).
-            //
-            // **An observer gets their role instead of the caveat** (issue #251). The caveat is a
-            // description of what the button does - "this asks pid 4821 to stop, waits for it to
-            // finish writing" - and for an observer there is no button and none of that happens, so
-            // saying it would promise the one thing this arm is refusing to offer. Which process
-            // holds the conversation is still said, because that is the answer to "why is this
-            // read-only" and it is true whatever the reader's role is.
-            why: `${occupancy.says} ${isObserver ? t(OBSERVER_NO_TAKEOVER) : occupancy.caveat}`,
-            takeover: !isObserver,
-          }
+        // **Said once, at the composer, and not here.** This arm used to name the process and
+        // offer the take-over on the title row *as well as* above the composer, on the argument
+        // that a reader hunting for a terminal would not read a button at the bottom as the way
+        // there. Measured on a real occupied session, what that produced was the same sentence and
+        // the same button twice on one screen, a few hundred pixels apart - and two copies of "this
+        // asks pid 80648 to stop" read as two different warnings rather than one repeated. The
+        // composer block is where a reader looks for "why can I not type here", so it keeps the
+        // whole explanation; the badge beside the title still answers the terminal question.
+        ? undefined
         : !terminal.supported
           // The badge says which of the three reasons it is, beside the title.
           ? undefined
@@ -1282,8 +1275,14 @@ export function SessionPanel({
         The turn lock decides whether typing will do anything at all, and it is taken and released by
         *other people*. A change here that is not announced leaves a reader composing into a session
         somebody else now holds - so it is a status region too.
+
+        **Deferred, and gated rather than deleted** - see `features.ts` for the decision. The lock
+        itself still runs underneath: turns are stamped, `turn.acquire` still works, and the
+        transcript still says who wrote what. What is off is asking the reader to manage a lease with
+        a countdown before they type. Everything inside this branch, its confirmation strip and its
+        tests are the specification of what comes back, and they come back by flipping one name.
       */}
-      {!occupied && status === "running" ? (
+      {isFeatureEnabled("turn-lock") && !occupied && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
@@ -1530,7 +1529,22 @@ export function SessionPanel({
               {occupancy.says} {t(OBSERVER_NO_TAKEOVER)}
             </p>
           ) : (
-          <div className="m-2 rounded-md bg-accent px-3 py-2">
+          /*
+            **The one place this is said.** It used to be split: the view bar named the process and
+            this block held only the button and its caveat, so a reader who found this block first
+            saw a "Take over" with no subject. Now the sentence that says *what* is running the
+            conversation leads, the button follows, and the caveat qualifies it - one paragraph, in
+            the order a person asks the questions.
+
+            `role="note"`, named, for the same reason the observer arm is: a standing fact about
+            the conversation, not a change to announce, and a name a test can find it by.
+          */
+          <div
+            role="note"
+            aria-label={t("session.sessionPanel.occupiedAria")}
+            className="m-2 rounded-md bg-accent px-3 py-2"
+          >
+            <p className="pb-2 text-xs text-muted-foreground">{occupancy.says}</p>
             <button
               type="button"
               className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"

@@ -309,13 +309,17 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
  * `ChatList`, the list the app really renders, carries "no badge of any kind" by an explicit
  * decision. So the two facts a reader needs are the two the pane states, and they are both here.
  */
-test("an occupied session names the process and offers to stop it", async ({ page }) => {
+test("an occupied session names the process and offers to stop it, once", async ({ page }) => {
   await gotoScenario(page, "occupied-session");
-  // Named in full: the view bar carries a second take-over beside its explanation of why an
-  // occupied session offers no terminal, so a loose /take over/i matches two controls not one.
+  // One control. The view bar used to carry a second take-over beside its own copy of the
+  // explanation, and the two read as two warnings; now the block above the composer is the only
+  // place either is said, so a loose /take over/i has exactly one thing to match.
+  await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
   await expect(page.getByRole("button", { name: /take over \(stops that process\)/i })).toBeVisible();
   // And the explanation names the pid, because CADRE knows which process it is about to end.
-  await expect(page.getByLabel("terminal unavailable")).toContainText(/pid 4821/);
+  const block = page.getByRole("note", { name: "session occupied" });
+  await expect(block).toContainText(/process 4821/);
+  await expect(page.getByRole("note", { name: "terminal unavailable" })).toHaveCount(0);
 });
 
 /**
@@ -747,7 +751,9 @@ test("the switcher moves between two identities on the same server", async ({ pa
 });
 
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
-  await gotoScenario(page, "multi-human-presence");
+  // The turn-lock row is deferred (`src/features.ts`) and drawn only when the page is asked for it;
+  // this case is about that row, so it asks. The viewers strip is not gated and is asserted the same.
+  await gotoScenario(page, "multi-human-presence", { query: { features: "turn-lock" } });
 
   // The roster is faces on the header now, so what is asserted here is the *sentence* behind them:
   // the strip that used to print these names was `role="status"` and that duty moved with them, so

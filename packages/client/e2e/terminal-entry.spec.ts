@@ -267,8 +267,10 @@ test("a session the daemon really started offers the way into a terminal", async
  * **Occupied**: a process CADRE does not manage is running the conversation.
  *
  * There is no terminal here and there cannot be - the process is not CADRE's to rebind - so the
- * pane says so *where the button would be*, names the process, and offers the take-over that stops
- * it. Read-only is a consequence of that occupancy, not a category the session was born into.
+ * pane names the process and offers the take-over that stops it, **once, above the composer**,
+ * where a reader looks for "why can I not type here". The view bar says nothing about it any more:
+ * it used to carry a second copy of the sentence and the button, and two copies read as two
+ * warnings. Read-only is a consequence of that occupancy, not a category the session was born into.
  */
 test("an occupied session names the process, and taking it over runs it here in place", async ({ page }) => {
   await bootAgainstRealDaemon(page, { occupied: true });
@@ -277,23 +279,25 @@ test("an occupied session names the process, and taking it over runs it here in 
 
   await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("note", { name: "terminal unavailable" })).toHaveCount(0);
 
-  const note = page.getByRole("note", { name: "terminal unavailable" });
-  await expect(note, "an occupied session offers no terminal and says nothing about it").toBeVisible();
+  const note = page.getByRole("note", { name: "session occupied" });
+  await expect(note, "an occupied session says what is running it, above the composer").toBeVisible();
   // The pid, not a category: CADRE knows which process it is about to end, so it says which.
-  await expect(note).toContainText(new RegExp(`pid ${pid}`));
+  await expect(note).toContainText(new RegExp(`process ${pid}`));
   await expect(note).toContainText(/take over/i);
+  // One control for one command, now that the bar's copy is gone.
+  await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
 
   /**
    * ...and the sentence is *readable*, not merely in the DOM. `toContainText` reads `textContent`,
-   * which an ellipsis does not remove - and this note is one row in a bar, so `truncate` is the
-   * obvious styling and the caveat that qualifies the take-over is at the end of the sentence,
-   * first to go. An assertion that passes on clipped text would police the wording while losing the
-   * warning.
+   * which an ellipsis does not remove - `truncate` on this paragraph would clip the consequence
+   * ("so it is read-only here") first, and an assertion that passes on clipped text would police
+   * the wording while losing the explanation.
    */
-  const sentence = note.locator("span").first();
+  const sentence = note.locator("p").first();
   await expect(sentence).toBeVisible();
-  await expect(sentence).toContainText(/stop/i);
+  await expect(sentence).toContainText(/read-only here/i);
   // Narrow first, or the check cannot fail: at the default 1280 the sentence fits, so a `truncate`
   // put back on it would clip nothing here and the guard would pass on the very styling it exists
   // to catch. A pane this size is also the case that matters - split editors are the point.

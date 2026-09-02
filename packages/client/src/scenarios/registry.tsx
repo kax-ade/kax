@@ -8588,13 +8588,14 @@ export const SCENARIOS: Scenario[] = [
       The roster badge this used to show came from `SessionSidebar`, which no shipping surface
       mounted - and the shipping chat list carries "no badge of any kind" by an explicit decision
       (`ChatList`), so there is nothing to re-home it to. What a reader of a mirror actually gets is
-      all in the pane and all still here: the view bar's explanation of why there is no terminal, and
-      the take-over control under the transcript - now naming the process it will stop.
+      all in the pane, in **one** block above the composer: what is running the conversation, the
+      take-over that stops it, and what that will and will not do. The view bar used to repeat the
+      first and the second and no longer says anything about an occupied session.
     */
     title: "Occupied session",
     description:
-      "A process outside CADRE is running this conversation: no terminal here, and a take-over that "
-      + "names the process it will stop.",
+      "A process outside CADRE is running this conversation: one block above the composer names the "
+      + "process, offers the take-over, and says what it will do. Nothing on the view bar.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
@@ -8613,10 +8614,10 @@ export const SCENARIOS: Scenario[] = [
       the role branch was on screen at all, which is why the pane offering an observer a button the
       daemon refuses went unseen for as long as it did.
 
-      What to look at: the view bar states the occupancy and then the *role* instead of the caveat
-      about stopping pid 4821 (there is no button to caveat), the strip above the composer says the
-      same thing rather than holding "Take over (stops that process)", and the composer is disabled
-      with its own observer sentence - three surfaces that used to disagree with each other.
+      What to look at: the strip above the composer states the occupancy and then the *role* instead
+      of the caveat about stopping process 4821 (there is no button to caveat), and the composer is
+      disabled with its own observer sentence - two surfaces that used to disagree with each other.
+      The view bar says nothing: it used to repeat the strip, and no longer does for any reader.
     */
     title: "Occupied session - observer",
     description:

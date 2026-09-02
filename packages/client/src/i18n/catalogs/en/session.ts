@@ -25,10 +25,18 @@ export const session = {
      * conversation on the next message, in place, at the same id. So this states the consequence a
      * reader could not otherwise discover -- a process starts -- and the reassurance they need to
      * act on it, which is that nothing branches and nothing is lost.
+     *
+     * Leads with **what this is** -- a session whose agent has exited -- before what sending does.
+     * The version before it opened on "Nothing is running this session", which is true and tells a
+     * reader nothing about the thing in front of them; the question they arrive with is "what is
+     * this and why is it here", and "a {{vendor}} that has exited, which you can resume in CADRE"
+     * is the answer.
      */
     composerResumes:
-      "Nothing is running this session. Sending starts {{vendor}} again and carries on this same "
-      + "conversation - the transcript continues where it left off, nothing is forked and nothing is lost.",
+      "This is a {{vendor}} session that has exited - it was run to completion or closed, and "
+      + "nothing is running it now. You can resume it here in CADRE: sending a message starts "
+      + "{{vendor}} again on this same conversation, and it continues from where it left off. "
+      + "Nothing is forked and nothing is lost.",
     resumesAria: "session resumes on send",
     /**
      * The one conversation that really cannot be continued, phrased as what to do instead.
@@ -65,15 +73,43 @@ export const session = {
     sending: "Sending…",
     takeKeyboardConfirm: "Take it",
     takeKeyboardCancel: "Leave it",
-    occupiedByPid: "Something outside CADRE is running this session (pid {{pid}}).",
-    occupiedByPidInCwd: "Something outside CADRE is running this session (pid {{pid}} in {{cwd}}).",
+    /**
+     * An occupied conversation, explained **once**, above the composer, in the order a person asks:
+     * what is going on, what the button does, what it will not do.
+     *
+     * These used to be terse ("Something outside CADRE is running this session (pid 4821)") and
+     * were drawn twice -- on the view bar and again here -- so the reader met the same clipped
+     * sentence in two places and read it as two problems. Now there is one block and it can afford
+     * whole sentences: *another program* rather than "something", *read-only here* as the
+     * consequence, and the pid kept because it is the one fact that lets the reader find the
+     * process themselves.
+     *
+     * Two keys for the pid sentence rather than one with an optional clause: " in <cwd>" is a
+     * prepositional phrase, and where it goes relative to the pid is the language's business.
+     */
+    occupiedAria: "session occupied",
+    occupiedByPid:
+      "Another program outside CADRE is running this conversation right now (process {{pid}}), so "
+      + "it is read-only here.",
+    occupiedByPidInCwd:
+      "Another program outside CADRE is running this conversation right now (process {{pid}}, "
+      + "working in {{cwd}}), so it is read-only here.",
     takeOverStopsProcess: "Take over (stops that process)",
     takeOverPidCaveat:
-      "This asks pid {{pid}} to stop, waits for it to finish writing, and refuses if it will not stop.",
-    occupiedUnnamed: "CADRE found a process holding this conversation, but cannot tell which one.",
+      "Taking over asks process {{pid}} to finish what it is writing and exit, then continues this "
+      + "conversation in CADRE. If it will not exit, CADRE leaves it alone and tells you.",
+    /**
+     * Found but not identified. "Cannot tell which one" is the honest limit and it stays, but it
+     * is no longer the whole sentence: the reader is told what it means for them (read-only) and,
+     * in the caveat, what they can do about it (close it there, then take over here).
+     */
+    occupiedUnnamed:
+      "Another program outside CADRE is running this conversation right now, but CADRE cannot "
+      + "tell which one, so it is read-only here.",
     takeOverCta: "Take over",
     takeOverUnnamedCaveat:
-      "Because CADRE cannot identify it, it will not stop it for you - close that session and try again.",
+      "Because CADRE cannot tell which process it is, it will not stop anything for you. Close this "
+      + "conversation in that program first, then take over here.",
     holderIsYou: "You hold the keyboard",
     holderIsOther: "{{name}} holds the keyboard",
     /** The unnamed vendor, in the sentence about what this machine cannot do with it. */
