@@ -68,7 +68,11 @@ subagent parent — that field keeps its one meaning.
    spawn target from a summary; the daemon, which has the row, does it.
 3. Everything else proceeds exactly as a plain spawn — same adapter resolution, same reserved-flag
    gates, same conversation record, same archiver.
-4. Before `register`, the link is recorded in **`session_meta`** and stamped onto the summary.
+4. **After the adapter has started** and before `register`, the link is recorded in
+   **`session_meta`** and stamped onto the summary, then persisted once the state guard drops.
+   After rather than before the start, because `save` writes the whole set: a link recorded for a
+   spawn the adapter then refused would be a row for a session that never existed, written to the
+   table by the next rename and charged against the cap.
 
 `session_meta` (`crates/cadre-daemon-support/src/session_meta.rs`) grows a third field,
 `parent_session_id: Option<String>`, beside `name` and `done`:
@@ -109,12 +113,17 @@ reachable from their parent, and a top-level row for each would double-list ever
   child once it is open.)
 - Registers the `requestId` in `pendingSpawnRequests` like every spawn, so a refusal is attributed
   and banners correctly, **and** in a new `pendingSubagentOpens: Set<requestId>`.
-- On the `created` that echoes a pending id, the controller sets `store.subagentToOpen = sessionId`.
-  It does **not** call `openSession`: the parent stays the active session, and a subagent is never
+- On the `created` that echoes a pending id, the controller pushes the child onto
+  `store.subagentsToOpen` (a list, not a slot: two chats' answers can land in one event batch). It
+  does **not** call `openSession`: the parent stays the active session, and a subagent is never
   `activeSessionId` (see §2.4). `selectOnNextCreate` is left alone for the same reason.
-- `AppShell` watches `subagentToOpen`; when set, it calls `openSubagentEditor(id)` and clears it.
-  That is the same shape as the `activeSessionId → openSessionEditor` effect, and keeps the
-  controller free of workbench imports.
+- `AppShell` drains `subagentsToOpen`: it calls `openSubagentEditor(id)` for each and takes those
+  ids off. That is the same shape as the `activeSessionId → openSessionEditor` effect, and keeps
+  the controller free of workbench imports.
+- Every pending entry is settled by *some* answer: the correlated `created` or refusal; an
+  uncorrelated refusal (oldest entry, buttons re-enabled, nothing opened); the parent's machine
+  leaving the pool, or the parent leaving the roster; and the connection's own teardown, which
+  empties this map alongside every other pending-spawn map.
 
 **The strip.** `components/SubagentStrip.tsx`, mounted in `SessionPanel` directly under
 `<AgentBoard>` (the plan and Task-tool board — "below the tasks"). Always rendered for a live
