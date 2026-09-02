@@ -177,11 +177,14 @@
    Three rules, because "un-apply the vendor outline" and "leave a focus indicator on
    every control" are not the same instruction, and an earlier pass here conflated them.
 
-   (1) The field. Its outline goes for good, mouse *and* keyboard - the indicator moved to
-   the card, which is the box that carries the radius. `COMPOSER_CARD` draws `--ring` at
-   `has-[textarea:focus]`, so this rule takes the square rectangle away from something that
-   is still indicated; it is not a suppression on its own. Removing the card's ring without
-   also removing this rule leaves the field with no indicator in the shell.
+   (1) The field. Its outline goes for good, mouse *and* keyboard - the indicator is the
+   card's own edge and bevel, on the box that carries the radius. `COMPOSER_CARD` firms that
+   edge and adds a `box-shadow` at `has-[textarea:focus]`, so this rule takes a square
+   rectangle away from something that is still indicated; it is not a suppression on its own.
+   It is also what keeps the blue rectangle gone: delete this rule and the vendor's outline
+   returns on the field, which is the whole reason the card was reshaped. The card itself
+   draws no outline (see `composer-chrome.ts`), so those two are the only indicators here - a
+   deliberate WCAG 2.4.13 trade, recorded there.
 
    (2) Plain buttons - the paperclip and Send, which carry `FOCUS_RING`, i.e. a
    `:focus-visible` variant. On a mouse click `:focus-visible` does not match, our ring does

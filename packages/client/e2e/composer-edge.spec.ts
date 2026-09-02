@@ -81,21 +81,25 @@ test("the new-chat card's edge firms up too, from the same constant", async ({ p
 });
 
 /*
- * And the edge is not the *only* thing indicating focus, which is the part the standoff above cannot
+ * And the edge is the *only* thing indicating focus, which is the part the standoff above cannot
  * speak to.
  *
- * `standoff` is a channel-sum, not a contrast ratio, so it passes on a palette where the edge change
- * is invisible: on `styles.css`'s own first-paint default it reads 19 -> 137 while the real state
- * change is 1.47:1. The edge is the affordance; `--ring` is what carries WCAG 2.4.13's 3:1, because
- * it is the one token `theme/resolve.ts` will downgrade to the UA's two-tone ring when no palette
- * colour is provably visible.
+ * A `--ring` outline sat on the card until 2026-09-02, and this case is the inverse of the one that
+ * pinned it: the blue rectangle is what this card exists to replace, so drawing one the moment the
+ * caret lands defeated the shape. It fails if an outline comes back, in either state.
  *
- * Worth knowing why this can be asserted here at all: the vendor rule that forced this whole
+ * The trade is recorded rather than hidden. `standoff` is a channel-sum, not a contrast ratio, so it
+ * passes on a palette where the edge change is invisible: on `styles.css`'s own first-paint default
+ * it reads 19 -> 137 while the real state change is 1.47:1, under the 3:1 of WCAG 2.4.13. The edge
+ * and the bevel below are the affordance *and* the indicator now, and the bevel is 8% of
+ * `--foreground`, so it does not close that gap either; `composer-chrome.ts` carries the reasoning.
+ *
+ * Worth knowing why this can be asserted here at all: the vendor rule that forced the whole
  * arrangement lives under `.monaco-workbench-part`, which a scenario has no ancestor of -- so the
- * *suppression* is unreachable from Playwright (`composer-focus.test.ts` pins it as text) while the
- * *ring* is plain CSS on the card and computes normally.
+ * *suppression* is unreachable from Playwright (`composer-focus.test.ts` pins it as text) while what
+ * the card draws itself is plain CSS and computes normally.
  */
-test("the card draws the measured ring, so the edge is not the only indicator", async ({ page }) => {
+test("the card draws no ring of its own, focused or not", async ({ page }) => {
   await gotoScenario(page, "session-transcript");
   const card = page.locator(".cadre-composer-card").first();
   const field = page.getByPlaceholder(/Type a message/);
@@ -112,11 +116,48 @@ test("the card draws the measured ring, so the edge is not the only indicator", 
 
   await field.click();
   await expect(field).toBeFocused();
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(400); // `transition-colors` is 150ms; this is slack, not a race.
 
-  const { style, width } = await outlineOf();
-  expect(style).not.toBe("none");
-  expect(width).not.toBe("0px");
+  // And focus adds none: the edge firmed up and the bevel arrived, and that is the whole indicator.
+  expect((await outlineOf()).style).toBe("none");
+});
+
+/*
+ * The bevel, measured rather than read off the class string.
+ *
+ * `shadow-[...]` is an arbitrary value inside an arbitrary variant and Tailwind emits it through
+ * the `--tw-shadow` indirection, so there are two places it can silently evaporate while
+ * `COMPOSER_CARD` still reads exactly right. At rest the card must have no shadow at all -- the
+ * whole point is that an untouched composer looks untouched -- and on focus it must gain both
+ * layers, the inset lip and the drop.
+ */
+test("focus presses the card in with a bevel, and rest has none", async ({ page }) => {
+  await gotoScenario(page, "session-transcript");
+  const card = page.locator(".cadre-composer-card").first();
+  const field = page.getByPlaceholder(/Type a message/);
+  await expect(field).toBeVisible();
+
+  const shadowOf = async (): Promise<string> =>
+    card.evaluate((el) => getComputedStyle(el).boxShadow);
+
+  expect(await shadowOf()).toBe("none");
+
+  await field.click();
+  await expect(field).toBeFocused();
+  await page.waitForTimeout(400); // the transition is 150ms; this is slack, not a race.
+
+  const focused = await shadowOf();
+  expect(focused).not.toBe("none");
+  /*
+   * Two layers, matched on their offsets rather than on the separator between them: the drop's
+   * colour serializes as `color(srgb 0 0 0 / 0.16)` here, with no comma in it, but a browser that
+   * wrote `rgba(0, 0, 0, 0.16)` instead would put commas *inside* a layer and a comma test would
+   * then pass on the inset alone. Either layer going missing is the regression.
+   */
+  expect(focused).toContain("inset");
+  expect(focused.split("inset").length - 1).toBe(1);
+  expect(focused, "the inset lip").toMatch(/0px 1px 2px/);
+  expect(focused, "the drop beneath").toMatch(/0px 1px 3px/);
 });
 
 /*

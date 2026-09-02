@@ -33,6 +33,11 @@ interface FocusReport {
   outlineColor: string;
   background: string;
   contrast: number;
+  /**
+   * `box-shadow` of the enclosing `.cadre-composer-card`, or `null` when the control is not in one.
+   * The composer's field is indicated by the card and not by an outline - see the loop below.
+   */
+  cardShadow: string | null;
 }
 
 /**
@@ -41,10 +46,14 @@ interface FocusReport {
  * # Why this looks past `document.activeElement`
  *
  * A control may be indicated by its *container* rather than by itself. The composer is the case in
- * the product: `composer-chrome.ts` puts the ring on the card, because the textarea's own box
- * carries no `border-radius` and a rectangle on it is visibly square inside a `rounded-xl` card. A
+ * the product: the textarea's own box carries no `border-radius`, so a rectangle on it is visibly
+ * square inside a `rounded-xl` card, and `composer-chrome.ts` indicates it on the card instead. A
  * check that only read the focused element would call that "no indicator" and fail for the wrong
  * reason.
+ *
+ * The composer's paperclip and Send still ring normally and are measured normally. Its *field* is
+ * the one control on the board whose card draws no outline at all any more, so the walk finds
+ * nothing and `cardShadow` is what the loop reads instead.
  *
  * So this walks up from the focused element to the first ancestor drawing an outline, and reports
  * which element supplied it. **Two hops, not `closest()` over the whole document**: the point of
@@ -96,6 +105,9 @@ async function tabAndMeasure(page: import("@playwright/test").Page): Promise<Foc
       outlineColor: style.outlineColor,
       background,
       contrast: contrast(style.outlineColor, background),
+      cardShadow: (focused.closest(".cadre-composer-card") as HTMLElement | null)
+        ? getComputedStyle(focused.closest(".cadre-composer-card") as HTMLElement).boxShadow
+        : null,
     };
   }, [CONTRAST]);
 }
@@ -132,6 +144,33 @@ for (const scenario of ["focus-ring-hostile", "focus-ring-hostile-light"] as con
       const report = await tabAndMeasure(page);
       const via = report.indicatedBy === "self" ? "" : ` via <${report.indicatedBy}>`;
       const where = `${report.tag}${report.label ? ` (${report.label})` : ""}${via}`;
+
+      /*
+       * The composer's field is held to a weaker bar than everything else here, deliberately, and
+       * the gap is recorded rather than papered over.
+       *
+       * It is indicated by its card, and on 2026-09-02 the card's `--ring` outline was removed by
+       * the author's decision: the blue rectangle is the thing the card was built to replace. What
+       * focus draws instead is a firmer edge and a bevel, and *neither is an outline*, so the walk
+       * above finds nothing and the 3:1 measurement has no colour to measure. Nor would it pass -
+       * the edge's state change is 2.45:1 on light and 2.66:1 on dark, and the bevel is 8% of
+       * `--foreground`. That is a known WCAG 2.4.13 shortfall; `composer-chrome.ts` carries the
+       * reasoning and the shape to reach for if it is reopened.
+       *
+       * So what survives here is the failure this sweep was actually written for. The composer
+       * shipped once with *no* indicator at all, on a palette whose `--border` sat near `--card`,
+       * and that is what the shadow check still catches: at rest the card has none, on focus it
+       * must have one. A subtle indicator is a decision; no indicator is a bug.
+       *
+       * The exemption is the *card*, not the tag. A textarea that is not inside one has no bevel
+       * to be indicated by and stays on the 3:1 outline bar with everything else, so adding a
+       * plain multiline field to a board cannot quietly inherit this allowance.
+       */
+      if (report.tag === "textarea" && report.cardShadow !== null) {
+        expect(report.cardShadow, `${where} focus bevel`).not.toBe("none");
+        continue;
+      }
+
       // Either our measured colour at 3:1, or the browser's own ring - never nothing.
       expect(report.outlineStyle, `${where} outline-style`).not.toBe("none");
       expect(report.outlineWidth, `${where} outline-width`).not.toBe("0px");

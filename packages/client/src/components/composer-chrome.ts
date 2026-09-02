@@ -32,12 +32,13 @@ import { FOCUS_RING } from "./ui/focus.js";
 /**
  * The card: field, chips and toolbar as one block.
  *
- * # Its edge is the focus indicator: faint at rest, firm while typing
+ * # Focus is an edge that firms and a bevel that presses in
  *
- * Two states, one property. At rest the edge is `--border` faded 45% towards `--card`; while the
- * field has focus it is `--border` carried 15% towards `--foreground`. Nothing else moves -- same
- * box, same radius, same fill -- so the card cannot appear to change shape when the caret lands in
- * it, which is what sank every earlier attempt here.
+ * At rest the card is exactly what it was before anyone clicked it: the edge is `--border` faded
+ * 45% towards `--card`, and there is no shadow at all. While the field has focus the edge is
+ * `--border` carried 15% towards `--foreground` and a `box-shadow` arrives -- a 1px inset bevel
+ * and a 3px drop. Nothing else moves -- same box, same radius, same fill -- so the card cannot
+ * appear to change shape when the caret lands in it, which is what sank every earlier attempt here.
  *
  * **Both values are mixes, and that is the whole trick.** `--border` fading towards `--card` gets
  * fainter on a light theme and on a dark one; `--border` carried towards `--foreground` firms up on
@@ -52,23 +53,39 @@ import { FOCUS_RING } from "./ui/focus.js";
  * Measured (edge : card, at rest -> focused) on the scenario palettes: dark 1.55 -> 4.11, light
  * 1.56 -> 3.83.
  *
- * **Those two numbers are not the ones a focus indicator is judged by, which is why the ring below
- * exists.** They measure the focused edge against the fill beside it -- component *identification*,
- * WCAG 1.4.11 -- and the focused edge does clear 3:1 there. But an indicator that distinguishes
+ * **The bevel is two shadows, and the inset one is a mix for the same reason the edge is.** It is
+ * `--foreground` at 8%: on a light theme that is a dark line under the top edge and the field reads
+ * as pressed in, on a dark theme it is a pale one, which is the highlight a raised lip catches. A
+ * literal black inset would simply disappear on dark. The drop shadow is the deliberate exception
+ * and stays literal -- `#000` at 16% under the card -- because a cast shadow is the absence of
+ * light and does not invert with the palette. Both percentages are small on purpose: this is meant
+ * to be felt rather than noticed.
+ *
+ * `transition-[border-color,box-shadow]` rather than `transition-colors`, which does not cover
+ * `box-shadow` and would have snapped the bevel in while the edge eased.
+ *
+ * **Neither half carries WCAG 2.4.13, and that is a deliberate accessibility trade.** The two numbers
+ * above measure the focused edge against the fill beside it -- component *identification*, WCAG
+ * 1.4.11 -- and the focused edge does clear 3:1 there. But an indicator that distinguishes
  * *focused from unfocused* is judged on the change between the two states, and because both edges
  * sit on the same side of the card's luminance that ratio is the quotient of the pair above:
- * **2.45:1 on light and 2.66:1 on dark**, against the 3:1 WCAG 2.4.13 asks for. The edge alone was
- * therefore never enough, and no percentage fixes it: `color-mix` off `--border` has no contrast
- * floor at all. `theme/contrast.ts` guarantees 3:1 for the *whole* token against its surface and
- * says nothing about a 45% fade of it, so a user palette -- or `styles.css`'s own first-paint
- * default, where `--border` is two steps off `--card` -- drives the pair to 1.06 -> 1.56, a state
- * change of 1.47:1. Effectively no indicator, reachable in product.
+ * **2.45:1 on light and 2.66:1 on dark**, against the 3:1 WCAG 2.4.13 asks for. No percentage
+ * fixes it: `color-mix` off `--border` has no contrast floor at all. `theme/contrast.ts` guarantees
+ * 3:1 for the *whole* token against its surface and says nothing about a 45% fade of it, so a user
+ * palette -- or `styles.css`'s own first-paint default, where `--border` is two steps off `--card`
+ * -- drives the pair to 1.06 -> 1.56, a state change of 1.47:1. Effectively no indicator,
+ * reachable in product.
  *
- * So the edge stays as the *affordance* (it is the thing that reads as "the caret is in here") and
- * `--ring` carries the obligation. `--ring` is the one value in the palette that has been measured
- * for exactly this: `theme/resolve.ts` falls back to `--ring-style: auto`, the UA's own two-tone
- * ring, when no colour of the palette can be shown to be visible against its own surfaces. See
- * `ui/focus.ts`; this is `FOCUS_RING`'s expression, moved onto the card and keyed on the field.
+ * A `--ring` outline on the card did carry that obligation, and was removed on 2026-09-02 by the
+ * author's decision: the blue rectangle it draws is the thing this card was built to get rid of,
+ * and raising one on every click was judged worse than the shortfall it covered. The edge and the
+ * bevel are the affordance *and* the indicator now, and the bevel does not close the gap either --
+ * 8% of `--foreground` under a 1px lip is not a measurable state change and was never meant to be.
+ * What it does buy is that *something* provably arrives on focus, which `e2e/a11y.spec.ts` now
+ * checks for this field in place of the 3:1 outline it asks of every other control on the board.
+ * Should 2.4.13 be reopened, the shape to reach for is a
+ * `--ring`-coloured *edge* at focus -- same box, same radius, no second rectangle -- because
+ * `--ring` is the one token `theme/resolve.ts` has measured against its own surfaces.
  *
  * `e2e/composer-edge.spec.ts` measures both states on both composers, because the focused half is
  * an arbitrary value inside an arbitrary variant: if Tailwind ever stops emitting it the class
@@ -78,13 +95,13 @@ import { FOCUS_RING } from "./ui/focus.js";
  *
  * A fill one step towards `--foreground`, and for a while no indicator at all.
  *
- * A third rejection has since been reversed, and the reasoning is worth keeping because it was
- * wrong: an accent `outline` was dismissed as "a second rounded rectangle whose corners are wider
- * than the card's and visibly do not follow it". An `outline` *does* follow `border-radius` --
- * Chromium since 94, WebKit since 16.4 -- which is why every `rounded-full` button in this app
- * rings correctly through `FOCUS_RING`. The ring below is that rejected shape, reinstated on
- * evidence, and it is on the card rather than the field for the reason the vendor rule made
- * unavoidable: the textarea's own box carries no radius, so a rectangle on *it* really is square.
+ * An accent `outline` was the third, and it has now been rejected twice on different grounds. The
+ * first reason was wrong and is kept as such: it was dismissed as "a second rounded rectangle whose
+ * corners are wider than the card's and visibly do not follow it", but an `outline` *does* follow
+ * `border-radius` -- Chromium since 94, WebKit since 16.4 -- which is why every `rounded-full`
+ * button in this app rings correctly through `FOCUS_RING`. It was reinstated on that correction,
+ * then removed again for the reason that actually decides it: a correctly-drawn blue rectangle is
+ * still a blue rectangle, and replacing one is why this card exists.
  *
  * # `cadre-composer-card` is not decoration
  *
@@ -95,11 +112,11 @@ import { FOCUS_RING } from "./ui/focus.js";
  * class is the hook it selects on -- so removing the class puts that rectangle back.
  */
 export const COMPOSER_CARD =
-  "cadre-composer-card rounded-xl border transition-colors " +
+  "cadre-composer-card rounded-xl border transition-[border-color,box-shadow] duration-150 " +
   "border-[color-mix(in_srgb,var(--border)_45%,var(--card))] " +
   "has-[textarea:focus]:border-[color-mix(in_srgb,var(--border)_85%,var(--foreground))] " +
-  "has-[textarea:focus]:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] " +
-  "has-[textarea:focus]:[outline-offset:2px] bg-card";
+  "has-[textarea:focus]:shadow-[inset_0_1px_2px_color-mix(in_srgb,var(--foreground)_8%,transparent),0_1px_3px_color-mix(in_srgb,#000_16%,transparent)] " +
+  "bg-card";
 
 /**
  * The field inside the card: no fill and no ring of its own, because the card carries both.
