@@ -22,7 +22,7 @@ import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
-import { sessionActivity } from "./transcript/activity.js";
+import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { permissionBarState } from "./permissionBar.js";
@@ -587,7 +587,30 @@ export function SessionPanel({
    * on the keypress: this one is read on every render, so the memo on the array identity
    * `insertBySeq` guarantees is what keeps a per-token render from re-scanning the turn.
    */
-  const turnRunning = useMemo(() => sessionActivity(events).kind === "running", [events]);
+  const activity = useMemo(() => sessionActivity(events), [events]);
+  const turnRunning = activity.kind === "running";
+  /**
+   * Is the newest round still open — which is a wider question than `turnRunning`, and the one the
+   * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
+   * a person, and a header that read "cancelled" over the very prompt asking them was the same
+   * defect as the mirror case below, from a different edge.
+   *
+   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
+   * turn whose last word was `requires_action` before it died would otherwise hold the header open
+   * for good.
+   */
+  const roundOpen = !dead && activity.kind !== "idle";
+  /**
+   * Whether `roundOpen === false` is a fact or an absence.
+   *
+   * A mirrored conversation publishes no `state_update` at all — a re-read transcript is not a
+   * running session, and the daemon's lifecycle is deliberately never fed one — so its newest round
+   * reads "not running" here whatever the occupant's process is doing. The header must not infer
+   * `cancelled` from that silence, which is what it did: a human's live Claude session, nine tool
+   * uses into a round, read "cooked for 8m 6s, 9 tool uses, cancelled" with its work folded away.
+   * `dead` counts as known, because a process that is gone has stopped whatever it was doing.
+   */
+  const roundSettled = useMemo(() => dead || lifecycleKnown(events), [dead, events]);
   /**
    * What is waiting to be sent to this session's agent.
    *
@@ -1398,8 +1421,11 @@ export function SessionPanel({
             The same activity read the `Stop` button and the Esc accelerator use, which is the point
             of passing it rather than deriving it inside the transcript: one answer to "is the agent
             working", so the round header, the nav dot and the interrupt control cannot disagree.
+            `roundOpen` rather than `turnRunning` because a round waiting on a permission is still
+            open; `settled` says whether a closed reading is a fact at all. Both above.
           */
-          running={turnRunning}
+          running={roundOpen}
+          settled={roundSettled}
           activity={<ActivityLine sessionId={sessionId} events={events} canStop={canStop} />}
         />
         {pending?.event.kind === "permission_request" ? (

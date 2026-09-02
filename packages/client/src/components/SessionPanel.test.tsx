@@ -397,6 +397,90 @@ describe("SessionPanel", () => {
     expect(screen.queryByLabelText("Message")).toBeNull();
   });
 
+  /**
+   * **What the round header may say about a round nobody has reported on.**
+   *
+   * A mirrored transcript carries no `state_update` — the daemon's lifecycle is never fed a re-read
+   * file — so the newest round of a live, human-driven session looked to the header exactly like a
+   * round that stopped mid-work, and was called "cancelled" nine tool uses in. The transcript's own
+   * tests drive `TranscriptThread` with `settled` in hand; these go through the pane, because the
+   * pane is where `settled` is *computed*, and a test that hands it the answer proves nothing about
+   * the computation.
+   */
+  describe("the round header over a transcript with no word on its newest round", () => {
+    type Applied = Parameters<ReturnType<ReturnType<typeof createSessionStore>["getState"]>["applyEvent"]>[0];
+    type Ev = Extract<Applied, { type: "session.event" }>["event"];
+    function push(store: ReturnType<typeof createSessionStore>, seq: number, event: Ev) {
+      store.getState().applyEvent({
+        type: "session.event", sessionId: "s-1", seq, ts: `2026-06-09T10:00:${String(seq).padStart(2, "0")}Z`, event,
+      });
+    }
+    /** A prompt and a call with no result: what a session looks like mid-tool. */
+    function work(store: ReturnType<typeof createSessionStore>, from: number) {
+      push(store, from, { kind: "user_message", data: { text: "run the suite" } });
+      push(store, from + 1, { kind: "tool_call", data: { toolCallId: "t-1", name: "Bash", input: { command: "pnpm test" } } });
+    }
+    function headers(): string[] {
+      return [...document.querySelectorAll("[data-round-header]")].map((el) => el.textContent ?? "");
+    }
+    const show = (store: ReturnType<typeof createSessionStore>) =>
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    it("does not call a mirrored session's round cancelled", () => {
+      const store = createSessionStore();
+      seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+      work(store, 1);
+      show(store);
+      expect(headers().length).toBeGreaterThan(0);
+      expect(headers().some((row) => row.includes("cooked for"))).toBe(true);
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(false);
+    });
+
+    it("does not let edges from before a terminal resume speak for the round in flight", () => {
+      // CADRE ran this conversation once, so it has edges; a person then resumed it in a terminal,
+      // and everything since is mirrored. Only the newest round's silence is the question.
+      const store = createSessionStore();
+      seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+      push(store, 1, { kind: "state_update", data: { state: "running" } });
+      push(store, 2, { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } });
+      work(store, 3);
+      show(store);
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(false);
+    });
+
+    it("does call the round cancelled once the process behind it is known gone", () => {
+      const store = createSessionStore();
+      seed(store, "dead");
+      work(store, 1);
+      show(store);
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(true);
+    });
+
+    it("does not call a round cancelled while it waits on a permission", () => {
+      // `requires_action` is not `running`, and the header used to read that as ended — over the
+      // very prompt asking the reader to decide.
+      const store = createSessionStore();
+      seed(store, "alive");
+      push(store, 1, { kind: "user_message", data: { text: "run the suite" } });
+      push(store, 2, { kind: "state_update", data: { state: "running" } });
+      push(store, 3, { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } });
+      push(store, 4, { kind: "state_update", data: { state: "requires_action" } });
+      show(store);
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(false);
+    });
+
+    it("lets death outrank a last word of requires_action", () => {
+      const store = createSessionStore();
+      seed(store, "dead");
+      push(store, 1, { kind: "user_message", data: { text: "run the suite" } });
+      push(store, 2, { kind: "state_update", data: { state: "running" } });
+      push(store, 3, { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } });
+      push(store, 4, { kind: "state_update", data: { state: "requires_action" } });
+      show(store);
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(true);
+    });
+  });
+
   it("says why the composer is disabled for an observer", () => {
     const store = createSessionStore();
     seed(store, "alive");
