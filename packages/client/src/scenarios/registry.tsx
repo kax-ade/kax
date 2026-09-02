@@ -58,6 +58,7 @@ import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
+import { McpPanel } from "../components/McpPanel.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionHeader } from "../components/SessionHeader.js";
 import { PresenceAvatars } from "../components/PresenceAvatars.js";
@@ -104,6 +105,7 @@ import {
   MARKDOWN_DOCUMENT_PNG_B64,
   MARKDOWN_DOCUMENT_SOURCE,
   MARKDOWN_DOCUMENT_URI,
+  MCP_ROSTER_SAMPLE,
   claudeSession,
   markdownTranscriptSample,
   machine,
@@ -1650,6 +1652,7 @@ function WorkbenchBoot({
   markdownSideBySide = false,
   markdownScrollLine,
   pressSplitEditor = false,
+  pressMcpStrip = false,
   chooseFile = false,
   openSearch = false,
   searchQuery,
@@ -1678,6 +1681,8 @@ function WorkbenchBoot({
   markdownScrollLine?: number;
   /** Press VS Code's Split Editor button once everything else has settled. */
   pressSplitEditor?: boolean;
+  /** Press the MCP strip above the composer, and settle on the column it opens. */
+  pressMcpStrip?: boolean;
   /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
   chooseFile?: boolean;
   /**
@@ -1941,6 +1946,26 @@ function WorkbenchBoot({
           await nextFrame();
           await nextFrame();
         }
+      }
+      if (pressMcpStrip) {
+        // Our own markup: the strip's button is what a user presses to open the column.
+        const button = document.querySelector<HTMLElement>('[data-testid="mcp-strip"] button');
+        if (!button) throw new Error("pressMcpStrip: no MCP strip above the composer");
+        button.click();
+        for (
+          let attempts = 0;
+          attempts < 200 && !document.querySelector("[data-cadre-mcp-pane]");
+          attempts += 1
+        ) {
+          await sleep(25);
+        }
+        if (!document.querySelector("[data-cadre-mcp-pane]")) {
+          throw new Error("pressMcpStrip: the strip was pressed and no MCP column opened");
+        }
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
       }
       if (openSearch) {
         /*
@@ -2301,6 +2326,8 @@ function workbenchScenario(
     markdownScrollLine?: number;
     /** Press VS Code's own Split Editor button after settling, and shoot what it answers. */
     pressSplitEditor?: boolean;
+    /** Press the MCP strip after settling, and shoot the column it opens in the right group. */
+    pressMcpStrip?: boolean;
     /** With `pressSplitEditor`, go on to press **Choose a file...** and shoot the picker. */
     chooseFile?: boolean;
     /**
@@ -2366,6 +2393,12 @@ function workbenchScenario(
     subagents?: boolean;
     /** With `subagents`, open the running child's tab the way a strip row does. */
     openSubagent?: boolean;
+    /**
+     * Put an `mcp_status` roster at the front of the primary session's transcript, where claude's
+     * init frame puts it, so the strip above the composer has something to say and the MCP column
+     * has something to list. Opt-in for the reason `presence` is.
+     */
+    mcpRoster?: boolean;
   },
 ): ReactElement {
   const { store, controller, mock } = createScenarioContext(options);
@@ -2389,7 +2422,13 @@ function workbenchScenario(
     }),
     { active: true },
   );
-  seedTranscript(store, "session-editor", transcriptSample());
+  seedTranscript(
+    store,
+    "session-editor",
+    options.mcpRoster
+      ? [{ kind: "mcp_status", data: MCP_ROSTER_SAMPLE }, ...transcriptSample()]
+      : transcriptSample(),
+  );
   if (options.presence) {
     seedPresence(store, "session-editor", [
       { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
@@ -2552,6 +2591,7 @@ function workbenchScenario(
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
+            pressMcpStrip={options.pressMcpStrip}
             chooseFile={options.chooseFile}
             openSearch={options.openSearch}
             searchQuery={options.searchQuery}
@@ -6001,6 +6041,64 @@ export const SCENARIOS: Scenario[] = [
         },
       ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The MCP strip above the board, on a session whose roster has something wrong in it.
+     *
+     * Mixed on purpose: a roster of three connected servers reads the same as one with none of them
+     * failing, and the strip's job is to make a failed server visible without being opened. So one
+     * of CADRE's own servers is up, one of the machine's is down with the vendor's message, and a
+     * third is still starting — every count the line can carry, on one line. The roster sits at the
+     * *front* of the transcript, where claude's init frame puts it, so the fold has to reach past
+     * every later event to find it.
+     */
+    id: "session-mcp-strip",
+    title: "Session - MCP servers above the board",
+    description:
+      "One line above the plan: how many MCP servers are connected, how many failed, how many are "
+      + "still starting. Clicking it opens the MCP column in the right group.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.unshift({ kind: "mcp_status", data: MCP_ROSTER_SAMPLE });
+      const sessionId = seedActiveTranscript(store, "session-claude", events);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    /**
+     * The MCP column's body, alone, over the same roster — the read-only list the strip opens.
+     *
+     * Rendered as a bare component rather than inside the workbench, for the reason every other
+     * pane-body scenario is: the column is a portal into a VS Code editor, and what there is to
+     * look at is the list, not the tab chrome around it.
+     */
+    id: "mcp-panel",
+    title: "MCP column - the active session's servers",
+    description:
+      "Every MCP server the active session has, problems first: status, where it was declared "
+      + "(this session or the machine's own config), tool count, and the vendor's error verbatim.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const events = roundsTranscriptSample();
+      events.unshift({ kind: "mcp_status", data: MCP_ROSTER_SAMPLE });
+      seedActiveTranscript(store, "session-claude", events);
+      return renderPane(store, controller, <McpPanel />);
+    },
+  },
+  {
+    /** The column's other two sentences: a session nobody has described, and no session at all. */
+    id: "mcp-panel-unreported",
+    title: "MCP column - a session that has not reported",
+    description:
+      "A PTY-mode or mirrored session says nothing about MCP, and the column says so rather than "
+      + "showing an empty list that would mean \"none\".",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedActiveTranscript(store, "session-claude", roundsTranscriptSample());
+      return renderPane(store, controller, <McpPanel />);
     },
   },
   {
@@ -9629,6 +9727,31 @@ export const SCENARIOS: Scenario[] = [
       + "taking the whole editor part (I1 + I3).",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy" });
+    },
+  },
+  {
+    /**
+     * The session alone, with a roster to show, so `e2e/mcp-column.spec.ts` can press the strip and
+     * watch the column appear in a right group that did not exist — I2's "exists iff a reference is
+     * open", exercised by a reference that is not a file.
+     */
+    id: "buddy-mcp-strip",
+    title: "Buddy - the MCP strip, column closed",
+    description:
+      "Buddy mode with only the conversation open and an MCP roster reported: the strip above the "
+      + "composer is the one thing that says a server failed, and pressing it opens the MCP column.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", mcpRoster: true });
+    },
+  },
+  {
+    id: "buddy-mcp-column",
+    title: "Buddy - the MCP column open",
+    description:
+      "The strip has been pressed: the MCP column sits in the right group as a tab named MCP, the "
+      + "session holds the left group alone, and the list reads problems first.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", mcpRoster: true, pressMcpStrip: true });
     },
   },
   {

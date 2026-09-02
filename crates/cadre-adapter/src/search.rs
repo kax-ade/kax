@@ -1223,6 +1223,7 @@ pub fn author_of(kind: EventKind) -> SearchAuthor {
         // set it is recorded on the payload (`setBy`), where it belongs.
         | EventKind::Goal
         | EventKind::Loop
+        | EventKind::McpStatus
         | EventKind::StateUpdate => SearchAuthor::System,
     }
 }
@@ -1300,6 +1301,21 @@ fn searchable_text(event: &NormalizedEvent) -> (String, bool) {
             }
         }
         EventKind::Loop => str_field(data, "prompt").unwrap_or_default(),
+        // Server names and failure messages — *"which session had the perforce server fail?"* is
+        // a question someone asks, and the vendor's error text is the only place the answer is.
+        // Statuses are not indexed: `connected` would match every session on the machine.
+        EventKind::McpStatus => data
+            .get("servers")
+            .and_then(Value::as_array)
+            .map(|servers| {
+                servers
+                    .iter()
+                    .flat_map(|s| [str_field(s, "name"), str_field(s, "error")])
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default(),
         EventKind::ApprovalResolved
         | EventKind::PermissionWithdrawn
         | EventKind::BindingChanged

@@ -353,10 +353,16 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "`model` is omitted entirely when the binding names none, so the claim is about the \
-               field existing, not about it being required.",
+               field existing, not about it being required. `config` likewise: it is the \
+               per-thread override object `mcp::thread_config` builds from `SpawnArgs.mcpServers`, \
+               in `config.toml`'s own vocabulary, and is omitted when the binding names no server. \
+               What is *inside* it is `additionalProperties: true` at the recorded build, so the \
+               gate can only claim the object; that `mcp_servers.<name>` starts a server was \
+               measured live against 0.149.1, not read off the schema.",
     },
     MethodSpec {
         method: "thread/resume",
@@ -367,10 +373,51 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "Take-over and reconnect land here. A `thread.id` that stopped resolving would leave \
-               `vendor_session_id()` empty and silently break resume.",
+               `vendor_session_id()` empty and silently break resume. `config` rides a resume as \
+               it rides a start, so a resumed thread gets the servers it was started with.",
+    },
+    // ------------------------------------------------------------------ MCP
+    MethodSpec {
+        method: "mcpServer/startupStatus/updated",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::reads(At::Params, "name", Shape::Text, "mcp.rs::McpRoster::apply_startup"),
+            Claim::reads(At::Params, "status", Shape::Text, "mcp.rs::McpRoster::apply_startup"),
+            Claim::reads(At::Params, "error", Shape::Text, "mcp.rs::McpRoster::apply_startup"),
+            Claim::reads(
+                At::Params,
+                "failureReason",
+                Shape::Text,
+                "mcp.rs::McpRoster::apply_startup",
+            ),
+        ],
+        note: "One per server per transition (`starting`, `ready`, `failed`, `cancelled`), folded \
+               into the `mcp_status` roster. `threadId` is carried but deliberately not claimed: \
+               CADRE runs one thread per app-server process and the first of these arrive before \
+               the `thread/start` answer, so it is never read. A `status` value this build has not \
+               seen changes nothing rather than being guessed into one of CADRE's five.",
+    },
+    MethodSpec {
+        method: "mcpServerStatus/list",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::on_mcp_startup"),
+            Claim::writes(At::Params, "detail", Shape::Text, "adapter.rs::on_mcp_startup"),
+            Claim::reads(At::Result, "data", Shape::Array, "mcp.rs::McpRoster::apply_list"),
+        ],
+        note: "Asked once per server that reaches `ready`, detached and bounded, for the tool count \
+               the notification does not carry. `threadId` matters: without it the list answers \
+               from the global config and the servers `thread/start` added for this session are \
+               absent from it (measured). `detail: toolsAndAuthOnly` because the full inventory \
+               carries every tool's input schema, none of which CADRE reads. The element shape \
+               under `data` (`name`, `tools` as a map) is below this gate's granularity, as \
+               `model/list`'s is; `apply_list` reads both defensively.",
     },
     MethodSpec {
         method: "turn/start",

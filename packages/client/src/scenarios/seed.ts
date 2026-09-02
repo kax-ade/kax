@@ -434,6 +434,24 @@ export function transcriptSample(): SeedTranscriptEvent[] {
  * Real stamps, an hour apart and with minutes inside each round, because the durations *are* the
  * thing being looked at: `fixedTimestamp(seq)` would make every round read as taking no time.
  */
+/**
+ * An `mcp_status` roster with every count the strip can carry: one of CADRE's own servers up, one
+ * of the machine's down with the vendor's own message, one still starting. The failure text is what
+ * codex-cli 0.149.1 really said for a binary that did not exist.
+ */
+export const MCP_ROSTER_SAMPLE = {
+  servers: [
+    { name: "weather", status: "connected", origin: "session", tools: 3 },
+    {
+      name: "perforce",
+      status: "failed",
+      origin: "vendor",
+      error: "MCP client for `perforce` failed to start: MCP startup failed: program not found",
+    },
+    { name: "openaiDeveloperDocs", status: "pending", origin: "vendor" },
+  ],
+};
+
 export function roundsTranscriptSample(): SeedTranscriptEvent[] {
   const at = (minutes: number, seconds = 0): string =>
     new Date(Date.UTC(2026, 7, 31, 9, minutes, seconds)).toISOString();

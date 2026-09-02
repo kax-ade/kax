@@ -108,6 +108,15 @@ vi.mock("./subagentPane.js", () => ({
   refreshSubagentLabels: () => {},
 }));
 
+// The fourth sibling, mocked the same way: it registers before it resolves, so a failed start has to
+// release it too. Never made to fail here — the ones above already exercise both orders of the race.
+vi.mock("./mcpPane.js", () => ({
+  registerMcpPane: () => {
+    const handle = register("preview", "cadre.mcpStatus");
+    return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
+  },
+}));
+
 vi.mock("@codingame/monaco-vscode-views-service-override", () => ({
   EditorPane: class {
     constructor(..._args: unknown[]) {}
@@ -154,8 +163,8 @@ function workbenchApi() {
 
 vi.mock("@codingame/monaco-vscode-api", workbenchApi);
 
-/** Pane, resolver, serializer, markdown, preview, subagent - what one complete start holds. */
-const FULL_START = 6;
+/** Pane, resolver, serializer, markdown, preview, subagent, MCP column - what one complete start holds. */
+const FULL_START = 7;
 
 /*
   The default 5s is not enough for this file when the suite runs it beside 240 others.

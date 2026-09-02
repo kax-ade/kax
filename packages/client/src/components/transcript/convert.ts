@@ -1310,6 +1310,13 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         break;
       }
 
+      case "mcp_status": {
+        // Session inventory, not scrollback, by the same reasoning as `goal`/`loop`: a replacement
+        // roster that codex re-publishes as each server comes up. Folded by `mcpStatusOf` for the
+        // strip above the composer and the MCP column in the right group.
+        break;
+      }
+
       default: {
         // Exhaustive today; the annotation is what fails the build if `EventKind` grows. The
         // branch still runs, so an unknown kind off the wire degrades to an inert part instead of

@@ -1956,7 +1956,8 @@
         "usage_update",
         "state_update",
         "goal",
-        "loop"
+        "loop",
+        "mcp_status"
       ]
     },
     "FileEntryStatus": {
@@ -4103,6 +4104,66 @@
           "additionalProperties": false
         }
       ]
+    },
+    "McpServerOrigin": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "session",
+        "vendor"
+      ]
+    },
+    "McpServerState": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/McpServerStatus"
+        },
+        "origin": {
+          "$ref": "#/$defs/McpServerOrigin"
+        },
+        "tools": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "McpServerStatus": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "pending",
+        "connected",
+        "failed",
+        "needs-auth",
+        "disabled"
+      ]
+    },
+    "McpStatusData": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpServerState"
+          }
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "additionalProperties": false
     },
     "MentionOffset": {
       "type": "integer",
