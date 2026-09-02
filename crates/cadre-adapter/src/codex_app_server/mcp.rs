@@ -137,6 +137,12 @@ impl McpRoster {
         };
         let error = params.get("error").and_then(Value::as_str).map(str::to_string);
         let row = self.rows.entry(name.to_string()).or_default();
+        // A notification that says what the roster already says is not a change: republishing on
+        // it would be noise, and a duplicate `ready` would ask `mcpServerStatus/list` a second
+        // time for nothing. (Raised by an independent review.)
+        if row.status == status && row.error == error {
+            return false;
+        }
         // A server that comes back up has no error any more; one that fails keeps the count it
         // advertised while it was up, because the tools are still what it *has*.
         row.status = status;
@@ -313,6 +319,19 @@ mod tests {
         assert!(!roster.apply_startup(&json!({ "name": "x", "status": "hibernating" })), "unknown status");
         assert!(!roster.apply_startup(&json!({ "name": "x" })), "no status");
         assert_eq!(roster.snapshot(&names(&[])), json!({ "servers": [] }));
+    }
+
+    /// A duplicate is not a change either: the adapter republishes and asks for the list on every
+    /// `true`, so a vendor that repeats `ready` must not cost a roster and a round trip each time.
+    #[test]
+    fn a_notification_that_repeats_the_roster_changes_nothing() {
+        let mut roster = McpRoster::default();
+        assert!(roster.apply_startup(&json!({ "name": "x", "status": "ready" })));
+        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "ready" })), "same status");
+        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "ready", "error": null })), "same, null error");
+        assert!(roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "boom" })), "a real change");
+        assert!(!roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "boom" })), "same failure");
+        assert!(roster.apply_startup(&json!({ "name": "x", "status": "failed", "error": "other" })), "a new message is a change");
     }
 
     /// The list is the recorded `mcpServerStatus/list` answer (`detail: toolsAndAuthOnly`), cut to

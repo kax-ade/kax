@@ -145,9 +145,12 @@ pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
 /// - `tools: ["mcp__<server>__<tool>", …]` — from which each server's tool count is derived. The
 ///   CLI folds a server's name into the tool name by replacing anything outside `[A-Za-z0-9_-]`
 ///   with `_` (`plugin:playwright:playwright` → `mcp__plugin_playwright_playwright__…`), which
-///   [`tool_name_stem`] reproduces. A count is only attached when it is positive: a connected
-///   server with no tools and a pending one whose tools are not listed yet look the same here,
-///   and `0` would claim the first.
+///   [`tool_name_stem`] reproduces. **Each tool is owned by exactly one server — the longest
+///   folded name it matches** — because the separator is legal inside a name: with servers `a`
+///   and `a__b`, the tool `mcp__a__b__search` begins with both `mcp__a__` and `mcp__a__b__`, and
+///   a per-server prefix count would bill it to both. (Raised by an independent review.) A count
+///   is only attached when it is positive: a connected server with no tools and a pending one
+///   whose tools are not listed yet look the same here, and `0` would claim the first.
 ///
 /// **No roster, no event.** A `system/init` with no `mcp_servers` key at all — an older CLI, or a
 /// fixture cut down to the fields under test — says nothing about MCP, and an `mcp_status` is a
@@ -158,20 +161,29 @@ pub fn todo_write_plan(name: &str, input: &Value) -> Option<NormalizedEvent> {
 /// path has no spawn request to consult and leaves it absent.
 fn init_mcp_status(fields: &serde_json::Map<String, Value>) -> Option<NormalizedEvent> {
     let listed = fields.get("mcp_servers")?.as_array()?;
-    let tools: Vec<&str> = fields
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| tools.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+    let names: Vec<&str> = listed.iter().filter_map(|s| s.get("name")?.as_str()).collect();
+    // Every tool billed to the one server whose folded name is the longest prefix it carries.
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    let prefixes: Vec<(&str, String)> =
+        names.iter().map(|name| (*name, format!("mcp__{}__", tool_name_stem(name)))).collect();
+    for tool in fields.get("tools").and_then(Value::as_array).into_iter().flatten() {
+        let Some(tool) = tool.as_str() else { continue };
+        let owner = prefixes
+            .iter()
+            .filter(|(_, prefix)| tool.starts_with(prefix.as_str()))
+            .max_by_key(|(_, prefix)| prefix.len())
+            .map(|(name, _)| *name);
+        if let Some(owner) = owner {
+            *counts.entry(owner).or_default() += 1;
+        }
+    }
     let mut servers: Vec<Value> = listed
         .iter()
         .filter_map(|server| {
             let name = server.get("name")?.as_str()?;
             let status = server.get("status").and_then(Value::as_str).unwrap_or("pending");
             let mut row = json!({ "name": name, "status": status });
-            let prefix = format!("mcp__{}__", tool_name_stem(name));
-            let count = tools.iter().filter(|tool| tool.starts_with(&prefix)).count();
-            if count > 0 {
+            if let Some(count) = counts.get(name).filter(|c| **c > 0) {
                 row["tools"] = json!(count);
             }
             Some(row)
@@ -439,6 +451,31 @@ mod tests {
                 { "name": "plugin:playwright:playwright", "status": "connected", "tools": 2 },
             ] }),
             "sorted by name, statuses verbatim, tool counts by folded prefix",
+        );
+    }
+
+    /// The separator is legal inside a server name, so a prefix count bills one tool to two
+    /// servers. Each tool goes to the longest folded name it matches, and only there. (Raised by an
+    /// independent review.)
+    #[test]
+    fn a_tool_belongs_to_the_longest_server_name_it_matches() {
+        let events = normalize_claude(&json!({
+            "type": "system", "subtype": "init",
+            "mcp_servers": [
+                { "name": "a", "status": "connected" },
+                { "name": "a__b", "status": "connected" },
+                // Folds to `a_b`, which is not `a__b` and owns nothing here.
+                { "name": "a:b", "status": "connected" },
+            ],
+            "tools": ["mcp__a__b__search", "mcp__a__b__fetch", "mcp__a__plain"],
+        }));
+        assert_eq!(
+            events[1].data,
+            json!({ "servers": [
+                { "name": "a", "status": "connected", "tools": 1 },
+                { "name": "a:b", "status": "connected" },
+                { "name": "a__b", "status": "connected", "tools": 2 },
+            ] }),
         );
     }
 

@@ -1106,11 +1106,16 @@ mod tests {
         assert!(start["params"].get("config").is_none(), "{start}");
     }
 
-    /// Refused before a process exists, by name, with the fix in the message. Codex's HTTP client
-    /// is streamable-HTTP only; handing it an SSE URL fails a handshake with an error about the
-    /// wrong thing, long after the spawn reported success.
+    /// Refused by name, with the fix in the message, and before the transport is touched. Codex's
+    /// HTTP client is streamable-HTTP only; handing it an SSE URL fails a handshake with an error
+    /// about the wrong thing, long after the spawn reported success.
+    ///
+    /// What this proves is bounded, and said so: a scripted transport has no process to spawn, so
+    /// "nothing was written" is the assertion, and "no child was started" rests on the refusal
+    /// sitting *above* the `match &self.connect` in `start()` — by construction, not by this test.
+    /// (An independent review pointed out the earlier name claimed the second.)
     #[tokio::test]
-    async fn an_sse_server_is_refused_before_anything_is_spawned() {
+    async fn an_sse_server_is_refused_before_the_transport_is_touched() {
         let transport = ScriptedTransport::new(None);
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
         let err = adapter
