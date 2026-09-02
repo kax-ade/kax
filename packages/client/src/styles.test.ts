@@ -111,6 +111,10 @@ const EXPECTED_TOKENS: Record<string, string> = {
   destructive: "--destructive",
   "destructive-foreground": "--destructive-foreground",
   border: "--border",
+  // The seam under a piece of chrome, and not a synonym for `border`: it is a low-alpha wash of
+  // the foreground rather than an opaque colour, which is why `theme/resolve.ts` leaves it to
+  // `styles.css`. See the note beside the `.dark` declaration there.
+  divider: "--divider",
   input: "--input",
   ring: "--ring",
   // The two that do not follow the convention, because `styles.css` names them for what they mean
@@ -269,6 +273,31 @@ describe("palette alpha modifiers compile to real declarations", () => {
     expect([...cssVarOf.keys()].sort()).toEqual(Object.keys(EXPECTED_TOKENS).sort());
     for (const [name, property] of Object.entries(EXPECTED_TOKENS)) {
       expect(cssVarOf.get(name), `token ${name}`).toBe(`var(${property})`);
+    }
+  });
+
+  /**
+   * And that both palettes actually declare each of them.
+   *
+   * A token wired in the config but missing from one of the two blocks compiles to a perfectly valid
+   * `var(--x)` with nothing behind it, which CSS resolves to *nothing* - the declaration is dropped
+   * and the element keeps whatever it would have had. That is the same silent shape as the alpha
+   * defect this file was written for: the class is in the `className`, the rule is in the bundle, and
+   * the pixel is unchanged. `--divider` is why this is here - a seam that exists in light mode and
+   * vanishes in dark is a worse bug than one that never worked.
+   */
+  it("declares every one of them in both palettes", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    for (const mode of ["light", "dark"] as const) {
+      // Only the *first* `:root` / `.dark` rule: later ones in the file set unrelated things.
+      // Non-greedy to the first closing brace at the start of a line. Mirrors `theme/resolve.test.ts`.
+      const selector = mode === "dark" ? String.raw`\.dark` : ":root";
+      const block = new RegExp(String.raw`^\s*${selector}\s*\{([\s\S]*?)^\s*\}`, "m").exec(css);
+      expect(block, `styles.css has no ${mode} block`).not.toBeNull();
+      const declared = new Set([...block![1]!.matchAll(/(--[a-z-]+)\s*:/g)].map(([, name]) => name!));
+      for (const property of Object.values(EXPECTED_TOKENS)) {
+        expect(declared.has(property), `${mode} declares ${property}`).toBe(true);
+      }
     }
   });
 
