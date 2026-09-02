@@ -77,10 +77,13 @@ const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex"
 export function MachineSettingsPage({
   route,
   fetchImpl,
+  onOpenSettings,
 }: {
   route: MachineSettingsRoute;
   /** A test seam, forwarded to the one section that talks to the relay over REST. */
   fetchImpl?: typeof fetch;
+  /** Open the app's own settings. Forwarded to General, which links there for *this* box only. */
+  onOpenSettings?: (section: "connection") => void;
 }) {
   const t = useT();
   const { machineId, machineName, returnTo } = route;
@@ -225,7 +228,7 @@ export function MachineSettingsPage({
             command, unlike the three lazy sections below.
           */}
           {current.id === "general" ? (
-            <GeneralSection machineId={machineId} machineName={machineName} />
+            <GeneralSection machineId={machineId} machineName={machineName} onOpenSettings={onOpenSettings} />
           ) : null}
           {current.id === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
           {current.id === "folders" ? (

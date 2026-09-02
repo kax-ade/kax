@@ -66,7 +66,17 @@ export const machine = {
      */
     defaultNameLabel: "Machine's own name",
     defaultNameAria: "machine's own name",
-    defaultNameHint: "Set on that machine, in Settings > Connection. Every workspace that has not renamed it uses this.",
+    /**
+     * Two of them, because "that machine" is wrong for the one machine the reader can act on.
+     *
+     * The default lives in the machine's own config, so only the app running on that box can change
+     * it. When the box is *this* one there is somewhere to send them, and {@link defaultNameOpenSettings}
+     * appears beside this line; when it is not, naming the page would be an instruction they cannot
+     * follow from here.
+     */
+    defaultNameHint: "Set on that machine, in its own Settings > Connection. Every workspace that has not renamed it uses this.",
+    defaultNameHintHere: "Set in this app's Settings > Connection. Every workspace that has not renamed this machine uses it.",
+    defaultNameOpenSettings: "Open Settings > Connection",
     defaultNameUnknown: "Not reported by this relay.",
     resetName: "Reset to default",
     resetNameAria: "reset machine name to its default",
