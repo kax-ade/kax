@@ -118,18 +118,12 @@ describe("pluginSessionWritable", () => {
     expect(pluginSessionWritable(writeState({ kind: "local" }), SESSION)).toBe(true);
   });
 
-  it("refuses over a relay until the roster arrives, rather than guessing collaborator", () => {
-    expect(pluginSessionWritable(writeState({ kind: "relay" }), SESSION)).toBe(false);
-  });
-
-  it("refuses over a relay whose active context this state cannot even resolve", () => {
-    // Not *known* to be a direct connection, and only that knowledge justifies the open answer.
-    const state = writeState({ kind: "relay", activeContextId: "srv-gone" });
-    expect(pluginSessionWritable(state, SESSION)).toBe(false);
-  });
-
-  it("treats an empty relay roster as a roster that does not name this viewer", () => {
-    expect(pluginSessionWritable(writeState({ kind: "relay", roster: [] }), SESSION)).toBe(false);
+  it("reads as collaborator over a relay until the roster arrives, the way the composer does", () => {
+    // The daemon resolves the real role per call (`authz.rs`); refusing here before the roster
+    // landed is what told a machine's own owner the machine was read-only.
+    expect(pluginSessionWritable(writeState({ kind: "relay" }), SESSION)).toBe(true);
+    expect(pluginSessionWritable(writeState({ kind: "relay", activeContextId: "srv-gone" }), SESSION)).toBe(true);
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster: [] }), SESSION)).toBe(true);
   });
 
   it("refuses an explicit observer", () => {
@@ -149,26 +143,22 @@ describe("pluginSessionWritable", () => {
     expect(pluginSessionWritable(writeState({ kind: "local", roster }), SESSION)).toBe(true);
   });
 
-  it("refuses when a known roster does not name the current viewer", () => {
-    const roster: PresenceViewer[] = [{ userId: "u-somebody-else", name: "Them", role: "owner", verified: true }];
-    expect(pluginSessionWritable(writeState({ kind: "relay", roster }), SESSION)).toBe(false);
-  });
-
   it("identifies the viewer by the relay's own userId, never the local persisted one", () => {
     // The roster is written the way a relay writes one: relay ids only. A rule reading `state.userId`
-    // would find no row for `gui-abc123` and refuse the very person the relay called an owner.
-    const relayRow: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role: "owner", verified: true }];
-    expect(pluginSessionWritable(writeState({ kind: "relay", roster: relayRow }), SESSION)).toBe(true);
+    // would miss the row that calls `RELAY_USER` an observer and let the observer write.
+    const relayRow: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role: "observer", verified: true }];
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster: relayRow }), SESSION)).toBe(false);
 
-    // And the converse: a roster naming only the *local* id is a roster this relay viewer is not on.
-    const localRow: PresenceViewer[] = [{ userId: LOCAL_USER, name: "Me", role: "owner", verified: true }];
-    expect(pluginSessionWritable(writeState({ kind: "relay", roster: localRow }), SESSION)).toBe(false);
+    // And the converse: an observer row under the *local* id is not this relay viewer's row.
+    const localRow: PresenceViewer[] = [{ userId: LOCAL_USER, name: "Me", role: "observer", verified: true }];
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster: localRow }), SESSION)).toBe(true);
   });
 
   it("reads only the session it was asked about", () => {
-    const state = writeState({ kind: "relay", roster: [{ userId: RELAY_USER, name: "Me", role: "owner" }] });
-    // A roster for `s-1` says nothing about `s-2`, which over a relay is still "not told yet".
-    expect(pluginSessionWritable(state, "s-2")).toBe(false);
+    const state = writeState({ kind: "relay", roster: [{ userId: RELAY_USER, name: "Me", role: "observer" }] });
+    // An observer row for `s-1` says nothing about `s-2`.
+    expect(pluginSessionWritable(state, SESSION)).toBe(false);
+    expect(pluginSessionWritable(state, "s-2")).toBe(true);
   });
 });
 

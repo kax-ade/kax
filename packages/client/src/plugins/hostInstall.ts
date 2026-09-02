@@ -40,17 +40,21 @@ export function pluginSessionWorkspace(
 
 /**
  * **May this viewer mutate this session, as of this state?**
+ *
+ * The same rule the conversation beside the pane applies to itself (`SessionPanel`'s `isObserver`,
+ * `useIsSessionObserver` for the Done button): refused only when the session's presence roster
+ * names this viewer **as an observer**. No roster yet, or a roster without this viewer's row, reads
+ * as collaborator -- exactly as it does for the composer, so the pane never refuses what the chat
+ * next to it allows. This is a courtesy check for a clear message, not the gate: the daemon
+ * resolves the requester's real share role on every call (`asset_studio/authz.rs`) and answers a
+ * read-only role with its own refusal, so guessing open here costs nothing but a round trip, while
+ * guessing closed -- as an earlier version did whenever the roster had not arrived over a relay --
+ * showed the machine's own owner "this machine is read-only for you".
  */
 export function pluginSessionWritable(state: PluginWriteState, sessionId: string): boolean {
-  const roster = state.presence.get(sessionId);
-  // `has`, not "is non-empty": an empty roster is a roster, and one that names nobody names not
-  // this viewer either -- which is case 3, a refusal. Cases 4 and 5 are the *absence* of the key,
-  // which is what a session no presence event has ever been broadcast for looks like.
-  if (roster === undefined) return state.contexts.get(state.active.contextId)?.kind === "local";
   const viewerId = selectViewerUserId(state);
-  const row = roster.find((viewer) => viewer.userId === viewerId);
-  if (row === undefined) return false;
-  return (row.role ?? "collaborator") !== "observer";
+  const row = state.presence.get(sessionId)?.find((viewer) => viewer.userId === viewerId);
+  return (row?.role ?? "collaborator") !== "observer";
 }
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
