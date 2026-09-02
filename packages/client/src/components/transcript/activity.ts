@@ -320,6 +320,35 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
     : { kind: "running", since, verb: "thinking", thought };
 }
 
+/**
+ * Whether the newest round has a lifecycle edge — the difference between "the session says this round
+ * is idle" and "nothing has said anything about this round".
+ *
+ * {@link sessionActivity} folds both into `idle`, which is right for the activity line: there is
+ * nothing to show either way. It is wrong for the round header, which infers `cancelled` for a
+ * round that stopped on work — an inference that needs "stopped" to be a fact. A mirrored
+ * conversation publishes no `state_update` (a re-read transcript is not a running session, see
+ * `cadre_protocol::lifecycle`), so its newest round may be in flight right now and read `idle` here
+ * all the same; calling it cancelled was a live human-driven session reading "cooked for 8m 6s,
+ * 9 tool uses, cancelled" mid-tool.
+ *
+ * **Per round, not per transcript.** An edge older than the newest prompt is a fact about an earlier
+ * round: a conversation CADRE once ran (edges throughout) that a person then resumed in a terminal
+ * (mirrored from there on) has plenty of edges and none about the round in flight. The daemon
+ * publishes `running` when it ingests a prompt and `idle` when the turn settles, so a round it saw
+ * has an edge at or below its prompt and one it never saw has none; the scan stops at the newest
+ * prompt for that reason. A second prompt landing inside a running turn sits below its edge too, but
+ * that round reads `running` to `sessionActivity`, and the header only asks this once it does not.
+ */
+export function lifecycleKnown(events: readonly SessionEventMsg[]): boolean {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const kind = events[i]!.event.kind;
+    if (kind === "state_update") return true;
+    if (kind === "user_message") return false;
+  }
+  return false;
+}
+
 function describe(data: Record<string, unknown>): { verb: ActivityVerb; target?: string; toolCallId?: string } {
   const name = typeof data.name === "string" ? data.name : "";
   const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};

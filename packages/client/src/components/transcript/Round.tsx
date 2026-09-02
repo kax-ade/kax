@@ -81,6 +81,7 @@ export function RoundBlock({
   round,
   sessionId,
   running,
+  settled,
   prompt,
   reply,
 }: {
@@ -92,6 +93,14 @@ export function RoundBlock({
    * the last round in a transcript — see `WindowedMessages`.
    */
   running: boolean;
+  /**
+   * `running === false` is a fact about this round, not an absence of news.
+   *
+   * False for at most the last round, and only when the transcript carries no lifecycle edge for a
+   * session whose process is not known dead — a mirror of a human-driven conversation, whose newest
+   * round may be in flight right now. See {@link effectiveOutcome} for what it gates.
+   */
+  settled: boolean;
   /** The human turn that opened the round, or `null` for a headless one. */
   prompt: ReactNode;
   /**
@@ -109,7 +118,7 @@ export function RoundBlock({
   const { expanded, toggle, reset } = useRoundExpansion(slot, running);
   useAutoCollapseOnEnd(running, reset);
   // The same rule the header's colour uses, so the test handle and the row agree about one word.
-  const broken = roundBroke(round, running);
+  const broken = roundBroke(round, running, settled);
 
   return (
     <div
@@ -124,7 +133,13 @@ export function RoundBlock({
     >
       {prompt}
       {round.collapsible ? (
-        <RoundHeader round={round} running={running} expanded={expanded} onToggle={toggle} />
+        <RoundHeader
+          round={round}
+          running={running}
+          settled={settled}
+          expanded={expanded}
+          onToggle={toggle}
+        />
       ) : null}
       <RoundContext.Provider
         value={{
@@ -217,8 +232,14 @@ const OUTCOME_AT_KEY = {
  * a span `spanOf` refused as half-written. A dangling "done " with a gap after it would be worse
  * than saying only what is known.
  */
-function outcomeWord(tr: TFunction, locale: string, round: Round, running: boolean): string | undefined {
-  const outcome = effectiveOutcome(round, running);
+function outcomeWord(
+  tr: TFunction,
+  locale: string,
+  round: Round,
+  running: boolean,
+  settled: boolean,
+): string | undefined {
+  const outcome = effectiveOutcome(round, running, settled);
   /*
     **The old words survive for a transcript with no lifecycle edge at all**, and leaving them out
     was a real regression a second review pass caught.
@@ -262,9 +283,9 @@ function outcomeWord(tr: TFunction, locale: string, round: Round, running: boole
  *
  * Never while it is still running: a live round has not ended, so it has not ended badly.
  */
-function roundBroke(round: Round, running: boolean): boolean {
+function roundBroke(round: Round, running: boolean, settled: boolean): boolean {
   if (running) return false;
-  const outcome = effectiveOutcome(round, running);
+  const outcome = effectiveOutcome(round, running, settled);
   return outcome === undefined ? round.failed : outcome === "failed";
 }
 
@@ -277,6 +298,14 @@ function roundBroke(round: Round, running: boolean): boolean {
  * duration, which reads exactly like a round that completed quietly and is the one state a reader
  * most needs told apart from that.
  *
+ * **Only when "not running any more" is a fact, which is what `settled` says.** `running` is read
+ * off the `state_update` stream, and a transcript with no such edge reads `false` there whatever
+ * the agent is doing: a mirror of a human-driven session publishes none, by design. Its newest
+ * round has no answer *because it is still being worked on*, and this inference called it
+ * cancelled — a live Claude session read "cooked for 8m 6s, 9 tool uses, cancelled 19:09" with
+ * its work folded away, mid-tool. An earlier round is settled whatever the stream says (the next
+ * prompt closed it), so the caller clears the flag for at most the last one.
+ *
  * Inferred here rather than in `rounds.ts`, and deliberately not written into
  * {@link CadreRoundSpan.outcome}: that field is *what the session reported*, and a renderer's
  * deduction has no business being stored beside it where an archive reader would take it for one.
@@ -284,27 +313,29 @@ function roundBroke(round: Round, running: boolean): boolean {
  * The wire always wins. A round that reported `end_turn` right after a tool call, with nothing to
  * say afterwards, is `done` and is not second-guessed here.
  */
-function effectiveOutcome(round: Round, running: boolean): Round["outcome"] {
+function effectiveOutcome(round: Round, running: boolean, settled: boolean): Round["outcome"] {
   if (round.outcome !== undefined) return round.outcome;
-  if (running) return undefined;
+  if (running || !settled) return undefined;
   return round.tailMessageId === undefined ? "cancelled" : undefined;
 }
 
 function RoundHeader({
   round,
   running,
+  settled,
   expanded,
   onToggle,
 }: {
   round: Round;
   running: boolean;
+  settled: boolean;
   expanded: boolean;
   onToggle: () => void;
 }) {
   const tr = useT();
   const locale = useLocale();
   const duration = useRoundDuration(round, running);
-  const broken = roundBroke(round, running);
+  const broken = roundBroke(round, running, settled);
   /*
     Opening a round inserts its whole body below this row, and without this the row was pushed off
     the top of the pane by however much it revealed — the reader pressed a control and lost sight of
@@ -341,7 +372,7 @@ function RoundHeader({
       colour-blind readers are not served by a span they cannot see, and the dot beside it is the
       only other thing saying so.
     */
-    running ? undefined : outcomeWord(tr, locale, round, running),
+    running ? undefined : outcomeWord(tr, locale, round, running, settled),
   ].filter((piece): piece is string => piece !== undefined);
 
   const body = (
