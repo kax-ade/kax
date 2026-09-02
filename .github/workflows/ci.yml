@@ -125,10 +125,22 @@ jobs:
       # `--user` and `pipx` were the alternatives. Both still write outside the job: `--user` into
       # `~/.local`, `pipx` into `~/.local/pipx`, and the runner user's home is as shared as the
       # tool cache is. A venv is the only one of the three whose lifetime is the job's.
+      #
+      # **`--clear`, `ensurepip`, and `python -m pip` rather than `bin/pip`** - three defences against
+      # one observed failure. On `fuji-runner-02` (2026-09-02, three attempts of one run, while the
+      # same job passed on `-03`) `python -m venv` returned 0 and left a venv with **no `bin/pip`**,
+      # so the second line died with exit 127 before `apm compile` ever ran - and the job reported
+      # "CLAUDE.md is stale" for a file that was current. `--clear` rules out a venv left in
+      # `$RUNNER_TEMP` by an earlier job on a runner that does not empty it as advertised; `ensurepip`
+      # re-seeds pip if the interpreter's own seeding was skipped; and going through the venv's
+      # `python -m pip` means a missing console script cannot fail the install on its own. The
+      # `ensurepip` line tolerates its own absence: an interpreter without the module still has pip
+      # whenever `venv` seeded it, which is every case but the one above.
       - name: Install the compiler
         run: |
-          python -m venv "$RUNNER_TEMP/apm-venv"
-          "$RUNNER_TEMP/apm-venv/bin/pip" install --disable-pip-version-check apm-cli==0.28.0
+          python -m venv --clear "$RUNNER_TEMP/apm-venv"
+          "$RUNNER_TEMP/apm-venv/bin/python" -m ensurepip --upgrade --default-pip || echo "::warning::ensurepip unavailable; relying on the venv's own pip"
+          "$RUNNER_TEMP/apm-venv/bin/python" -m pip install --disable-pip-version-check apm-cli==0.28.0
           echo "$RUNNER_TEMP/apm-venv/bin" >> "$GITHUB_PATH"
 
       - name: Recompile the agent context
