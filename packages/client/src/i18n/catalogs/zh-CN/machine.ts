@@ -6,7 +6,6 @@ export const machine: Catalog["machine"] = {
     pageTitle: "机器设置 — {{machine}}",
     navAria: "机器设置分区",
     closeAria: "关闭机器设置",
-    backToWorkspace: "工作区设置",
     general: "常规",
     nameLabel: "本工作区中的名称",
     nameAria: "机器名称",

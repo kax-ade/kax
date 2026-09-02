@@ -5,12 +5,7 @@ import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
-import {
-  getWorkspaceRoute,
-  openWorkspacePage,
-  resetWorkspacePage,
-  type MachineSettingsRoute,
-} from "../workspacePages/route.js";
+import { resetWorkspacePage, type MachineSettingsRoute } from "../workspacePages/route.js";
 
 /**
  * **The order and horizon are reachable without a right-click.**
@@ -132,21 +127,8 @@ describe("machine settings - view", () => {
   });
 });
 
-describe("machine settings - the way back", () => {
-  /*
-    Only the caller that arrives from another page gets a back link, and it goes to the anchor it
-    came from. Every other route in leaves the chat underneath, which the close button already
-    returns to -- a link there would promise a history that does not exist.
-  */
-  it("returns to the workspace settings anchor it was opened from", async () => {
-    mount({ section: "permissions", returnTo: "machines" });
-    await userEvent.click(screen.getByRole("button", { name: "Workspace settings" }));
-    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", anchor: "machines" });
-  });
-
-  it("offers no way back when nothing asked for one", () => {
-    openWorkspacePage("settings", "machines");
-    mount();
-    expect(screen.queryByRole("button", { name: "Workspace settings" })).toBeNull();
-  });
-});
+/*
+  The way back used to be a link in this page's own body and now lives on the shared page header
+  (`WorkspacePageHost`'s `backOf`), where one `<` serves all four pages. Its cases moved with it, to
+  `WorkspacePageHost.test.tsx` - a page mounted directly, as it is here, has no header to press.
+*/

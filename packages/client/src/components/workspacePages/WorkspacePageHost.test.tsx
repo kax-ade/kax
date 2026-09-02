@@ -5,7 +5,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
-import { openWorkspacePage, resetWorkspacePage, useWorkspacePage } from "./route.js";
+import {
+  getWorkspaceRoute,
+  openMachineSettings,
+  openWorkspacePage,
+  resetWorkspacePage,
+  useWorkspacePage,
+} from "./route.js";
 import { WorkspacePageHost } from "./WorkspacePageHost.js";
 
 vi.mock("./SearchPage.js", () => ({ SearchPage: () => <div>search body</div> }));
@@ -13,6 +19,9 @@ vi.mock("./WorkspaceSettingsPage.js", () => ({
   WorkspaceSettingsPage: () => <div>settings body</div>,
 }));
 vi.mock("./MembersPage.js", () => ({ MembersPage: () => <div>members body</div> }));
+vi.mock("./MachineSettingsPage.js", () => ({
+  MachineSettingsPage: () => <div>machine body</div>,
+}));
 
 beforeEach(() => {
   resetWorkspacePage();
@@ -72,13 +81,73 @@ describe("WorkspacePageHost", () => {
     expect(screen.getByText(body)).toBeDefined();
   });
 
-  it("closes on the close button", async () => {
+  /*
+    Back, not close. The header carries one `<` on its left and no `x` at all: the editor area shows
+    the one thing you opened, so there is no window to shut - dismissing a page puts the conversation
+    back. Both halves are asserted, because a `<` added beside a surviving `x` would pass on the first
+    half alone and leave the affordance this replaced still on screen.
+  */
+  it("goes back to the conversation, and offers no close", async () => {
     mount();
     act(() => openWorkspacePage("members"));
 
-    await userEvent.setup().click(screen.getByLabelText("close Members"));
+    expect(screen.queryByLabelText("close Members")).toBeNull();
+    await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
 
     expect(page()).toBe("none");
+  });
+
+  /*
+    One machine's settings is the single page reachable *from another page*, so its back goes up to
+    the anchor it came from rather than past it to the chat. The label moves with the destination:
+    a `<` that said "back to the conversation" and landed on the settings page would be the one
+    failure a shared header invites.
+  */
+  it("goes back up to the settings anchor a machine page was opened from", async () => {
+    mount();
+    act(() =>
+      openMachineSettings({
+        machineId: "m-1",
+        machineName: "Studio",
+        section: "permissions",
+        returnTo: "machines",
+      }),
+    );
+
+    await userEvent.setup().click(screen.getByLabelText("back to workspace settings"));
+
+    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", anchor: "machines" });
+  });
+
+  /** And a machine page nobody arrived at from Settings has the chat underneath, like the other three. */
+  it("goes back to the conversation from a machine page that names no return", async () => {
+    mount();
+    act(() =>
+      openMachineSettings({ machineId: "m-1", machineName: "Studio", section: "general" }),
+    );
+
+    await userEvent.setup().click(screen.getByLabelText("back to the conversation"));
+
+    expect(page()).toBe("none");
+  });
+
+  /** Escape is the same gesture, so it takes the same one step - up to Settings, not past it. */
+  it("takes Escape back up to the settings anchor too", () => {
+    mount();
+    act(() =>
+      openMachineSettings({
+        machineId: "m-1",
+        machineName: "Studio",
+        section: "permissions",
+        returnTo: "machines",
+      }),
+    );
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+
+    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", anchor: "machines" });
   });
 
   it("closes on Escape", () => {
