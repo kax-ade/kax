@@ -37,6 +37,9 @@
     --accent: #17171c14; --accent-foreground: #17171c;
     --destructive: #c0362c; --destructive-foreground: #ffffff;
     --border: #e7e7ec; --input: #e7e7ec; --ring: #4f6bff;
+    /* The hairline between a piece of chrome and the content under it. See the note above the
+       `.dark` twin. */
+    --divider: #17171c0f;
     --color-ok: #1a8f5a; --color-warn: #9a6a12;
 
     /* Scrollbar slider colors mirror Monaco's `vs` (light) theme tokens. */
@@ -56,6 +59,23 @@
     --accent: #ededf314; --accent-foreground: #ededf3;
     --destructive: #ef6a5e; --destructive-foreground: #ffffff;
     --border: #26262f; --input: #26262f; --ring: #6d7cff;
+    /* Discord's convention, and the reason this is not `--border`: a divider is a *wash of the
+       foreground at low alpha*, not a colour of its own. `--border` is opaque and has to stay
+       legible as the edge of an input or a card - `theme/builtins` holds it to 1.13-1.28 against
+       the surfaces - which is far more than a rule separating a header from the page under it
+       needs, and reads as a drawn line rather than a seam.
+
+       ~6% either way, the same shape as the `--accent` wash two lines up. Alpha rather than a
+       composited literal is what makes one value correct on every surface the header could sit
+       on, and it is also why `theme/resolve.ts` does not theme this token: a fixed wash of
+       near-black darkens any light palette and a fixed wash of near-white lightens any dark one
+       by the same small amount, so there is nothing for a palette to say about it. `.dark` picks
+       the direction; that is the whole of the theming it needs.
+
+       1px is the floor - a fractional `0.5px` border rounds up to a whole device pixel at
+       dpr 1, which is the Tauri window at 100% scaling - so "thinner" is bought with alpha
+       rather than width. */
+    --divider: #ededf30d;
     --color-ok: #3ecb8a; --color-warn: #e0a84a;
 
     /* Scrollbar slider colors mirror Monaco's `vs-dark` theme tokens. */

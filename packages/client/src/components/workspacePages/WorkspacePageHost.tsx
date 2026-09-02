@@ -144,7 +144,9 @@ export function WorkspacePageHost({ fetchImpl }: { fetchImpl?: typeof fetch }) {
       data-cadre-workspace-page={route.page}
       className="absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+      {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
+          opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-2">
         {/*
           First in the row, and therefore first in the tab order too: the way out of a page is the
           control a reader reaches for before they have read anything in it.
