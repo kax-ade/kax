@@ -356,6 +356,27 @@ export interface SessionState {
   /** The last spawn that produced no session, until dismissed. See {@link SpawnFailure}. */
   spawnFailure?: SpawnFailure;
   /**
+   * Subagents that have just landed and should be opened beside their parents, oldest first.
+   *
+   * Pushed by the controller when the `created` answering `spawnSubagent` arrives, drained by
+   * `AppShell`, which opens each subagent editor and takes them off - the same shape as the
+   * `activeSessionId` → `openSessionEditor` effect, and for the same reason: the controller must not
+   * import the workbench. **Not `activeSessionId`**, deliberately. A subagent is opened as a
+   * *reference* in buddy mode (`workbench/subagentPane.tsx`), so the parent stays the conversation
+   * the window is about and the child is something open next to it.
+   *
+   * A list rather than one slot: two chats can each have a spawn in flight, and their answers can
+   * land in one event batch before React runs the effect - a slot would keep the second and lose the
+   * first. (Raised by an independent review.)
+   */
+  subagentsToOpen: readonly string[];
+  /**
+   * Parents with a `spawnSubagent` in flight, so the strip can disable its start buttons until the
+   * daemon answers - with a `created` or a refusal. A set rather than a flag because two chats can
+   * each be starting one.
+   */
+  subagentSpawning: ReadonlySet<string>;
+  /**
    * Per session, the last `pty.activity` edge: `false` = the terminal is working now, `true` = quiet.
    *
    * **Absent means "never reported", which is not the same as either value** - a daemon that predates
@@ -540,6 +561,12 @@ export interface SessionState {
   clearSendFailures(): void;
   /** Record (or, with no `failure`, dismiss) the spawn that produced no session. */
   setSpawnFailure(failure?: SpawnFailure): void;
+  /** Hand a just-created subagent to the shell to open. */
+  queueSubagentToOpen(sessionId: string): void;
+  /** Say these have been opened. Only the named ids go, so a push that races the drain is kept. */
+  takeSubagentsToOpen(sessionIds: readonly string[]): void;
+  /** Mark a parent as having a subagent spawn in flight, or clear it when the daemon answers. */
+  setSubagentSpawning(parentSessionId: string, spawning: boolean): void;
   /** Record a `pty.activity` edge for one session. See {@link SessionState.ptyIdle}. */
   setPtyIdle(sessionId: string, idle: boolean): void;
   /**
@@ -1896,6 +1923,8 @@ export function createSessionStore(options: {
     availableThemes: [],
     activeSessionId: undefined,
     sendFailures: new Map<string, SendFailure>(),
+    subagentSpawning: new Set<string>(),
+    subagentsToOpen: [],
     machineDialFailures: new Map<string, MachineDialFailure>(),
     awaitingSessionList: new Set<string>(),
     machineKeyRefusals: new Map<string, string>(),
@@ -1955,6 +1984,20 @@ export function createSessionStore(options: {
     // A no-op when nothing changes, like every other setter here: the banner subscribes to this
     // field, and publishing an identical value would re-render it on every dismiss of nothing.
     setSpawnFailure: (failure) => set((s) => (s.spawnFailure === failure ? s : { spawnFailure: failure })),
+    queueSubagentToOpen: (sessionId) => set((s) =>
+      s.subagentsToOpen.includes(sessionId) ? s : { subagentsToOpen: [...s.subagentsToOpen, sessionId] },
+    ),
+    takeSubagentsToOpen: (sessionIds) => set((s) => {
+      const next = s.subagentsToOpen.filter((id) => !sessionIds.includes(id));
+      return next.length === s.subagentsToOpen.length ? s : { subagentsToOpen: next };
+    }),
+    setSubagentSpawning: (parentSessionId, spawning) => set((s) => {
+      if (s.subagentSpawning.has(parentSessionId) === spawning) return s;
+      const next = new Set(s.subagentSpawning);
+      if (spawning) next.add(parentSessionId);
+      else next.delete(parentSessionId);
+      return { subagentSpawning: next };
+    }),
     setPtyIdle: (sessionId, idle) => set((s) => {
       // Idempotent: the daemon debounces, but a re-attach or a second daemon reporting the same edge
       // must not publish a new Map identity - every consumer of `ptyIdle` would re-render for nothing.

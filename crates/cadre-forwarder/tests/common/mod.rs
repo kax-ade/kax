@@ -826,6 +826,7 @@ pub fn summary(session_id: &str) -> SessionSummary {
         title_pending: None,
         // Absent means not done: nothing in this crate reads the flag, it only forwards the row.
         done: None,
+        parent_session_id: None,
         endpoint: None,
         last_seq: 4,
         machine_id: "m-local".to_owned(),

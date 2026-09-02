@@ -94,6 +94,7 @@ fn build(with_archive: bool, workspace_known: bool, transcript: bool) -> Built {
 
 fn spawn(machine: &str) -> ClientCommand {
     ClientCommand::SessionSpawn(SessionSpawn {
+        parent_session_id: None,
         r#type: SessionSpawn::TYPE.to_string(),
         machine_id: machine.to_string(),
         vendor: Vendor::Claude,

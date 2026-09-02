@@ -628,6 +628,27 @@ export const session = {
   },
 
   /**
+   * Subagents a person started from this chat (`SubagentStrip`, and the previewer's empty page).
+   * Separate from `agent.board*`, which describes what the *model* delegated through its Task tool.
+   * Vendor names are interpolated untranslated - they are product names.
+   */
+  subagents: {
+    aria: "subagents of this chat",
+    none: "No subagents",
+    running_one: "{{count}} subagent running",
+    running_other: "{{count}} subagents running",
+    start: "Start a {{vendor}} subagent",
+    starting: "Starting…",
+    unavailable: "{{vendor}} cannot run on this machine",
+    open: "Open {{title}}",
+    statusRunning: "running",
+    statusEnded: "ended",
+    statusError: "failed",
+    /** The previewer's list: every subagent of the active chat, running or not. */
+    allTitle: "Subagents of “{{title}}”",
+  },
+
+  /**
    * Standing automation — a loop, and later a goal. Its own section rather than a member of `agent`
    * above, because it is not the agent's: `agent.board*` describes what the model decided to do, and
    * this describes a standing instruction somebody gave the session.

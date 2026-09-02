@@ -21,6 +21,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { AgentBoard } from "./transcript/AgentBoard.js";
+import { SubagentStrip } from "./SubagentStrip.js";
 import { AutomationStrip } from "./transcript/AutomationStrip.js";
 import { lifecycleKnown, sessionActivity } from "./transcript/activity.js";
 import { createStagingAttachmentAdapter, placeable } from "./transcript/attachmentAdapter.js";
@@ -1493,6 +1494,12 @@ export function SessionPanel({
           onStop={() => controller.setLoopStatus(sessionId, "cleared")}
         />
         <AgentBoard events={events} />
+        {/*
+          Below the board: the plan and the Task-tool rows above are what the *model* decided; these are
+          sessions a *person* started from here, each openable beside this chat. Reads the roster, not
+          the transcript. Renders `null` inside a subagent's own pane.
+        */}
+        <SubagentStrip sessionId={sessionId} />
         <SendFailureNotice sessionId={sessionId} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a

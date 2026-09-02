@@ -6527,6 +6527,8 @@ pub struct SessionSpawn {
     pub cwd: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub parent_session_id: Option<SessionId>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -6588,6 +6590,8 @@ pub struct SessionSummary {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub occupant: Option<SessionOccupant>,
+    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub parent_session_id: Option<SessionId>,
     #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
     #[serde(rename = "sessionId")]

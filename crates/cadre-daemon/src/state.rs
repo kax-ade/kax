@@ -998,6 +998,12 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
+        // The subagent link, stamped from the store rather than carried on the row: a spawn records
+        // it in the set before this runs, and a restart's rebuilt row has nothing else to learn it
+        // from. Absent means "not a subagent", the same reading as `done`.
+        if let Some(parent) = record.and_then(|record| record.parent_session_id.clone()) {
+            summary.parent_session_id = Some(parent);
+        }
         match record.and_then(|record| record.name.clone()) {
             Some(name) => summary.name = name,
             // Tier 2 of issue #436's chain, beneath a person's name and above the caller's guess —
@@ -2454,6 +2460,7 @@ pub(crate) fn discovered_summary(
         // the row through [`State::apply_session_meta`] before inserting it. `None` rather than
         // `Some(false)` because the protocol omits the field when a session is not done.
         done: None,
+        parent_session_id: None,
     }
 }
 
@@ -2503,5 +2510,6 @@ pub(crate) fn spawned_summary(
         occupant: None,
         // See [`discovered_summary`]: stamped by [`State::apply_session_meta`], not knowable here.
         done: None,
+        parent_session_id: None,
     }
 }

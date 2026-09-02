@@ -88,6 +88,7 @@ fn spawn_with(vendor: Vendor, mode: Option<SessionMode>, extra: Value) -> Client
         other => panic!("args must be an object, got {other}"),
     };
     ClientCommand::SessionSpawn(SessionSpawn {
+        parent_session_id: None,
         r#type: SessionSpawn::TYPE.to_string(),
         machine_id: "m".to_string(),
         vendor,

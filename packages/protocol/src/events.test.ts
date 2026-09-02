@@ -122,6 +122,15 @@ describe("SessionSummary.state", () => {
     expect(parsed.tracked).toBeUndefined();
   });
 
+  it("names the session a subagent was started from, and nothing when it was not", () => {
+    const base = {
+      sessionId: "s-child", machineId: "m-1", vendor: "codex", cwd: "/x",
+      status: "running", startedAt: "2026-09-02T10:00:00Z", lastSeq: -1,
+    };
+    expect(SessionSummary.parse({ ...base, parentSessionId: "s-parent" }).parentSessionId).toBe("s-parent");
+    expect(SessionSummary.parse(base).parentSessionId).toBeUndefined();
+  });
+
   /**
    * Design §8's migration, both ways. The mapping *is* the test of the model: an old class that
    * cannot be expressed as a state would mean the model is missing something.
