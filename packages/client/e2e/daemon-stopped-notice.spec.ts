@@ -28,7 +28,7 @@ test.describe("daemon stopped notice", () => {
     await expect(notice).toHaveCount(0);
   });
 
-  test("shows a failed start's reason and routes to Settings", async ({ page }) => {
+  test("shows a failed start's reason and offers the route to Settings", async ({ page }) => {
     await gotoScenario(page, "daemon-failed-notice");
     const notice = page.getByRole("alert", { name: "the engine on this machine is not running" });
     await expect(notice).toContainText("failed to start");
@@ -36,7 +36,7 @@ test.describe("daemon stopped notice", () => {
     await expect(notice.getByRole("button", { name: "Open settings" })).toBeVisible();
   });
 
-  test("Dismiss hides it for this episode", async ({ page }) => {
+  test("Dismiss hides it (the episode reset is the unit test's)", async ({ page }) => {
     await gotoScenario(page, "daemon-stopped-notice");
     const notice = page.getByRole("alert", { name: "the engine on this machine is not running" });
     await expect(notice).toBeVisible();

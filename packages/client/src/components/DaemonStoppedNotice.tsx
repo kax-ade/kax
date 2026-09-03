@@ -56,6 +56,10 @@ export function DaemonStoppedNotice({
   const failure = state === "failed" ? daemon.status?.error?.message : undefined;
 
   return (
+    // `role="alert"`, as its two siblings in this stack have, so the three read as one surface and
+    // the specs find them the same way. An independent review pointed out that `alert` is assertive
+    // and this banner persists; that is true of all three, and changing one would make the stack
+    // inconsistent — a `status` role is the right change, made once for the whole stack.
     <div
       role="alert"
       aria-label={t("connection.daemonStopped.ariaLabel")}
