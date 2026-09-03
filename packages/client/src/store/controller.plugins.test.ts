@@ -62,6 +62,63 @@ const ASSET_STUDIO_MANIFEST = {
   ],
 };
 
+describe("controller machine.plugins.config", () => {
+  it("reads a plugin's settings over the config command and resolves on the matching result", async () => {
+    const { engine, controller, sent, store } = harness();
+    seedConnected(store, LOCAL_MACHINE.machineId);
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "asset-studio");
+    const command = sent();
+    expect(command).toMatchObject({ type: "machine.plugins.config.read", machineId: LOCAL_MACHINE.machineId, pluginId: "asset-studio" });
+    engine.emit({
+      type: "machine.plugins.config.result",
+      machineId: LOCAL_MACHINE.machineId,
+      pluginId: "asset-studio",
+      requestId: command.requestId,
+      values: { provider: "openai-compatible", model: "gpt-image-1" },
+      secretsSet: ["apiKey"],
+    });
+    await expect(pending).resolves.toEqual({ values: { provider: "openai-compatible", model: "gpt-image-1" }, secretsSet: ["apiKey"] });
+  });
+
+  it("writes values and secrets as one command, and rejects on the daemon's refusal", async () => {
+    const { engine, controller, sent, store } = harness();
+    seedConnected(store, LOCAL_MACHINE.machineId);
+    const pending = controller.writePluginConfig(LOCAL_MACHINE.machineId, "asset-studio", { model: "m" }, { apiKey: "sk-1", other: null });
+    const command = sent();
+    expect(command).toMatchObject({
+      type: "machine.plugins.config.write",
+      machineId: LOCAL_MACHINE.machineId,
+      pluginId: "asset-studio",
+      values: { model: "m" },
+      secrets: { apiKey: "sk-1", other: null },
+    });
+    engine.emit({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: -1,
+      ts: "2026-09-03T00:00:00.000Z",
+      requestId: command.requestId,
+      event: { kind: "error", data: { message: "only the machine's owner can change a plugin's settings" } },
+    });
+    await expect(pending).rejects.toThrow(/owner/);
+  });
+
+  it("rejects a config result that names another plugin", async () => {
+    const { engine, controller, sent, store } = harness();
+    seedConnected(store, LOCAL_MACHINE.machineId);
+    const pending = controller.readPluginConfig(LOCAL_MACHINE.machineId, "asset-studio");
+    engine.emit({
+      type: "machine.plugins.config.result",
+      machineId: LOCAL_MACHINE.machineId,
+      pluginId: "desktop-pet",
+      requestId: sent().requestId,
+      values: {},
+      secretsSet: [],
+    });
+    await expect(pending).rejects.toThrow(/desktop-pet/);
+  });
+});
+
 describe("controller machine.plugins", () => {
   it("rejects plugin settings in a relay context without touching the transport", async () => {
     const { controller, engine, store } = harness();

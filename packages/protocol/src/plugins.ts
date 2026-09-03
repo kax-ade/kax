@@ -112,6 +112,34 @@ export type PluginContributionMsg = z.infer<typeof PluginContribution>;
  * user — the daemon reads it from a plugin's own package, and `machine.plugins.setEnabled`
  * changes only whether it applies, never the manifest itself.
  */
+/**
+ * One setting a plugin lets a person configure from the GUI, declared by the plugin's manifest so
+ * the form is generic: the host knows how to draw a text box, a secret and a select, and the
+ * plugin says which of them it needs. Values live in `<state_dir>/<pluginId>.json` (the same file
+ * the plugin's service is configured from); `secret` values live apart, are written `0o600`, and
+ * never come back over the wire -- `MachinePluginsConfigResult.secretsSet` only says which are set.
+ */
+export const PluginSettingKey = z.string().min(1).max(64).regex(/^[a-zA-Z][a-zA-Z0-9]*$/);
+export const PluginSettingOption = z.object({
+  value: z.string().min(1).max(200),
+  label: z.string().min(1).max(200),
+  /** Translations of `label`, keyed by BCP 47 tag (`zh-CN`). */
+  labels: z.record(z.string().min(1).max(200)).optional(),
+});
+export type PluginSettingOptionMsg = z.infer<typeof PluginSettingOption>;
+export const PluginSettingField = z.object({
+  key: PluginSettingKey,
+  kind: z.enum(["text", "secret", "select"]),
+  label: z.string().min(1).max(200),
+  labels: z.record(z.string().min(1).max(200)).optional(),
+  description: z.string().min(1).max(500).optional(),
+  descriptions: z.record(z.string().min(1).max(500)).optional(),
+  placeholder: z.string().min(1).max(200).optional(),
+  /** `select` only: the choices, in display order. */
+  options: z.array(PluginSettingOption).optional(),
+});
+export type PluginSettingFieldMsg = z.infer<typeof PluginSettingField>;
+
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
@@ -119,6 +147,7 @@ export const PluginManifest = z.object({
   description: z.string().min(1).max(2000).optional(),
   permissions: z.array(PluginPermission),
   contributions: z.array(PluginContribution),
+  settings: z.array(PluginSettingField).optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
@@ -233,6 +262,42 @@ export type MachinePluginsSetEnabledCmdMsg = z.infer<typeof MachinePluginsSetEna
  * same machine converge on what the daemon holds, the same guarantee `MachineModelsResult`
  * gives for models.
  */
+/** Read one plugin's configured values on a machine. Secrets come back as names only. */
+export const MachinePluginsConfigReadCmd = z.object({
+  type: z.literal("machine.plugins.config.read"),
+  machineId: MachineId,
+  pluginId: PluginId,
+  requestId: RequestId.optional(),
+});
+export type MachinePluginsConfigReadCmdMsg = z.infer<typeof MachinePluginsConfigReadCmd>;
+
+/**
+ * Write one plugin's configuration. `values` replaces every non-secret declared setting it names
+ * (an empty string clears one); `secrets` sets a secret to the given string or clears it with
+ * `null`, and a secret not named is left as it is -- the GUI never holds the current secret, so it
+ * cannot echo it back.
+ */
+export const MachinePluginsConfigWriteCmd = z.object({
+  type: z.literal("machine.plugins.config.write"),
+  machineId: MachineId,
+  pluginId: PluginId,
+  values: z.record(z.string().max(2000)),
+  secrets: z.record(z.string().max(4000).nullable()).optional(),
+  requestId: RequestId.optional(),
+});
+export type MachinePluginsConfigWriteCmdMsg = z.infer<typeof MachinePluginsConfigWriteCmd>;
+
+/** The state after a read or a successful write. Only declared settings are reported. */
+export const MachinePluginsConfigResult = z.object({
+  type: z.literal("machine.plugins.config.result"),
+  machineId: MachineId,
+  pluginId: PluginId,
+  requestId: RequestId.optional(),
+  values: z.record(z.string()),
+  secretsSet: z.array(PluginSettingKey),
+});
+export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigResult>;
+
 export const MachinePluginsResult = z.object({
   type: z.literal("machine.plugins.result"),
   /**

@@ -104,10 +104,15 @@ Asset Studio over a relay (refused explicitly by `RelayAssetStudioHost`, never d
   its parents. `assetStudioTransfers.upload` now `fs.mkdir`s `.cadre/asset-studio/.import-tmp/`
   (recursive) first. `e2e/plugin-real-daemon.spec.ts` drives create, edit, download, upload,
   rename, new, archive and remove against the real service.
-- `~/.cadre/asset-studio.json` on the development Mac was set to `{"provider":"deterministic"}`
-  while testing: every generation returns the built-in placeholder sprite. The default is
-  `openai-compatible` with the credential read from the `OPENAI_API_KEY` provider profile or
-  environment variable.
+- Plugin settings are configured from the GUI (2026-09-03): a manifest may declare `settings`
+  (`text` / `secret` / `select` fields, with `labels` translations), the Plugin Store's details
+  drawer renders them, and `machine.plugins.config.read` / `.write` store values in
+  `<state_dir>/<pluginId>.json` (the file the service already reads) and secrets in
+  `<state_dir>/<pluginId>.secrets.json` (`0o600`, names-only over the wire). Asset Studio declares
+  provider / baseUrl / model / apiKey; `credentials.rs` reads that `apiKey` first, then the
+  `credentialProfile` provider profile, then the environment variable. `~/.cadre/asset-studio.json`
+  on the development Mac still says `{"provider":"deterministic"}` (every generation returns the
+  built-in placeholder sprite) until it is changed there.
 
 ## Known gaps
 

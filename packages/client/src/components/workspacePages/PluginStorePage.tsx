@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CloudOff, Puzzle, ShieldCheck } from "lucide-react";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import { Check, CloudOff, Puzzle, Settings2, ShieldCheck } from "lucide-react";
+import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
-import { useT, type MessageKey } from "../../i18n/index.js";
+import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
+import { Input } from "../ui/input.js";
 import { cn } from "../../lib/utils.js";
 import { registerPluginEditor } from "../../workbench/pluginPane.js";
 import { isWritable, machineAccessState, useMachineWritable } from "../MachinePermissionIcon.js";
@@ -39,6 +40,201 @@ const STORE_PLUGIN_IDS = new Set(["asset-studio"]);
 
 function contributionName(contribution: Contribution): string {
   return "title" in contribution ? contribution.title : contribution.name;
+}
+
+/** A manifest string in the reader's language when the plugin ships one, else as written. */
+function localized(text: string, translations: Readonly<Record<string, string>> | undefined, locale: string): string {
+  return translations?.[locale] ?? translations?.[locale.split("-")[0] ?? locale] ?? text;
+}
+
+/**
+ * The settings a plugin's manifest declares, read from and written to the daemon as one form.
+ *
+ * Generic by design: the host knows three kinds of field and nothing about what they mean, so a
+ * second plugin gets a form by declaring `settings`. Secrets are write-only -- the daemon reports
+ * which are set, the input starts blank, and a blank input on save keeps what is stored; clearing
+ * is an explicit checkbox. Values are sent whole (every non-secret field) so an emptied box clears
+ * its key rather than being skipped.
+ */
+function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string; plugin: PluginState; writable: boolean }) {
+  const t = useT();
+  const locale = useLocale();
+  const controller = useController();
+  const fields = plugin.manifest.settings ?? [];
+  const pluginId = plugin.manifest.id;
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
+  const [secretClears, setSecretClears] = useState<ReadonlySet<string>>(() => new Set());
+  const [secretsSet, setSecretsSet] = useState<readonly string[]>([]);
+  const [phase, setPhase] = useState<"loading" | "ready" | "saving" | "saved" | "readFailed" | "saveFailed">("loading");
+  const [message, setMessage] = useState<string>();
+  const generation = useRef(0);
+
+  useEffect(() => {
+    const mine = ++generation.current;
+    setPhase("loading");
+    controller.readPluginConfig(machineId, pluginId).then(
+      (snapshot) => {
+        if (generation.current !== mine) return;
+        setValues({ ...snapshot.values });
+        setSecretsSet(snapshot.secretsSet);
+        setSecretDrafts({});
+        setSecretClears(new Set());
+        setPhase("ready");
+      },
+      (reason: unknown) => {
+        if (generation.current !== mine) return;
+        setMessage(reason instanceof Error ? reason.message : String(reason));
+        setPhase("readFailed");
+      },
+    );
+    return () => {
+      generation.current += 1;
+    };
+  }, [controller, machineId, pluginId]);
+
+  async function save() {
+    const mine = generation.current;
+    setPhase("saving");
+    setMessage(undefined);
+    const nextValues: Record<string, string> = {};
+    for (const field of fields) {
+      if (field.kind !== "secret") nextValues[field.key] = values[field.key] ?? "";
+    }
+    const nextSecrets: Record<string, string | null> = {};
+    for (const field of fields) {
+      if (field.kind !== "secret") continue;
+      const draft = secretDrafts[field.key] ?? "";
+      if (draft.length > 0) nextSecrets[field.key] = draft;
+      else if (secretClears.has(field.key)) nextSecrets[field.key] = null;
+    }
+    try {
+      const snapshot = await controller.writePluginConfig(
+        machineId,
+        pluginId,
+        nextValues,
+        Object.keys(nextSecrets).length > 0 ? nextSecrets : undefined,
+      );
+      if (generation.current !== mine) return;
+      setValues({ ...snapshot.values });
+      setSecretsSet(snapshot.secretsSet);
+      setSecretDrafts({});
+      setSecretClears(new Set());
+      setPhase("saved");
+    } catch (reason) {
+      if (generation.current !== mine) return;
+      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setPhase("saveFailed");
+    }
+  }
+
+  const disabled = !writable || phase === "loading" || phase === "saving" || phase === "readFailed";
+  const control = (field: PluginSettingFieldMsg) => {
+    const id = `plugin-setting-${pluginId}-${field.key}`;
+    const label = localized(field.label, field.labels, locale);
+    const description = field.description === undefined ? undefined : localized(field.description, field.descriptions, locale);
+    if (field.kind === "select") {
+      return (
+        <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
+          <span className="font-medium">{label}</span>
+          <select
+            id={id}
+            className="h-8 rounded border border-input bg-background px-2 text-xs"
+            value={values[field.key] ?? ""}
+            disabled={disabled}
+            onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+          >
+            <option value="">{"—"}</option>
+            {(field.options ?? []).map((option) => (
+              <option key={option.value} value={option.value}>{localized(option.label, option.labels, locale)}</option>
+            ))}
+          </select>
+          {description ? <span className="text-muted-foreground">{description}</span> : null}
+        </label>
+      );
+    }
+    if (field.kind === "secret") {
+      const isSet = secretsSet.includes(field.key);
+      return (
+        <div key={field.key} className="grid gap-1 text-xs">
+          <label className="font-medium" htmlFor={id}>{label}</label>
+          <Input
+            id={id}
+            type="password"
+            autoComplete="off"
+            className="h-8 text-xs"
+            value={secretDrafts[field.key] ?? ""}
+            placeholder={isSet ? "••••••••" : field.placeholder}
+            disabled={disabled}
+            onChange={(event) => setSecretDrafts((current) => ({ ...current, [field.key]: event.target.value }))}
+          />
+          <span className="text-muted-foreground">
+            {isSet ? t("workspace.pluginStore.secretSet") : t("workspace.pluginStore.secretUnset")}
+            {description ? ` ${description}` : ""}
+          </span>
+          {isSet ? (
+            <label className="flex items-center gap-1.5 text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={secretClears.has(field.key)}
+                disabled={disabled}
+                onChange={(event) => setSecretClears((current) => {
+                  const next = new Set(current);
+                  if (event.target.checked) next.add(field.key); else next.delete(field.key);
+                  return next;
+                })}
+              />
+              {t("workspace.pluginStore.secretClear")}
+            </label>
+          ) : null}
+        </div>
+      );
+    }
+    return (
+      <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
+        <span className="font-medium">{label}</span>
+        <Input
+          id={id}
+          className="h-8 text-xs"
+          value={values[field.key] ?? ""}
+          placeholder={field.placeholder}
+          disabled={disabled}
+          onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+        />
+        {description ? <span className="text-muted-foreground">{description}</span> : null}
+      </label>
+    );
+  };
+
+  return (
+    <section aria-labelledby="plugin-store-settings">
+      <h3 id="plugin-store-settings" className="flex items-center gap-2 text-sm font-medium">
+        <Settings2 className="h-4 w-4 text-muted-foreground" aria-hidden />
+        {t("workspace.pluginStore.settings")}
+      </h3>
+      <form
+        className="mt-2 grid gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        {fields.map(control)}
+        {!writable ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.settingsReadOnly")}</p> : null}
+        <div className="flex items-center gap-3">
+          <Button type="submit" size="sm" disabled={disabled}>
+            {phase === "saving" ? t("workspace.pluginStore.settingsSaving") : t("workspace.pluginStore.settingsSave")}
+          </Button>
+          <span role="status" className={cn("text-xs", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
+            {phase === "loading" ? t("workspace.pluginStore.settingsLoading") : null}
+            {phase === "saved" ? t("workspace.pluginStore.settingsSaved") : null}
+            {phase === "readFailed" ? t("workspace.pluginStore.settingsReadFailed", { message: message ?? "" }) : null}
+            {phase === "saveFailed" ? t("workspace.pluginStore.settingsFailed", { message: message ?? "" }) : null}
+          </span>
+        </div>
+      </form>
+    </section>
+  );
 }
 
 /** The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit. */
@@ -412,6 +608,10 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
                   ))}
                 </ul>
               </section>
+
+              {(selected.manifest.settings?.length ?? 0) > 0 ? (
+                <PluginSettingsForm machineId={machineId} plugin={selected} writable={writable && !offline} />
+              ) : null}
 
               <section aria-labelledby="plugin-store-contributions">
                 <h3 id="plugin-store-contributions" className="text-sm font-medium">{t("workspace.pluginStore.contributions")}</h3>

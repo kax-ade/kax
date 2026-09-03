@@ -12,7 +12,13 @@ import { SessionHistoryCmd } from "./history.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
-import { MachinePluginsReadCmd, MachinePluginsSetEnabledCmd, PluginCall } from "./plugins.js";
+import {
+  MachinePluginsConfigReadCmd,
+  MachinePluginsConfigWriteCmd,
+  MachinePluginsReadCmd,
+  MachinePluginsSetEnabledCmd,
+  PluginCall,
+} from "./plugins.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
@@ -880,6 +886,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.
   MachinePluginsReadCmd,
   MachinePluginsSetEnabledCmd,
+  MachinePluginsConfigReadCmd,
+  MachinePluginsConfigWriteCmd,
   PluginCall,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.

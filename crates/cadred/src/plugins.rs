@@ -17,12 +17,11 @@
 //! store, a write permit and a command, returning the event to send rather than sending it — so it
 //! is used by the local [`crate::host::DaemonHost`]. v1 does not route plugin settings remotely.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsResult, PluginManifest,
-    SessionEvent, SessionEventEvent,
+    ClientCommand, DaemonEvent, EventKind, MachinePluginState, MachinePluginsConfigResult, MachinePluginsResult, PluginManifest, PluginSettingField, PluginSettingFieldKind, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -99,6 +98,85 @@ impl PluginsStore {
         crate::paths::set_plugin_enabled(&self.state_dir, plugin_id, enabled)?;
         Ok(())
     }
+
+    /// The settings `plugin_id`'s manifest declares, or the unknown-plugin error.
+    fn settings_of(&self, plugin_id: &str) -> std::io::Result<Vec<PluginSettingField>> {
+        bundled_manifests()
+            .into_iter()
+            .find(|manifest| manifest.id == plugin_id)
+            .map(|manifest| manifest.settings.unwrap_or_default())
+            .ok_or_else(|| std::io::Error::other(UnknownPlugin(plugin_id.to_string())))
+    }
+
+    /// One plugin's configured values (declared non-secret settings only) and the names of the
+    /// secret settings that are set. A secret's value never leaves this function.
+    pub fn read_config(&self, plugin_id: &str) -> std::io::Result<PluginConfigView> {
+        let fields = self.settings_of(plugin_id)?;
+        let stored = crate::paths::read_plugin_config(&self.state_dir, plugin_id);
+        let secrets = crate::paths::read_plugin_secrets(&self.state_dir, plugin_id);
+        let mut view = PluginConfigView::default();
+        for field in fields {
+            if field.kind == PluginSettingFieldKind::Secret {
+                if secrets.get(&field.key).is_some_and(|value| !value.is_empty()) {
+                    view.secrets_set.push(field.key);
+                }
+            } else if let Some(value) = stored.get(&field.key) {
+                let text = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                view.values.insert(field.key, text);
+            }
+        }
+        Ok(view)
+    }
+
+    /// Write declared settings. Every key is checked against the manifest first -- an undeclared
+    /// key, a secret sent as a value, or a `select` value outside its options is refused before
+    /// anything is written -- so the files only ever hold what the GUI can show.
+    pub fn write_config(
+        &self,
+        plugin_id: &str,
+        values: &BTreeMap<String, String>,
+        secrets: Option<&BTreeMap<String, Option<String>>>,
+    ) -> std::io::Result<()> {
+        let fields = self.settings_of(plugin_id)?;
+        let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+        for (key, value) in values {
+            let Some(field) = fields.iter().find(|field| &field.key == key) else {
+                return Err(invalid(format!("{plugin_id} declares no setting \"{key}\"")));
+            };
+            if field.kind == PluginSettingFieldKind::Secret {
+                return Err(invalid(format!("\"{key}\" is a secret setting and is written as one")));
+            }
+            if field.kind == PluginSettingFieldKind::Select && !value.is_empty() {
+                let allowed = field.options.as_deref().unwrap_or_default();
+                if !allowed.iter().any(|option| &option.value == value) {
+                    return Err(invalid(format!("\"{value}\" is not one of the choices for \"{key}\"")));
+                }
+            }
+        }
+        for key in secrets.into_iter().flat_map(BTreeMap::keys) {
+            let Some(field) = fields.iter().find(|field| &field.key == key) else {
+                return Err(invalid(format!("{plugin_id} declares no setting \"{key}\"")));
+            };
+            if field.kind != PluginSettingFieldKind::Secret {
+                return Err(invalid(format!("\"{key}\" is not a secret setting")));
+            }
+        }
+        crate::paths::write_plugin_config(&self.state_dir, plugin_id, values)?;
+        if let Some(secrets) = secrets {
+            crate::paths::write_plugin_secrets(&self.state_dir, plugin_id, secrets)?;
+        }
+        Ok(())
+    }
+}
+
+/// What `machine.plugins.config.result` carries: see [`PluginsStore::read_config`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginConfigView {
+    pub values: BTreeMap<String, String>,
+    pub secrets_set: Vec<String>,
 }
 
 /// Is one bundled plugin turned on for this machine, right now?
@@ -169,6 +247,33 @@ pub fn answer(
             cmd.machine_id.clone(),
             cmd.request_id.clone(),
         )),
+        ClientCommand::MachinePluginsConfigReadCmd(cmd) => Some(config_result(
+            store,
+            &cmd.machine_id,
+            &cmd.plugin_id,
+            cmd.request_id.clone(),
+            now,
+        )),
+        ClientCommand::MachinePluginsConfigWriteCmd(cmd) => {
+            if !may_write {
+                return Some(error(
+                    "only the machine's owner can change a plugin's settings",
+                    cmd.request_id.clone(),
+                    now,
+                ));
+            }
+            match store.write_config(&cmd.plugin_id, &cmd.values, cmd.secrets.as_ref()) {
+                Ok(()) => Some(config_result(store, &cmd.machine_id, &cmd.plugin_id, cmd.request_id.clone(), now)),
+                Err(err) if is_unknown_plugin(&err) || err.kind() == std::io::ErrorKind::InvalidInput => {
+                    Some(error(&err.to_string(), cmd.request_id.clone(), now))
+                }
+                Err(err) => Some(error(
+                    &format!("this plugin's settings could not be saved: {err}"),
+                    cmd.request_id.clone(),
+                    now,
+                )),
+            }
+        }
         ClientCommand::MachinePluginsSetEnabledCmd(cmd) => {
             if !may_write {
                 return Some(error(
@@ -196,6 +301,26 @@ pub fn answer(
             }
         }
         _ => None,
+    }
+}
+
+fn config_result(
+    store: &PluginsStore,
+    machine_id: &str,
+    plugin_id: &str,
+    request_id: Option<String>,
+    now: &dyn Fn() -> String,
+) -> DaemonEvent {
+    match store.read_config(plugin_id) {
+        Ok(view) => DaemonEvent::MachinePluginsConfigResult(MachinePluginsConfigResult {
+            r#type: MachinePluginsConfigResult::TYPE.to_string(),
+            machine_id: machine_id.to_string(),
+            plugin_id: plugin_id.to_string(),
+            request_id,
+            values: view.values,
+            secrets_set: view.secrets_set,
+        }),
+        Err(err) => error(&err.to_string(), request_id, now),
     }
 }
 
@@ -279,6 +404,119 @@ mod tests {
             .plugins
             .iter()
             .any(|state| state.manifest.id == "asset-studio"));
+    }
+
+    fn config_read_cmd(plugin_id: &str) -> ClientCommand {
+        ClientCommand::MachinePluginsConfigReadCmd(cadre_protocol::generated::MachinePluginsConfigReadCmd {
+            r#type: cadre_protocol::generated::MachinePluginsConfigReadCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            plugin_id: plugin_id.to_string(),
+            request_id: Some("r-c".to_string()),
+        })
+    }
+
+    fn config_write_cmd(
+        plugin_id: &str,
+        values: &[(&str, &str)],
+        secrets: Option<&[(&str, Option<&str>)]>,
+    ) -> ClientCommand {
+        ClientCommand::MachinePluginsConfigWriteCmd(cadre_protocol::generated::MachinePluginsConfigWriteCmd {
+            r#type: cadre_protocol::generated::MachinePluginsConfigWriteCmd::TYPE.to_string(),
+            machine_id: "m-1".to_string(),
+            plugin_id: plugin_id.to_string(),
+            request_id: Some("r-w".to_string()),
+            values: values.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            secrets: secrets.map(|pairs| {
+                pairs.iter().map(|(k, v)| ((*k).to_string(), v.map(str::to_string))).collect()
+            }),
+        })
+    }
+
+    fn config_of(event: DaemonEvent) -> cadre_protocol::generated::MachinePluginsConfigResult {
+        match event {
+            DaemonEvent::MachinePluginsConfigResult(result) => result,
+            other => panic!("expected a config result, got {other:?}"),
+        }
+    }
+
+    fn error_message(event: DaemonEvent) -> String {
+        match event {
+            DaemonEvent::SessionEvent(event) => event.event.data.expect("data")["message"].as_str().expect("message").to_string(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_write_then_read_reports_values_and_secret_names_but_never_the_secret() {
+        let dir = temp_dir("config-round-trip");
+        let store = PluginsStore::new(&dir);
+        let written = config_of(
+            answer(
+                &store,
+                true,
+                &now,
+                &config_write_cmd(
+                    "asset-studio",
+                    &[("provider", "openai-compatible"), ("baseUrl", "https://api.example/v1"), ("model", "gpt-image-1")],
+                    Some(&[("apiKey", Some("sk-secret"))]),
+                ),
+            )
+            .expect("answered"),
+        );
+        assert_eq!(written.values["provider"], "openai-compatible");
+        assert_eq!(written.values["model"], "gpt-image-1");
+        assert_eq!(written.secrets_set, vec!["apiKey".to_string()]);
+        assert!(!serde_json::to_string(&written).expect("json").contains("sk-secret"));
+
+        // A read (no permit needed) reports the same state; only the correlation id differs.
+        let read = config_of(answer(&store, false, &now, &config_read_cmd("asset-studio")).expect("answered"));
+        assert_eq!((read.values, read.secrets_set), (written.values.clone(), written.secrets_set.clone()));
+        // On disk: the values file the service reads, and the secret apart from it.
+        let values_file = std::fs::read_to_string(dir.join("asset-studio.json")).expect("values file");
+        assert!(values_file.contains("gpt-image-1") && !values_file.contains("sk-secret"));
+        assert_eq!(crate::paths::plugin_secret(&dir, "asset-studio", "apiKey").as_deref(), Some("sk-secret"));
+
+        // Clearing: an empty value drops the key, a null secret drops the secret; unmentioned keys stay.
+        let cleared = config_of(
+            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("model", "")], Some(&[("apiKey", None)])))
+                .expect("answered"),
+        );
+        assert!(!cleared.values.contains_key("model"));
+        assert_eq!(cleared.values["provider"], "openai-compatible");
+        assert!(cleared.secrets_set.is_empty());
+        assert_eq!(crate::paths::plugin_secret(&dir, "asset-studio", "apiKey"), None);
+    }
+
+    #[test]
+    fn config_write_refuses_undeclared_keys_secrets_as_values_and_unknown_choices() {
+        let store = PluginsStore::new(temp_dir("config-refusals"));
+        let undeclared = error_message(
+            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("bogus", "x")], None)).expect("answered"),
+        );
+        assert!(undeclared.contains("bogus"), "{undeclared}");
+        let leaked = error_message(
+            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("apiKey", "sk")], None)).expect("answered"),
+        );
+        assert!(leaked.contains("secret"), "{leaked}");
+        let choice = error_message(
+            answer(&store, true, &now, &config_write_cmd("asset-studio", &[("provider", "dall-e")], None)).expect("answered"),
+        );
+        assert!(choice.contains("dall-e"), "{choice}");
+        let unknown = error_message(
+            answer(&store, true, &now, &config_write_cmd("no-such-plugin", &[], None)).expect("answered"),
+        );
+        assert!(unknown.contains("no-such-plugin"), "{unknown}");
+        assert!(!store.state_dir().join("asset-studio.json").exists());
+    }
+
+    #[test]
+    fn config_write_without_permit_is_refused_and_nothing_is_stored() {
+        let store = PluginsStore::new(temp_dir("config-no-permit"));
+        let message = error_message(
+            answer(&store, false, &now, &config_write_cmd("asset-studio", &[("model", "m")], None)).expect("answered"),
+        );
+        assert!(message.contains("owner"), "{message}");
+        assert!(!store.state_dir().join("asset-studio.json").exists());
     }
 
     #[test]

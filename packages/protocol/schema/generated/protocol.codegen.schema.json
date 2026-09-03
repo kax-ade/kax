@@ -1177,6 +1177,12 @@
           "$ref": "#/$defs/MachinePluginsSetEnabledCmd"
         },
         {
+          "$ref": "#/$defs/MachinePluginsConfigReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachinePluginsConfigWriteCmd"
+        },
+        {
           "$ref": "#/$defs/PluginCall"
         },
         {
@@ -1391,6 +1397,9 @@
         },
         {
           "$ref": "#/$defs/MachinePluginsResult"
+        },
+        {
+          "$ref": "#/$defs/MachinePluginsConfigResult"
         },
         {
           "$ref": "#/$defs/PluginResult"
@@ -3680,6 +3689,114 @@
       ],
       "additionalProperties": false
     },
+    "MachinePluginsConfigReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.plugins.config.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "pluginId"
+      ],
+      "additionalProperties": false
+    },
+    "MachinePluginsConfigResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.plugins.config.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "secretsSet": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginSettingKey"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "pluginId",
+        "values",
+        "secretsSet"
+      ],
+      "additionalProperties": false
+    },
+    "MachinePluginsConfigWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.plugins.config.write"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "pluginId",
+        "values"
+      ],
+      "additionalProperties": false
+    },
     "MachinePluginsReadCmd": {
       "type": "object",
       "properties": {
@@ -5063,6 +5180,12 @@
           "items": {
             "$ref": "#/$defs/PluginContribution"
           }
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginSettingField"
+          }
         }
       },
       "required": [
@@ -5110,6 +5233,99 @@
         "context",
         "pluginId",
         "contributionId"
+      ],
+      "additionalProperties": false
+    },
+    "PluginSettingField": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/PluginSettingKey"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "secret",
+            "select"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "descriptions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "placeholder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginSettingOption"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "PluginSettingKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z][a-zA-Z0-9]*$"
+    },
+    "PluginSettingOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      },
+      "required": [
+        "value",
+        "label"
       ],
       "additionalProperties": false
     },

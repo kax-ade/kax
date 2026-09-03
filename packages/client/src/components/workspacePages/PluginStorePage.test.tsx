@@ -33,6 +33,26 @@ const PLUGIN: MachinePluginStateMsg = {
   enabled: false,
 };
 
+const CONFIGURABLE: MachinePluginStateMsg = {
+  ...PLUGIN,
+  manifest: {
+    ...PLUGIN.manifest,
+    settings: [
+      {
+        key: "provider",
+        kind: "select",
+        label: "Image provider",
+        options: [
+          { value: "openai-compatible", label: "OpenAI-compatible image API" },
+          { value: "deterministic", label: "Built-in placeholder (offline)" },
+        ],
+      },
+      { key: "model", kind: "text", label: "Model", placeholder: "gpt-image-1" },
+      { key: "apiKey", kind: "secret", label: "API key" },
+    ],
+  },
+};
+
 const FUTURE_PLUGIN: MachinePluginStateMsg = {
   manifest: {
     id: "desktop-pet",
@@ -101,6 +121,8 @@ function controller(overrides: Partial<Controller> = {}) {
   return {
     readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN] })),
     setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN] })),
+    readPluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
+    writePluginConfig: vi.fn(async () => ({ values: {}, secretsSet: [] })),
     switchContext: vi.fn(async () => {}),
     ...overrides,
   } as unknown as Controller;
@@ -265,6 +287,55 @@ describe("PluginStorePage", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(details);
+  });
+
+  it("shows the manifest's settings in the details drawer, reads what is stored, and writes values with the typed secret", async () => {
+    const readPluginConfig = vi.fn(async () => ({ values: { provider: "deterministic" }, secretsSet: [] }));
+    const writePluginConfig = vi.fn(async () => ({
+      values: { provider: "openai-compatible", model: "gpt-image-1" },
+      secretsSet: ["apiKey"],
+    }));
+    mount(seed({ plugins: [CONFIGURABLE] }), controller({
+      readMachinePlugins: vi.fn(async () => ({ plugins: [CONFIGURABLE] })),
+      readPluginConfig,
+      writePluginConfig,
+    }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "View details for Asset Studio" }));
+    const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
+
+    // Read on open, for this machine and plugin; the stored choice is what the select shows.
+    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "asset-studio"));
+    const provider = within(dialog).getByLabelText("Image provider") as HTMLSelectElement;
+    await waitFor(() => expect(provider.value).toBe("deterministic"));
+    expect(within(dialog).getByText("Not set.")).toBeDefined();
+
+    await user.selectOptions(provider, "openai-compatible");
+    await user.type(within(dialog).getByLabelText("Model"), "gpt-image-1");
+    await user.type(within(dialog).getByLabelText("API key"), "sk-live-1");
+    await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    // Every non-secret field travels (so an emptied one clears); the secret travels only because it was typed.
+    await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
+      "m-1",
+      "asset-studio",
+      { provider: "openai-compatible", model: "gpt-image-1" },
+      { apiKey: "sk-live-1" },
+    ));
+    await waitFor(() => expect(within(dialog).getByRole("status").textContent).toContain("Settings saved."));
+    // After the write the secret is reported as set, and the box is blank again -- never the value.
+    expect(within(dialog).getByText("Set. Leave blank to keep it.")).toBeDefined();
+    expect((within(dialog).getByLabelText("API key") as HTMLInputElement).value).toBe("");
+
+    // A second save with the secret box blank leaves the secret out entirely: blank means keep.
+    writePluginConfig.mockClear();
+    await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
+      "m-1",
+      "asset-studio",
+      { provider: "openai-compatible", model: "gpt-image-1" },
+      undefined,
+    ));
   });
 
   it("closes only the details drawer on Escape when hosted as a workspace page", async () => {

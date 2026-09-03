@@ -2024,6 +2024,91 @@ pub fn set_plugin_enabled(
 }
 
 /// Hold off every writer of `plugins.json`, including another process using the same state dir.
+/// `<state_dir>/<plugin_id>.json` -- one plugin's non-secret settings, the file its service is
+/// configured from (`asset_studio::router::StudioConfig::read` reads `asset-studio.json`).
+#[must_use]
+pub fn plugin_config_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
+    state_dir.join(format!("{plugin_id}.json"))
+}
+
+/// `<state_dir>/<plugin_id>.secrets.json` -- the plugin's secret settings, written `0o600` like
+/// `providers.json`, kept apart so the values file can stay world-readable and never carries one.
+#[must_use]
+pub fn plugin_secrets_path(state_dir: &Path, plugin_id: &str) -> PathBuf {
+    state_dir.join(format!("{plugin_id}.secrets.json"))
+}
+
+/// The plugin's settings object, empty when the file is missing or is not a JSON object.
+#[must_use]
+pub fn read_plugin_config(state_dir: &Path, plugin_id: &str) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(plugin_config_path(state_dir, plugin_id))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| match value {
+            serde_json::Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Merge `values` into the plugin's settings object: an empty string removes the key, anything
+/// else replaces it, and keys the caller did not name (a service's own extra fields) are kept.
+pub fn write_plugin_config(
+    state_dir: &Path,
+    plugin_id: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut stored = read_plugin_config(state_dir, plugin_id);
+    for (key, value) in values {
+        if value.is_empty() {
+            stored.remove(key);
+        } else {
+            stored.insert(key.clone(), serde_json::Value::String(value.clone()));
+        }
+    }
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(stored))
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    std::fs::write(plugin_config_path(state_dir, plugin_id), json)
+}
+
+#[must_use]
+pub fn read_plugin_secrets(state_dir: &Path, plugin_id: &str) -> std::collections::BTreeMap<String, String> {
+    std::fs::read_to_string(plugin_secrets_path(state_dir, plugin_id))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// One secret setting's value, when it is set and non-empty.
+#[must_use]
+pub fn plugin_secret(state_dir: &Path, plugin_id: &str, key: &str) -> Option<String> {
+    read_plugin_secrets(state_dir, plugin_id)
+        .remove(key)
+        .filter(|value| !value.is_empty())
+}
+
+/// Merge `updates` into the plugin's secrets: `None` or an empty string clears a key. `0o600`.
+pub fn write_plugin_secrets(
+    state_dir: &Path,
+    plugin_id: &str,
+    updates: &std::collections::BTreeMap<String, Option<String>>,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut stored = read_plugin_secrets(state_dir, plugin_id);
+    for (key, value) in updates {
+        match value {
+            Some(value) if !value.is_empty() => {
+                stored.insert(key.clone(), value.clone());
+            }
+            _ => {
+                stored.remove(key);
+            }
+        }
+    }
+    write_private_json(&plugin_secrets_path(state_dir, plugin_id), &stored)
+}
+
 fn lock_plugin_writes(
     state_dir: &Path,
 ) -> std::io::Result<(std::sync::MutexGuard<'static, ()>, std::fs::File)> {
