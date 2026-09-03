@@ -2,10 +2,10 @@
 // Build every plugin frame into `dist-plugin/`: one `vite build -c vite.plugin.config.ts` per frame,
 // because each frame is a single-file document (`inlineDynamicImports`) and Rollup allows that for
 // exactly one input. The frame list is `plugin-frames.json`, shared with both vite configs.
-import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnPnpmSync } from "./pnpm-command.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const PLUGIN_FRAME_NAMES = Object.keys(JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8")));
@@ -13,7 +13,7 @@ export const PLUGIN_FRAME_NAMES = Object.keys(JSON.parse(readFileSync(resolve(PA
 export function buildPluginFrames() {
   rmSync(resolve(PACKAGE_DIR, "dist-plugin"), { recursive: true, force: true });
   for (const frame of PLUGIN_FRAME_NAMES) {
-    const result = spawnSync("pnpm", ["exec", "vite", "build", "-c", "vite.plugin.config.ts"], {
+    const result = spawnPnpmSync(["exec", "vite", "build", "-c", "vite.plugin.config.ts"], {
       cwd: PACKAGE_DIR,
       stdio: "inherit",
       env: { ...process.env, CADRE_PLUGIN_FRAME: frame },
