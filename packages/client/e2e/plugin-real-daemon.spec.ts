@@ -6,7 +6,7 @@
  * through its MessageChannel bridge, the real Rust daemon, the supervised service child and the
  * on-disk project store, then returns pixels and a real browser download to the iframe.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -47,6 +47,12 @@ async function boot(page: Page): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
   scratch.push(cwd, stateDir);
+  // A store an earlier build wrote under the upstream default. The service's first call to this
+  // workspace must move it into `.cadre/asset-studio/` -- the marker file below is what proves the
+  // move happened, since the studio would create an empty store either way.
+  mkdirSync(join(cwd, ".dsh", "asset-studio", "projects"), { recursive: true });
+  writeFileSync(join(cwd, ".dsh", "asset-studio", "index.json"), JSON.stringify({ formatVersion: 1, projects: [] }));
+  writeFileSync(join(cwd, ".dsh", "asset-studio", "projects", ".migrated-from-dsh"), "");
   // Deterministic is the real built-in image pipeline, with no network or credential dependency.
   writeFileSync(join(stateDir, "asset-studio.json"), JSON.stringify({ provider: "deterministic" }));
 
@@ -174,8 +180,10 @@ test("installs, uses and uninstalls Asset Studio through the real supervised ser
   await expect(studio.locator(".react-flow__node")).toHaveCount(2);
 
 
-  // The upstream package's own on-disk format, untouched: `.dsh/asset-studio` under the workspace.
-  expect(existsSync(join(scratch[0]!, ".dsh", "asset-studio", "projects"))).toBe(true);
+  // The upstream package's own on-disk format, under CADRE's own directory: the legacy store seeded
+  // in `boot` was moved here entry by entry, and the emptied `.dsh/` is gone.
+  expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "projects", ".migrated-from-dsh"))).toBe(true);
+  expect(existsSync(join(scratch[0]!, ".dsh"))).toBe(false);
 
   await page.getByRole("button", { name: "Plugin Store" }).click();
   await expect(pluginStore).toBeVisible();
@@ -183,5 +191,5 @@ test("installs, uses and uninstalls Asset Studio through the real supervised ser
   await expect(pluginStore.getByRole("button", { name: "Install Asset Studio" })).toBeVisible();
   await expect(frame).toHaveCount(0);
   // Disabling the plugin closes its UI and service, but the user's upstream-format data remains.
-  expect(existsSync(join(scratch[0]!, ".dsh", "asset-studio", "projects"))).toBe(true);
+  expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "projects"))).toBe(true);
 });

@@ -212,7 +212,7 @@ async function packPlugin(tripleName) {
   // peers are the DSH host it came from, which this bundle deliberately does not have.
   const installable = { name: manifest.name, version: manifest.version, private: true, type: "module", dependencies: manifest.dependencies };
   await writeFile(join(PLUGIN_BUNDLE_DIR, "package.json"), `${JSON.stringify(installable, null, 2)}\n`);
-  for (const file of ["manifest.json", "service.mjs"]) await copyFile(join(source, file), join(PLUGIN_BUNDLE_DIR, file));
+  for (const file of ["manifest.json", "service.mjs", "storage.mjs"]) await copyFile(join(source, file), join(PLUGIN_BUNDLE_DIR, file));
   for (const tarball of await readdir(join(source, "vendor"))) {
     await copyFile(join(source, "vendor", tarball), join(PLUGIN_BUNDLE_DIR, "vendor", tarball));
   }
@@ -231,7 +231,7 @@ async function packPlugin(tripleName) {
   // `.bin` holds the only symlinks a hoisted install leaves, and nothing runs them.
   await rm(join(PLUGIN_BUNDLE_DIR, "node_modules", ".bin"), { recursive: true, force: true });
   await rm(join(PLUGIN_BUNDLE_DIR, "pnpm-lock.yaml"), { force: true });
-  for (const required of ["service.mjs", "manifest.json", join("node_modules", "@img", arch.sharp)]) {
+  for (const required of ["service.mjs", "storage.mjs", "manifest.json", join("node_modules", "@img", arch.sharp)]) {
     if (!existsSync(join(PLUGIN_BUNDLE_DIR, required))) {
       throw new Error(`plugin bundle at ${PLUGIN_BUNDLE_DIR} is missing ${required}; it would not run on ${tripleName}`);
     }
