@@ -84,16 +84,39 @@ pub struct MirrorEntryRecord {
     /// it would be a second copy of a fact already in hand, with a chance of disagreeing.
     pub modified_ms: i64,
     pub updated_at: String,
+    /// The session this transcript is a subagent of, when `locate` said so. `None` on a refusal and
+    /// for a conversation of its own. Cached because a hit reconstructs the location from this row
+    /// alone, and a child that lost its parent across a restart would list as a conversation.
+    pub parent_session_id: Option<String>,
+    /// The parent's tool call that started this child, when the vendor records one. See
+    /// `cadre_adapter::mirror::MirrorLocation::parent_tool_call_id`.
+    pub parent_tool_call_id: Option<String>,
+    /// Which [`LOCATE_RULES`] produced this verdict.
+    ///
+    /// The cache remembers **refusals**, keyed by size and mtime - and a refused file that never
+    /// changes is never read again. So when the locators' rules change, every verdict they gave is
+    /// suspect, and the only honest thing is to give it again: a row whose rules are older than the
+    /// build's is stale whatever its size and mtime say. `None` is a row written before the column
+    /// existed, which is older by definition.
+    pub rules: Option<u32>,
 }
 
+/// The version of the locators' rules, as far as this cache is concerned.
+///
+/// Bump it when `locate_claude` or `locate_codex` would answer differently for a file it has already
+/// seen. **2** (2026-09-03): subagent transcripts, refused since the cache existed, are adopted as
+/// children of their parent - so every cached refusal has to be re-asked once. The cost is one cold
+/// walk of the refused set, which is the boot a fresh install pays anyway.
+pub const LOCATE_RULES: u32 = 2;
+
 impl MirrorEntryRecord {
-    /// Whether this row still describes the file on disk.
+    /// Whether this row still describes the file on disk **under the rules this build applies**.
     ///
     /// The one statement of the freshness rule, on the record rather than at the call site, so the
     /// hydrated set and any future reader cannot answer it differently.
     #[must_use]
     pub fn matches(&self, size: u64, modified_ms: i64) -> bool {
-        self.size == size && self.modified_ms == modified_ms
+        self.size == size && self.modified_ms == modified_ms && self.rules == Some(LOCATE_RULES)
     }
 }
 
@@ -289,7 +312,27 @@ mod tests {
             size: 100,
             modified_ms: 1_700_000_000_000,
             updated_at: at.into(),
+            parent_session_id: None,
+            parent_tool_call_id: None,
+            rules: Some(LOCATE_RULES),
         }
+    }
+
+    /// A verdict from older rules - or from before the column - is not reusable whatever the file
+    /// says: the rules are what changed. Every cached refusal of a subagent transcript is this row.
+    #[test]
+    fn a_row_from_older_rules_is_stale_at_the_same_size_and_mtime() {
+        let mut set = MirrorEntrySet::default();
+        let mut old = record("a.jsonl", "T1");
+        old.rules = None;
+        set.insert(old);
+        assert!(set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000).is_none(), "before the column");
+        let mut older = record("a.jsonl", "T1");
+        older.rules = Some(LOCATE_RULES - 1);
+        set.insert(older);
+        assert!(set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000).is_none(), "an older version");
+        set.insert(record("a.jsonl", "T1"));
+        assert!(set.fresh("a.jsonl", "claude", 100, 1_700_000_000_000).is_some(), "this build's own");
     }
 
     /// A row is reusable only while **both** halves of the key still match.
@@ -384,7 +427,7 @@ mod tests {
         set.insert(record("/t/a.jsonl", "2026-08-30T00:00:00.000Z"));
         set.forget(&["/t/nope.jsonl".to_string(), "/t/a.jsonl".to_string()]);
         assert!(set.is_empty());
-    }
+    }
     /// **A row written under one vendor is not replayed under another.**
     ///
     /// Not reachable while the vendor roots are disjoint and fixed, which they are — so this is a

@@ -131,6 +131,8 @@ impl MirrorManager<TestTail> for RecordingManager {
                         session_id: session_id.clone(),
                         resume_id: resume_id.clone(),
                         cwd: cwd.clone(),
+                        parent_session_id: record.parent_session_id.clone(),
+                        parent_tool_call_id: record.parent_tool_call_id.clone(),
                     })
                 }
                 _ => CachedLocate::Refused,
@@ -157,6 +159,9 @@ impl MirrorManager<TestTail> for RecordingManager {
             size,
             modified_ms,
             updated_at: format!("2026-08-30T00:00:00.{modified_ms:03}Z"),
+            parent_session_id: located.and_then(|l| l.parent_session_id.clone()),
+            parent_tool_call_id: located.and_then(|l| l.parent_tool_call_id.clone()),
+            rules: Some(crate::mirror_entry::LOCATE_RULES),
         });
     }
 
@@ -232,6 +237,8 @@ impl MirrorLocator for TestLocator {
             resume_id: session_id.clone(),
             session_id,
             cwd,
+            parent_session_id: None,
+            parent_tool_call_id: None,
         })
     }
 }

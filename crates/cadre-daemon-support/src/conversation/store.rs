@@ -287,7 +287,10 @@ CREATE TABLE IF NOT EXISTS mirror_entry (
   size INTEGER NOT NULL,
   modified_ms INTEGER NOT NULL,
   created_ms INTEGER,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  parent_session_id TEXT,
+  parent_tool_call_id TEXT,
+  rules INTEGER
 );
 -- One-time migrations that have already run, so they do not run again. The only key so far is
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
@@ -324,6 +327,13 @@ const MIGRATIONS: &[&str] = &[
     // `crate::session_meta`'s module doc). Nothing reads or writes it; the migration stays because a
     // database that already has the column must keep matching a database that never did.
     "ALTER TABLE session_meta ADD COLUMN parent_session_id TEXT",
+    // `mirror_entry`'s subagent link and its rules version (`crate::mirror_entry::LOCATE_RULES`).
+    // Declared in `SCHEMA` for a database created now, added here for every one written before -
+    // and `rules` being NULL on those rows is what makes every cached refusal re-locate once, which
+    // is the whole point: the subagent transcripts those rows refused are sessions now.
+    "ALTER TABLE mirror_entry ADD COLUMN parent_session_id TEXT",
+    "ALTER TABLE mirror_entry ADD COLUMN parent_tool_call_id TEXT",
+    "ALTER TABLE mirror_entry ADD COLUMN rules INTEGER",
 ];
 
 /// SQLite's own wording for a column that is already there — the one failure a rerun may ignore.
@@ -1145,7 +1155,8 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
     {
         self.with_db(move |db| {
             let mut stmt = db.prepare(
-                "SELECT path, vendor, session_id, resume_id, cwd, size, modified_ms, updated_at
+                "SELECT path, vendor, session_id, resume_id, cwd, size, modified_ms, updated_at,
+                        parent_session_id, parent_tool_call_id, rules
                  FROM mirror_entry",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -1163,6 +1174,13 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                     size: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
                     modified_ms: row.get(6)?,
                     updated_at: row.get(7)?,
+                    parent_session_id: row.get(8)?,
+                    parent_tool_call_id: row.get(9)?,
+                    // A row written before the column is `None`, which `matches` reads as "older
+                    // than this build's rules" and re-locates - the migration the column exists for.
+                    rules: row
+                        .get::<_, Option<i64>>(10)?
+                        .and_then(|rules| u32::try_from(rules).ok()),
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1180,12 +1198,14 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
         self.with_db(move |db| {
             db.execute(
                 "INSERT INTO mirror_entry (path, vendor, session_id, resume_id, cwd, size,
-                     modified_ms, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     modified_ms, updated_at, parent_session_id, parent_tool_call_id, rules)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET vendor = excluded.vendor,
                      session_id = excluded.session_id, resume_id = excluded.resume_id,
                      cwd = excluded.cwd, size = excluded.size,
-                     modified_ms = excluded.modified_ms, updated_at = excluded.updated_at",
+                     modified_ms = excluded.modified_ms, updated_at = excluded.updated_at,
+                     parent_session_id = excluded.parent_session_id,
+                     parent_tool_call_id = excluded.parent_tool_call_id, rules = excluded.rules",
                 params![
                     record.path,
                     record.vendor,
@@ -1194,7 +1214,10 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                     record.cwd,
                     i64::try_from(record.size).unwrap_or(i64::MAX),
                     record.modified_ms,
-                    record.updated_at
+                    record.updated_at,
+                    record.parent_session_id,
+                    record.parent_tool_call_id,
+                    record.rules.map(i64::from)
                 ],
             )?;
             // Pruned on write for `mirror_title::put`'s reason, and with the same deliberate

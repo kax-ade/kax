@@ -94,6 +94,8 @@ impl MirrorLocator for FirstLineLocator {
             resume_id: session_id.clone(),
             session_id,
             cwd,
+            parent_session_id: None,
+            parent_tool_call_id: None,
         })
     }
 }
