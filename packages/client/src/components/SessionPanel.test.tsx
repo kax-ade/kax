@@ -154,13 +154,30 @@ describe("SessionPanel", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    /**
+     * A pid is a number a person cannot act on; the executable's name says which window to look for.
+     * When the daemon read one it rides every sentence — the line, the dialog, and the button that
+     * names what it stops — and the pid stays beside it, because the name alone is ambiguous on a
+     * machine running three of them.
+     */
+    it("names the process, not only its pid, wherever it speaks of it", () => {
+      const store = createSessionStore();
+      seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x", processName: "claude.exe" } });
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      const region = screen.getByRole("button", { name: /\(claude\.exe, process 4821\) — click to take over/ });
+      fireEvent.click(region);
+      const dialog = screen.getByRole("dialog", { name: "Take over this conversation?" });
+      expect(dialog.textContent).toMatch(/being run by claude\.exe, process 4821, working in \/x/);
+      expect(within(dialog).getByRole("button", { name: "Take over (stops claude.exe, process 4821)" })).toBeTruthy();
+    });
+
     it("asks before it stops anything, and Cancel sends nothing", () => {
       const store = createSessionStore(); occupiedSeed(store);
       const controller = noop();
       render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
       fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
       const dialog = screen.getByRole("dialog", { name: "Take over this conversation?" });
-      expect(dialog.textContent).toMatch(/Process 4821, working in \/x, is running it/);
+      expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
       expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       expect(controller.takeover).not.toHaveBeenCalled();
@@ -1047,7 +1064,7 @@ describe("saying why there is no terminal", () => {
     // The pid, not a category. CADRE knows which process it is about to stop, so it says so - and
     // it says where it is working, which is how a reader finds the window.
     const dialog = screen.getByRole("dialog");
-    expect(dialog.textContent).toMatch(/Process 4821, working in \/x/);
+    expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
     expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
     fireEvent.click(within(dialog).getByRole("button", { name: /stops process 4821/ }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");

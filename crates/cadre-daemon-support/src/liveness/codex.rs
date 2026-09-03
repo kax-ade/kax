@@ -167,6 +167,9 @@ impl LivenessProbe for CodexLiveness {
                 // Windows and nothing this question is worth.
                 proc_start: None,
                 cwd: None,
+                // The one thing the OS *will* say cheaply — which, for a lock the Restart Manager
+                // attributed to `codex.exe`, is the name the warning wants.
+                process_name: self.processes.name_of(entry.pid),
                 detail: None,
             });
         }
@@ -182,6 +185,7 @@ impl LivenessProbe for CodexLiveness {
             pid: None,
             proc_start: None,
             cwd: None,
+            process_name: None,
         })
     }
 

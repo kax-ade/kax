@@ -918,6 +918,7 @@ mod tests {
                 cwd: Some("C:/work".to_string()),
                 detail: None,
                 proc_start: None,
+                process_name: None,
             },
         )));
         let manager = SessionManager::new(deps);

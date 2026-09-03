@@ -403,6 +403,7 @@ mod tests {
             cwd: None,
             detail: None,
             kind: SessionOccupantKind::Process,
+            process_name: None,
             pid: Some(4242),
             proc_start: None,
         });
@@ -424,6 +425,7 @@ mod tests {
             cwd: None,
             detail: None,
             kind: SessionOccupantKind::Unnamed,
+            process_name: None,
             pid: None,
             proc_start: None,
         });
@@ -617,6 +619,7 @@ mod tests {
             cwd: None,
             detail: None,
             kind: SessionOccupantKind::Process,
+            process_name: None,
             pid: Some(4242),
             proc_start: None,
         });

@@ -488,6 +488,7 @@ fn factory(adapter: Arc<FakeAdapter>) -> cadre_daemon::MirrorFactory {
 fn process_occupant() -> SessionOccupant {
     SessionOccupant {
         kind: SessionOccupantKind::Process,
+        process_name: None,
         pid: Some(4821),
         cwd: Some("/x".to_string()),
         detail: None,

@@ -207,6 +207,7 @@ async fn a_downgrade_after_an_acquire_refuses_the_next_one() {
 fn occupied_probe() -> Arc<FixedProbe> {
     FixedProbe::reporting(Some(SessionOccupant {
         kind: SessionOccupantKind::Process,
+        process_name: None,
         pid: Some(4821),
         cwd: Some("/x".to_string()),
         detail: None,

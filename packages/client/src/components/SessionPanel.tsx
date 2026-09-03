@@ -452,21 +452,28 @@ export function SessionPanel({
    */
   const occupancy: { line: string; says: string; process: string; caveat: string; confirm: string; pending: string } =
     occupant?.kind === "process" && occupant.pid !== undefined
-      ? {
-          line: t("session.sessionPanel.occupiedLine", { pid: occupant.pid }),
-          says: t("session.sessionPanel.occupiedByPid", { pid: occupant.pid }),
+      ? (() => {
+          // The executable's name beside the pid when the daemon read one (`claude.exe, process
+          // 152036`), the pid alone when it did not. Composed once, spliced into every sentence.
+          const who = occupant.processName === undefined
+            ? t("session.sessionPanel.occupantPid", { pid: occupant.pid })
+            : t("session.sessionPanel.occupantNamed", { name: occupant.processName, pid: occupant.pid });
+          return {
+          line: t("session.sessionPanel.occupiedLine", { who }),
+          says: t("session.sessionPanel.occupiedByPid", { who }),
           // Two keys rather than one with an optional clause spliced in: " in <cwd>" is a
           // prepositional phrase, and where it goes relative to the pid is the language's business.
           process: occupant.cwd === undefined
-            ? t("session.sessionPanel.takeOverDialogProcess", { pid: occupant.pid })
-            : t("session.sessionPanel.takeOverDialogProcessInCwd", { pid: occupant.pid, cwd: occupant.cwd }),
+            ? t("session.sessionPanel.takeOverDialogProcess", { who })
+            : t("session.sessionPanel.takeOverDialogProcessInCwd", { who, cwd: occupant.cwd }),
           caveat: t("session.sessionPanel.takeOverPidCaveat", { pid: occupant.pid }),
-          confirm: t("session.sessionPanel.takeOverConfirmPid", { pid: occupant.pid }),
+          confirm: t("session.sessionPanel.takeOverConfirmPid", { who }),
           // Says what is being waited *for*, not just that something is happening: this asks a
           // process outside CADRE to stop and waits for it to finish writing, which is seconds
           // during which the only other feedback is silence.
           pending: t("session.sessionPanel.stoppingProcess"),
-        }
+          };
+        })()
       : {
           // `unnamed`: found, and carrying no pid. "Found" is the word doing the work - this is not
           // the old "cannot tell", and offering to stop a process picked by vendor name could end

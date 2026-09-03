@@ -1019,6 +1019,7 @@ async fn refuses_to_rebind_a_conversation_another_process_is_running() {
     let mut deps = Deps::new(Arc::new(AdapterRegistry::new()));
     deps.liveness = Some(cadre_daemon::testing::FixedProbe::reporting(Some(SessionOccupant {
         kind: SessionOccupantKind::Process,
+        process_name: None,
         pid: Some(4821),
         cwd: Some("/x".to_string()),
         detail: None,

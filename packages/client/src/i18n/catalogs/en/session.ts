@@ -90,8 +90,16 @@ export const session = {
      * <cwd>" is a prepositional phrase, and where it goes relative to the pid is the language's
      * business.
      */
+    /**
+     * **Who** is running it, for every sentence below to splice in: the executable the OS names
+     * beside its pid when the daemon could read one — `claude.exe, process 152036` — and the bare
+     * pid when it could not. A number alone told a person nothing they could act on; the name says
+     * which window to look for. Two keys so the joining comma is the language's.
+     */
+    occupantNamed: "{{name}}, process {{pid}}",
+    occupantPid: "process {{pid}}",
     occupiedByPid:
-      "Another program outside CADRE is running this conversation right now (process {{pid}}), so "
+      "Another program outside CADRE is running this conversation right now ({{who}}), so "
       + "it is read-only here.",
     /**
      * The one line over the disabled composer, for a reader who may take over. No cwd: it is what
@@ -100,7 +108,7 @@ export const session = {
      * button to carry a verb.
      */
     occupiedLine:
-      "Another program outside CADRE is running this conversation (process {{pid}}) — click to take over.",
+      "Another program outside CADRE is running this conversation ({{who}}) — click to take over.",
     occupiedLineUnnamed:
       "Another program outside CADRE appears to be running this conversation — click to take over.",
     /**
@@ -110,13 +118,13 @@ export const session = {
     composerOccupied:
       "Another program outside CADRE is running this conversation, so it is read-only here.",
     takeOverDialogTitle: "Take over this conversation?",
-    takeOverDialogProcess: "Process {{pid}} is running it.",
-    takeOverDialogProcessInCwd: "Process {{pid}}, working in {{cwd}}, is running it.",
+    takeOverDialogProcess: "It is being run by {{who}}.",
+    takeOverDialogProcessInCwd: "It is being run by {{who}}, working in {{cwd}}.",
     /**
      * Named for what it *ends*. The unnamed path confirms with `takeOverCta` instead, because that
      * path stops nothing and its label must not promise that it does.
      */
-    takeOverConfirmPid: "Take over (stops process {{pid}})",
+    takeOverConfirmPid: "Take over (stops {{who}})",
     takeOverCancel: "Cancel",
     /**
      * "Cannot be asked" is there for Windows, where the daemon refuses outright rather than asking

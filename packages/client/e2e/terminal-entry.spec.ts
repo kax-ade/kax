@@ -317,7 +317,7 @@ test("an occupied session names the process, and taking it over runs it here in 
   await region.click();
   const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });
   await expect(dialog).toContainText(new RegExp(`Process ${pid}`));
-  await dialog.getByRole("button", { name: new RegExp(`stops process ${pid}`) }).click();
+  await dialog.getByRole("button", { name: new RegExp(`stops (claude\\.exe, )?process ${pid}`) }).click();
   await expect(dialog).toHaveCount(0);
 
   /**
