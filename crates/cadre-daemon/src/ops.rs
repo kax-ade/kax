@@ -47,10 +47,16 @@ pub(crate) struct StartParams {
     pub owner_user_id: Option<String>,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
-    /// The session this one is a **subagent** of (`session.spawn { parentSessionId }`). Not the
-    /// field above: a fork's parent is lineage for the archive, a subagent's parent is a link on
-    /// the child's own summary, recorded in `session_meta` once the adapter has actually started.
-    pub subagent_of: Option<String>,
+}
+
+/// The session a discovered mirror is a **subagent** of, as the transcript names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorParent {
+    /// The parent's native id - a Claude session id, a Codex thread id. Resolved to a session id by
+    /// [`SessionManager::register_deferred_mirror`].
+    pub native_id: String,
+    /// The parent's tool call that started this child, when the vendor records one.
+    pub tool_call_id: Option<String>,
 }
 
 /// `SpawnArgs` split into the binding (§2) and the adapter passthrough.
@@ -209,25 +215,6 @@ impl SessionManager {
             return;
         };
 
-        // A subagent's parent, checked before the folder is decided because it is where the folder
-        // may come from. Refused when this daemon has no row for it: a child listed under a parent
-        // nothing can see is a process nobody can find. `summaries` rather than `sessions`, because a
-        // dead or mirrored conversation is a perfectly good thing to delegate from.
-        let parent = match command.parent_session_id.as_deref() {
-            None => None,
-            Some(parent_id) => {
-                let parent = self.inner.with_state(|state| state.summaries.get(parent_id).cloned());
-                match parent {
-                    Some(parent) => Some(parent),
-                    None => {
-                        let message = format!("unknown parent session {parent_id}");
-                        self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
-                        return;
-                    }
-                }
-            }
-        };
-
         // `target` resolution (project / worktree). Injected rather than reached for, because the
         // project registry lives in another crate and the manager's only interest in it is one
         // question: which directory, and under which project, does this target name?
@@ -235,14 +222,6 @@ impl SessionManager {
         let mut project_id = None;
         let mut worktree_id = None;
         let mut r#ref = None;
-        // A subagent that names neither a folder nor a target works where its parent works. The
-        // daemon has the parent's row, so it fills the blank rather than making every client rebuild
-        // a spawn target out of a summary. An explicit `cwd` or `target` still wins.
-        if let Some(parent) = parent.as_ref().filter(|_| cwd.is_none() && command.target.is_none()) {
-            cwd = Some(parent.cwd.clone());
-            project_id = parent.project_id.clone();
-            worktree_id = parent.worktree_id.clone();
-        }
         if let (Some(target), Some(resolver)) =
             (command.target.as_ref(), self.inner.deps.resolve_target.clone())
         {
@@ -350,9 +329,7 @@ impl SessionManager {
                 project_id,
                 worktree_id,
                 owner_user_id: Some(owner_user_id),
-                // The archive's lineage field means "forked from", and a subagent is not a fork.
                 parent_session_id: None,
-                subagent_of: parent.map(|parent| parent.session_id),
             },
         )
         .await;
@@ -432,17 +409,6 @@ impl SessionManager {
             );
             summary.project_id = p.project_id.clone();
             summary.worktree_id = p.worktree_id.clone();
-            // The subagent link, recorded **here** rather than before the adapter was asked: a spawn
-            // the adapter refuses must not leave a row for a session that never existed, which the
-            // next rename or setDone would have written to the table and charged against the cap.
-            // Before `apply_session_meta`, which is what stamps it onto the `created` below.
-            let linked = match &p.subagent_of {
-                Some(parent) => {
-                    let now = state.now();
-                    state.session_meta.set_parent(session_id, parent, &now)
-                }
-                None => false,
-            };
             // Rehydration, and it runs **after** `spawned_summary` deliberately: a spawn *can* land
             // on an id somebody has already named or filed — `session.fork` and an awakening both
             // reuse one — and a stored name has to beat the one this spawn supplied, because it is
@@ -475,14 +441,9 @@ impl SessionManager {
             );
             let published = summary.clone();
             state.register(session_id, summary, started, p.binding_id.clone(), None);
-            (conversation_id, published, linked)
+            (conversation_id, published)
         });
-        let (opened, summary, linked) = opened;
-        // The link is in the set and on the registered row by the time the guard dropped; what is
-        // left is the table, written the way every other session-meta change is.
-        if linked {
-            self.persist_session_meta(session_id).await;
-        }
+        let (opened, summary) = opened;
         // Outside the guard, because it awaits — the rule this crate is built on. The binding row is
         // metadata: a store that fails must not take the live session down with it, so the failure
         // goes into the session's own stream and the agent keeps running.
@@ -538,6 +499,13 @@ impl SessionManager {
 
     /// Register a discovered mirror by summary alone: everything the roster, take-over and status
     /// paths need, with no agent and no tailer. The factory runs on the first `session.attach`.
+    ///
+    /// `parent` makes the mirror a **subagent** of another session - Claude's `subagents/agent-*.jsonl`,
+    /// Codex's `thread_source: "subagent"` rollout - which the daemon keeps read-only
+    /// (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.1). It names the parent by
+    /// *native* id, which the row keeps; `State::publishable` resolves it to a session id on every
+    /// emit (`resolve_native_parent`), so a CADRE-spawned Codex parent registered *after* its child,
+    /// or re-filed across a restart, is found the next time the row goes out rather than never.
     #[allow(clippy::too_many_arguments)]
     pub fn register_deferred_mirror(
         &self,
@@ -550,6 +518,7 @@ impl SessionManager {
         binding_id: Option<String>,
         modified_at: Option<String>,
         started_at: Option<String>,
+        parent: Option<MirrorParent>,
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
@@ -563,6 +532,12 @@ impl SessionManager {
             state.origins.insert(session_id.to_string(), Origin::Discovered);
             let mut summary =
                 discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
+            if let Some(parent) = &parent {
+                // The native id, as the transcript named it. `publishable` resolves it to a session
+                // id on every emit, so the answer follows the roster rather than this moment's.
+                summary.parent_session_id = Some(parent.native_id.clone());
+                summary.parent_tool_call_id = parent.tool_call_id.clone();
+            }
             // **The rehydration that matters.** A mirrored session's id is derived from its
             // transcript and is therefore stable across restarts, so this is the path on which a name
             // or a flag set before a restart comes back — and it is synchronous under the state lock,
@@ -1853,6 +1828,17 @@ impl SessionManager {
             // D12 scopes out is **adopting a conversation CADRE did not start**, and that is
             // exactly what an origin of `Discovered` means.
             if state.origins.get(session_id) == Some(&Origin::Discovered) {
+                // A **subagent's** transcript, for any vendor: the child is the agent's own, and no
+                // vendor lets anything outside the agent send to a running one or resume one by its
+                // own id. Every route into a dead or occupied conversation ends here - `takeover`'s
+                // `Awaken` and `StopAndAwaken`, and a `session.input` on a dead session - so this is
+                // the one line that keeps a child read-only (spec 2026-09-03 §2.1). Before the
+                // vendor gate, because a Claude child would otherwise pass it and reach a resume that
+                // `claude --resume` cannot honour, failing with the wrong sentence.
+                if summary.parent_session_id.is_some() {
+                    state.reply_refusal(ctx, session_id, &cadre_protocol::binding::subagent_refusal(summary.vendor));
+                    return Plan::Refused;
+                }
                 if let Some(refusal) = cadre_protocol::binding::takeover_refusal(summary.vendor) {
                     state.reply_refusal(ctx, session_id, &refusal);
                     return Plan::Refused;
@@ -1988,9 +1974,6 @@ impl SessionManager {
                 worktree_id: plan.summary.worktree_id.clone(),
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 parent_session_id: None,
-                // Awakening re-runs a conversation under its own id; a stored link is rehydrated by
-                // `apply_session_meta`, not re-declared here.
-                subagent_of: None,
             },
         )
         .await;
@@ -2349,17 +2332,22 @@ impl SessionManager {
         vendor: cadre_protocol::generated::Vendor,
         size: u64,
         modified_ms: i64,
-        located: Option<(&str, &str, &str)>,
+        located: Option<&cadre_daemon_support::mirror::MirrorLocation>,
     ) {
         let record = cadre_daemon_support::mirror_entry::MirrorEntryRecord {
             path: path.to_string(),
             vendor: cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
-            session_id: located.map(|(session_id, _, _)| session_id.to_string()),
-            resume_id: located.map(|(_, resume_id, _)| resume_id.to_string()),
-            cwd: located.map(|(_, _, cwd)| cwd.to_string()),
+            session_id: located.map(|loc| loc.session_id.clone()),
+            resume_id: located.map(|loc| loc.resume_id.clone()),
+            cwd: located.map(|loc| loc.cwd.clone()),
             size,
             modified_ms,
             updated_at: self.inner.with_state(|state| state.now()),
+            parent_session_id: located.and_then(|loc| loc.parent_session_id.clone()),
+            parent_tool_call_id: located.and_then(|loc| loc.parent_tool_call_id.clone()),
+            // Stamped with the rules that produced it, so a later build with different rules can
+            // tell this verdict is not its own. See `LOCATE_RULES`.
+            rules: Some(cadre_daemon_support::mirror_entry::LOCATE_RULES),
         };
         self.inner.with_state(|state| state.mirror_entries.insert(record.clone()));
         let Some(store) = self.inner.deps.mirror_entry_store.clone() else { return };

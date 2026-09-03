@@ -121,6 +121,13 @@ pub struct ClaudeThread {
     max_nodes: usize,
     /// Lane of the last record emitted, so a subagent run is bracketed once.
     lane: String,
+    /// The lane this transcript *is*: [`MAIN_LANE`] for a conversation, the agent's own lane for a
+    /// subagent transcript (`<session>/subagents/agent-*.jsonl`), whose every record is flagged and
+    /// whose first record is a sidechain root. Decided by the first record linked, so a file that is
+    /// nothing but one subagent is read as that subagent's conversation - no bracketing markers, and
+    /// its first human turn is *its* first prompt - while an inline sidechain in a main transcript
+    /// is still bracketed against the main lane it interrupts.
+    home: String,
 }
 
 impl Default for ClaudeThread {
@@ -139,6 +146,7 @@ impl ClaudeThread {
             markers: HashMap::new(),
             max_nodes: max_nodes.max(1),
             lane: MAIN_LANE.to_string(),
+            home: MAIN_LANE.to_string(),
         }
     }
 
@@ -228,13 +236,13 @@ impl ClaudeThread {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if self.lane != MAIN_LANE {
+        if self.lane != self.home {
             out.push(ThreadItem::Marker {
                 phase: MarkerPhase::SubagentEnd,
                 detail: Some(self.lane.clone()),
             });
         }
-        if lane != MAIN_LANE {
+        if lane != self.home {
             out.push(ThreadItem::Marker {
                 phase: MarkerPhase::SubagentStart,
                 detail: Some(lane.to_string()),
@@ -253,6 +261,16 @@ impl ClaudeThread {
             return;
         }
         let parent_uuid = record.get("parentUuid").and_then(Value::as_str).map(str::to_string);
+        // The first record decides what this transcript is (see `home`). A sidechain *root* - flagged,
+        // with no parent - opening the file is a subagent's own transcript; a flagged record with a
+        // parent, or any unflagged record, is a conversation.
+        if self.nodes.is_empty() && parent_uuid.is_none() {
+            let lane = lane_of(record);
+            if lane != MAIN_LANE {
+                self.home = lane.clone();
+                self.lane = lane;
+            }
+        }
         // Looked up before the node is inserted, so a record claiming itself as its own parent
         // becomes an orphan rather than a cycle.
         let parent_state = parent_uuid
@@ -582,6 +600,43 @@ mod tests {
             })
             .collect();
         assert_eq!(markers, vec![MarkerPhase::SubagentStart, MarkerPhase::SubagentEnd]);
+    }
+
+    /// A file that *is* a subagent's transcript (`<session>/subagents/agent-*.jsonl`) opens with a
+    /// sidechain root and flags every record. Read as that subagent's own conversation: no marker
+    /// brackets it - there is no main thread here for it to interrupt - and its records flow through.
+    /// The old reading emitted one `subagent_start` and never an end, because nothing ever returned to
+    /// a main lane the file did not have.
+    #[test]
+    fn a_transcript_that_is_all_one_subagent_is_that_subagents_conversation() {
+        let mut thread = ClaudeThread::default();
+        thread.push(rec(json!({ "uuid": "s1", "type": "user", "parentUuid": null, "isSidechain": true, "agentId": "a" })));
+        thread.push(rec(json!({ "uuid": "s2", "type": "assistant", "parentUuid": "s1", "isSidechain": true, "agentId": "a", "message": { "id": "x" } })));
+        thread.push(rec(json!({ "uuid": "s3", "type": "user", "parentUuid": "s2", "isSidechain": true, "agentId": "a" })));
+        let items = thread.flush();
+        assert!(items.iter().all(|i| matches!(i, ThreadItem::Record { .. })), "{items:?}");
+        assert_eq!(lines(&items), vec!["s1", "s2", "s3"]);
+    }
+
+    /// …and a grandchild inlined into such a file is still bracketed, against the child's lane.
+    #[test]
+    fn a_nested_subagent_inside_a_subagents_transcript_is_still_bracketed() {
+        let mut thread = ClaudeThread::default();
+        thread.push(rec(json!({ "uuid": "s1", "type": "user", "parentUuid": null, "isSidechain": true, "agentId": "a" })));
+        thread.push(rec(json!({ "uuid": "g1", "type": "user", "parentUuid": null, "isSidechain": true, "agentId": "b" })));
+        thread.push(rec(json!({ "uuid": "s2", "type": "user", "parentUuid": "s1", "isSidechain": true, "agentId": "a" })));
+        let markers: Vec<_> = thread
+            .flush()
+            .iter()
+            .filter_map(|i| match i {
+                ThreadItem::Marker { phase, detail } => Some((*phase, detail.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            markers,
+            vec![(MarkerPhase::SubagentStart, Some("b".into())), (MarkerPhase::SubagentEnd, Some("b".into()))]
+        );
     }
 
     #[test]

@@ -27,6 +27,18 @@ pub struct MirrorLocation {
     /// vendors today, and separate because nothing guarantees the next one agrees.
     pub resume_id: String,
     pub cwd: String,
+    /// The session this transcript is a **subagent** of, when it is one: Claude's
+    /// `<session>/subagents/agent-*.jsonl` names its parent in every record's `sessionId`; a Codex
+    /// rollout with `thread_source: "subagent"` names it in `source.subagent.thread_spawn.
+    /// parent_thread_id`. Both ids are the parent's *native* id; the daemon resolves a CADRE-spawned
+    /// parent's to its session id at registration (`docs/superpowers/specs/2026-09-03-native-
+    /// subagents-design.md` §2.2). `None` for a conversation of its own.
+    pub parent_session_id: Option<String>,
+    /// The parent's tool call that started this child - Claude's `agent-<id>.meta.json` carries the
+    /// `toolUseId`. The other half of the client's join: the live SDK stream's `tool_result` does not
+    /// name the child, so the child names the call instead. Codex has no sidecar and joins through
+    /// `spawn_agent`'s output alone.
+    pub parent_tool_call_id: Option<String>,
 }
 
 /// Read the first newline-delimited line of a file (bounded to 64 KiB), or `None` if the file is

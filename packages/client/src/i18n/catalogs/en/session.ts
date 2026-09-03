@@ -652,24 +652,29 @@ export const session = {
   },
 
   /**
-   * Subagents a person started from this chat (`SubagentStrip`, and the previewer's empty page).
-   * Separate from `agent.board*`, which describes what the *model* delegated through its Task tool.
-   * Vendor names are interpolated untranslated - they are product names.
+   * The agent's own subagents, as sessions of their own (`SubagentStrip`, the previewer's empty
+   * page, the child pane). `agent.board*` describes the same delegations as the parent's tool
+   * calls; these describe them as things you can open. Vendor names are product names, untranslated.
    */
   subagents: {
     aria: "subagents of this chat",
-    none: "No subagents",
     running_one: "{{count}} subagent running",
     running_other: "{{count}} subagents running",
-    start: "Start a {{vendor}} subagent",
-    starting: "Starting…",
-    unavailable: "{{vendor}} cannot run on this machine",
     open: "Open {{title}}",
     statusRunning: "running",
     statusEnded: "ended",
     statusError: "failed",
     /** The previewer's list: every subagent of the active chat, running or not. */
     allTitle: "Subagents of “{{title}}”",
+    /**
+     * What a child's pane ends in, in place of the composer. It states what the pane is, why it is
+     * read-only, and - as a link - where to go instead; the vendor is a product name.
+     */
+    readOnlyAria: "subagent, read-only",
+    readOnly:
+      "A subagent that {{vendor}} started for itself, read-only here: nothing outside "
+      + "{{vendor}} can send to a running subagent. Steer it from the parent chat:",
+    openParent: "open “{{title}}”",
   },
 
   /**

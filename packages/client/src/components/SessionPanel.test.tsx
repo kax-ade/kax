@@ -38,7 +38,6 @@ function noop(): Controller {
     disconnectContext: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
-    spawnSubagent: vi.fn(),
     openSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
@@ -235,6 +234,33 @@ describe("SessionPanel", () => {
       expect(dialog.textContent).not.toMatch(/stops process/i);
       expect(within(dialog).getByRole("button", { name: "Take over" })).toBeDefined();
     });
+
+  /**
+   * A subagent's transcript - a child the agent started, adopted as a session linked to its
+   * parent - is read-only in every state: no composer, no take-over, no keyboard row, and a note
+   * that says why with the parent as the way out. The daemon refuses all three anyway
+   * (`subagent-read-only`); the pane's job is not to offer what will be refused.
+   */
+  it("reads a subagent's transcript and offers nothing but the parent", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-parent", change: "created",
+      summary: { sessionId: "s-parent", machineId: "local", vendor: "claude", cwd: "/x", name: "Fix the flaky e2e", status: "running", startedAt: "2026-06-09T09:00:00Z", lastSeq: 0, state: "alive" },
+    });
+    // `occupied` on purpose: the state that would otherwise draw the take-over block.
+    seed(store, "occupied", { parentSessionId: "s-parent", parentToolCallId: "toolu_01", occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    expect(screen.getByText("hello world")).toBeDefined();
+    expect(screen.queryByPlaceholderText("Type a message...")).toBeNull();
+    expect(screen.queryByText(/Take over/)).toBeNull();
+    expect(screen.queryByText(/Keyboard free|Take the keyboard/)).toBeNull();
+    const note = screen.getByTestId("subagent-read-only");
+    expect(note.textContent).toMatch(/A subagent that Claude started for itself/);
+    fireEvent.click(screen.getByText("open “Fix the flaky e2e”"));
+    expect(controller.openSession).toHaveBeenCalledWith("s-parent");
+  });
   });
 
   /**

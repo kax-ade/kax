@@ -1,6 +1,7 @@
 # Subagents: child sessions a conversation starts and talks to
 
 **Date:** 2026-09-02
+**Status:** superseded by `2026-09-03-native-subagents-design.md` — CADRE-managed subagents were withdrawn the next day; the pane, strip, previewer list and `SessionSummary.parentSessionId` carry over to the native children.
 **Scope:** `packages/protocol`, `crates/cadre-daemon`, `crates/cadre-daemon-support`, `packages/client`
 
 ## 1. What this is

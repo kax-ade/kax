@@ -114,7 +114,6 @@ async fn refuses_a_spawn_for_a_vendor_with_no_adapter() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Codex,
@@ -139,7 +138,6 @@ async fn a_refused_spawn_answers_its_request_id() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
@@ -164,7 +162,6 @@ async fn a_successful_spawn_answers_its_request_id_once() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
@@ -204,7 +201,6 @@ async fn refuses_a_second_binding_for_a_live_conversation() {
     h.manager
         .handle(
             ClientCommand::SessionSpawn(SessionSpawn {
-                parent_session_id: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 machine_id: "m".to_string(),
                 vendor: Vendor::Claude,
@@ -337,6 +333,7 @@ async fn active_sessions_excludes_conversations_this_daemon_does_not_execute() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -515,6 +512,7 @@ async fn a_deferred_mirror_is_listed_before_it_is_materialised() {
         None,
         None,
         None,
+        None,
     );
     assert!(h.manager.is_deferred_mirror("mirror-1"));
     assert!(h.manager.list_sessions().is_empty(), "no tailer yet");
@@ -552,6 +550,7 @@ async fn a_mirror_is_dated_from_its_transcript_rather_than_from_being_found() {
         None,
         Some(MODIFIED.to_owned()),
         Some(CREATED.to_owned()),
+        None,
     );
 
     let summary = h.manager.list_session_summaries().pop().unwrap();
@@ -585,6 +584,7 @@ async fn a_mirror_the_filesystem_cannot_date_falls_back_to_its_mtime() {
         None,
         Some(MODIFIED.to_owned()),
         None,
+        None,
     );
 
     let summary = h.manager.list_session_summaries().pop().unwrap();
@@ -612,6 +612,7 @@ async fn the_first_attach_materialises_the_tailer() {
         None,
         None,
         None,
+        None,
     );
     h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
     assert!(!h.manager.is_deferred_mirror("mirror-1"));
@@ -633,6 +634,7 @@ async fn concurrent_attaches_produce_exactly_one_tailer() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -669,6 +671,7 @@ async fn drop_mirror_retires_a_discovered_one() {
         None,
         None,
         None,
+        None,
     );
     h.manager.drop_mirror("mirror-1").await;
     assert!(h.manager.list_session_summaries().is_empty());
@@ -691,6 +694,7 @@ async fn materialising_past_the_cap_evicts_the_least_recently_attached_unwatched
             Vendor::Claude,
             "/x",
             factory(h.adapter.clone()),
+            None,
             None,
             None,
             None,
@@ -778,6 +782,7 @@ async fn a_mirror_evicted_for_the_cap_still_replays_its_conversation_to_a_new_vi
             None,
             None,
             None,
+            None,
         );
     }
 
@@ -836,6 +841,7 @@ async fn refresh_liveness_broadcasts_an_occupied_to_dead_transition() {
         None,
         None,
         None,
+        None,
     );
     assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
     h.out.clear();
@@ -863,6 +869,7 @@ async fn refresh_liveness_says_nothing_when_nothing_changed() {
         None,
         None,
         None,
+        None,
     );
     h.out.clear();
     h.manager.refresh_liveness().await;
@@ -880,6 +887,7 @@ async fn a_discovered_conversation_with_no_probe_reads_dead() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -902,6 +910,7 @@ async fn typing_into_a_dead_conversation_awakens_it_and_delivers() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -949,6 +958,7 @@ async fn an_awakening_that_does_not_take_reports_rather_than_looping() {
         None,
         None,
         None,
+        None,
     );
     manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
     assert!(
@@ -984,6 +994,7 @@ async fn a_discovered_acp_conversation_is_refused_a_take_over_by_name() {
         Vendor::Gemini,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -1024,6 +1035,7 @@ async fn an_observer_cannot_awaken_a_dead_conversation() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -1095,6 +1107,7 @@ async fn typing_into_an_occupied_conversation_is_refused_by_name() {
         None,
         None,
         None,
+        None,
     );
     h.manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
     assert!(h.out.error_text().contains("pid 4821"), "{}", h.out.error_text());
@@ -1117,6 +1130,7 @@ async fn take_over_of_an_occupied_conversation_refuses_an_unstoppable_process() 
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -1161,6 +1175,7 @@ async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() 
         None,
         None,
         None,
+        None,
     );
     h.manager
         .handle(
@@ -1194,6 +1209,7 @@ async fn mark_status_flips_a_mirror_and_broadcasts_once() {
         None,
         None,
         None,
+        None,
     );
     h.out.clear();
     h.manager.mark_status("mirror-1", SessionStatus::Ended);
@@ -1212,6 +1228,7 @@ async fn mark_modified_is_silent_and_monotonic() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,

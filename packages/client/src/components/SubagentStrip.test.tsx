@@ -1,125 +1,89 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { SubagentStrip } from "./SubagentStrip.js";
 
-/** Only `spawnSubagent` is reached from the strip; everything else on the interface is a stub. */
-function controller(): Controller & { spawnSubagent: ReturnType<typeof vi.fn> } {
-  return { spawnSubagent: vi.fn() } as unknown as Controller & { spawnSubagent: ReturnType<typeof vi.fn> };
-}
+/** The strip reaches nothing on the controller; a stub keeps the provider honest. */
+const controller = {} as unknown as Controller;
 
 function summary(sessionId: string, extra: Partial<SessionSummary> = {}): SessionSummary {
   return {
     sessionId, machineId: "m-1", vendor: "claude", cwd: "/repo", name: sessionId, status: "running",
-    startedAt: "2026-09-02T10:00:00Z", lastSeq: -1, state: "alive", ...extra,
+    startedAt: "2026-09-02T10:00:00Z", lastSeq: -1, state: "dead", ...extra,
   };
 }
 
-function seed(sessions: SessionSummary[], machine?: { capabilities: ("claude" | "codex" | "gemini")[]; unavailable?: { vendor: "claude" | "codex" | "gemini"; reason: string }[] }) {
-  const store = createSessionStore();
-  store.getState().applyEvent({ type: "session.list.result", sessions });
-  if (machine) {
-    store.getState().setMachines([{
-      machineId: "m-1", name: "Studio", online: true, lastSeenAt: "2026-09-02T10:00:00Z",
-      capabilities: machine.capabilities, ...(machine.unavailable ? { unavailable: machine.unavailable } : {}),
-    }]);
-  }
-  return store;
+function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
+  return { type: "session.event", sessionId: "s-parent", seq, ts: `2026-09-02T10:00:${String(seq).padStart(2, "0")}Z`, event: { kind, data } };
 }
 
-function mount(store: ReturnType<typeof createSessionStore>, sessionId: string, onOpen = vi.fn()) {
-  const c = controller();
+/** The parent's transcript: agent `aaa` still running, agent `bbb` finished. */
+const EVENTS: SessionEventMsg[] = [
+  evt(1, "user_message", { text: "fan out" }),
+  evt(2, "tool_call", { toolCallId: "toolu_a", name: "Agent", input: { description: "Refactor the tests" } }),
+  evt(3, "tool_call", { toolCallId: "toolu_b", name: "Agent", input: { description: "Write the migration" } }),
+  evt(4, "tool_result", { toolCallId: "toolu_b", output: "done", agentId: "bbb" }),
+];
+
+function mount(sessions: SessionSummary[], sessionId: string, events: SessionEventMsg[] = EVENTS, onOpen = vi.fn()) {
+  const store = createSessionStore();
+  store.getState().applyEvent({ type: "session.list.result", sessions });
   render(
-    <AppProvider value={{ store, controller: c }}>
-      <SubagentStrip sessionId={sessionId} onOpen={onOpen} />
+    <AppProvider value={{ store, controller }}>
+      <SubagentStrip sessionId={sessionId} events={events} onOpen={onOpen} />
     </AppProvider>,
   );
-  return { controller: c, onOpen };
+  return onOpen;
 }
 
 describe("SubagentStrip", () => {
-  it("lists the running children and not the finished ones", () => {
-    const store = seed([
+  /**
+   * "Running" is the parent's account - whether its spawn call has returned - not the child's
+   * summary, which no probe can speak for. `agent-aaa` is named by the child's own `parentToolCallId`
+   * (the SDK-mode join); `agent-bbb` by the result's `agentId`, and it has returned.
+   */
+  it("lists the children whose spawn has not returned, and not the finished ones", () => {
+    mount([
       summary("s-parent"),
-      summary("s-a", { parentSessionId: "s-parent", name: "Refactor the tests", vendor: "codex" }),
-      summary("s-b", { parentSessionId: "s-parent", name: "Write the migration", status: "ended", state: "dead" }),
+      summary("agent-aaa", { parentSessionId: "s-parent", parentToolCallId: "toolu_a", name: "Refactor the tests" }),
+      summary("agent-bbb", { parentSessionId: "s-parent", name: "Write the migration" }),
       summary("s-other", { name: "Somebody else's" }),
-    ]);
-    mount(store, "s-parent");
+    ], "s-parent");
 
     const rows = screen.getAllByTestId("subagent-row");
-    expect(rows.map((row) => row.getAttribute("data-session-id"))).toEqual(["s-a"]);
+    expect(rows.map((row) => row.getAttribute("data-session-id"))).toEqual(["agent-aaa"]);
     expect(screen.getByText("Refactor the tests")).toBeDefined();
     expect(screen.queryByText("Write the migration")).toBeNull();
     expect(screen.getByText("1 subagent running")).toBeDefined();
   });
 
   it("opens a child on click, through the injected seam", () => {
-    const store = seed([summary("s-parent"), summary("s-a", { parentSessionId: "s-parent" })]);
-    const { onOpen } = mount(store, "s-parent");
+    const onOpen = mount([summary("s-parent"), summary("agent-aaa", { parentSessionId: "s-parent", parentToolCallId: "toolu_a" })], "s-parent");
 
     fireEvent.click(screen.getByTestId("subagent-row"));
 
-    expect(onOpen).toHaveBeenCalledWith("s-a");
+    expect(onOpen).toHaveBeenCalledWith("agent-aaa");
   });
 
-  it("starts a subagent of this chat with the vendor that was pressed", () => {
-    const store = seed([summary("s-parent")]);
-    const { controller: c } = mount(store, "s-parent");
-
-    fireEvent.click(screen.getByTestId("subagent-start-codex"));
-
-    expect(c.spawnSubagent).toHaveBeenCalledWith("s-parent", "codex");
-    expect(screen.getByText("No subagents")).toBeDefined();
-  });
-
-  it("disables a vendor the machine says it cannot run, with the daemon's own reason", () => {
-    const store = seed([summary("s-parent")], {
-      capabilities: ["claude"],
-      unavailable: [{ vendor: "codex", reason: "codex is not on PATH" }],
-    });
-    mount(store, "s-parent");
-
-    const codex = screen.getByTestId("subagent-start-codex");
-    expect(codex).toHaveProperty("disabled", true);
-    expect(codex.getAttribute("title")).toBe("codex is not on PATH");
-    expect(screen.getByTestId("subagent-start-claude")).toHaveProperty("disabled", false);
-  });
-
-  it("disables both buttons while a spawn is in flight", () => {
-    const store = seed([summary("s-parent")]);
-    store.getState().setSubagentSpawning("s-parent", true);
-    mount(store, "s-parent");
-
-    expect(screen.getByTestId("subagent-start-claude")).toHaveProperty("disabled", true);
-    expect(screen.getByTestId("subagent-start-codex")).toHaveProperty("disabled", true);
-  });
-
-  it("is absent for a dead chat with nothing running, and present for one with a running child", () => {
-    const dead = seed([summary("s-parent", { status: "ended", state: "dead" })]);
-    const { unmount } = render(
-      <AppProvider value={{ store: dead, controller: controller() }}><SubagentStrip sessionId="s-parent" /></AppProvider>,
-    );
-    expect(screen.queryByTestId("subagent-strip")).toBeNull();
-    unmount();
-
-    const orphaned = seed([
-      summary("s-parent", { status: "ended", state: "dead" }),
-      summary("s-a", { parentSessionId: "s-parent" }),
-    ]);
-    mount(orphaned, "s-parent");
-    expect(screen.getByTestId("subagent-row").getAttribute("data-session-id")).toBe("s-a");
-    // A dead chat is not a place to start delegating from: the buttons are gone, the list is not.
-    expect(screen.queryByTestId("subagent-start-claude")).toBeNull();
-  });
-
-  it("renders nothing inside a subagent's own pane", () => {
-    const store = seed([summary("s-parent"), summary("s-a", { parentSessionId: "s-parent" })]);
-    mount(store, "s-a");
+  it("is absent when nothing is running, and offers nothing to start", () => {
+    // A child the transcript does not account for is not running, whatever its summary says.
+    mount([summary("s-parent"), summary("agent-old", { parentSessionId: "s-parent", status: "running", state: "alive" })], "s-parent", []);
 
     expect(screen.queryByTestId("subagent-strip")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows inside a child's own pane, because a subagent of a subagent is real", () => {
+    const grandchildEvents = [evt(1, "tool_call", { toolCallId: "toolu_g", name: "Agent", input: { description: "Grandchild" } })];
+    mount([
+      summary("s-parent"),
+      summary("agent-aaa", { parentSessionId: "s-parent" }),
+      summary("agent-a1", { parentSessionId: "agent-aaa", parentToolCallId: "toolu_g", name: "Grandchild" }),
+    ], "agent-aaa", grandchildEvents);
+
+    expect(screen.getByTestId("subagent-row").getAttribute("data-session-id")).toBe("agent-a1");
   });
 });

@@ -43,12 +43,27 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         return None;
     }
     let payload = record.get("payload")?;
-    // Unconditional: a subagent thread inherits its parent's originator, so a CADRE session that
-    // spawns one produces `originator: "cadre"` on an agent-generated rollout. The exception below
-    // is about the *transport* CADRE drives, not about what kind of thread this is.
-    if payload.get("thread_source").and_then(|v| v.as_str()) == Some("subagent") {
-        return None;
-    }
+    // A `spawn_agent` child. It inherits its parent's `originator` (a CADRE session that spawns one
+    // produces `originator: "cadre"` on an agent-generated rollout), so this is decided before the
+    // originator rule and independently of it. Adopted as a session **of its own, linked to its
+    // parent** by the thread id the rollout names; the daemon keeps it read-only
+    // (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.1). Observed shape on
+    // 0.134.0: `source: {"subagent": {"thread_spawn": {"parent_thread_id": …, "depth": 1,
+    // "agent_nickname": "Franklin", "agent_role": "worker"}}}`, beside `thread_source: "subagent"`.
+    // A child whose rollout names no parent is still adopted, and simply unparented.
+    let is_subagent = payload.get("thread_source").and_then(|v| v.as_str()) == Some("subagent");
+    let parent_session_id = is_subagent
+        .then(|| {
+            payload
+                .get("source")?
+                .get("subagent")?
+                .get("thread_spawn")?
+                .get("parent_thread_id")?
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+        .flatten();
     // CADRE's own sessions are never hidden. `codex app-server` takes `originator` from the
     // `clientInfo.name` of the initialize request and the app-server adapter sends "cadre", so
     // this already holds; it is stated so the property survives an adapter that moves to an
@@ -69,6 +84,10 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         session_id: session_id.clone(),
         resume_id: session_id,
         cwd,
+        parent_session_id,
+        // No sidecar names the parent's call; the join runs the other way, through `spawn_agent`'s
+        // `{"agent_id": …}` output, which is this rollout's id.
+        parent_tool_call_id: None,
     })
 }
 
@@ -517,10 +536,38 @@ mod tests {
 
     #[tokio::test]
     async fn non_interactive_rollouts_are_not_sessions() {
-        // `codex resume` hides all three unless asked with --include-non-interactive.
-        assert!(located("\"thread_source\":\"subagent\"").await.is_none());
+        // `codex resume` hides both unless asked with --include-non-interactive.
         assert!(located("\"originator\":\"codex_exec\",\"source\":\"exec\"").await.is_none());
         assert!(located("\"originator\":\"codex_cli_rs\",\"source\":\"mcp\"").await.is_none());
+    }
+
+    /// A `spawn_agent` child is a session of its own, **linked to the thread that spawned it**. It
+    /// used to be refused with the non-interactive rollouts; the daemon keeps it read-only instead
+    /// (spec 2026-09-03 §2.1). The shape is 0.134.0's, verbatim.
+    #[tokio::test]
+    async fn a_subagent_rollout_is_a_child_of_the_thread_that_spawned_it() {
+        let found = located(
+            "\"originator\":\"codex_cli_rs\",\"thread_source\":\"subagent\",\"agent_nickname\":\"Franklin\",\
+             \"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"019ed046-2634-79a1-b736-265fc47c7168\",\
+             \"depth\":1,\"agent_path\":null,\"agent_nickname\":\"Franklin\",\"agent_role\":\"worker\"}}}",
+        )
+        .await
+        .expect("a child is located, not refused");
+        assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(found.parent_session_id.as_deref(), Some("019ed046-2634-79a1-b736-265fc47c7168"));
+        assert_eq!(found.parent_tool_call_id, None, "no sidecar names the parent's call; the join runs through spawn_agent's output");
+    }
+
+    /// The marker without the spawn record: still a child, simply unparented.
+    #[tokio::test]
+    async fn a_subagent_rollout_naming_no_parent_is_adopted_unparented() {
+        let found = located("\"thread_source\":\"subagent\"").await.expect("adopted");
+        assert_eq!(found.parent_session_id, None);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_of_its_own_names_no_parent() {
+        assert_eq!(located("\"originator\":\"codex-tui\",\"source\":\"cli\"").await.unwrap().parent_session_id, None);
     }
 
     #[tokio::test]
@@ -538,10 +585,17 @@ mod tests {
     }
 
     /// The originator exception covers the transport, not the thread kind: a subagent inherits its
-    /// parent's originator, so a CADRE session that spawns one must not put it back in the roster.
+    /// parent's originator, and is a child either way - a CADRE session that spawns one gets it listed
+    /// under itself, not put back in the roster as a conversation of its own.
     #[tokio::test]
-    async fn a_cadre_originated_subagent_thread_is_still_refused() {
-        assert!(located("\"originator\":\"cadre\",\"thread_source\":\"subagent\"").await.is_none());
+    async fn a_cadre_originated_subagent_thread_is_still_a_child() {
+        let found = located(
+            "\"originator\":\"cadre\",\"thread_source\":\"subagent\",\
+             \"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"t-parent\"}}}",
+        )
+        .await
+        .expect("adopted");
+        assert_eq!(found.parent_session_id.as_deref(), Some("t-parent"));
     }
 
     /// Parity with the TypeScript, which had to grow an explicit guard: `JSON.parse("null")`

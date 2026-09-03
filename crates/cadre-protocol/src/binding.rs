@@ -220,6 +220,11 @@ pub enum ModeRefusalReason {
     /// finds sessions by tailing vendor transcript files, and an ACP agent need not write one —
     /// so mapping take-over onto `session/load` would specify a path discovery never reaches.
     TakeoverNotSupported,
+    /// The conversation is a **subagent's** — a child the agent itself started, adopted by discovery
+    /// as a session linked to its parent. Nothing outside the agent can drive it, so it cannot be
+    /// awakened, taken over or written to; it is read here and steered from the parent chat
+    /// (`docs/superpowers/specs/2026-09-03-native-subagents-design.md`).
+    SubagentReadOnly,
 }
 
 impl ModeRefusalReason {
@@ -230,6 +235,7 @@ impl ModeRefusalReason {
             Self::VendorHasNoAdapter => "vendor-has-no-adapter",
             Self::NotRegisteredHere => "not-registered-here",
             Self::TakeoverNotSupported => "takeover-not-supported",
+            Self::SubagentReadOnly => "subagent-read-only",
         }
     }
 }
@@ -326,6 +332,26 @@ pub fn takeover_refusal(vendor: Vendor) -> Option<ModeRefusal> {
              CADRE's from the first turn."
         ),
     })
+}
+
+/// Why a **subagent's** conversation cannot be awakened, taken over or written to. `binding.ts`'s
+/// `subagentRefusal`, word for word.
+///
+/// Not vendor-conditional, unlike [`takeover_refusal`]: the cause is the same for every vendor that
+/// has subagents at all. A child is the agent's own — Claude Code's `/tasks` panel is the one place a
+/// person can type into one, and only from inside the TUI that runs it; Codex drives its children
+/// through its own tools alone. CADRE mirrors the transcript and says where to steer.
+#[must_use]
+pub fn subagent_refusal(vendor: Vendor) -> ModeRefusal {
+    let name = vendor_label(vendor);
+    ModeRefusal {
+        reason: ModeRefusalReason::SubagentReadOnly,
+        message: format!(
+            "A subagent that {name} started for itself, read-only here: nothing outside \r
+             {name} can send to a running subagent or resume one by its own id. Steer it from the \r
+             parent chat instead - the agent that started it is the one that can talk to it."
+        ),
+    }
 }
 
 // ------------------------------------------------------- the reserved namespace
@@ -1528,6 +1554,17 @@ mod tests {
         assert_eq!(refusal.reason.as_str(), "takeover-not-supported");
         assert!(refusal.message.contains("gemini"));
         assert!(refusal.message.contains("transcript"));
+    }
+
+    /// A subagent is refused for every vendor, native ones included: the cause is the child, not
+    /// the driver.
+    #[test]
+    fn a_subagent_is_refused_by_name_for_a_native_vendor() {
+        let refusal = subagent_refusal(Vendor::Claude);
+        assert_eq!(refusal.reason, ModeRefusalReason::SubagentReadOnly);
+        assert_eq!(refusal.reason.as_str(), "subagent-read-only");
+        assert!(refusal.message.contains("Claude"));
+        assert!(refusal.message.contains("parent chat"));
     }
 
     #[test]

@@ -171,6 +171,7 @@ fn register_mirror(h: &Harness, session_id: &str, cwd: &str) {
         None,
         None,
         None,
+        None,
     );
 }
 
@@ -482,7 +483,6 @@ async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
             session_id: "mirror-1".to_string(),
             name: None,
             done: true,
-            parent_session_id: None,
             updated_at: common::T.to_string(),
         }])
         .await
@@ -876,7 +876,6 @@ fn stored_name(session_id: &str, name: &str) -> SessionMetaRecord {
         session_id: session_id.to_string(),
         name: Some(name.to_string()),
         done: false,
-        parent_session_id: None,
         updated_at: "2026-08-22T00:00:00.000Z".to_string(),
     }
 }

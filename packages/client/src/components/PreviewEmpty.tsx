@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import type { SessionEventMsg } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
@@ -8,7 +9,10 @@ import { requestSearch } from "../search/intent.js";
 import { subagentsOf } from "../store/subagents.js";
 import { openSubagent as openSubagent_ } from "./openSubagent.js";
 import { sessionTitle } from "./session-list.js";
+import { agentBoard, joinSubagents } from "./transcript/board.js";
 import { openWorkspacePage } from "./workspacePages/route.js";
+
+const NO_EVENTS: SessionEventMsg[] = [];
 
 /** Product names, untranslated - the same table `SubagentStrip` and `SessionPanel` keep. */
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
@@ -123,6 +127,19 @@ export function PreviewEmpty({
   ));
   const transcripts = useSessionState((state) => state.transcripts);
   /**
+   * Which children are still running, by the parent's own account - the same join the strip under
+   * the board reads (`joinSubagents`). A child's summary cannot say: no probe knows a subagent, so a
+   * mirror's `state` reads `dead` whatever the agent is doing. The parent's transcript can: its spawn
+   * call has returned, or it has not.
+   */
+  const parentEvents = useSessionState((state) =>
+    state.activeSessionId === undefined ? NO_EVENTS : state.transcripts.get(state.activeSessionId) ?? NO_EVENTS,
+  );
+  const listed = useMemo(
+    () => joinSubagents(agentBoard(parentEvents), subagents).reverse(),
+    [parentEvents, subagents],
+  );
+  /**
    * The machine being browsed, **captured when the picker opens** rather than read when a row is
    * clicked. The rows on screen were listed from one machine, and the active chat can change while
    * the picker is up - a session ending, another taking focus - so reading it late would register
@@ -165,7 +182,7 @@ export function PreviewEmpty({
           </h2>
           <ul role="list" className="px-2 py-1">
             {/* Newest first: the one just started is the one being looked for. */}
-            {[...subagents].reverse().map((child) => (
+            {listed.map(({ child, running }) => (
               <li key={child.sessionId}>
                 <button
                   type="button"
@@ -176,14 +193,8 @@ export function PreviewEmpty({
                 >
                   <span className="shrink-0 text-muted-foreground">{VENDOR_LABELS[child.vendor] ?? child.vendor}</span>
                   <span className="truncate">{sessionTitle(child, transcripts)}</span>
-                  <span
-                    className={`ml-auto shrink-0 ${child.status === "error" ? "text-destructive" : "text-muted-foreground"}`}
-                  >
-                    {child.status === "running"
-                      ? t("session.subagents.statusRunning")
-                      : child.status === "error"
-                        ? t("session.subagents.statusError")
-                        : t("session.subagents.statusEnded")}
+                  <span className="ml-auto shrink-0 text-muted-foreground">
+                    {running ? t("session.subagents.statusRunning") : t("session.subagents.statusEnded")}
                   </span>
                 </button>
               </li>

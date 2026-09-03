@@ -42,11 +42,12 @@ use crate::types::{
 /// that is that session's directory, and the invariant is relied on rather than enforced.
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
+    let is_child_file = session_id.starts_with("agent-");
     // The **first** record carrying a `cwd` decides, so the read stops there rather than filling
     // `HEAD_BUDGET` for every candidate. Same answer as scanning the whole head; see
     // `mirror::head_lines_until` for why the difference matters now that discovery has no freshness
     // window and the candidate set is the whole corpus.
-    let mut decided: Option<Option<String>> = None;
+    let mut decided: Option<(String, Option<String>)> = None;
     crate::mirror::head_lines_until(path, HEAD_BUDGET, |line| {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else { return false };
         let Some(found) =
@@ -54,32 +55,85 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         else {
             return false;
         };
-        // Claude Code 2.1.x writes Task-tool subagent transcripts to
-        // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
-        // They carry a `cwd`, so the check below would adopt them — and they are not sessions:
-        // `claude --resume` never offers one, and the id derived from the filename stem
-        // ("agent-…") is not one it accepts, so a take-over of one could not succeed.
+        // Claude Code 2.1.x writes an `Agent`-tool child to `<session>/subagents/agent-*.jsonl`, every
+        // record flagged `isSidechain` and every record naming the parent in `sessionId` (see
+        // `thread::ClaudeThread`). Such a file is adopted as a session **of its own, linked to its
+        // parent** — the daemon keeps it read-only, because `claude --resume` never offers an
+        // `agent-…` id (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.1).
         //
         // Decided on the record that supplies the `cwd`, which is the record identifying the file. A
-        // subagent transcript flags *every* record, so its cwd-bearing record is flagged and this still
-        // refuses it — while a main transcript is not refused by some unrelated later record that
-        // happens to carry the flag. (Narrowed from "any record scanned" by an independent review.)
-        decided = Some(
-            (record.get("isSidechain") != Some(&serde_json::json!(true)))
-                .then(|| found.to_owned()),
-        );
+        // subagent transcript flags *every* record, so its cwd-bearing record is flagged; a main
+        // transcript is not made a child by some unrelated later record that happens to carry the
+        // flag. (Narrowed from "any record scanned" by an independent review, back when this
+        // refused.) A flagged record with no `sessionId` is a child that cannot name its parent; it
+        // is still adopted, and simply unparented.
+        //
+        // **And the file has to be named as a child** - `agent-<agentId>.jsonl` - for the flag to
+        // make it one. A main transcript whose first `cwd`-bearing record happened to be an inlined
+        // sidechain (the pre-2.1 shape, with a preamble that carries no `cwd`) would otherwise be
+        // filed under a parent and made read-only. The two facts have to agree; a flagged record in
+        // a conversation's own file is a conversation. (Raised by an independent review.)
+        let parent = (is_child_file && record.get("isSidechain") == Some(&serde_json::json!(true)))
+            .then(|| record.get("sessionId").and_then(serde_json::Value::as_str))
+            .flatten()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        decided = Some((found.to_owned(), parent));
         true
     })
     .await;
-    // `None` from the read means no record in the budget carried a `cwd`; `Some(None)` means one did
-    // and it was a subagent's. Both refuse, and keeping them distinct is what stops the sidechain
-    // rule from being expressible as "ran out of budget".
-    let cwd = decided??;
+    // `None` means no record in the budget carried a `cwd`: not locatable yet, retried by discovery.
+    let (cwd, parent_session_id) = decided?;
+    // The parent's tool call, from the sidecar Claude Code writes beside a child. Read only for a
+    // child, so a main transcript costs no extra stat.
+    let parent_tool_call_id = match parent_session_id {
+        Some(_) => claude_subagent_meta(path).await.and_then(|meta| meta.tool_use_id),
+        None => None,
+    };
     Some(MirrorLocation {
         vendor: Vendor::Claude,
         session_id: session_id.clone(),
         resume_id: session_id,
         cwd,
+        parent_session_id,
+        parent_tool_call_id,
+    })
+}
+
+/// What Claude Code writes beside a subagent transcript, in `agent-<agentId>.meta.json`.
+///
+/// Observed on 2.1.251: `{"agentType": "Explore", "description": "Map desktop session UI structure",
+/// "toolUseId": "toolu_…", "spawnDepth": 1}`. Not a documented file, which is why every field is
+/// optional and a missing or unreadable sidecar is simply `None` — the transcript alone still
+/// locates and titles the child, just less well.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ClaudeSubagentMeta {
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+    pub tool_use_id: Option<String>,
+}
+
+/// The sidecar for `path`, if `path` is `…/agent-<id>.jsonl` and the sidecar is there.
+pub async fn claude_subagent_meta(path: &std::path::Path) -> Option<ClaudeSubagentMeta> {
+    let stem = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
+    if !stem.starts_with("agent-") {
+        return None;
+    }
+    let sidecar = path.with_file_name(format!("{stem}.meta.json"));
+    let raw = tokio::fs::read_to_string(&sidecar).await.ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let field = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Some(ClaudeSubagentMeta {
+        agent_type: field("agentType"),
+        description: field("description"),
+        tool_use_id: field("toolUseId"),
     })
 }
 
@@ -100,6 +154,20 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
 ///
 /// **Never called on the daemon's boot path**; see `MirrorDiscovery::derive_titles`.
 pub async fn claude_title(path: &std::path::Path) -> Option<String> {
+    // A subagent's sidecar first: the parent's one-line `description` of the delegation is the best
+    // title a child can have, and it costs a read of a 130-byte file rather than of the transcript.
+    // The type name is the fallback for a sidecar written without one. Both are derived titles - a
+    // person's rename still beats them, exactly as it beats the tiers below.
+    if let Some(meta) = claude_subagent_meta(path).await {
+        if let Some(title) = meta
+            .description
+            .as_deref()
+            .or(meta.agent_type.as_deref())
+            .and_then(crate::mirror::title::normalize_title)
+        {
+            return Some(title);
+        }
+    }
     if let Some(title) = claude_vendor_title(path).await {
         return Some(title);
     }
@@ -739,15 +807,97 @@ mod tests {
         assert!(locate_claude(&empty).await.is_none());
     }
 
+    /// `<session>/subagents/agent-*.jsonl` is a session of its own, **linked to its parent** by the
+    /// `sessionId` every record carries, with the parent's tool call read from the sidecar Claude
+    /// Code writes beside it. It used to be refused outright; the daemon now keeps it read-only
+    /// instead (spec 2026-09-03 §2.1).
     #[tokio::test]
-    async fn a_subagent_transcript_is_not_a_session() {
-        // `<session>/subagents/agent-*.jsonl` carries a cwd, so only the sidechain flag
-        // separates it from a real transcript.
+    async fn a_subagent_transcript_is_a_child_of_the_session_it_names() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent-a1d1f8561a527f516.jsonl");
-        std::fs::write(&path, "{\"isSidechain\":true,\"cwd\":\"/repo\",\"type\":\"user\"}\n")
-            .unwrap();
-        assert!(locate_claude(&path).await.is_none());
+        std::fs::write(
+            &path,
+            "{\"parentUuid\":null,\"isSidechain\":true,\"agentId\":\"a1d1f8561a527f516\",\"sessionId\":\"751251ea-f9d5\",\"cwd\":\"/repo\",\"type\":\"user\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agent-a1d1f8561a527f516.meta.json"),
+            "{\"agentType\":\"Explore\",\"description\":\"Map the session UI\",\"toolUseId\":\"toolu_01HhCM\",\"spawnDepth\":1}",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("a child is located, not refused");
+        assert_eq!(found.session_id, "agent-a1d1f8561a527f516");
+        assert_eq!(found.cwd, "/repo");
+        assert_eq!(found.parent_session_id.as_deref(), Some("751251ea-f9d5"));
+        assert_eq!(found.parent_tool_call_id.as_deref(), Some("toolu_01HhCM"));
+    }
+
+    /// The sidecar is undocumented and may be missing; the child is still a child, without the call.
+    #[tokio::test]
+    async fn a_child_without_a_sidecar_is_still_a_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-b2.jsonl");
+        std::fs::write(
+            &path,
+            "{\"parentUuid\":null,\"isSidechain\":true,\"agentId\":\"b2\",\"sessionId\":\"p-1\",\"cwd\":\"/repo\",\"type\":\"user\"}\n",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.unwrap();
+        assert_eq!(found.parent_session_id.as_deref(), Some("p-1"));
+        assert_eq!(found.parent_tool_call_id, None);
+    }
+
+    /// A conversation's own file whose first `cwd`-bearing record is an inlined sidechain - the
+    /// pre-2.1 shape behind a preamble that carries no `cwd` - is still a conversation. The flag
+    /// alone does not make a child; the file has to be named as one. (Raised by an independent
+    /// review.)
+    #[tokio::test]
+    async fn a_flagged_record_in_a_conversations_own_file_does_not_make_it_a_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}\n\
+             {\"isSidechain\":true,\"agentId\":\"inline\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"/repo\",\"type\":\"user\"}\n",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("located as a conversation");
+        assert_eq!(found.parent_session_id, None);
+        assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
+    }
+
+    /// A conversation of its own names no parent - the field is what tells the two apart downstream.
+    #[tokio::test]
+    async fn a_main_transcript_has_no_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc-123.jsonl");
+        std::fs::write(&path, "{\"cwd\":\"/repo\",\"sessionId\":\"abc-123\",\"type\":\"user\"}\n").unwrap();
+        let found = locate_claude(&path).await.unwrap();
+        assert_eq!(found.parent_session_id, None);
+        assert_eq!(found.parent_tool_call_id, None);
+    }
+
+    /// The sidecar's `description` is the child's title: the parent's own one-liner for the work,
+    /// ahead of any `ai-title` or first prompt the transcript could yield. Without a sidecar the
+    /// brief titles it - the child's own first prompt, not skipped as "a subagent's turn".
+    #[tokio::test]
+    async fn a_child_is_titled_by_its_sidecar_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-c3.jsonl");
+        std::fs::write(
+            &path,
+            "{\"parentUuid\":null,\"uuid\":\"u1\",\"isSidechain\":true,\"agentId\":\"c3\",\"sessionId\":\"p-1\",\"cwd\":\"/repo\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"The long brief the parent wrote.\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(claude_title(&path).await.as_deref(), Some("The long brief the parent wrote."));
+        std::fs::write(
+            dir.path().join("agent-c3.meta.json"),
+            "{\"agentType\":\"Explore\",\"description\":\"Map the session UI\"}",
+        )
+        .unwrap();
+        assert_eq!(claude_title(&path).await.as_deref(), Some("Map the session UI"));
+        std::fs::write(dir.path().join("agent-c3.meta.json"), "{\"agentType\":\"Explore\"}").unwrap();
+        assert_eq!(claude_title(&path).await.as_deref(), Some("Explore"));
     }
 
     /// Parity with the TypeScript, which had to grow an explicit guard: `JSON.parse("null")`
@@ -804,9 +954,9 @@ mod tests {
     }
 
     /// A main transcript is identified by the record that carries its `cwd`. A later record flagged as
-    /// a sidechain must not retract that: the guard exists to refuse *subagent files*, whose every
-    /// record is flagged, not to let one inlined record disown a session. (Narrowing raised by an
-    /// independent review; before it, this returned `None`.)
+    /// a sidechain must not make it a child: the flag marks *subagent files*, whose every record is
+    /// flagged, not one inlined record disowning a session. (Narrowing raised by an independent
+    /// review; before it, this returned `None`.)
     #[tokio::test]
     async fn a_main_transcript_is_not_disowned_by_a_later_sidechain_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -819,6 +969,7 @@ mod tests {
         .unwrap();
         let found = locate_claude(&path).await.expect("the cwd record decides");
         assert_eq!(found.cwd, "/repo");
+        assert_eq!(found.parent_session_id, None);
     }
 
     /// A line still being written is not a location. `head_lines` keeps only what ended on a newline,
@@ -832,20 +983,20 @@ mod tests {
         assert!(locate_claude(&path).await.is_none(), "not locatable yet, and it will be");
     }
 
-    /// The sidechain guard must survive the scan: a subagent transcript flags **every** record, so a
-    /// scan that only checked the first would still have to refuse this one.
+    /// The parent is read off the record that carries the `cwd`, wherever that record is: a subagent
+    /// transcript flags **every** record, so a scan that only checked the first would miss the link.
     #[tokio::test]
-    async fn a_subagent_transcript_is_refused_even_when_the_flag_is_not_on_the_first_line() {
+    async fn a_child_is_recognised_even_when_the_flag_is_not_on_the_first_line() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent-a1d1f8561a527f516.jsonl");
         std::fs::write(
             &path,
             "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}
-             {\"isSidechain\":true,\"cwd\":\"/repo\",\"type\":\"user\"}
+             {\"isSidechain\":true,\"sessionId\":\"p-9\",\"cwd\":\"/repo\",\"type\":\"user\"}
 ",
         )
         .unwrap();
-        assert!(locate_claude(&path).await.is_none());
+        assert_eq!(locate_claude(&path).await.unwrap().parent_session_id.as_deref(), Some("p-9"));
     }
 
     #[tokio::test]

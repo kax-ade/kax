@@ -266,7 +266,6 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         session_id: id.into(),
         name: None,
         done: true,
-        parent_session_id: None,
         updated_at: at.into(),
     };
     store.save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")]).await.unwrap();
@@ -318,7 +317,6 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             session_id: "s-1".into(),
             name: Some("the deploy one".into()),
             done: true,
-            parent_session_id: None,
             updated_at: "T1".into(),
         }])
         .await
@@ -339,49 +337,6 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
     assert_eq!(reopened.load().await.unwrap().len(), 1, "the rows survive a reopen");
     assert!(reopened.migration_flag("done.json").await.unwrap());
     reopened.close().await.unwrap();
-}
-
-/// A `session_meta` table written before the subagent link existed gains the column and round-trips
-/// it — the same non-duplicate `SCHEMA` + `MIGRATIONS` pair as `mirror_title.cwd`, fenced for the
-/// same reason: a lost link is not fatal, so nothing would break loudly if the migration were missing.
-#[tokio::test]
-async fn upgrades_a_session_meta_table_written_before_the_parent_column() {
-    use crate::session_meta::{SessionMetaRecord, SessionMetaStore};
-
-    let dir = TempDir::new("cadre-conv-meta-parent");
-    let path = dir.join("cadre.db");
-    {
-        let legacy = rusqlite::Connection::open(&path).unwrap();
-        legacy
-            .execute_batch(
-                "CREATE TABLE session_meta (session_id TEXT PRIMARY KEY, name TEXT,
-                   done INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
-                 INSERT INTO session_meta VALUES ('s-old', 'named', 0, 'T0');",
-            )
-            .unwrap();
-    }
-
-    let store = SqliteConversationStore::new(&path);
-    let rows = store.load().await.unwrap();
-    assert_eq!(rows.len(), 1, "the four-column row is still readable");
-    assert_eq!(rows[0].parent_session_id, None);
-    store
-        .save(&[
-            rows[0].clone(),
-            SessionMetaRecord {
-                session_id: "s-child".into(),
-                name: None,
-                done: false,
-                parent_session_id: Some("s-old".into()),
-                updated_at: "T1".into(),
-            },
-        ])
-        .await
-        .unwrap();
-    let rows = store.load().await.unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1].parent_session_id.as_deref(), Some("s-old"));
-    store.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -1314,4 +1269,60 @@ fn a_failing_body_rolls_back_and_leaves_the_connection_usable() {
         .collect::<Result<_, _>>()
         .expect("rows");
     assert_eq!(ids, vec![2], "the first transaction's partial write was rolled back whole");
+}
+
+/// `mirror_entry` rows written before the subagent columns carry no `rules`, which is what makes
+/// every cached refusal re-locate once on the first boot after the upgrade — the rule change those
+/// columns arrived with (`crate::mirror_entry::LOCATE_RULES`). A row this build writes carries its
+/// parent and its rules, and reads back with both.
+#[tokio::test]
+async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
+    use crate::mirror_entry::{MirrorEntryRecord, MirrorEntryStore, LOCATE_RULES};
+
+    let dir = TempDir::new("cadre-conv-mirror-entry");
+    let path = dir.join("cadre.db");
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE mirror_entry (path TEXT PRIMARY KEY, vendor TEXT NOT NULL, session_id TEXT,
+                   resume_id TEXT, cwd TEXT, size INTEGER NOT NULL, modified_ms INTEGER NOT NULL,
+                   created_ms INTEGER, updated_at TEXT NOT NULL);
+                 INSERT INTO mirror_entry VALUES ('/p/agent-1.jsonl', 'claude', NULL, NULL, NULL, 10, 20, NULL, 'T0');",
+            )
+            .unwrap();
+    }
+
+    let store = SqliteConversationStore::new(&path);
+    let rows = store.load().await.unwrap();
+    assert_eq!(rows.len(), 1, "the eight-column row is still readable");
+    assert_eq!(rows[0].rules, None, "and is stale under this build's rules");
+    assert!(!rows[0].matches(10, 20));
+
+    store
+        .put(
+            &MirrorEntryRecord {
+                path: "/p/agent-1.jsonl".into(),
+                vendor: "claude".into(),
+                session_id: Some("agent-1".into()),
+                resume_id: Some("agent-1".into()),
+                cwd: Some("/repo".into()),
+                size: 10,
+                modified_ms: 20,
+                updated_at: "T1".into(),
+                parent_session_id: Some("s-parent".into()),
+                parent_tool_call_id: Some("toolu_1".into()),
+                rules: Some(LOCATE_RULES),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    let rows = store.load().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].parent_session_id.as_deref(), Some("s-parent"));
+    assert_eq!(rows[0].parent_tool_call_id.as_deref(), Some("toolu_1"));
+    assert_eq!(rows[0].rules, Some(LOCATE_RULES));
+    assert!(rows[0].matches(10, 20));
+    store.close().await.unwrap();
 }

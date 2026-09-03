@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { agentBoard, planProgress } from "./board.js";
+import { agentBoard, attachSubagentSessions, joinSubagents, planProgress } from "./board.js";
 
 const SESSION = "s-1";
 
@@ -112,5 +112,82 @@ describe("agentBoard", () => {
   it("leaves an ordinary tool call off the board", () => {
     const board = agentBoard([evt(1, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } })]);
     expect(board.subagents).toEqual([]);
+  });
+
+  /**
+   * Claude Code 2.1.x calls the tool `Agent`; the board used to match `Task` alone and so missed every
+   * delegation a current Claude makes. The transcript's result names the child, which is what makes
+   * the row openable.
+   */
+  it("matches Claude's renamed Agent tool and reads the child it started off the result", () => {
+    const board = agentBoard([
+      evt(1, "tool_call", { toolCallId: "toolu_01", name: "Agent", input: { description: "Map the UI", subagent_type: "Explore", prompt: "…" } }),
+      evt(2, "tool_result", { toolCallId: "toolu_01", output: "Here is the map.", isError: false, agentId: "ac56136c1a1f86095" }),
+    ]);
+    expect(board.subagents).toMatchObject([{ label: "Map the UI", status: "done", agentId: "ac56136c1a1f86095" }]);
+  });
+
+  /**
+   * Codex's `spawn_agent` returns as soon as the child exists, so its result does not end the row;
+   * `close_agent` does, and names the child rather than the call.
+   */
+  it("keeps a Codex child running past the spawn's result, until close_agent names it", () => {
+    const spawn = evt(1, "tool_call", {
+      toolCallId: "call_1", name: "spawn_agent",
+      input: { agent_type: "worker", model: "gpt-5.5", message: "Write the migration for the parent column.\nDo not commit." },
+    });
+    // With the trailing newline the tool's output actually carries.
+    const spawned = evt(2, "tool_result", { toolCallId: "call_1", output: '{"agent_id":"019ed048-1212","nickname":"Franklin"}\n', isError: false });
+    const open = agentBoard([spawn, spawned]);
+    expect(open.subagents).toMatchObject([{ label: "Write the migration for the parent column. Do not commit.", status: "running", agentId: "019ed048-1212" }]);
+    expect(open.subagents[0]!.endedAt).toBeUndefined();
+
+    const closed = agentBoard([spawn, spawned, evt(3, "tool_call", { toolCallId: "call_2", name: "close_agent", input: { target: "019ed048-1212" } })]);
+    expect(closed.subagents).toMatchObject([{ status: "done" }]);
+    expect(closed.subagents[0]!.endedAt).toBeDefined();
+  });
+});
+
+describe("the join between rows and child sessions", () => {
+  const rows = () => agentBoard([
+    // Claude, mirrored: the result names the child.
+    evt(1, "tool_call", { toolCallId: "toolu_a", name: "Agent", input: { description: "A" } }),
+    evt(2, "tool_result", { toolCallId: "toolu_a", output: "done", agentId: "aaa" }),
+    // Claude, live SDK stream: the result names nothing; the child names the call.
+    evt(3, "tool_call", { toolCallId: "toolu_b", name: "Agent", input: { description: "B" } }),
+    // Codex: the spawn output names the child, which is its own session id.
+    evt(4, "tool_call", { toolCallId: "call_c", name: "spawn_agent", input: { message: "C" } }),
+    evt(5, "tool_result", { toolCallId: "call_c", output: '{"agent_id":"ccc","nickname":"Cal"}' }),
+  ]);
+
+  it("attaches each row to its child session, by the result's id or by the child's call", () => {
+    const attached = attachSubagentSessions(rows().subagents, [
+      { sessionId: "agent-aaa" },
+      { sessionId: "agent-bbb", parentToolCallId: "toolu_b" },
+      { sessionId: "ccc" },
+      { sessionId: "agent-unrelated" },
+    ]);
+    expect(attached.map((row) => row.sessionId)).toEqual(["agent-aaa", "agent-bbb", "ccc"]);
+  });
+
+  it("leaves a row alone whose child the roster does not hold", () => {
+    const attached = attachSubagentSessions(rows().subagents, []);
+    expect(attached.every((row) => row.sessionId === undefined)).toBe(true);
+  });
+
+  it("says which children are running by the parent's own account", () => {
+    const joined = joinSubagents(rows(), [
+      { sessionId: "agent-aaa" },
+      { sessionId: "agent-bbb", parentToolCallId: "toolu_b" },
+      { sessionId: "ccc" },
+      { sessionId: "agent-old" },
+    ]);
+    expect(joined.map(({ child, running }) => [child.sessionId, running])).toEqual([
+      ["agent-aaa", false],
+      ["agent-bbb", true],
+      ["ccc", true],
+      // No row for it in this turn: not running, whatever its summary says.
+      ["agent-old", false],
+    ]);
   });
 });

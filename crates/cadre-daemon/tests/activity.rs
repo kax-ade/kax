@@ -476,6 +476,7 @@ async fn a_mirrored_conversation_publishes_no_activity_state() {
         None,
         None,
         None,
+        None,
     );
     h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
     let queue = h.adapter.last_session().expect("a tailer").queue();
@@ -663,6 +664,7 @@ async fn an_interrupt_is_refused_for_a_session_another_process_is_running() {
         None,
         None,
         None,
+        None,
     );
 
     let replies = Sink::new();
@@ -695,6 +697,7 @@ async fn an_interrupt_of_a_dead_conversation_refuses_rather_than_awakening_it() 
             let adapter = adapter.clone();
             Box::pin(async move { adapter.start(SpawnOptions::default()).await })
         }),
+        None,
         None,
         None,
         None,
