@@ -17,6 +17,10 @@ packages/client/src-tauri/plugin-bundles/
 packages/client/dist-plugin/
 packages/client/src-tauri/.node-cache/
 
+# Asset Studio's per-workspace project store, written when a CADRE session runs with this checkout
+# as its workspace (`plugins/asset-studio/storage.mjs`). User data, never source.
+.cadre/
+
 # Logs
 *.log
 

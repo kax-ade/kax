@@ -41,9 +41,11 @@ CADRE hosts the upstream DSH Asset Studio (`dsh-game-asset-studio` 0.2.0) as a *
   one item per enabled plugin editor contribution, and "Manage plugins…" into the Plugin Store for
   the plugins that are bundled but off.
 
-Project data stays in the upstream format, `.dsh/asset-studio/` under the session workspace.
-Uploads are staged through `fs.writeFile` under `.cadre/asset-studio/.import-tmp/` and imported by
-path; the service deletes the staged copy.
+Project data stays in the upstream format, under `.cadre/asset-studio/` in the session workspace
+(the upstream package's `storageDir` option, added in 0.2.1; its own default is `.dsh/asset-studio/`,
+and `plugins/asset-studio/storage.mjs` moves a store an earlier build left there). Uploads are
+staged through `fs.writeFile` under `.cadre/asset-studio/.import-tmp/` and imported by path; the
+service deletes the staged copy.
 
 ## Desktop Pet (second bundled plugin, 2026-09-03)
 
@@ -70,7 +72,7 @@ frame: a poll loop over the bridge, a pose scheduler per mood, drag/poke/hide ge
 
 ## Deferred (v1)
 
-Pet/Theme fixtures (removed), `.dsh` → `.cadre` data migration, MCP tools, remote marketplace,
+Pet/Theme fixtures (removed), MCP tools, remote marketplace,
 Asset Studio over a relay (refused explicitly by `RelayAssetStudioHost`, never dropped).
 
 ## Where to look first when reviewing

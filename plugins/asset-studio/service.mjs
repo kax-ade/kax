@@ -14,6 +14,7 @@ import {
   exportGodotPack, pixelateImage, removeFlatBackground, splitSpritesheet, validateAndNormalizeImage,
   validateAnimationSpec, validateCreateSpec, validateEditSpec,
 } from "dsh-game-asset-studio/core";
+import { STORAGE_DIR, migrateLegacyStore } from "./storage.mjs";
 
 // Three helpers the upstream `core` entry point uses but does not export, transcribed from it.
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -51,9 +52,20 @@ function studioError(error) {
     : { code: "INTERNAL_ERROR", message: error instanceof Error ? error.message : String(error), recoverable: false };
 }
 
+// One repository per workspace, opened once. Opening moves a store an earlier build left under
+// the upstream default (`.dsh/asset-studio`) into CADRE's own directory first; a failed move is
+// reported on stderr and the new location is used regardless, so a permissions problem on the
+// old directory cannot take the plugin down.
 function repository(workspace) {
-  let repo = repos.get(workspace);
-  if (!repo) { repo = new ProjectRepository(workspace); repos.set(workspace, repo); }
+  // Keyed by the resolved path, so two spellings of one directory share one migration and one repository.
+  const key = resolve(workspace);
+  let repo = repos.get(key);
+  if (!repo) {
+    repo = migrateLegacyStore(key)
+      .catch((error) => { process.stderr.write(`asset-studio: legacy store not migrated: ${error?.message ?? error}\n`); })
+      .then(() => new ProjectRepository(key, { storageDir: STORAGE_DIR }));
+    repos.set(key, repo);
+  }
   return repo;
 }
 
@@ -268,7 +280,7 @@ async function recordExport(repo, projectId, sourceVersionId, format) {
 async function dispatch(request, blob) {
   const { op, workspace } = request;
   const body = request.body ?? {}; const config = { maxBytes: 20 * 1024 * 1024, maxConcurrent: 2, ...body.config };
-  const params = body.params ?? {}; const repo = repository(workspace);
+  const params = body.params ?? {}; const repo = await repository(workspace);
   const writes = new Set(["createProject", "renameProject", "archiveProject", "saveCanvas", "import", "importPath",
     "accept", "createAsset", "editAsset", "startOperation", "cancelOperation", "export", "exportPack"]);
   if (writes.has(op)) requireWrite(request);

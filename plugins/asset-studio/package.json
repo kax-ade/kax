@@ -8,10 +8,14 @@
   },
   "files": [
     "manifest.json",
-    "service.mjs"
+    "service.mjs",
+    "storage.mjs"
   ],
+  "scripts": {
+    "test": "node --test storage.test.mjs"
+  },
   "dependencies": {
-    "dsh-game-asset-studio": "file:vendor/dsh-game-asset-studio-0.2.0.tgz"
+    "dsh-game-asset-studio": "file:vendor/dsh-game-asset-studio-0.2.1.tgz"
   },
   "peerDependencies": {
     "react": "^18.3.0",
