@@ -1186,6 +1186,15 @@
           "$ref": "#/$defs/PluginCall"
         },
         {
+          "$ref": "#/$defs/MachineNodeReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineNodeWriteCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineNodeInstallCmd"
+        },
+        {
           "$ref": "#/$defs/BinaryEnvelope"
         }
       ]
@@ -1406,6 +1415,9 @@
         },
         {
           "$ref": "#/$defs/PluginError"
+        },
+        {
+          "$ref": "#/$defs/MachineNodeResult"
         },
         {
           "$ref": "#/$defs/BinaryEnvelope"
@@ -3595,6 +3607,114 @@
       ],
       "additionalProperties": false
     },
+    "MachineNodeInstallCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.node.install"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineNodeReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.node.read"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineNodeResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.node.result"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "resolution": {
+          "$ref": "#/$defs/NodeRuntimeResolution"
+        },
+        "version": {
+          "type": "string"
+        },
+        "installing": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "resolution",
+        "version",
+        "installing"
+      ],
+      "additionalProperties": false
+    },
+    "MachineNodeWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.node.write"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "machineId",
+        "path"
+      ],
+      "additionalProperties": false
+    },
     "MachineOwnerResponse": {
       "type": "object",
       "properties": {
@@ -4478,6 +4598,129 @@
       "enum": [
         "vendor",
         "custom"
+      ]
+    },
+    "NodeRuntimeLocated": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "$ref": "#/$defs/NodeRuntimeSource"
+        }
+      },
+      "required": [
+        "path",
+        "version",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "NodeRuntimeResolution": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRuntimeLocated"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "configured": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "version",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "system": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRuntimeLocated"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "systemError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRuntimeLocated"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "managedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minimumMajor": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "node",
+        "configured",
+        "system",
+        "systemError",
+        "managed",
+        "managedVersion",
+        "minimumMajor"
+      ],
+      "additionalProperties": false
+    },
+    "NodeRuntimeSource": {
+      "type": "string",
+      "enum": [
+        "configured",
+        "system",
+        "managed"
       ]
     },
     "OrgCheckoutInfo": {
