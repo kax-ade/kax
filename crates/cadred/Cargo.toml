@@ -48,8 +48,6 @@ description = "CADRE's daemon: the composition root that wires the adapters, the
 fake-adapter = []
 
 [dependencies]
-# The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
-cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
 # The ACP client driver (Gemini CLI). A separate crate from `cadre-adapter` because it brings the
 # official ACP SDK and its second async ecosystem; `cadred` is where the two meet, because `cadred`
@@ -134,8 +132,4 @@ bytes = "1"
 # re-encoded rather than moved.
 base64 = { workspace = true }
 rcgen = "0.13"
-# The Asset Studio's workspace fixtures. Every case that resolves a workspace needs a directory
-# that really exists, because the authorizer resolves symlinks and a path that cannot be
-# canonicalized fails closed -- so a `/tmp/made-up` string would pass for the wrong reason.
-tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

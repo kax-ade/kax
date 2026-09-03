@@ -119,16 +119,6 @@ use cadre_transport::{BinaryFrameMessage, ReplyContext};
 /// Build the daemon's `fs.*` handler with the policy above.
 #[must_use]
 pub fn create_fs_manager(projects: &Arc<ProjectManager>, manager: &SessionManager) -> FsManager {
-    FsManager::builder().authorizer(create_fs_authorizer(projects, manager)).build()
-}
-
-/// The authorizer alone: the roots, and the role resolver over them.
-///
-/// Split out of [`create_fs_manager`] so the Asset Studio shares **this object** rather than an
-/// equivalent one — see `crate::asset_studio::authz`, whose contract is "the same grants `fs.*`
-/// uses, with the session table in front".
-#[must_use]
-pub fn create_fs_authorizer(projects: &Arc<ProjectManager>, manager: &SessionManager) -> Arc<FsAuthorizer> {
     let roots = {
         let for_projects = Arc::clone(projects);
         let for_worktrees = Arc::clone(projects);
@@ -163,7 +153,7 @@ pub fn create_fs_authorizer(projects: &Arc<ProjectManager>, manager: &SessionMan
         let manager = manager.clone();
         local_owner_role_resolver(move |user_id| manager.machine_role_for(user_id))
     };
-    Arc::new(FsAuthorizer::new(roots, role_for))
+    FsManager::builder().authorizer(Arc::new(FsAuthorizer::new(roots, role_for))).build()
 }
 
 /// A transport connection, as `cadre-fs` needs to see it.

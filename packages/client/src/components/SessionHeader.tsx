@@ -1,5 +1,4 @@
 import { useEffect, useId, useState } from "react";
-import { Puzzle } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
@@ -9,20 +8,6 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { MODE_BADGE_ANCHOR_ATTR, SessionModeBadge } from "./SessionModeBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
-import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
-import { usePluginWidgetPrefs } from "./PluginWidgetLayer.js";
-import { setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
-import { registerPluginEditor } from "../workbench/pluginPane.js";
-import { openPluginStore } from "./workspacePages/route.js";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  DropdownMenuCheckboxItem,
-} from "./ui/dropdown-menu.js";
 
 /**
  * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
@@ -122,26 +107,6 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   }
 
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
-  /**
-   * One menu item per enabled plugin editor contribution -- Asset Studio's is the real entry, and
-   * the only one this build ships, but nothing here names it: a second bundled plugin's editor
-   * contribution gets an item the same way, and a disabled one gets none (see
-   * `pluginHeaderActions`'s own header for why filtering happens there rather than here).
-   */
-  const machinePlugins = useSessionState((s) => s.machines.get(session.machineId)?.plugins);
-  const pluginActions = pluginHeaderActions(machinePlugins);
-  const widgetActions = pluginWidgetActions(machinePlugins);
-  /*
-    The checkmark column, reserved on every item once anything in the menu can carry one.
-
-    A widget is a `DropdownMenuCheckboxItem`, which indents its label by `pl-8` to leave room for the
-    tick at `left-2`; the editor items beside it are plain and sit at `px-2`. Mixed, that reads as
-    one item being mysteriously indented -- and an *unticked* widget leaves the column empty, so the
-    indent looks like a stray blank rather than like a control. Reserving it on the plain items too
-    is what every native menu does. Conditional, because a menu with nothing checkable has no column
-    to reserve and would only be indenting itself for no reason.
-  */
-  const checkColumn = widgetActions.length > 0 ? "pl-8" : undefined;
 
   return (
     /*
@@ -293,91 +258,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
         immediately left of that group's own Split Editor and overflow actions. It self-hides at zero
         viewers, so there is nothing to guard here -- a solo session gets no gap.
       */}
-      {/*
-        The plugins menu: one icon at the right end of the row (in buddy mode, the right end of the
-        title bar), listing every enabled plugin's editor contribution, and a route into this
-        machine's plugin settings for the plugins that are bundled but off -- so a reader who sees
-        an empty list is one click from the switch that fills it.
-
-        Selecting an item opens or focuses the unique editor tab for (plugin, contribution, this
-        session) -- never a second tab for a plugin action already open, because
-        `registerPluginEditor().open` looks for a live input with the same identity before
-        constructing one. Buddy mode routes it into the right reference group the same way a file or
-        the previewer already does (its resource carries no session id VS Code's buddy adapter reads
-        as one -- see `pluginPane.ts`).
-
-        **No permission is passed.** This click knows the reader's role, and passing it would freeze
-        it into the tab: the same tab is restored after a reload with nothing recorded, and a role
-        change during its life must take effect without a reopen. The bridge asks the runtime seam
-        per call instead -- see `pluginPane.ts`'s header.
-      */}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={t("session.sessionHeader.plugins")}
-            title={t("session.sessionHeader.plugins")}
-            className={cn(HEADER_ACTION, FOCUS_RING, "shrink-0 px-1.5")}
-          >
-            <Puzzle className="h-3 w-3" aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {pluginActions.length === 0 && widgetActions.length === 0 ? (
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-              {t("session.sessionHeader.pluginsNone")}
-            </DropdownMenuLabel>
-          ) : (
-            pluginActions.map((action) => (
-              <DropdownMenuItem
-                key={`${action.pluginId}:${action.contributionId}`}
-                className={checkColumn}
-                data-cadre-plugin-action={`${action.pluginId}:${action.contributionId}`}
-                onSelect={() => {
-                  void registerPluginEditor().then((api) =>
-                    api.open(
-                      { pluginId: action.pluginId, contributionId: action.contributionId, sessionId: session.sessionId },
-                      session.machineId,
-                      action.title,
-                    ),
-                  );
-                }}
-              >
-                <span className="text-sm">{action.title}</span>
-              </DropdownMenuItem>
-            ))
-          )}
-          {/*
-            Widgets are checkboxes rather than items: a widget is either floating over the
-            workbench or it is not, and the reader is toggling that, not opening something. The
-            preference is this viewer's (`workbench/pluginWidgets.ts`); the plugin stays enabled.
-          */}
-          {widgetActions.map((action) => (
-            <PluginWidgetToggle key={`${action.pluginId}:${action.contributionId}`} {...action} />
-          ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            className={checkColumn}
-            onSelect={() => openPluginStore(session.machineId)}
-          >
-            <span className="text-sm">{t("session.sessionHeader.managePlugins")}</span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
       <PresenceAvatars sessionId={session.sessionId} />
     </div>
-  );
-}
-
-function PluginWidgetToggle({ pluginId, contributionId, title }: { pluginId: string; contributionId: string; title: string }) {
-  const prefs = usePluginWidgetPrefs(pluginId, contributionId);
-  return (
-    <DropdownMenuCheckboxItem
-      data-cadre-plugin-widget-toggle={`${pluginId}:${contributionId}`}
-      checked={!prefs.hidden}
-      onCheckedChange={(checked) => setPluginWidgetHidden(pluginId, contributionId, checked !== true)}
-    >
-      <span className="text-sm">{title}</span>
-    </DropdownMenuCheckboxItem>
   );
 }

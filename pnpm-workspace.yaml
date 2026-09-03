@@ -1,6 +1,5 @@
 packages:
   - 'packages/*'
-  - 'plugins/*'
   # `services/api` is a Go module, not a TypeScript package, and it is a workspace member
   # anyway: its package.json shells `build`/`test`/`typecheck` out to `go build|test|vet`,
   # which is what puts the Go services inside `pnpm build`, `pnpm test` and `pnpm typecheck`.

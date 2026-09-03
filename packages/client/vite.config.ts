@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -68,42 +68,6 @@ const cspMeta: Plugin = {
       if (charset) return html.replace(charset[0], `${charset[0]}\n    ${tag}`);
       return html.replace(/<head>/i, `<head>\n    ${tag}`);
     },
-  },
-};
-
-/**
- * The plugin editor frames: single-file documents built separately by `vite.plugin.config.ts` into
- * `dist-plugin/`, served here in dev and emitted into `dist/` by the build. Separate because the
- * frame must be self-contained (`inlineDynamicImports`, inlined CSS) where the app is chunked; see
- * `workbench/pluginAssetOrigin.ts`. Missing means "run `pnpm build`" -- a frame that 404s would be
- * a black pane, so the build fails and the dev server says why.
- */
-const PLUGIN_FRAMES: Record<string, string> = Object.fromEntries(
-  Object.keys(JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, unknown>)
-    .map((name) => [`/plugin-frames/${name}.html`, resolve(__dirname, "dist-plugin", `${name}.html`)]),
-);
-const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-frames.mjs`";
-const pluginFrames: Plugin = {
-  name: "cadre-plugin-frames",
-  configureServer(server) {
-    server.middlewares.use((req, res, next) => {
-      const file = PLUGIN_FRAMES[(req.url ?? "").split("?")[0]!];
-      if (file === undefined) return next();
-      if (!existsSync(file)) {
-        res.statusCode = 404;
-        res.end(PLUGIN_FRAME_HINT);
-        return;
-      }
-      res.setHeader("content-type", "text/html; charset=utf-8");
-      res.setHeader("cache-control", "no-store");
-      res.end(readFileSync(file));
-    });
-  },
-  generateBundle() {
-    for (const [url, file] of Object.entries(PLUGIN_FRAMES)) {
-      if (!existsSync(file)) throw new Error(`${PLUGIN_FRAME_HINT} (${url})`);
-      this.emitFile({ type: "asset", fileName: url.slice(1), source: readFileSync(file) });
-    }
   },
 };
 
@@ -300,7 +264,7 @@ export default defineConfig(({ mode, command }) => {
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
     // build is not merely redundant but breaks the app outright.
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), pluginFrames, ...(isWeb ? [cspMeta] : [])],
+    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), ...(isWeb ? [cspMeta] : [])],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.

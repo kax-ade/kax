@@ -36,7 +36,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
           // the window, and a field drawn with it would read as a slightly different depth in a
           // dialog than on a card. A wash has no such asymmetry by construction. That is a property
           // of how the value is derived rather than a floor the resolver guarantees.
-          `surface-pop flex h-9 w-full rounded-md bg-accent px-3 py-1 text-base shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 md:text-sm`,
+          `flex h-9 w-full rounded-md bg-accent px-3 py-1 text-base shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 md:text-sm`,
           className
         )}
         ref={ref}

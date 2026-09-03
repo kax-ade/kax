@@ -79,12 +79,10 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    * the change rather than discovered after it; `builtins.test.ts` holds the floor.
    */
   const raised = resolveRaisedSurface(p);
-  const surface = resolveSurface(theme);
   return {
     "--radius": theme.radius,
     "--control-h": d.controlH,
     "--row-py": d.rowPy,
-    ...surface,
 
     "--background": p.bg,
     "--foreground": p.fg,
@@ -109,29 +107,5 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
 
     "--color-ok": p.ok,
     "--color-warn": p.warn,
-  };
-}
-
-/**
- * The three surface tokens, from `theme.surface`.
- *
- * `--surface-border-width` and `--shadow-pop` are consumed by the `.surface-pop` component class in
- * `styles.css`, which every raised primitive carries (buttons, fields, menus, dialogs, the card
- * panels). Their defaults are what makes the class inert for every theme that does not opt in: a
- * `0px` border is no border, and `0 0 #0000` is the shadow Tailwind itself uses for "none" -- the
- * keyword `none` is not a value the `box-shadow` list the utilities build can hold.
- *
- * `--surface-style` is `pop` or `flat` and is mirrored to `data-surface` on `<html>` by `apply.ts`.
- * The shadow rule is gated on that attribute rather than on the class alone, because a Tailwind
- * `shadow-*` utility and this class would otherwise fight over `box-shadow` in every theme: the gate
- * is what keeps the built-ins pixel-identical while letting the pop theme win where it applies.
- */
-export function resolveSurface(theme: Pick<Theme, "surface">): Record<string, string> {
-  const width = theme.surface?.borderWidth;
-  const offset = theme.surface?.popShadow;
-  return {
-    "--surface-border-width": width ?? "0px",
-    "--shadow-pop": offset ? `${offset} ${offset} 0 0 var(--border)` : "0 0 #0000",
-    "--surface-style": width || offset ? "pop" : "flat",
   };
 }

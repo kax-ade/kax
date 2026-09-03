@@ -28,27 +28,4 @@ describe("ThemeSchema", () => {
     const { accent, ...rest } = VALID.light;
     expect(safeDecodeTheme({ ...VALID, light: rest }).success).toBe(false);
   });
-
-  it("accepts optional recommended fonts and a surface block, and round-trips them", () => {
-    const themed = {
-      ...VALID,
-      fonts: { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" },
-      surface: { borderWidth: "2px", popShadow: "4px" },
-    };
-    expect(ThemeSchema.parse(themed)).toEqual(themed);
-    // Either block may name only some of its fields.
-    expect(safeDecodeTheme({ ...VALID, fonts: { mono: "Space Mono" } }).success).toBe(true);
-    expect(safeDecodeTheme({ ...VALID, surface: { popShadow: "3px" } }).success).toBe(true);
-  });
-
-  it("rejects an empty font family, and any surface length that is not plain px or rem", () => {
-    expect(safeDecodeTheme({ ...VALID, fonts: { body: "" } }).success).toBe(false);
-    // These two are interpolated into a `box-shadow`, so the schema is the boundary that keeps a
-    // CSS expression out of the token -- `radius` above stays permissive for existing user files.
-    for (const borderWidth of ["", "2", "2em", "calc(1px + 1px)", "var(--x)", "-2px"]) {
-      expect(safeDecodeTheme({ ...VALID, surface: { borderWidth } }).success, borderWidth).toBe(false);
-    }
-    expect(safeDecodeTheme({ ...VALID, surface: { popShadow: "4px 4px 0 0 red" } }).success).toBe(false);
-    expect(safeDecodeTheme({ ...VALID, surface: { borderWidth: "0.125rem", popShadow: "4px" } }).success).toBe(true);
-  });
 });

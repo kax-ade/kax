@@ -3,7 +3,7 @@ import { gotoScenario } from "./_ready";
 import type { Locator, Page } from "@playwright/test";
 
 /**
- * **The workspace nav, and the four pages it opens**, in a real workbench.
+ * **The workspace nav, and the three pages it opens**, in a real workbench.
  *
  * `WorkspaceNav.test.tsx` and `WorkspacePageHost.test.tsx` already pin the route: which row opens
  * which page, `aria-current`, the second press that closes, Escape. What they cannot see is the
@@ -40,7 +40,6 @@ test("each row opens its page in the editor area, beside a chat list that keeps 
 
   for (const [label, id] of [
     ["Search", "search"],
-    ["Plugin Store", "plugins"],
     ["Settings", "settings"],
     ["Members", "members"],
   ] as const) {

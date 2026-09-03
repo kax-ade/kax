@@ -1,9 +1,0 @@
-{
-  "asset-studio": {
-    "entry": "asset-studio.html",
-    "upstream": "dsh-game-asset-studio/client"
-  },
-  "desktop-pet": {
-    "entry": "desktop-pet.html"
-  }
-}

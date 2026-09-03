@@ -7,7 +7,6 @@ import type {
   MachineModelHarvest,
   MachineModelDefault,
   MachineModelVersion,
-  MachinePluginStateMsg,
   MachineProvider,
   MentionRef,
   MachineProviderVersion,
@@ -54,11 +53,6 @@ import {
  */
 import { t as translate } from "../i18n/index.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
-import {
-  clearAllMachinePlugins as clearAllMirroredMachinePlugins,
-  clearMachinePlugins as clearMirroredMachinePlugins,
-  setMachinePlugins as mirrorMachinePlugins,
-} from "../workbench/pluginRegistry.js";
 import type { RelayUser, SendFailure, SessionState } from "./store.js";
 import { selectActiveServer, selectLocalMachineId, type ActiveScope, type ContextId } from "./context.js";
 import {
@@ -175,23 +169,6 @@ export interface MachineModelsSnapshot {
    * has configured. See `MachineModelDefaultsField`.
    */
   modelDefaults: readonly MachineModelDefault[] | undefined;
-}
-
-/**
- * One machine's whole plugin roster, from one reading of `machine.plugins.result`.
- *
- * Every bundled plugin this build ships, joined against whether each is enabled on this machine --
- * the same join `crates/cadred/src/plugins.rs::PluginsStore::list` performs, echoed back rather
- * than recomputed here.
- */
-export interface MachinePluginsSnapshot {
-  plugins: readonly MachinePluginStateMsg[];
-}
-
-/** One plugin's configured settings on a machine: values, and which secrets are set (never their values). */
-export interface PluginConfigSnapshot {
-  values: Readonly<Record<string, string>>;
-  secretsSet: readonly string[];
 }
 
 /**
@@ -624,44 +601,6 @@ export interface Controller {
     vendor: Vendor,
     profileId: string,
   ): Promise<DiscoveredProviderModels>;
-  /**
-   * Every plugin this build bundles, and whether each is enabled on `machineId`.
-   *
-   * Mirrors {@link readMachineModels}: a command rather than a roster read, because a plugin's
-   * enable state is a setting somebody is editing on the Machine Settings -> Plugins page, so it
-   * has to be askable again after a write and it has to work over a relay where `daemon.info` is
-   * never answered.
-   */
-  readMachinePlugins(machineId: string): Promise<MachinePluginsSnapshot>;
-  /**
-   * Turn one plugin on or off for `machineId`, and return the roster after the change.
-   *
-   * The daemon answers with the state *after* the write (`crates/cadred/src/plugins.rs::answer`),
-   * so a caller never has to re-read to learn what it now has. Disabling never discards the
-   * plugin's own configuration or data -- it only stops the daemon from routing a `plugin.call` to
-   * it and stops this client from offering its contributions anywhere else in the product.
-   */
-  setMachinePluginEnabled(
-    machineId: string,
-    pluginId: string,
-    enabled: boolean,
-  ): Promise<MachinePluginsSnapshot>;
-  /**
-   * Read one plugin's settings on `machineId` -- the ones its manifest declares (`settings`), as the
-   * Plugin Store's form shows them. Secrets come back as names only; the daemon never sends a value.
-   */
-  readPluginConfig(machineId: string, pluginId: string): Promise<PluginConfigSnapshot>;
-  /**
-   * Write one plugin's settings and return the state after the write. `values` replaces every
-   * non-secret setting it names (empty clears); a secret in `secrets` is set to the string given or
-   * cleared with `null`, and one not named is kept -- the form never holds the current secret.
-   */
-  writePluginConfig(
-    machineId: string,
-    pluginId: string,
-    values: Readonly<Record<string, string>>,
-    secrets?: Readonly<Record<string, string | null>>,
-  ): Promise<PluginConfigSnapshot>;
   /**
    * Fetch one page of transcript **older** than what this client holds, and fold it into
    * `store.history`.
@@ -1593,10 +1532,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // the redial builds.
     disposeFanoutReconciler();
     fanoutTransport = undefined;
-    // Every roster was one connection's answer, and so was every failure to give one. Forgotten
-    // together, so the redial re-asks from nothing known: a plugin installed during the outage is
-    // seen, and a read that failed against the socket we lost is not held against the next one.
-    forgetAllMachinePlugins();
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
@@ -1715,10 +1650,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // and asked afresh; carrying the old question would make its row spin from the instant the
     // registry calls it online again, before anything had asked it anything.
     store.getState().settleSessionList(machineId);
-    // And what it said about its plugins, for the same reason. `failPendingForMachine` below rejects
-    // the read still on the wire, which would otherwise land a `failed` marker for a machine that has
-    // simply left - the one state that refuses to ask again when it comes back.
-    forgetMachinePlugins(machineId);
     // And what this client was still waiting to hear from it. See `failPendingForMachine`.
     failPendingForMachine(machineId);
   }
@@ -2378,336 +2309,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
-   * The `machine.plugins` reads and writes in flight, by `requestId`.
-   *
-   * Its own map for the reason {@link pendingModels} is not a second use of `pendingAdd`: the two
-   * families settle on different result types, and one map holding both would need a discriminant
-   * at every use to recover a fact the caller already knew.
-   *
-   * Its own `seq`/`applied` pair rather than sharing {@link modelsIssued}/{@link modelsApplied}:
-   * those guard the **models** roster specifically, and a plugin roster is unrelated data -- sharing
-   * the counter would let a `machine.plugins` write silently supersede a `machine.models` read that
-   * is still in flight, which is not a race these two ever have.
-   */
-  const pendingPlugins = new Map<string, Pending<MachinePluginsSnapshot> & { seq: number }>();
-  let pluginsIssued = 0;
-  const pluginsApplied = new Map<string, number>();
-  const pluginRevisions = new Map<string, number>();
-
-  /** Apply one roster in issue order to both copies the workbench reads. */
-  function applyPlugins(
-    machineId: string,
-    snapshot: MachinePluginsSnapshot,
-    seq: number,
-    revision: number | undefined,
-  ) {
-    if (revision !== undefined) {
-      if ((pluginRevisions.get(machineId) ?? -1) > revision) return;
-      pluginRevisions.set(machineId, revision);
-      pluginsApplied.set(machineId, Math.max(pluginsApplied.get(machineId) ?? 0, seq));
-    } else {
-      if ((pluginsApplied.get(machineId) ?? 0) >= seq) return;
-      pluginsApplied.set(machineId, seq);
-    }
-    store.getState().setMachinePlugins(machineId, snapshot.plugins);
-    mirrorMachinePlugins(machineId, snapshot.plugins);
-    pluginRoster.set(machineId, { phase: "known" });
-  }
-
-  /**
-   * Settle this window's request, or apply a daemon broadcast naming its machine.
-   *
-   * A result without either identity remains unusable and is ignored for compatibility with the
-   * original response shape. New daemons include `machineId` on every result and omit `requestId`
-   * only on the post-write broadcast sent to the other local windows.
-   */
-  function settlePlugins(
-    requestId: string | undefined,
-    reportedMachineId: string | undefined,
-    revision: number | undefined,
-    snapshot: MachinePluginsSnapshot,
-  ) {
-    if (requestId === undefined) {
-      // An unsolicited legacy result has no globally comparable order, so applying it could let a
-      // stale window overwrite a newer correlated write. New daemons broadcast both fields.
-      if (reportedMachineId !== undefined && revision !== undefined) {
-        applyPlugins(reportedMachineId, snapshot, ++pluginsIssued, revision);
-      }
-      return;
-    }
-    const entry = pendingPlugins.get(requestId);
-    if (!entry) return;
-    pendingPlugins.delete(requestId);
-    clearTimeout(entry.timer);
-    if (reportedMachineId !== undefined && reportedMachineId !== entry.machineId) {
-      entry.reject(new Error(
-        `machine.plugins.result named ${reportedMachineId}, expected ${entry.machineId}`,
-      ));
-      return;
-    }
-    // Written onto the roster as well as handed to the caller, guarded by issue order rather than
-    // arrival, for the reason `settleModels` guards `modelsApplied`: a read issued before a write
-    // can resolve after it, and applying it unconditionally would put the pre-write roster back.
-    applyPlugins(entry.machineId, snapshot, entry.seq, revision);
-    entry.resolve(snapshot);
-  }
-
-  const pendingPluginConfig = new Map<string, Pending<PluginConfigSnapshot> & { pluginId: string }>();
-
-  function askPluginConfig(
-    machineId: string,
-    pluginId: string,
-    what: string,
-    command: (requestId: string) => ClientCommandMsg,
-  ): Promise<PluginConfigSnapshot> {
-    return new Promise<PluginConfigSnapshot>((resolve, reject) => {
-      const requestId = nextRequestId();
-      const timer = setTimeout(() => {
-        pendingPluginConfig.delete(requestId);
-        reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
-      pendingPluginConfig.set(requestId, { resolve, reject, timer, machineId, pluginId });
-      if (!engine.send(command(requestId))) {
-        pendingPluginConfig.delete(requestId);
-        clearTimeout(timer);
-        reject(new Error(`${what} was not sent: no connection to this machine`));
-      }
-    });
-  }
-
-  function settlePluginConfig(event: Extract<DaemonEventMsg, { type: "machine.plugins.config.result" }>): void {
-    if (event.requestId === undefined) return;
-    const entry = pendingPluginConfig.get(event.requestId);
-    if (!entry) return;
-    pendingPluginConfig.delete(event.requestId);
-    clearTimeout(entry.timer);
-    if (event.machineId !== entry.machineId || event.pluginId !== entry.pluginId) {
-      entry.reject(new Error(
-        `machine.plugins.config.result named ${event.machineId}/${event.pluginId}, expected ${entry.machineId}/${entry.pluginId}`,
-      ));
-      return;
-    }
-    entry.resolve({ values: event.values, secretsSet: event.secretsSet });
-  }
-
-  /** A refused or failed `machine.plugins.config` command. See {@link failPlugins}. */
-  function failPluginConfig(requestId: string, reason: string): boolean {
-    const entry = pendingPluginConfig.get(requestId);
-    if (!entry) return false;
-    pendingPluginConfig.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.reject(new Error(reason));
-    return true;
-  }
-
-  /** A refused or failed `machine.plugins` command. See {@link failModels}. */
-  function failPlugins(requestId: string, reason: string): boolean {
-    const entry = pendingPlugins.get(requestId);
-    if (!entry) return false;
-    pendingPlugins.delete(requestId);
-    clearTimeout(entry.timer);
-    entry.reject(new Error(reason));
-    return true;
-  }
-
-  function askPlugins(
-    machineId: string,
-    what: string,
-    command: (requestId: string) => ClientCommandMsg,
-  ): Promise<MachinePluginsSnapshot> {
-    return new Promise<MachinePluginsSnapshot>((resolve, reject) => {
-      const requestId = nextRequestId();
-      const timer = setTimeout(() => {
-        pendingPlugins.delete(requestId);
-        reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
-      pendingPlugins.set(requestId, { resolve, reject, timer, machineId, seq: ++pluginsIssued });
-      if (!engine.send(command(requestId))) {
-        pendingPlugins.delete(requestId);
-        clearTimeout(timer);
-        reject(new Error(`${what} was not sent: no connection to this machine`));
-      }
-    });
-  }
-
-  /**
-   * How far this controller has got with each machine's plugin roster.
-   *
-   * A machine with no entry has never been asked (or has been forgotten and may be asked again);
-   * the three phases are what happened to the asking:
-   *
-   * - `pending` -- a `machine.plugins.read` is on the wire. Holds the promise, so a second appearance
-   *   of the same machine - and an explicit {@link Controller.readMachinePlugins} racing it - joins
-   *   that request instead of issuing a duplicate.
-   * - `known` -- a roster has been applied to the store and to `pluginRegistry`. Nothing asks again
-   *   until the machine leaves or the connection does.
-   * - `failed` -- the read did not arrive: refused on send, timed out, or answered with an error.
-   *   Held rather than cleared, because {@link reconcileMachinePlugins} runs on **every** store
-   *   update - clearing it would re-ask on the next transcript line, and a machine that cannot
-   *   answer would be asked hundreds of times a minute. The retry is an edge (the machine coming
-   *   back online, or a reconnect), not a poll.
-   */
-  type PluginRosterState =
-    | { phase: "pending"; read: Promise<MachinePluginsSnapshot> }
-    | { phase: "known" }
-    | { phase: "failed" };
-  const pluginRoster = new Map<string, PluginRosterState>();
-  /** Prevent a synchronous store notification during teardown from re-reading the old socket. */
-  let suppressPluginReconcile = false;
-
-  /**
-   * Read `machineId`'s plugin roster, or join the read already in flight for it.
-   *
-   * The one path both the automatic read and {@link Controller.readMachinePlugins} take, so a
-   * Settings page opened while the automatic read is still on the wire is handed *that* request's
-   * promise and settles with it, rather than issuing a second command for the same answer. Only a
-   * `pending` entry is shared: a roster that is already `known` is re-read on demand, because
-   * Settings asking again is a refresh and must reach the daemon.
-   */
-  function ensureMachinePlugins(machineId: string): Promise<MachinePluginsSnapshot> {
-    const held = pluginRoster.get(machineId);
-    if (held?.phase === "pending") return held.read;
-    const read = askPlugins(machineId, `machine.plugins.read ${machineId}`, (requestId) => ({
-      type: "machine.plugins.read",
-      machineId,
-      requestId,
-    }));
-    const entry: PluginRosterState = { phase: "pending", read };
-    pluginRoster.set(machineId, entry);
-    /*
-      Only the failure is recorded from here; the success is recorded by `settlePlugins`, at the
-      instant a roster is actually applied. And it is recorded only while this read is still the
-      machine's own: `forgetMachinePlugins` deletes the entry synchronously when the machine goes,
-      and this handler runs a microtask later - without the identity check it would put a `failed`
-      marker back for a machine that has just gone offline, which is exactly the state that would
-      then refuse to ask again when it came back.
-
-      This also handles the rejection, so an automatic read that nobody awaited cannot surface as an
-      unhandled one. An explicit caller attaches its own handler to the same promise.
-    */
-    read.catch(() => {
-      if (pluginRoster.get(machineId) === entry) pluginRoster.set(machineId, { phase: "failed" });
-    });
-    return read;
-  }
-
-  /** Forget everything learned or attempted about one machine's roster, so its return re-asks. */
-  function forgetMachinePlugins(machineId: string): void {
-    pluginRoster.delete(machineId);
-    // A daemon's revision counter belongs to its current process, not to the machine forever. A
-    // machine that leaves the pool may return after its daemon restarted at revision zero; keeping
-    // the old high-water mark would discard that fresh roster and every write until the new daemon
-    // happened to count past the old process.
-    pluginRevisions.delete(machineId);
-    store.getState().clearMachinePlugins(machineId);
-    clearMirroredMachinePlugins(machineId);
-  }
-
-  /** The same, for every machine: the connection that answered is gone. */
-  function forgetAllMachinePlugins(): void {
-    suppressPluginReconcile = true;
-    try {
-      pluginRoster.clear();
-      // The next connection may terminate at a newly started daemon whose revision counter begins
-      // at zero. Revisions are comparable only inside one connection generation.
-      pluginRevisions.clear();
-      store.getState().clearAllMachinePlugins();
-      clearAllMirroredMachinePlugins();
-      localMachineIdSettled = false;
-    } finally {
-      suppressPluginReconcile = false;
-    }
-  }
-
-  /**
-   * Whether a command addressed to `machineId` has anywhere to go *right now*.
-   *
-   * Outside fan-out the engine holds one connection and `connection === "connected"` is the whole
-   * answer. Inside it, the registry publishes a machine as online well before the pool has dialled
-   * it, and a send to an undialled machine is refused - which would mark the machine `failed` and
-   * leave it that way until its next online edge, having waited out a dial that was seconds away.
-   */
-  function machinePluginsReachable(_machineId: string): boolean {
-    const state = store.getState();
-    return state.contexts.get(state.active.contextId)?.kind === "local"
-      && fanoutTransport === undefined;
-  }
-
-  /**
-   * Ask every online machine for its plugin roster, once.
-   *
-   * Driven by a store subscription rather than by any one arrival path, because the paths a machine
-   * row can enter application state by are several and only the store sees them all: `daemon.info`
-   * upgrading the local row, `registry.machine.online` and the relay's `GET /machines` (both applied
-   * by `AppShell`, not by this file), a context switch, a scenario seed. What they have in common is
-   * the row, so the row is what this watches.
-   *
-   * **Settings is deliberately not the trigger.** The roster is what `pluginRegistry` answers
-   * `unknown` from until it lands, and a workbench restoring a plugin tab at boot has to wait on
-   * that answer - so a read that only happened when somebody opened Machine Settings left restored
-   * tabs frameless until they did.
-   *
-   * Runs on every store update, which includes every transcript line, so the phase map above is the
-   * whole of the cost in the steady state: one `Map` lookup per online machine, no allocation, and
-   * no command.
-   */
-  function reconcileMachinePlugins(): void {
-    if (disposed || suppressPluginReconcile) return;
-    const state = store.getState();
-    /*
-      A machine that has gone offline - or left the roster outright - forgets what was learned about
-      it and what failed. Its return is then a genuine edge that asks again: the roster it had may
-      be stale (a plugin installed while it was away), and a read that failed against the connection
-      it lost must not be held against the connection it comes back on.
-    */
-    for (const machineId of [...pluginRoster.keys()]) {
-      if (state.machines.get(machineId)?.online !== true) forgetMachinePlugins(machineId);
-    }
-    if (state.connection !== "connected") return;
-    for (const machine of state.machines.values()) {
-      if (!machine.online || pluginRoster.has(machine.machineId)) continue;
-      /*
-        The local row before `daemon.info.result` has landed is a placeholder that does not yet know
-        its own id: `LOCAL_MACHINE` claims `"local"`, and a daemon bound to a relay renames itself
-        after that binding. Asking now would spend a round trip filing the answer under an id that
-        is about to be replaced - and would mirror it into `pluginRegistry` under a name no restored
-        tab refers to. One result later the row states its id and this asks once, correctly. A
-        daemon that really is `"local"` (never bound) says so in that same result.
-      */
-      if (machine.machineId === LOCAL_MACHINE.machineId && !localMachineIdSettled) continue;
-      if (!machinePluginsReachable(machine.machineId)) continue;
-      void ensureMachinePlugins(machine.machineId);
-    }
-  }
-
-  /**
-   * Whether `daemon.info.result` has told us the local daemon's own id. See the guard in
-   * {@link reconcileMachinePlugins}; cleared with the connection that answered.
-   */
-  let localMachineIdSettled = false;
-
-  /**
-   * The single driver of {@link reconcileMachinePlugins}.
-   *
-   * One subscription for the whole controller rather than one per machine or one per arrival path,
-   * because the reconciler is written to be idempotent and cheap: it re-derives everything from the
-   * store on each notification and the phase map absorbs the repeats. Registered here, beside the
-   * state it reads, so the two cannot drift apart; released in {@link Controller.dispose}, which is
-   * the only thing that may stop it - a disconnect must *keep* watching, since the row going offline
-   * is what forgets a machine's roster.
-   */
-  const unsubscribePlugins = store.subscribe(() => reconcileMachinePlugins());
-  /*
-    And once for the state that is already there, which no subscription will ever announce. A
-    controller built over a store that was seeded first - a scenario, a restored context, a second
-    controller over a live store in a test - would otherwise ask nothing until something unrelated
-    happened to notify. Safe to run this early: every map it touches is initialised above it, and a
-    store that is not yet `connected` (the ordinary case at construction) returns from it having sent
-    nothing.
-  */
-  reconcileMachinePlugins();
-
-  /**
    * Give up on every request still waiting for a machine that has left the fan-out pool.
    *
    * Called from {@link forgetMachine}, which is where "this machine is gone" is decided, and it is
@@ -2739,16 +2340,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function failPendingForMachine(machineId: string): void {
     const reason = `${machineId} left the machine pool before it answered`;
     const maps: Map<string, Pending<any>>[] =
-      [
-        pendingAdd,
-        pendingModels,
-        pendingName,
-        pendingProviders,
-        pendingPlugins,
-        pendingPluginConfig,
-        pendingDiscovery,
-        pendingHistory,
-      ];
+      [pendingAdd, pendingModels, pendingName, pendingProviders, pendingDiscovery, pendingHistory];
     for (const map of maps) {
       // Snapshotted rather than iterated live. Deleting the *current* entry mid-iteration is
       // defined behaviour for a `Map`, so this is not fixing a bug - it removes the need for the
@@ -2929,12 +2521,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         reported: event.reported,
       });
     }
-    if (event.type === "machine.plugins.result") {
-      settlePlugins(event.requestId, event.machineId, event.revision, { plugins: event.plugins });
-    }
-    if (event.type === "machine.plugins.config.result") {
-      settlePluginConfig(event);
-    }
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
     }
@@ -3002,12 +2588,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // And the discovery command, which rides the same sentinel and needs the same claim:
           // every way an endpoint can decline arrives here, and unclaimed it would be filed as a
           // version-control failure and take every pending folder registration down with it.
-          || failDiscovery(event.requestId, reason)
-          // The plugin roster's own pair, riding the same sentinel for the same reason
-          // (`crates/cadred/src/plugins.rs::answer`, e.g. an unknown plugin id or a non-owner
-          // write): unclaimed, it would be filed as a version-control failure too.
-          || failPlugins(event.requestId, reason)
-          || failPluginConfig(event.requestId, reason));
+          || failDiscovery(event.requestId, reason));
       const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
       // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
       // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
@@ -3408,14 +2989,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           store.getState().settleSessionList(LOCAL_MACHINE.machineId);
           store.getState().awaitSessionList(machineId);
         }
-        /*
-          **Before** the write, not after: `setMachines` publishes synchronously, so the reconciler
-          runs inside the call below and would find the flag still false - skipping the very row the
-          result has just named, and then waiting for some unrelated store update to come back to it.
-          Set here rather than at the top of the handler because this branch is where the id is
-          actually adopted; a result for a context that has gone has told this client nothing.
-        */
-        localMachineIdSettled = true;
         store.getState().setMachines([{
           ...LOCAL_MACHINE,
           machineId,
@@ -3744,9 +3317,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // See `singleMachineDial`. Cleared here rather than only on the next dial, so an answer arriving
     // after the teardown cannot be credited to a machine this controller is no longer talking to.
     singleMachineDial = undefined;
-    // Same as the drop path above: the rosters and the failures belonged to the connection being
-    // handed back, and a switch to another relay must not inherit either.
-    forgetAllMachinePlugins();
     // The workspace list belonged to the connection being let go. A retry timer for it would fire
     // against a controller with no active relay, where `refreshOrgTree` can only clear the tree -
     // and it would outlive the connection that armed it.
@@ -4234,52 +3804,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         requestId,
       }));
     },
-    readMachinePlugins(machineId) {
-      if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
-      }
-      // Through the shared path rather than straight to `askPlugins`: a Settings page opened while
-      // the automatic read is still on the wire settles with *that* request instead of issuing a
-      // second command for the same answer. A roster already `known`, or one that `failed`, is still
-      // re-read here - Settings asking again is a refresh and has to reach the daemon.
-      return ensureMachinePlugins(machineId);
-    },
-    setMachinePluginEnabled(machineId, pluginId, enabled) {
-      if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
-      }
-      return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, (requestId) => ({
-        type: "machine.plugins.setEnabled",
-        machineId,
-        pluginId,
-        enabled,
-        requestId,
-      }));
-    },
-    readPluginConfig(machineId, pluginId) {
-      if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
-      }
-      return askPluginConfig(machineId, pluginId, `machine.plugins.config.read ${machineId}`, (requestId) => ({
-        type: "machine.plugins.config.read",
-        machineId,
-        pluginId,
-        requestId,
-      }));
-    },
-    writePluginConfig(machineId, pluginId, values, secrets) {
-      if (!machinePluginsReachable(machineId)) {
-        return Promise.reject(new Error("Plugins are only available for the local machine."));
-      }
-      return askPluginConfig(machineId, pluginId, `machine.plugins.config.write ${machineId}`, (requestId) => ({
-        type: "machine.plugins.config.write",
-        machineId,
-        pluginId,
-        values: { ...values },
-        ...(secrets === undefined ? {} : { secrets: { ...secrets } }),
-        requestId,
-      }));
-    },
     discoverProviderModels(machineId, vendor, profileId) {
       return new Promise<DiscoveredProviderModels>((resolve, reject) => {
         const requestId = nextRequestId();
@@ -4497,7 +4021,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       cancelReconnect();
       cancelOrgRetry();
       unsubscribeStatus?.();
-      unsubscribePlugins();
       lastConnect = undefined;
       pendingResume.clear();
       pendingPtyResume.clear();

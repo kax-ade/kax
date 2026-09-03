@@ -13,13 +13,6 @@ import { SessionHistoryCmd } from "./history.js";
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
 import {
-  MachinePluginsConfigReadCmd,
-  MachinePluginsConfigWriteCmd,
-  MachinePluginsReadCmd,
-  MachinePluginsSetEnabledCmd,
-  PluginCall,
-} from "./plugins.js";
-import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
 } from "./shell.js";
@@ -882,13 +875,6 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // the dead-end scroll-up they have today rather than seeing a broken one.
   SessionHistoryCmd,
   RequestCancel,
-  // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
-  // client that gets no `machine.plugins.result` learns this machine has no plugin roster.
-  MachinePluginsReadCmd,
-  MachinePluginsSetEnabledCmd,
-  MachinePluginsConfigReadCmd,
-  MachinePluginsConfigWriteCmd,
-  PluginCall,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.
   BinaryEnvelope,

@@ -1326,14 +1326,13 @@ describe("theme slice", () => {
     const store = createSessionStore();
     expect(store.getState().themeId).toBe("quiet-editorial");
     expect(store.getState().themeMode).toBe("system");
-    // No user themes until the disk answers; the built-ins are not stored here at all.
-    expect(store.getState().userThemes).toEqual([]);
+    expect(store.getState().availableThemes).toEqual([]);
 
-    store.getState().setUserThemes(BUILTIN_THEMES);
+    store.getState().setAvailableThemes(BUILTIN_THEMES);
     store.getState().setThemeId("warm-refined");
     store.getState().setThemeMode("dark");
 
-    expect(store.getState().userThemes).toHaveLength(3);
+    expect(store.getState().availableThemes).toHaveLength(3);
     expect(store.getState().themeId).toBe("warm-refined");
     expect(store.getState().themeMode).toBe("dark");
   });

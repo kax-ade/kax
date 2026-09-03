@@ -19,16 +19,8 @@
  * CI does not compile here at all: one job builds the binary and publishes it, and the rest are
  * handed `CADRE_TEST_BINARY`. See `.github/workflows/ci.yml`.
  */
-import { spawnSync } from "node:child_process";
 import { buildCadreBinary } from "./rust-daemon.js";
 
 export default function globalSetup(): void {
   buildCadreBinary();
-  buildPluginFrame();
-}
-
-/** `dist-plugin/*.html`: the vite dev server serves them and the plugin pane and widgets load them. */
-function buildPluginFrame(): void {
-  const result = spawnSync("node", ["scripts/build-plugin-frames.mjs"], { stdio: "inherit" });
-  if (result.status !== 0) throw new Error(`the plugin frames did not build (exit ${result.status})`);
 }

@@ -200,17 +200,6 @@ export const session = {
     doneMarked: "已标记为完成。",
     doneCleared: "已回到列表中。",
     undo: "撤销",
-    plugins: "插件",
-    pluginsNone: "此机器上没有已启用的插件。",
-    managePlugins: "管理插件…",
-  },
-
-  pet: {
-    waiting: "等待你的批准",
-    error: "出了点问题",
-    sleeping: "呼……呼……",
-    done: "搞定！",
-    hide: "隐藏宠物",
   },
 
   archivedSessionView: {

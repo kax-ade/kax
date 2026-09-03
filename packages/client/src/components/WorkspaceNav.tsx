@@ -1,5 +1,5 @@
 /**
- * The four places the sidebar can send you, between the workspace title and the chat list.
+ * The three places the sidebar can send you, between the workspace title and the chat list.
  *
  * # Why it sits there
  *
@@ -16,7 +16,7 @@
  * settings modal used for its section nav, and the one `MachineSettingsModal` still uses for its.
  */
 
-import { Puzzle, Search, Settings, Users } from "lucide-react";
+import { Search, Settings, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -34,7 +34,6 @@ import {
  */
 const ROWS: { id: PlainWorkspacePageId; icon: LucideIcon; label: MessageKey }[] = [
   { id: "search", icon: Search, label: "workspace.nav.search" },
-  { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "settings", icon: Settings, label: "workspace.nav.settings" },
   { id: "members", icon: Users, label: "workspace.nav.members" },
 ];

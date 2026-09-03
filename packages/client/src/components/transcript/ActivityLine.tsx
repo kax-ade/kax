@@ -74,7 +74,7 @@ export function ActivityLine({
   const elapsed = useElapsed(activity.kind === "idle" ? undefined : activity.since);
 
   if (activity.kind === "idle") return null;
-  const phrase = activity.kind === "requires_action" ? t("session.agent.waiting") : describeActivity(t, activity);
+  const phrase = activity.kind === "requires_action" ? t("session.agent.waiting") : describe(t, activity);
   const thought = activity.kind === "running" ? activity.thought : undefined;
 
   return (
@@ -185,7 +185,7 @@ const VERB_KEYS = {
 } as const satisfies Record<ActivityVerb, { with: MessageKey; bare: MessageKey }>;
 
 /** The translated verb, and only that: the thought is rendered beside it, never through here. */
-export function describeActivity(t: TFunction, activity: SessionActivity): string {
+function describe(t: TFunction, activity: SessionActivity): string {
   if (activity.kind !== "running") return "";
   const keys = VERB_KEYS[activity.verb];
   return activity.target === undefined ? t(keys.bare) : t(keys.with, { target: activity.target });

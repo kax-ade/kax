@@ -4,7 +4,6 @@ import type { ThemeMode } from "./schema.js";
 import { resolveTheme, type Mode } from "./resolve.js";
 import { resolveFonts } from "./fonts.js";
 import { applyTheme } from "./apply.js";
-import { selectActiveTheme } from "./availableThemes.js";
 
 export function effectiveMode(mode: ThemeMode, prefersDark: boolean): Mode {
   if (mode === "system") return prefersDark ? "dark" : "light";
@@ -21,10 +20,7 @@ export function startThemeBootstrap(
   let lastKey = "";
   function apply(): void {
     const st = store.getState();
-    // Falls back to the first available theme when `themeId` names nothing -- a deleted user file,
-    // or a plugin theme whose plugin was just disabled. `themeId` itself is left as it is, so turning
-    // the plugin back on restores the choice without anyone re-picking it.
-    const theme = selectActiveTheme(st);
+    const theme = st.availableThemes.find((t) => t.id === st.themeId) ?? st.availableThemes[0];
     if (!theme) return;
     const mode = effectiveMode(st.themeMode, mql?.matches ?? false);
     const fonts = st.fonts;

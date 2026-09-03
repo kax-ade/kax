@@ -3,12 +3,14 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
+import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import type { Controller } from "../store/controller.js";
 
 const noop = () => ({}) as unknown as Controller;
 
 function renderModal(open: boolean, onClose = vi.fn()) {
   const store = createSessionStore();
+  store.getState().setAvailableThemes(BUILTIN_THEMES);
   render(
     <AppProvider value={{ store, controller: noop() }}>
       <SettingsModal open={open} onClose={onClose} />
@@ -51,6 +53,7 @@ describe("SettingsModal", () => {
    */
   it("follows a section change while it is already open, and otherwise keeps the rail's choice", () => {
     const store = createSessionStore();
+    store.getState().setAvailableThemes(BUILTIN_THEMES);
     const view = (open: boolean, section: SettingsSection) => (
       <AppProvider value={{ store, controller: noop() }}>
         <SettingsModal open={open} initialSection={section} onClose={vi.fn()} />
