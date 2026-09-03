@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
@@ -144,6 +144,45 @@ describe("the Node runtime section", () => {
       .toContain("did not match its published SHA-256");
     // Still offered: a failed download is a reason to try again, not to hide the button.
     expect((screen.getByLabelText("download node runtime") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  /**
+   * Another window installed or chose a Node: the daemon broadcast the new resolution and the
+   * controller wrote it onto the machine row. This window's section must not go on showing the
+   * old one -- and it re-reads rather than adopting the row, because the row has no CAS token.
+   */
+  it("reads again when the machine row's resolution moves under it", async () => {
+    const reads = vi.fn(async () => snapshot(NOTHING));
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    ], "local");
+    render(
+      <AppProvider value={{ store, controller: { readMachineNode: reads } as unknown as Controller }}>
+        <LocalDaemonProvider daemon={daemonStub()} onRunning={() => {}}>
+          <NodeRuntimeSettings />
+        </LocalDaemonProvider>
+      </AppProvider>,
+    );
+    expect((await status()).textContent).toBe("Node.js was not found on this machine.");
+    // Let the daemon status poll settle: its `undefined -> running` edge re-reads too, as the
+    // machine-name field's does, and that read is not the one under test.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const before = reads.mock.calls.length;
+
+    // The same resolution landing on the row is not news.
+    act(() => store.getState().setMachineNodeRuntime("local", { ...NOTHING }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reads.mock.calls.length).toBe(before);
+
+    // A different one is: the section asks again and shows what came back.
+    reads.mockImplementation(async () => snapshot(MANAGED, "v2"));
+    act(() => store.getState().setMachineNodeRuntime("local", MANAGED));
+    await waitFor(() => { expect(reads.mock.calls.length).toBe(before + 1); });
+    await waitFor(() => {
+      expect(screen.getByTestId("node-runtime-status").textContent)
+        .toBe("Using the downloaded Node v22.12.0 at /home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node");
+    });
   });
 
   it("renders nothing without a local daemon, or while the daemon has not answered", async () => {
