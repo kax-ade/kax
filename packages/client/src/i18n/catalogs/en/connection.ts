@@ -97,6 +97,22 @@ export const connection = {
    * count lives on the confirmation step rather than in the opening sentence: a number in prose is
    * read past, a number on the button you are about to press is not.
    */
+  /**
+   * `DaemonStoppedNotice` — the engine on this machine is not running. Same voice as `daemonUpdate`
+   * above: it is a fact about the engine and one thing to do about it, not an error page. The
+   * diagnosis of a failed start lives in Settings, which the second button opens.
+   */
+  daemonStopped: {
+    ariaLabel: "the engine on this machine is not running",
+    title: "The engine on this machine isn't running",
+    titleFailed: "The engine on this machine failed to start",
+    body: "Nothing can start or resume a session here until the cadre engine is running.",
+    start: "Start engine",
+    starting: "Starting…",
+    openSettings: "Open settings",
+    dismiss: "Dismiss",
+  },
+
   daemonUpdate: {
     ariaLabel: "engine version does not match this app",
     /*

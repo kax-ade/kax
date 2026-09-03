@@ -63,6 +63,17 @@ export const connection = {
     settingsNote: "该引擎由 {{engineCommit}}（{{engineDate}}）构建，本应用由 {{appCommit}} 构建。重启它即可加载本应用附带的构建。",
   },
 
+  daemonStopped: {
+    ariaLabel: "本机引擎未运行",
+    title: "本机引擎未运行",
+    titleFailed: "本机引擎启动失败",
+    body: "在 cadre 引擎运行之前，这里无法启动或恢复任何会话。",
+    start: "启动引擎",
+    starting: "正在启动…",
+    openSettings: "打开设置",
+    dismiss: "忽略",
+  },
+
   daemonUpdate: {
     ariaLabel: "引擎版本与本应用不一致",
     // 刻意不指明方向：引擎也可能比应用更新（例如单独升级过 CLI），此时"有更新的引擎在等待"是错的。

@@ -9,6 +9,7 @@ import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
+import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
@@ -496,6 +497,11 @@ export function AppShell() {
               is not the reader who opens Settings. */}
           <AppUpdateNotice />
           <DaemonUpdateNotice />
+          {/* The third thing the engine can need: to exist. In a relay workspace a stopped local
+              engine used to show nothing anywhere — every machine row drew, and the first sign was
+              a spawn that never started. Yields to `DaemonUnavailable` when that overlay is up, so
+              the two never say it twice. */}
+          <DaemonStoppedNotice hidden={showDaemonUnavailable} onOpenSettings={() => openSettings("connection")} />
           <SpawnFailureNotice />
           {/* One view, permanently visible (`workbench/views.tsx`), so there is no
               hidden-section state left for this column to explain. */}
