@@ -123,6 +123,8 @@ function seed(options: {
   session?: boolean;
   remote?: boolean;
   remotePermission?: "write" | "read" | "none";
+  /** Whether the relay says this viewer may manage the remote machine -- what installs there need. */
+  remoteManage?: boolean;
 } = {}) {
   const store = createSessionStore();
   if (options.remote) {
@@ -142,7 +144,10 @@ function seed(options: {
   }], options.remote ? SERVER.serverId : undefined);
   if (options.remote) {
     // The relay's own answer about this viewer's role on the machine, as `GET /machines/access` files it.
-    store.getState().setMachineAccess([{ machineId: "m-1", permission: options.remotePermission ?? "write" }], SERVER.serverId);
+    store.getState().setMachineAccess(
+      [{ machineId: "m-1", permission: options.remotePermission ?? "write", manage: options.remoteManage ?? true }],
+      SERVER.serverId,
+    );
   }
   if (options.session) {
     store.getState().applyEvent({ type: "session.list.result", sessions: [SESSION] });
@@ -626,7 +631,7 @@ describe("PluginStorePage", () => {
    * the page reads it, offers Install to a viewer the relay says may write, and sends the write
    * addressed to that machine.
    */
-  it("reads a remote machine's catalog in a relay context and installs on it for a viewer who may write", async () => {
+  it("reads a remote machine's catalog in a relay context and installs on it for a viewer who may manage it", async () => {
     openPluginStore();
     const store = seed({ plugins: [PLUGIN], remote: true });
     const write = vi.fn(async () => ({ plugins: [enabled(true)] }));
@@ -641,9 +646,14 @@ describe("PluginStorePage", () => {
     expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
   });
 
-  it("shows a remote machine's catalog read-only to a viewer the relay says may not write", async () => {
+  /**
+   * `write` is not enough on a remote machine: the daemon lets only the machine's *owner* turn a
+   * plugin on (`RelayPluginsHost`), and of the relay's verdicts `manage` is the one that tracks
+   * that. A workspace member who may write to the machine's sessions gets a read-only store.
+   */
+  it("shows a remote machine's catalog read-only to a viewer who may write but not manage it", async () => {
     openPluginStore();
-    mount(seed({ plugins: [PLUGIN], remote: true, remotePermission: "read" }));
+    mount(seed({ plugins: [PLUGIN], remote: true, remotePermission: "write", remoteManage: false }));
     const install = await screen.findByRole("button", { name: "Install Asset Studio" });
     expect((install as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Unavailable")).toBeDefined();

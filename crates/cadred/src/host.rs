@@ -263,7 +263,20 @@ impl DaemonHost {
         advertised: crate::models::AdvertisedModels,
     ) -> Self {
         if self.plugins.is_none() {
-            self.plugins = Some(Arc::new(crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone())));
+            // Built late, so whatever the earlier builders attached is carried across: a host
+            // assembled as `.with_node_runtime(..).with_models(..)` must answer `machine.node.*`
+            // exactly as one assembled the other way round.
+            let shared = crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone());
+            if let Some(studio) = &self.asset_studio {
+                shared.set_service(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID, Arc::new(studio.clone()));
+            }
+            if let Some(godot) = &self.godot_ui_design {
+                shared.set_service(crate::godot_ui_design::GODOT_UI_DESIGN_PLUGIN_ID, Arc::new(godot.clone()));
+            }
+            if let Some(node) = &self.node_runtime {
+                shared.set_node_runtime(Arc::clone(node));
+            }
+            self.plugins = Some(Arc::new(shared));
         }
         self.models = Some(store);
         self.advertised_models = advertised;
@@ -1102,6 +1115,46 @@ mod tests {
             matches!(events.as_slice(), [DaemonEvent::DaemonInfoResult(_)]),
             "expected exactly one daemon.info.result, got {events:?}"
         );
+    }
+
+    /// The builders may run in either order. A host assembled `.with_node_runtime(..).with_models(..)`
+    /// used to answer `machine.node.read` with silence: `with_models` built the shared plugin state
+    /// late and did not carry the runtime store across. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_node_runtime_attached_before_the_models_store_still_answers() {
+        let state = tempfile::tempdir().expect("state dir");
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let node = Arc::new(crate::node_runtime::NodeRuntimeStore::new(
+            state.path(),
+            Arc::new(crate::http::DaemonHttpTransport::new()),
+        ));
+        let host = DaemonHost::new(manager, None, Arc::new(info_stub), Arc::new(|| {}))
+            .with_node_runtime(node)
+            .with_models(
+                Arc::new(crate::models::ModelsStore::new(state.path())),
+                Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            );
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("window-a".into(), true, Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(
+            ClientCommand::MachineNodeReadCmd(cadre_protocol::generated::MachineNodeReadCmd {
+                r#type: "machine.node.read".to_string(),
+                machine_id: "m-1".to_string(),
+                request_id: Some("n-1".to_string()),
+            }),
+            &ctx,
+        );
+        // Answered off the read loop; the probes take a moment.
+        for _ in 0..200 {
+            if !replies.events.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let events = replies.events.lock().unwrap();
+        let [DaemonEvent::MachineNodeResult(result)] = events.as_slice() else { panic!("expected one node result, got {events:?}") };
+        assert_eq!(result.request_id.as_deref(), Some("n-1"));
     }
 
     #[test]
