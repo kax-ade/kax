@@ -130,15 +130,111 @@ describe("SessionPanel", () => {
     expect(screen.getByPlaceholderText("Type a message...")).toBeDefined();
   });
 
-  it("shows a Take over button for a session another process is running", () => {
-    const store = createSessionStore();
-    seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    // Named for what it *ends*. This is the take-over that kills a process, and its label says so
-    // rather than describing the session it produces.
-    fireEvent.click(screen.getByText(/Take over \(stops that process\)/));
-    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+  /**
+   * A session another process is running: the ordinary composer, locked, under **one line** that is
+   * itself the control, and a dialog before anything is stopped.
+   *
+   * The block this replaced stacked a sentence, a primary button and a caveat, and named the pid in
+   * the first and the third - the same fact twice, in two registers, a few lines apart. It also
+   * removed the composer altogether, so a reader looking for "why can I not type" found nothing to
+   * not type into. Now the field is there and disabled, the line says what is happening, and the
+   * caveat is said once, at the moment of deciding.
+   */
+  describe("a session another process is running", () => {
+    const occupiedSeed = (store: ReturnType<typeof createSessionStore>) =>
+      seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+
+    it("draws the composer disabled under one line, with no take-over button", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
+      const region = screen.getByRole("button", { name: /process 4821\) — click to take over/ });
+      // The cwd is what made the old sentence wrap; it belongs in the dialog beside the caveat.
+      expect(region.textContent).not.toMatch(/working in/);
+      expect(screen.queryByRole("button", { name: /^Take over/ })).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("asks before it stops anything, and Cancel sends nothing", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      const controller = noop();
+      render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
+      const dialog = screen.getByRole("dialog", { name: "Take over this conversation?" });
+      expect(dialog.textContent).toMatch(/Process 4821, working in \/x, is running it/);
+      expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(controller.takeover).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("sends one take-over on confirm and acknowledges it on the overlay", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      const controller = noop();
+      render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
+      // Named for what it *ends*. This is the take-over that stops a process, and its label says so
+      // rather than describing the session it produces.
+      fireEvent.click(screen.getByRole("button", { name: "Take over (stops process 4821)" }));
+      expect(controller.takeover).toHaveBeenCalledTimes(1);
+      expect(controller.takeover).toHaveBeenCalledWith("s-1");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      // ...and the region says so, and stays focusable: the dialog hands focus back to it, and a
+      // `disabled` button cannot take focus - `TakeKeyboardConfirm` learned the same thing. The
+      // guard against a second send lives in the dialog, whose confirm is now dead.
+      const region = screen.getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ });
+      expect(region.disabled).toBe(false);
+      expect(region.getAttribute("aria-busy")).toBe("true");
+      fireEvent.click(region);
+      const again = screen.getByRole("dialog");
+      const confirm = within(again).getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ });
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(confirm);
+      expect(controller.takeover).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * The question is about *this* occupancy. If the other process exits while the dialog is open,
+     * the session is no longer occupied and there is nothing to confirm - and the answer must not be
+     * kept for the next process that turns up, or a reader who never clicked would find the dialog
+     * already open over a conversation they have not looked at yet.
+     */
+    it("drops an open confirmation when the occupancy ends, and does not reopen it for the next one", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
+      expect(screen.getByRole("dialog")).toBeDefined();
+      const summary = store.getState().sessions.get("s-1")!;
+      act(() => {
+        store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: { ...summary, state: "dead" } });
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => {
+        store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: { ...summary, state: "occupied" } });
+      });
+      // Dialog first: an open modal hides the rest of the document from the role queries, so the
+      // overlay's absence would otherwise be reported as the failure rather than its cause.
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("button", { name: /click to take over/ })).toBeDefined();
+    });
+
+    /**
+     * Found but not identified: the line says *appears*, the dialog says CADRE will stop nothing,
+     * and the confirm is the bare verb - a label that named a process would promise one.
+     */
+    it("promises nothing for a process it cannot name", () => {
+      const store = createSessionStore();
+      seed(store, "occupied", { occupant: { kind: "unnamed", detail: "a codex process holds this conversation's writer lock" } });
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      const region = screen.getByRole("button", { name: /appears to be running this conversation — click to take over/ });
+      // The daemon's log line stays on the wire.
+      expect(region.textContent).not.toMatch(/writer lock/);
+      fireEvent.click(region);
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.textContent).toMatch(/close this conversation in that program first/i);
+      expect(dialog.textContent).not.toMatch(/stops process/i);
+      expect(within(dialog).getByRole("button", { name: "Take over" })).toBeDefined();
+    });
   });
 
   /**
@@ -413,9 +509,10 @@ describe("SessionPanel", () => {
     });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
-    expect(screen.getByText(/running this conversation right now \(process 4821/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Take over/ })).toBeTruthy();
-    expect(screen.queryByLabelText("Message")).toBeNull();
+    expect(screen.getByRole("button", { name: /\(process 4821\) — click to take over/ })).toBeTruthy();
+    // The composer is drawn, locked - not replaced, and not saying "no longer running".
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
+    expect(document.body.textContent).not.toMatch(/no longer running/i);
   });
 
   /**
@@ -818,10 +915,10 @@ describe("entering PTY mode", () => {
     panel(store, noop());
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
     expect(screen.queryByLabelText("terminal unavailable")).toBeNull();
-    const note = screen.getByRole("note", { name: "session occupied" });
-    expect(note.textContent).toMatch(/process 4821/);
-    expect(within(note).getByRole("button", { name: /take over/i })).toBeDefined();
-    expect(screen.getAllByRole("button", { name: /take over/i })).toHaveLength(1);
+    // One control, over the composer, and it names the process it is about.
+    const regions = screen.getAllByRole("button", { name: /take over/i });
+    expect(regions).toHaveLength(1);
+    expect(regions[0]!.textContent).toMatch(/process 4821/);
   });
 
   it("does not offer it to an observer, who may not change the binding", () => {
@@ -896,36 +993,36 @@ describe("saying why there is no terminal", () => {
 
   /**
    * An occupied session is **not** a terminal refusal, and the bar no longer says anything about
-   * it. The explanation and the take-over live in one block above the composer (`session occupied`),
-   * where a reader looks for "why can I not type here". This used to be asserted on the bar; it
-   * moved with the sentence, which is the point - moving a sentence must not be a way of deleting it.
+   * it. The explanation and the take-over live over the composer, where a reader looks for "why can
+   * I not type here". This used to be asserted on the bar; it moved with the sentence, which is the
+   * point - moving a sentence must not be a way of deleting it.
    */
-  it("names the process holding a session above the composer, once, and takes it over from there", () => {
+  it("names the process holding a session over the composer, once, and takes it over from there", () => {
     const store = createSessionStore();
     seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     const controller = noop();
     panel(store, controller);
 
     expect(note()).toBeNull();
-    const block = screen.getByRole("note", { name: "session occupied" });
-    // The pid, not a category. CADRE knows which process it is about to stop, so it says so - and
-    // it says where it is working, which is how a reader finds the window.
-    expect(block.textContent).toMatch(/process 4821, working in \/x/);
-    // Whole sentences a person can act on, not the daemon's log line.
-    expect(block.textContent).toMatch(/read-only here/);
-    expect(block.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
     // One control for one command. The bar's copy is gone, so a double guard has nothing to pair.
     expect(screen.getAllByRole("button", { name: /take over/i })).toHaveLength(1);
-    const button = within(block).getByRole("button", { name: /take over/i });
-    fireEvent.click(button);
+    const region = screen.getByRole("button", { name: /\(process 4821\) — click to take over/ });
+    fireEvent.click(region);
+    // The pid, not a category. CADRE knows which process it is about to stop, so it says so - and
+    // it says where it is working, which is how a reader finds the window.
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toMatch(/Process 4821, working in \/x/);
+    expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
+    fireEvent.click(within(dialog).getByRole("button", { name: /stops process 4821/ }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
-    // ...and it is acknowledged as sent rather than left looking clickable.
-    expect(within(block).getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ }).disabled).toBe(true);
+    // ...and it is acknowledged as sent on the region, which stays focusable for the dialog's
+    // focus restore (the guard against a second send is the dialog's dead confirm).
+    expect(screen.getByRole("button", { name: /Stopping that process/ }).getAttribute("aria-busy")).toBe("true");
   });
 
   /**
    * The sentence that prompted this whole distinction: a signal CADRE found but cannot attribute
-   * must not be described as one it can. It says *found*, and it does not promise to stop anything.
+   * must not be described as one it can. It says *appears*, and it does not promise to stop anything.
    *
    * And it says it in the catalog's words. `occupant.detail` is the daemon's own English, written
    * for a log line, and it used to be rendered here as the caveat - so the reader got "cannot tell
@@ -939,11 +1036,14 @@ describe("saying why there is no terminal", () => {
     });
     panel(store, noop());
     expect(note()).toBeNull();
-    const block = screen.getByRole("note", { name: "session occupied" });
-    expect(block.textContent).toMatch(/cannot tell which one/i);
-    expect(block.textContent).toMatch(/close this conversation in that program first/i);
-    expect(block.textContent).not.toMatch(/stops that process/i);
-    expect(block.textContent).not.toMatch(/writer lock/);
+    const region = screen.getByRole("button", { name: /appears to be running this conversation/i });
+    expect(region.textContent).not.toMatch(/writer lock/);
+    fireEvent.click(region);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toMatch(/cannot tell which one/i);
+    expect(dialog.textContent).toMatch(/close this conversation in that program first/i);
+    expect(dialog.textContent).not.toMatch(/stops process/i);
+    expect(dialog.textContent).not.toMatch(/writer lock/);
   });
 
   it.skipIf(PTY_GATED)("tells an observer it is their role, and does not offer them a takeover that would be refused", () => {
@@ -1076,11 +1176,9 @@ describe("saying why there is no terminal", () => {
     seed(store, "occupied", { vendor: "codex", mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     panel(store, noop());
     expect(note()).toBeNull();
-    const block = screen.getByRole("note", { name: "session occupied" });
-    expect(block.textContent).toMatch(/process 4821/);
+    const region = screen.getByRole("button", { name: /\(process 4821\) — click to take over/ });
     // Not a copy of the gate either: that is the banner this change removed.
-    expect(block.textContent).not.toMatch(/gated off for the CADRE Preview/i);
-    expect(within(block).getByRole("button", { name: /Take over \(stops that process\)/ })).toBeDefined();
+    expect(region.textContent).not.toMatch(/gated off for the CADRE Preview/i);
     // ...and the reader is still not invited to take over for a terminal they will not get.
     expect(openModeBadge().textContent).toMatch(/gated off for the CADRE Preview/i);
   });
@@ -1106,10 +1204,10 @@ describe("saying why there is no terminal", () => {
       unavailable: [{ vendor: "claude", reason: said }],
     }]);
     panel(store, noop());
-    const block = screen.getByRole("note", { name: "session occupied" });
-    expect(block.textContent).toMatch(/process 4821/);
-    expect(block.textContent).not.toMatch(/cannot run Claude at all/i);
-    expect(block.textContent).not.toContain(said);
+    const region = screen.getByRole("button", { name: /click to take over/ });
+    expect(region.textContent).toMatch(/process 4821/);
+    expect(region.textContent).not.toMatch(/cannot run Claude at all/i);
+    expect(document.body.textContent).not.toContain(said);
   });
 
   /**
@@ -1257,10 +1355,12 @@ describe("controls an observer's role forbids", () => {
     asRole(store, "observer");
     panel(store, noop());
 
-    // Neither of the two controls that send `session.takeover` - the view bar's "Take over" and the
-    // one under the transcript. Queried by text rather than by role so a `disabled` button would
-    // fail this too: the point is not to offer the seizure, not to offer it greyed out.
-    expect(screen.queryByText(/Take over/)).toBeNull();
+    // Nothing that sends `session.takeover` - no "Take over", and no "click to take over" region
+    // over the composer. Queried by text rather than by role so a `disabled` button would fail
+    // this too: the point is not to offer the seizure, not to offer it greyed out.
+    expect(screen.queryByText(/take over/i)).toBeNull();
+    // The composer is still drawn, locked - the observer gets the same pane, minus the control.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
     // ...and the reason is the role, named, with the way out of it. "Nothing here" is what a broken
     // render looks like; this is the difference.
     const said = screen.getByLabelText("takeover unavailable").textContent ?? "";
@@ -1300,8 +1400,8 @@ describe("controls an observer's role forbids", () => {
     panel(store, controller);
 
     expect(screen.queryByLabelText("takeover unavailable")).toBeNull();
-    const block = screen.getByRole("note", { name: "session occupied" });
-    fireEvent.click(within(block).getByRole("button", { name: /take over/i }));
+    fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /stops process 4821/ }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
     // Acknowledged as sent rather than left looking clickable.
     expect(screen.getByText(/Stopping that process/)).toBeDefined();

@@ -168,8 +168,8 @@ describe("SessionPanel permission prompt for occupied sessions", () => {
   });
 });
 
-describe("SessionPanel take-over button for occupied running sessions", () => {
-  it("renders a take-over button and calls controller.takeover with the active session id", () => {
+describe("SessionPanel take-over overlay for occupied running sessions", () => {
+  it("locks the composer under a clickable line, and calls controller.takeover once confirmed", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle",
@@ -187,12 +187,12 @@ describe("SessionPanel take-over button for occupied running sessions", () => {
       </AppProvider>,
     );
 
-    // The full control under the transcript, named exactly. The view bar carries a second take-over
-    // beside its explanation of why an occupied session offers no terminal, so a loose /take over/i would no
-    // longer say which one this asserts.
-    const button = screen.getByRole("button", { name: /take over \(stops that process\)/i });
-    expect(button).toBeDefined();
-    fireEvent.click(button);
+    // The composer is drawn and locked; the line over it is the control.
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
+    // Nothing is sent until the dialog's confirm, which is named exactly for what it ends.
+    expect(controller.takeover).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /take over \(stops process 4821\)/i }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
 
