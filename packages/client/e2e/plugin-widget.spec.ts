@@ -40,6 +40,16 @@ test.describe("plugin widget", () => {
     // Set only once `pet.state` has been answered over the bridge: the whole chain, in one attribute.
     await expect(pet).toHaveAttribute("data-pet-mood", /^(idle|sleeping|working|thinking|waiting|error)$/);
     await expect(pet).toHaveAttribute("data-pet-pose", /^\d+$/);
+
+    const send = page.getByRole("button", { name: "Send message" });
+    expect(await send.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return hit === button || button.contains(hit);
+    })).toBe(true);
+
+    await page.setViewportSize({ width: 600, height: 320 });
+    await expect(widget(page)).toHaveCount(0);
   });
 
   test("the plugins menu lists the widget as a checkbox that hides it and shows it again", async ({ page }) => {

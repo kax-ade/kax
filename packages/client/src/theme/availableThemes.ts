@@ -65,8 +65,14 @@ export function selectAvailableThemes(state: ThemeSources): Theme[] {
   return themes;
 }
 
-/** The theme `themeId` names, or the first available one when it names nothing -- what the page paints. */
+/**
+ * The theme `themeId` names, or the first available one once the local plugin roster proves the
+ * choice is unavailable. An unknown roster is not a disabled plugin: returning nothing leaves the
+ * last painted theme in place while the daemon answers or the local context is temporarily away.
+ */
 export function selectActiveTheme(state: ThemeSources & Pick<SessionState, "themeId">): Theme | undefined {
   const themes = selectAvailableThemes(state);
-  return themes.find((theme) => theme.id === state.themeId) ?? themes[0];
+  const selected = themes.find((theme) => theme.id === state.themeId);
+  if (selected || localPluginRoster(state) === undefined) return selected;
+  return themes[0];
 }

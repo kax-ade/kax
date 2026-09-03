@@ -19,29 +19,15 @@ import {
   onPluginWidgetPrefsChanged,
   pluginWidgetPrefs,
   type PluginWidgetPrefs,
+  WIDGET_HEIGHT,
+  WIDGET_WIDTH,
+  widgetFits,
+  widgetPlacement,
 } from "../workbench/pluginWidgets.js";
 import { pluginWidgetActions } from "./pluginHeaderActions.js";
 
-/** The box every widget gets. The pet's frame lays itself out at the bottom of it. */
-export const WIDGET_WIDTH = 200;
-export const WIDGET_HEIGHT = 236;
-const MARGIN = 24;
-
 export function usePluginWidgetPrefs(pluginId: string, contributionId: string): PluginWidgetPrefs {
   return useSyncExternalStore(onPluginWidgetPrefsChanged, () => pluginWidgetPrefs(pluginId, contributionId));
-}
-
-/** Where the box lands, kept fully inside the viewport whatever the stored offset says. */
-export function widgetPlacement(
-  prefs: Pick<PluginWidgetPrefs, "dx" | "dy">,
-  viewport: { width: number; height: number },
-): { right: number; bottom: number } {
-  const maxRight = Math.max(0, viewport.width - WIDGET_WIDTH);
-  const maxBottom = Math.max(0, viewport.height - WIDGET_HEIGHT);
-  return {
-    right: Math.min(maxRight, Math.max(0, MARGIN - prefs.dx)),
-    bottom: Math.min(maxBottom, Math.max(0, MARGIN - prefs.dy)),
-  };
 }
 
 export function PluginWidgetLayer() {
@@ -82,9 +68,12 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
     },
     () => `${window.innerWidth}x${window.innerHeight}`,
   );
+  const [width, height] = viewport.split("x").map(Number) as [number, number];
+  const viewportSize = { width, height };
+  const fits = widgetFits(viewportSize);
 
   useEffect(() => {
-    if (prefs.hidden || !host.current) return;
+    if (prefs.hidden || !fits || !host.current) return;
     // A roster that says no unmounts this component through `pluginWidgetActions`; the controller's
     // own close callback has nothing left to do.
     const frames = new PluginFrameController(() => {});
@@ -94,15 +83,14 @@ function PluginWidget({ target }: { target: PluginFrameTarget }) {
       frames.dispose();
       controller.current = undefined;
     };
-  }, [prefs.hidden]);
+  }, [prefs.hidden, fits]);
 
   useEffect(() => {
     controller.current?.setTarget(target);
-  }, [prefs.hidden, target.pluginId, target.contributionId, target.sessionId, target.machineId, target.title]);
+  }, [prefs.hidden, fits, target.pluginId, target.contributionId, target.sessionId, target.machineId, target.title]);
 
-  if (prefs.hidden) return null;
-  const [width, height] = viewport.split("x").map(Number) as [number, number];
-  const { right, bottom } = widgetPlacement(prefs, { width, height });
+  if (prefs.hidden || !fits) return null;
+  const { right, bottom } = widgetPlacement(prefs, viewportSize);
   return (
     <div
       data-cadre-plugin-widget={`${target.pluginId}:${target.contributionId}`}

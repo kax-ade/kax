@@ -55,6 +55,10 @@ describe("startThemeBootstrap", () => {
     expect(root.style.getPropertyValue("--background")).toBe("#f0eee9");
     expect(root.dataset.surface).toBe("pop");
 
+    store.getState().clearMachinePlugins("m-1");
+    expect(root.style.getPropertyValue("--background")).toBe("#f0eee9");
+    expect(root.dataset.surface).toBe("pop");
+
     store.getState().setMachinePlugins("m-1", [{ ...ZERO_THEME_PLUGIN, enabled: false }]);
     const fallback = BUILTIN_THEMES[0]!;
     expect(root.style.getPropertyValue("--background")).toBe(fallback.light.bg);

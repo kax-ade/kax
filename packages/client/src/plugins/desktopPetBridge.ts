@@ -62,7 +62,10 @@ export function registerDesktopPetBridge(source: { getState(): DesktopPetStateSo
   register(PET_MOVE, (params, identity) => {
     const { dx, dy } = (params ?? {}) as { dx?: unknown; dy?: unknown };
     const step = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.max(-MAX_STEP_PX, Math.min(MAX_STEP_PX, value)) : 0);
-    movePluginWidget(identity.pluginId, identity.contributionId, step(dx), step(dy));
+    movePluginWidget(identity.pluginId, identity.contributionId, step(dx), step(dy), {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
     return true;
   });
   register(PET_HIDE, (_params, identity) => {
