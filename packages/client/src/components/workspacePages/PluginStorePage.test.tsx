@@ -1,0 +1,398 @@
+import type { MachinePluginStateMsg, SessionSummary } from "@cadre/protocol";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AppProvider } from "../../react/context.js";
+import type { JoinedServer } from "../../store/context.js";
+import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";
+import { createSessionStore } from "../../store/store.js";
+import { getWorkspaceRoute, openPluginStore, openWorkspacePage, resetWorkspacePage } from "./route.js";
+import { PluginStorePage } from "./PluginStorePage.js";
+import { WorkspacePageHost } from "./WorkspacePageHost.js";
+
+const pluginEditor = vi.hoisted(() => {
+  const open = vi.fn(async () => {});
+  return { open, register: vi.fn(async () => ({ open })) };
+});
+vi.mock("../../workbench/pluginPane.js", () => ({
+  registerPluginEditor: () => pluginEditor.register(),
+}));
+
+const PLUGIN: MachinePluginStateMsg = {
+  manifest: {
+    id: "asset-studio",
+    name: "Asset Studio",
+    version: "0.2.0",
+    description: "Generate and manage game assets from within CADRE.",
+    permissions: ["network", "storage"],
+    contributions: [
+      { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+      { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
+    ],
+  },
+  enabled: false,
+};
+
+const FUTURE_PLUGIN: MachinePluginStateMsg = {
+  manifest: {
+    id: "desktop-pet",
+    name: "Desktop Pet",
+    version: "0.1.0",
+    description: "A future widget contribution.",
+    permissions: [],
+    contributions: [{ kind: "widget", id: "desktop-pet.widget", title: "Desktop Pet", entry: "pet.html" }],
+  },
+  enabled: false,
+};
+
+const SESSION: SessionSummary = {
+  sessionId: "s-1",
+  machineId: "m-1",
+  vendor: "claude",
+  cwd: "/work/game",
+  name: "Build assets",
+  status: "running",
+  startedAt: "2026-09-03T00:00:00.000Z",
+  lastSeq: 0,
+  state: "alive",
+};
+
+const SERVER: JoinedServer = {
+  serverId: "https://relay.example#u-1",
+  relayUrl: "https://relay.example",
+  userId: "u-1",
+  publicKey: "public",
+  secretKey: "secret",
+  displayName: "Ada",
+};
+
+function enabled(value: boolean): MachinePluginStateMsg {
+  return { ...PLUGIN, enabled: value };
+}
+
+function seed(options: {
+  plugins?: readonly MachinePluginStateMsg[];
+  online?: boolean;
+  session?: boolean;
+  remote?: boolean;
+} = {}) {
+  const store = createSessionStore();
+  store.getState().setMachines([{
+    machineId: "m-1",
+    name: "Studio",
+    online: options.online ?? true,
+    capabilities: [],
+    lastSeenAt: "2026-09-03T00:00:00.000Z",
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+  }]);
+  if (options.session) {
+    store.getState().applyEvent({ type: "session.list.result", sessions: [SESSION] });
+    store.getState().setActiveSession(SESSION.sessionId);
+  }
+  if (options.remote) {
+    store.getState().addServer(SERVER);
+    store.getState().ensureContextForServer(SERVER);
+    store.getState().setActiveScope({ contextId: SERVER.serverId });
+  }
+  return store;
+}
+
+function controller(overrides: Partial<Controller> = {}) {
+  return {
+    readMachinePlugins: vi.fn(async () => ({ plugins: [PLUGIN] })),
+    setMachinePluginEnabled: vi.fn(async () => ({ plugins: [PLUGIN] })),
+    switchContext: vi.fn(async () => {}),
+    ...overrides,
+  } as unknown as Controller;
+}
+
+function mount(store: ReturnType<typeof seed>, activeController = controller()) {
+  render(
+    <AppProvider value={{ store, controller: activeController }}>
+      <PluginStorePage />
+    </AppProvider>,
+  );
+  return activeController;
+}
+
+beforeEach(() => {
+  resetWorkspacePage();
+  pluginEditor.open.mockReset();
+  pluginEditor.open.mockResolvedValue(undefined);
+  pluginEditor.register.mockReset();
+  pluginEditor.register.mockResolvedValue({ open: pluginEditor.open });
+});
+
+describe("PluginStorePage", () => {
+  it("loads the local roster but presents only the v1 Asset Studio catalog", async () => {
+    const activeController = mount(seed({ plugins: [PLUGIN, FUTURE_PLUGIN] }));
+
+    expect(await screen.findByText("Asset Studio")).toBeDefined();
+    expect(screen.getByText("Official")).toBeDefined();
+    expect(screen.getByText("Version 0.2.0")).toBeDefined();
+    expect(screen.getByText(PLUGIN.manifest.description!)).toBeDefined();
+    expect(screen.getByText("Editor")).toBeDefined();
+    expect(screen.getByText("Service")).toBeDefined();
+    expect(screen.queryByText("Desktop Pet")).toBeNull();
+    expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
+  });
+
+  it("installs without optimistic state and blocks duplicate submissions", async () => {
+    const store = seed({ plugins: [PLUGIN], session: true });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const write = vi.fn(async (_machineId: string, _pluginId: string, value: boolean) => {
+      await pending;
+      const plugins = [enabled(value)];
+      store.getState().setMachinePlugins("m-1", plugins);
+      return { plugins };
+    });
+    mount(store, controller({ setMachinePluginEnabled: write }));
+    const user = userEvent.setup();
+    const install = await screen.findByRole("button", { name: "Install Asset Studio" }) as HTMLButtonElement;
+
+    await user.click(install);
+    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
+    expect(install.disabled).toBe(true);
+    expect(install.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("status").textContent).toBe("Installing Asset Studio…");
+    expect(screen.queryByText("Installed")).toBeNull();
+    await user.click(install);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    act(() => finish());
+    expect(await screen.findByText("Installed")).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("Asset Studio installed");
+    expect(screen.getByRole("button", { name: "Open Asset Studio" })).toBeDefined();
+  });
+
+  it("rechecks the active context before a stale install control can send", async () => {
+    const store = seed({ plugins: [PLUGIN] });
+    const write = vi.fn(async () => ({ plugins: [enabled(true)] }));
+    mount(store, controller({ setMachinePluginEnabled: write }));
+    const install = await screen.findByRole("button", { name: "Install Asset Studio" });
+
+    act(() => {
+      store.getState().addServer(SERVER);
+      store.getState().ensureContextForServer(SERVER);
+      store.getState().setActiveScope({ contextId: SERVER.serverId });
+      install.click();
+    });
+
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("uninstalls only after the daemon's roster changes", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const write = vi.fn(async () => {
+      await pending;
+      const plugins = [enabled(false)];
+      store.getState().setMachinePlugins("m-1", plugins);
+      return { plugins };
+    });
+    mount(store, controller({ setMachinePluginEnabled: write }));
+    const uninstall = await screen.findByRole("button", { name: "Uninstall Asset Studio" });
+
+    await userEvent.setup().click(uninstall);
+    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", false);
+    expect(screen.getByText("Installed")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+    act(() => finish());
+
+    await waitFor(() => expect(screen.queryByText("Installed")).toBeNull());
+    expect(screen.getByRole("button", { name: "Install Asset Studio" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+  });
+
+  it("keeps the daemon's state and restores the action after a refused install", async () => {
+    mount(
+      seed({ plugins: [PLUGIN] }),
+      controller({
+        setMachinePluginEnabled: vi.fn(async () => {
+          throw new Error("only the machine owner can change plugins");
+        }),
+      }),
+    );
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Install Asset Studio" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("only the machine owner");
+    expect(screen.queryByText("Installed")).toBeNull();
+    expect((screen.getByRole("button", { name: "Install Asset Studio" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows a failed first read and retries it", async () => {
+    const store = seed();
+    const read = vi.fn()
+      .mockRejectedValueOnce(new Error("daemon timeout"))
+      .mockImplementationOnce(async () => {
+        store.getState().setMachinePlugins("m-1", [PLUGIN]);
+        return { plugins: [PLUGIN] } satisfies MachinePluginsSnapshot;
+      });
+    mount(store, controller({ readMachinePlugins: read }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Plugins could not be loaded: daemon timeout");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Asset Studio")).toBeDefined();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the cached catalog visible while the machine is offline", async () => {
+    const activeController = mount(seed({ plugins: [enabled(true)], online: false, session: true }));
+
+    expect(await screen.findByText("Asset Studio")).toBeDefined();
+    expect(screen.getByText("Installed")).toBeDefined();
+    expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
+    expect((screen.getByRole("button", { name: "Uninstall Asset Studio" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+    expect(activeController.readMachinePlugins).not.toHaveBeenCalled();
+  });
+
+  it("opens details with permissions and contributions, then restores focus on Escape", async () => {
+    mount(seed({ plugins: [PLUGIN] }));
+    const user = userEvent.setup();
+    const details = await screen.findByRole("button", { name: "View details for Asset Studio" });
+    details.focus();
+    await user.click(details);
+
+    const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
+    expect(within(dialog).getByText("Network")).toBeDefined();
+    expect(within(dialog).getByText("Storage")).toBeDefined();
+    expect(within(dialog).getByText("Asset Studio Service")).toBeDefined();
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(details);
+  });
+
+  it("closes only the details drawer on Escape when hosted as a workspace page", async () => {
+    const store = seed({ plugins: [PLUGIN] });
+    openPluginStore();
+    render(
+      <AppProvider value={{ store, controller: controller() }}>
+        <WorkspacePageHost />
+      </AppProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "View details for Asset Studio" }));
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(getWorkspaceRoute()?.page).toBe("plugins");
+  });
+
+  it("opens the unique editor for a matching current session and closes the store", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    openPluginStore("m-1");
+    mount(store);
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+
+    expect(pluginEditor.open).toHaveBeenCalledWith(
+      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-1" },
+      "m-1",
+      "Asset Studio",
+    );
+    expect(getWorkspaceRoute()).toBeUndefined();
+  });
+
+  it("does not open a captured session after registration outlives the route and session", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    let finish!: (api: { open: typeof pluginEditor.open }) => void;
+    pluginEditor.register.mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    openPluginStore("m-1");
+    mount(store);
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    act(() => {
+      store.getState().setActiveSession(undefined);
+      openWorkspacePage("members");
+      finish({ open: pluginEditor.open });
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(pluginEditor.open).not.toHaveBeenCalled();
+    expect(getWorkspaceRoute()?.page).toBe("members");
+  });
+
+  it("serializes editor opening against uninstall for the same plugin", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    let finish!: (api: { open: typeof pluginEditor.open }) => void;
+    pluginEditor.register.mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    const write = vi.fn(async () => ({ plugins: [enabled(false)] }));
+    openPluginStore("m-1");
+    mount(store, controller({ setMachinePluginEnabled: write }));
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+    const uninstall = screen.getByRole("button", { name: "Uninstalling Asset Studio…" }) as HTMLButtonElement;
+    expect(uninstall.disabled).toBe(true);
+    await userEvent.setup().click(uninstall);
+    expect(write).not.toHaveBeenCalled();
+
+    act(() => finish({ open: pluginEditor.open }));
+    await waitFor(() => expect(pluginEditor.open).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not close a newer page when editor opening finishes late", async () => {
+    const store = seed({ plugins: [enabled(true)], session: true });
+    let finish!: () => void;
+    pluginEditor.open.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    openPluginStore("m-1");
+    mount(store);
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
+    await waitFor(() => expect(pluginEditor.open).toHaveBeenCalledTimes(1));
+    act(() => openWorkspacePage("members"));
+    act(() => finish());
+    await act(async () => { await Promise.resolve(); });
+
+    expect(getWorkspaceRoute()?.page).toBe("members");
+  });
+
+  it("does not offer Open without a matching current session", async () => {
+    mount(seed({ plugins: [enabled(true)] }));
+    await screen.findByText("Asset Studio");
+
+    expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "View details for Asset Studio" }));
+    expect(screen.getByText("Open a chat on Studio to use this plugin.")).toBeDefined();
+  });
+
+  it("never sends plugin commands in a relay context and can request Local", async () => {
+    openPluginStore();
+    const activeController = mount(seed({ plugins: [PLUGIN], remote: true }));
+
+    expect(await screen.findByText("Plugin Store is only available locally")).toBeDefined();
+    expect(activeController.readMachinePlugins).not.toHaveBeenCalled();
+    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Switch to Local" }));
+    expect(activeController.switchContext).toHaveBeenCalledWith({ contextId: "local" });
+    expect(getWorkspaceRoute()).toBeUndefined();
+  });
+
+  it("does not close a newer page when switching to Local finishes late", async () => {
+    let finish!: () => void;
+    const switching = new Promise<void>((resolve) => { finish = resolve; });
+    openPluginStore();
+    mount(seed({ plugins: [PLUGIN], remote: true }), controller({
+      switchContext: vi.fn(() => switching),
+    }));
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Switch to Local" }));
+    act(() => openWorkspacePage("members"));
+    act(() => finish());
+    await act(async () => { await Promise.resolve(); });
+
+    expect(getWorkspaceRoute()?.page).toBe("members");
+  });
+});

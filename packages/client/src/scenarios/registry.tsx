@@ -37,6 +37,7 @@ import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { MachineSettingsPage } from "../components/workspacePages/MachineSettingsPage.js";
+import { PluginStorePage } from "../components/workspacePages/PluginStorePage.js";
 import type { MachineSettingsRoute, MachineSettingsSection } from "../components/workspacePages/route.js";
 import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
@@ -959,6 +960,43 @@ function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
     <>
       {opened ? null : <span data-scenario-loading hidden />}
       <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
+/** Opens the real Plugin Store details drawer and holds the screenshot until its portal is ready. */
+function ScenarioPluginStoreDetails() {
+  const [opened, setOpened] = useState(false);
+  const clicked = useRef(false);
+
+  useEffect(() => {
+    if (opened) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      if (!clicked.current) {
+        const trigger = document.querySelector<HTMLButtonElement>(
+          'button[aria-label="View details for Asset Studio"]',
+        );
+        if (trigger) {
+          clicked.current = true;
+          trigger.click();
+        }
+      }
+      if (document.querySelector('[role="dialog"][aria-labelledby]')) {
+        setOpened(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [opened]);
+
+  return (
+    <>
+      {opened ? null : <span data-scenario-loading="the plugin details drawer to open" hidden />}
+      <PluginStorePage />
     </>
   );
 }
@@ -3299,11 +3337,11 @@ const BUNDLED_PLUGIN_ROSTER: MachinePluginStateMsg[] = [
     manifest: {
       id: "asset-studio",
       name: "Asset Studio",
-      version: "0.1.0",
-      description: "Generate and manage game assets from within CADRE.",
+      version: "0.2.0",
+      description: "FluxSprite game asset studio, hosted as an isolated CADRE plugin.",
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "asset-studio.html" },
         { kind: "service", id: "asset-studio.service", name: "Asset Studio Service" },
       ],
     },
@@ -8513,11 +8551,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "machine-settings-plugins",
-    title: "Machine Settings — plugins",
-    description:
-      "Every plugin this build bundles, joined against whether each is enabled here. Asset Studio "
-      + "starts disabled, the default for every plugin on a fresh machine.",
+    id: "plugin-store-disabled",
+    title: "Plugin Store — Asset Studio available",
+    description: "The local bundled catalog before Asset Studio is installed.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -8525,39 +8561,61 @@ export const SCENARIOS: Scenario[] = [
         store,
         {
           ...controller,
-          // The real controller commits the snapshot to the store before resolving, and the page
-          // renders from the store -- so the stand-in has to, or the page shows "Reading..." forever.
           readMachinePlugins: async (machineId) => {
             store.getState().setMachinePlugins(machineId, BUNDLED_PLUGIN_ROSTER);
             return { plugins: BUNDLED_PLUGIN_ROSTER };
           },
         },
-        <MachineSettingsPage route={machineSettingsRoute("plugins")} />,
+        <PluginStorePage />,
       );
     },
   },
   {
-    id: "machine-settings-plugins-enabled",
-    title: "Machine Settings — plugins (Asset Studio on)",
-    description: "The same page after Asset Studio has been turned on for this machine.",
+    id: "plugin-store-details-open",
+    title: "Plugin Store — Asset Studio details",
+    description: "The right-side details drawer with permissions, contributions, and install action.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
+      store.getState().setMachinePlugins("machine-studio", BUNDLED_PLUGIN_ROSTER);
       return renderComponent(
         store,
         {
           ...controller,
-          readMachinePlugins: async (machineId) => {
-            const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
-              ...plugin,
-              enabled: plugin.manifest.id === "asset-studio",
-            }));
-            store.getState().setMachinePlugins(machineId, plugins);
-            return { plugins };
-          },
+          readMachinePlugins: async () => ({ plugins: BUNDLED_PLUGIN_ROSTER }),
         },
-        <MachineSettingsPage route={machineSettingsRoute("plugins")} />,
+        <ScenarioPluginStoreDetails />,
       );
+    },
+  },
+  {
+    id: "plugin-store-installed",
+    title: "Plugin Store — Asset Studio installed",
+    description: "The local catalog after Asset Studio is installed, with Open available for the current chat.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setActiveSession("chat-scratch");
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
+      store.getState().setMachinePlugins("machine-studio", plugins);
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          readMachinePlugins: async () => ({ plugins }),
+        },
+        <PluginStorePage />,
+      );
+    },
+  },
+  {
+    id: "plugin-store-remote-unavailable",
+    title: "Plugin Store — remote context",
+    description: "The local-only boundary shown while the active context is a relay.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      activateServer(store);
+      return renderComponent(store, controller, <PluginStorePage />);
     },
   },
   {

@@ -13,7 +13,7 @@ export interface PluginHeaderAction {
  * Filtered on `enabled` here rather than left to the caller, because this is the one rule design
  * asks for by name: "a disabled plugin is visible in settings but unavailable elsewhere" -- and
  * the session header is the "elsewhere" this function feeds. A plugin that is merely present in the
- * roster (bundled, but off) contributes no button, the same way `PluginsSection` still lists it
+ * roster (bundled, but off) contributes no button, while the Plugin Store still lists it
  * without letting anything route to it.
  */
 export function pluginHeaderActions(plugins: readonly MachinePluginStateMsg[] | undefined): PluginHeaderAction[] {

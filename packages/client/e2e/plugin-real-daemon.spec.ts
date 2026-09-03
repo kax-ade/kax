@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
-import { openAssetStudio } from "./_plugin-menu.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import {
   control,
@@ -48,7 +47,6 @@ async function boot(page: Page): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
   scratch.push(cwd, stateDir);
-  writeFileSync(join(stateDir, "plugins.json"), JSON.stringify({ enabled: ["asset-studio"] }));
   // Deterministic is the real built-in image pipeline, with no network or credential dependency.
   writeFileSync(join(stateDir, "asset-studio.json"), JSON.stringify({ provider: "deterministic" }));
 
@@ -86,9 +84,15 @@ async function boot(page: Page): Promise<void> {
   await chats.getByRole("button", { name: `open session ${SESSION_NAME}, running,`, exact: false }).click();
 }
 
-test("creates, edits and downloads an asset through the real supervised service", async ({ page }) => {
+test("installs, uses and uninstalls Asset Studio through the real supervised service", async ({ page }) => {
   await boot(page);
-  await openAssetStudio(page);
+
+  await page.getByRole("button", { name: "Plugin Store" }).click();
+  const pluginStore = page.getByRole("region", { name: "Plugin Store" });
+  await expect(pluginStore).toBeVisible();
+  await pluginStore.getByRole("button", { name: "Install Asset Studio" }).click();
+  await expect(pluginStore.getByText("Installed", { exact: true })).toBeVisible();
+  await pluginStore.getByRole("button", { name: "Open Asset Studio" }).click();
 
   const frame = page.locator("[data-cadre-plugin-pane] iframe");
   await expect(frame).toHaveCount(1);
@@ -171,5 +175,13 @@ test("creates, edits and downloads an asset through the real supervised service"
 
 
   // The upstream package's own on-disk format, untouched: `.dsh/asset-studio` under the workspace.
+  expect(existsSync(join(scratch[0]!, ".dsh", "asset-studio", "projects"))).toBe(true);
+
+  await page.getByRole("button", { name: "Plugin Store" }).click();
+  await expect(pluginStore).toBeVisible();
+  await pluginStore.getByRole("button", { name: "Uninstall Asset Studio" }).click();
+  await expect(pluginStore.getByRole("button", { name: "Install Asset Studio" })).toBeVisible();
+  await expect(frame).toHaveCount(0);
+  // Disabling the plugin closes its UI and service, but the user's upstream-format data remains.
   expect(existsSync(join(scratch[0]!, ".dsh", "asset-studio", "projects"))).toBe(true);
 });

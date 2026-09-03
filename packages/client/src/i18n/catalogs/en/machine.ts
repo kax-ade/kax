@@ -105,7 +105,6 @@ export const machine = {
      * it, and the group it belongs to.
      */
     providerCrumb: "Providers · {{vendor}}",
-    plugins: "Plugins",
     permissions: "Permissions",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
@@ -690,22 +689,5 @@ export const machine = {
       duplicate: "{{id}} is already listed for {{vendor}}.",
       writeFailed: "The change was not saved: {{message}}",
     },
-  },
-
-  /**
-   * The Plugins page: every plugin this build bundles, and a switch that turns each on or off for
-   * this machine. A plugin never disappears from the list for being off -- see `PluginsSection`'s
-   * own header for why that matters.
-   */
-  plugins: {
-    lead: "Plugins {{machine}} can use, and whether each is turned on here.",
-    loading: "Reading this machine's plugins…",
-    loadFailed: "This machine's plugins could not be read: {{message}}",
-    retry: "Try again",
-    /** Offline: nothing to ask, and nothing to write to. Said before a read is even attempted. */
-    offline: "{{machine}} is offline, so its plugins cannot be read or changed.",
-    /** This build ships no plugins at all -- distinct from a read that has not landed yet. */
-    empty: "This build ships no plugins.",
-    toggleAria: "turn {{plugin}} on or off",
   },
 };

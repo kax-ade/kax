@@ -48,11 +48,13 @@ import {
 } from "./route.js";
 import { MachineSettingsPage } from "./MachineSettingsPage.js";
 import { MembersPage } from "./MembersPage.js";
+import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 
 const TITLES: Record<PlainWorkspacePageId, MessageKey> = {
   search: "workspace.page.searchTitle",
+  plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
   members: "workspace.page.membersTitle",
 };
@@ -183,6 +185,7 @@ export function WorkspacePageHost({
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "search" ? <SearchPage /> : null}
+        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
           <WorkspaceSettingsPage anchor={route.anchor} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
