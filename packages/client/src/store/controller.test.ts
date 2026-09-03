@@ -180,12 +180,14 @@ describe("controller", () => {
       addMachine: (machineId: string) => Promise<void>;
       removeMachine: (machineId: string) => void;
       connectedMachines: () => string[];
+      machineReady: (machineId: string) => boolean;
     };
     const addMachine = vi.fn(async (machineId: string) => { connected.add(machineId); });
     const removeMachine = vi.fn((machineId: string) => { connected.delete(machineId); });
     transport.addMachine = addMachine;
     transport.removeMachine = removeMachine;
     transport.connectedMachines = () => [...connected];
+    transport.machineReady = (machineId) => connected.has(machineId);
 
     store.getState().setMachines([
       { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: [] },
@@ -3159,11 +3161,13 @@ describe("a send dropped because the machine released no key", () => {
       addMachine: (machineId: string) => Promise<void>;
       removeMachine: (machineId: string) => void;
       connectedMachines: () => string[];
+      machineReady: (machineId: string) => boolean;
     };
     transport.addMachine = vi.fn(async (machineId: string) => { connected.add(machineId); });
     const removeMachine = vi.fn((machineId: string) => { connected.delete(machineId); });
     transport.removeMachine = removeMachine;
     transport.connectedMachines = () => [...connected];
+    transport.machineReady = (machineId) => connected.has(machineId);
 
     store.getState().setMachines([
       { machineId: "m-9", name: "DESKTOP-GKK8GOB", online: true, lastSeenAt: "2026-08-25T00:00:00.000Z", capabilities: [] },

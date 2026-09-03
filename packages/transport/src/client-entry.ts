@@ -1,4 +1,12 @@
 export { encodeFrame, decodeClientFrame, decodeDaemonFrame } from "./frame.js";
+/**
+ * The base64 the `binary.frame` text fallback needs, for a client that builds one itself.
+ *
+ * Browser-safe by construction - it prefers `Buffer` only where one exists and chunks its
+ * `String.fromCharCode` otherwise - which is why it belongs on this entry point and not only on the
+ * server-side index that pulls in `ws`.
+ */
+export { base64Encode, base64Decode } from "./binary-frame.js";
 export { TransportClient, type ClientSocket, type SocketFactory } from "./client.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export {

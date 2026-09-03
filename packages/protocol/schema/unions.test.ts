@@ -16,7 +16,7 @@ import { collectSchemas, emit } from "./emit.js";
 const UNIONS = [
   "SpawnTarget", "ClientCommand", "DaemonEvent", "PtyTarget", "SignalBody",
   "RegistryEvent", "RoomRequest", "DeviceAuthPollResponse", "ArchiveUnwrapMaterial", "UplinkMessage",
-  "LoopSchedule",
+  "LoopSchedule", "PluginContribution",
 ];
 
 const discover = (schemas: Record<string, unknown>) =>

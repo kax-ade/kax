@@ -11,6 +11,9 @@ for (const id of SCENARIO_IDS) {
   test(`captures ${id}`, async ({ page }) => {
     await gotoScenario(page, id);
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
+    if (id.startsWith("plugin-store-")) {
+      await page.setViewportSize({ width: 720, height: 800 });
+      await page.screenshot({ path: `screenshots/${id}-narrow.png`, fullPage: false });
+    }
   });
 }
-

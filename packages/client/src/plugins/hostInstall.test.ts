@@ -1,0 +1,508 @@
+/**
+ * The production plugin host: the write rule, the filename it puts on a download, the download
+ * itself, and what one `installPluginHost` owns.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ClientCommandMsg,
+  DaemonEventMsg,
+  PluginCallMsg,
+  PresenceViewer,
+  SessionSummary,
+} from "@cadre/protocol";
+import {
+  ASSET_STUDIO_EDITOR_CONTRIBUTION,
+  ASSET_STUDIO_PLUGIN_ID,
+  type DownloadTokenMsg,
+} from "./assetStudioContract.js";
+import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
+import { emptyContext, type ContextId, type JoinedServer, type RelayContext } from "../store/context.js";
+import {
+  PluginBridgeSession,
+  resetPluginBridgeMethods,
+  type PluginBridgeCallError,
+  type PluginBridgeCallRequest,
+  type PluginBridgeCallResult,
+} from "../workbench/pluginBridge.js";
+import { ASSET_TRANSFER_DISPOSED_MESSAGE } from "./assetStudioTransfers.js";
+import { AssetStudioTransfers } from "./assetStudioTransfers.js";
+import {
+  installPluginHost,
+  pluginSessionWritable,
+  pluginSessionWorkspace,
+  type PluginWriteState,
+} from "./hostInstall.js";
+import { pluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
+import { PLUGIN_CALL_DISPOSED_MESSAGE, PluginClient, type PluginIdentity } from "./pluginClient.js";
+
+const SESSION = "s-1";
+const MACHINE = "m-1";
+const RELAY_CONTEXT = "srv-1";
+/** The per-install `gui-xxxxxx` a direct daemon connection knows this window by. */
+const LOCAL_USER = "gui-abc123";
+/** The id the *relay* knows the same person by. Deliberately nothing like {@link LOCAL_USER}. */
+const RELAY_USER = "u-relay-7";
+
+/** `PluginIdentity.instanceId` is optional, so the tab id is named here rather than read back off it. */
+const INSTANCE = "instance-1";
+
+const IDENTITY: PluginIdentity = {
+  machineId: MACHINE,
+  sessionId: SESSION,
+  pluginId: ASSET_STUDIO_PLUGIN_ID,
+  contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+  instanceId: INSTANCE,
+};
+
+// --------------------------------------------------------------------------------------------
+// pluginSessionWritable
+// --------------------------------------------------------------------------------------------
+
+function joinedServer(userId: string): JoinedServer {
+  return {
+    serverId: RELAY_CONTEXT,
+    relayUrl: "https://relay.test",
+    userId,
+    publicKey: "pk",
+    secretKey: "sk",
+    displayName: "Somebody",
+  };
+}
+
+/**
+ * A {@link PluginWriteState} with one context and, optionally, one roster.
+ *
+ * `roster: undefined` is **not** the same argument as an empty array and the difference is the
+ * whole of cases 3-5: no key at all is a session nobody has broadcast presence for, an empty array
+ * is a roster that names nobody.
+ */
+function writeState(options: {
+  kind?: "relay" | "local";
+  roster?: PresenceViewer[];
+  servers?: JoinedServer[];
+  userId?: string;
+  /** Overrides the context the active scope points at, so a test can point it at nothing. */
+  activeContextId?: ContextId;
+}): PluginWriteState {
+  const kind = options.kind ?? "local";
+  const contextId: ContextId = kind === "local" ? "local" : RELAY_CONTEXT;
+  const contexts = new Map<ContextId, RelayContext>([[contextId, emptyContext(kind, contextId)]]);
+  const presence = new Map<string, PresenceViewer[]>();
+  if (options.roster !== undefined) presence.set(SESSION, options.roster);
+  return {
+    active: { contextId: options.activeContextId ?? contextId },
+    contexts,
+    servers: options.servers ?? (kind === "relay" ? [joinedServer(RELAY_USER)] : []),
+    userId: options.userId ?? LOCAL_USER,
+    presence,
+    sessions: new Map<string, SessionSummary>([[
+      SESSION,
+      {
+        sessionId: SESSION,
+        machineId: MACHINE,
+        vendor: "codex",
+        cwd: "/workspace/game",
+        name: "Test session",
+        status: "running",
+        startedAt: "2026-09-02T00:00:00.000Z",
+        lastSeq: -1,
+        state: "alive",
+      },
+    ]]),
+  };
+}
+
+describe("pluginSessionWritable", () => {
+  it("lets the owner of this machine write when a direct connection has no roster at all", () => {
+    expect(pluginSessionWritable(writeState({ kind: "local" }), SESSION)).toBe(true);
+  });
+
+  it("reads as collaborator over a relay until the roster arrives, the way the composer does", () => {
+    // The daemon resolves the real role per call (`authz.rs`); refusing here before the roster
+    // landed is what told a machine's own owner the machine was read-only.
+    expect(pluginSessionWritable(writeState({ kind: "relay" }), SESSION)).toBe(true);
+    expect(pluginSessionWritable(writeState({ kind: "relay", activeContextId: "srv-gone" }), SESSION)).toBe(true);
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster: [] }), SESSION)).toBe(true);
+  });
+
+  it("refuses an explicit observer", () => {
+    const roster: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role: "observer", verified: true }];
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster }), SESSION)).toBe(false);
+  });
+
+  it("admits an explicit collaborator and an explicit owner", () => {
+    for (const role of ["collaborator", "owner"] as const) {
+      const roster: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role, verified: true }];
+      expect(pluginSessionWritable(writeState({ kind: "relay", roster }), SESSION)).toBe(true);
+    }
+  });
+
+  it("admits a row with no role at all -- a daemon-local, self-declared viewer", () => {
+    const roster: PresenceViewer[] = [{ userId: LOCAL_USER, name: "Me" }];
+    expect(pluginSessionWritable(writeState({ kind: "local", roster }), SESSION)).toBe(true);
+  });
+
+  it("identifies the viewer by the relay's own userId, never the local persisted one", () => {
+    // The roster is written the way a relay writes one: relay ids only. A rule reading `state.userId`
+    // would miss the row that calls `RELAY_USER` an observer and let the observer write.
+    const relayRow: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role: "observer", verified: true }];
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster: relayRow }), SESSION)).toBe(false);
+
+    // And the converse: an observer row under the *local* id is not this relay viewer's row.
+    const localRow: PresenceViewer[] = [{ userId: LOCAL_USER, name: "Me", role: "observer", verified: true }];
+    expect(pluginSessionWritable(writeState({ kind: "relay", roster: localRow }), SESSION)).toBe(true);
+  });
+
+  it("reads only the session it was asked about", () => {
+    const state = writeState({ kind: "relay", roster: [{ userId: RELAY_USER, name: "Me", role: "observer" }] });
+    // An observer row for `s-1` says nothing about `s-2`.
+    expect(pluginSessionWritable(state, SESSION)).toBe(false);
+    expect(pluginSessionWritable(state, "s-2")).toBe(true);
+  });
+});
+
+describe("pluginSessionWorkspace", () => {
+  it("returns only the cwd belonging to the exact machine/session pair", () => {
+    const state = writeState({ kind: "local" });
+    expect(pluginSessionWorkspace(state, MACHINE, SESSION)).toBe("/workspace/game");
+    expect(pluginSessionWorkspace(state, "another-machine", SESSION)).toBeUndefined();
+    expect(pluginSessionWorkspace(state, MACHINE, "another-session")).toBeUndefined();
+  });
+});
+
+// --------------------------------------------------------------------------------------------
+// installPluginHost
+// --------------------------------------------------------------------------------------------
+
+/**
+ * An `Engine` that records what was sent and lets a test push answers back by hand.
+ *
+ * The same shape `pluginClient.test.ts` hand-writes, plus the binary counters: what these cases ask
+ * is *how many* subscriptions one install makes, and only a fake can be asked that.
+ */
+function createFakeEngine() {
+  const events = new Set<(event: DaemonEventMsg) => void>();
+  const statuses = new Set<(status: EngineStatus) => void>();
+  const binaries = new Set<(frame: EngineBinaryFrame) => void>();
+  const sent: ClientCommandMsg[] = [];
+  const binaryFrames: EngineBinaryFrame[] = [];
+  const engine: Engine = {
+    async connect() {},
+    async connectWith() {},
+    async disconnect() {},
+    send(command) {
+      sent.push(command);
+      return true;
+    },
+    onEvent(handler) {
+      events.add(handler);
+      return () => events.delete(handler);
+    },
+    sendBinary(header, payload) {
+      binaryFrames.push({ header, payload });
+      return true;
+    },
+    onBinary(handler) {
+      binaries.add(handler);
+      return () => binaries.delete(handler);
+    },
+    canReceiveBinary() {
+      return true;
+    },
+    status() {
+      return "connected";
+    },
+    onStatusChange(handler) {
+      statuses.add(handler);
+      return () => statuses.delete(handler);
+    },
+    transportInfo() {
+      return undefined;
+    },
+  };
+  return {
+    engine,
+    sent,
+    binaryFrames,
+    calls: () => sent as PluginCallMsg[],
+    emit: (event: DaemonEventMsg) => {
+      for (const handler of [...events]) handler(event);
+    },
+    eventHandlerCount: () => events.size,
+    statusHandlerCount: () => statuses.size,
+    binaryHandlerCount: () => binaries.size,
+  };
+}
+
+/** The answer a well-behaved daemon sends back, echoing the identity verbatim. */
+function resultFor(command: PluginCallMsg, result: unknown): DaemonEventMsg {
+  return {
+    type: "plugin.result",
+    requestId: command.requestId,
+    context: command.context,
+    pluginId: command.pluginId,
+    contributionId: command.contributionId,
+    ...(command.instanceId === undefined ? {} : { instanceId: command.instanceId }),
+    result,
+  };
+}
+
+let nonce = 0;
+
+function bridgeRequest(method: string, params?: unknown): PluginBridgeCallRequest {
+  return {
+    type: "cadre-plugin-bridge.call",
+    nonce: `host-n-${++nonce}`,
+    ts: Date.now(),
+    pluginId: ASSET_STUDIO_PLUGIN_ID,
+    contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+    instanceId: INSTANCE,
+    machineId: MACHINE,
+    sessionId: SESSION,
+    method,
+    ...(params === undefined ? {} : { params }),
+  };
+}
+
+function isBridgeError(response: unknown): response is PluginBridgeCallError {
+  return (response as { type?: string } | undefined)?.type === "cadre-plugin-bridge.error";
+}
+
+function messageOf(response: PluginBridgeCallResult | PluginBridgeCallError | undefined): string | undefined {
+  return isBridgeError(response) ? response.message : undefined;
+}
+
+const TOKEN: DownloadTokenMsg = {
+  token: "tok-1",
+  filename: "sheet.png",
+  mime: "image/png",
+  byteLength: 3,
+  expiresAt: "2026-09-02T00:00:00.000Z",
+};
+
+describe("installPluginHost", () => {
+  afterEach(() => {
+    resetPluginBridgeMethods();
+    resetPluginHostRuntime();
+    vi.restoreAllMocks();
+  });
+
+  /** The host, over a fake engine and a state a test can mutate between `canWrite` calls. */
+  function install(state: PluginWriteState = writeState({ kind: "local" })) {
+    const fake = createFakeEngine();
+    const typed: [string, string][] = [];
+    const host = installPluginHost({
+      engine: fake.engine,
+      store: { getState: () => state },
+      sendInput: (sessionId, text) => typed.push([sessionId, text]),
+    });
+    return { fake, host, typed };
+  }
+
+  it("owns one client and one transfers, each subscribed to the engine exactly once", () => {
+    const fake = createFakeEngine();
+    expect(fake.eventHandlerCount()).toBe(0);
+
+    const host = installPluginHost({
+      engine: fake.engine,
+      store: { getState: () => writeState({ kind: "local" }) },
+      sendInput: () => {},
+    });
+
+    expect(host.client).toBeInstanceOf(PluginClient);
+    expect(host.transfers).toBeInstanceOf(AssetStudioTransfers);
+    // Two of each: the `PluginClient`'s own subscription, and the `DaemonFsClient` the transfers
+    // object builds internally to stage an upload's bytes -- one of each per page, not per pane. A
+    // second subscription per pane would add and remove handlers under the very iteration
+    // delivering a frame.
+    expect(fake.eventHandlerCount()).toBe(2);
+    expect(fake.statusHandlerCount()).toBe(2);
+    expect(fake.binaryHandlerCount()).toBe(2);
+
+    host.dispose();
+  });
+
+  it("installs itself into the seam, and un-installs on dispose", () => {
+    const { host } = install();
+    expect(pluginHostRuntime()).toBe(host.runtime);
+    host.dispose();
+    expect(pluginHostRuntime()).toBeUndefined();
+  });
+
+  it("forwards `call` to the one client, with the identity it was handed", async () => {
+    const { fake, host } = install();
+    const pending = host.runtime.call(IDENTITY, "listProjects", { includeArchived: true });
+
+    expect(fake.sent).toHaveLength(1);
+    const command = fake.calls()[0]!;
+    expect(command).toMatchObject({
+      type: "plugin.call",
+      context: { machineId: MACHINE, sessionId: SESSION },
+      pluginId: ASSET_STUDIO_PLUGIN_ID,
+      contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION,
+      instanceId: INSTANCE,
+      method: "listProjects",
+      params: { includeArchived: true },
+    });
+
+    fake.emit(resultFor(command, { projects: [] }));
+    await expect(pending).resolves.toEqual({ projects: [] });
+    host.dispose();
+  });
+
+  it("forwards `upload` to the transfers, which stages the bytes then calls importPath", async () => {
+    const { fake, host } = install();
+    const pending = host.runtime.upload(
+      IDENTITY,
+      { projectId: "p-1", fileName: "hero.png" },
+      new Uint8Array([1, 2, 3, 4]),
+    );
+
+    // The staging directory is made first (a fresh workspace has none), then the file is written.
+    const mkdir = fake.sent.find((c) => c.type === "fs.mkdir");
+    if (mkdir === undefined) throw new Error("no fs.mkdir was sent");
+    expect((mkdir as { path: string }).path).toBe("/workspace/game/.cadre/asset-studio/.import-tmp");
+    fake.emit({ type: "fs.mkdir.result", requestId: mkdir.requestId, machineId: IDENTITY.machineId, path: (mkdir as { path: string }).path });
+    const write = await vi.waitFor(() => {
+      const found = fake.sent.find((c) => c.type === "fs.writeFile");
+      if (found === undefined) throw new Error("no fs.writeFile was sent");
+      return found;
+    });
+    expect((write as { path: string }).path).toMatch(
+      /^\/workspace\/game\/\.cadre\/asset-studio\/\.import-tmp\//,
+    );
+    // The transfers object's staging write, not the plugin client: a `client.call` alone would
+    // carry no frames at all.
+    expect(fake.binaryFrames.length).toBeGreaterThan(0);
+    fake.emit({
+      type: "fs.writeFile.result",
+      requestId: write.requestId,
+      machineId: IDENTITY.machineId,
+      path: (write as { path: string }).path,
+      bytes: 4,
+    });
+
+    const command = await vi.waitFor(() => {
+      const found = fake.sent.find((c) => c.type === "plugin.call" && c.method === "importPath") as
+        | PluginCallMsg
+        | undefined;
+      if (found === undefined) throw new Error("importPath was not called yet");
+      return found;
+    });
+    fake.emit(resultFor(command, { uploaded: true }));
+    await expect(pending).resolves.toEqual({ uploaded: true });
+    host.dispose();
+  });
+
+  it("forwards `download` to the transfers, and dispose fails it rather than leaving it open", async () => {
+    const { fake, host } = install();
+    const pending = host.runtime.download(IDENTITY, TOKEN);
+    const rejects = expect(pending).rejects.toThrow(ASSET_TRANSFER_DISPOSED_MESSAGE);
+
+    const command = fake.calls()[0]!;
+    expect(command.method).toBe("download");
+    expect(command.params).toEqual({ token: "tok-1" });
+
+    host.dispose();
+    await rejects;
+  });
+
+  it("forwards `sendInput` to the controller under the identity's session, and refuses without one", () => {
+    const { host, typed } = install();
+    expect(host.runtime.sendInput(IDENTITY, "draw a knight")).toBe(true);
+    expect(typed).toEqual([[SESSION, "draw a knight"]]);
+    expect(host.runtime.sendInput({ ...IDENTITY, sessionId: undefined }, "nowhere")).toBe(false);
+    expect(typed).toHaveLength(1);
+    host.dispose();
+  });
+
+  it("fails a pending plugin call on dispose, so nothing is left awaiting an answer", async () => {
+    const { fake, host } = install();
+    const pending = host.runtime.call(IDENTITY, "listProjects");
+    const rejects = expect(pending).rejects.toThrow(PLUGIN_CALL_DISPOSED_MESSAGE);
+    expect(fake.sent).toHaveLength(1);
+
+    host.dispose();
+    await rejects;
+  });
+
+  it("registers Asset Studio's methods, and dispose unregisters them", async () => {
+    const { fake, host } = install();
+    const session = new PluginBridgeSession(
+      { pluginId: ASSET_STUDIO_PLUGIN_ID, contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION, instanceId: INSTANCE, machineId: MACHINE, sessionId: SESSION },
+      () => true,
+    );
+
+    const pending = session.handle(bridgeRequest("listProjects", { includeArchived: false }));
+    // The registration is what puts this on the wire at all; without one the bridge refuses.
+    expect(fake.sent).toHaveLength(1);
+    fake.emit(resultFor(fake.calls()[0]!, { projects: [] }));
+    expect(await pending).toMatchObject({ type: "cadre-plugin-bridge.result", result: { projects: [] } });
+
+    host.dispose();
+    // Not the generic failure: an *unregistered* method is refused before any handler runs, which
+    // is the state the bridge is in once the disposer has run.
+    expect(messageOf(await session.handle(bridgeRequest("listProjects")))).toBe(
+      'no handler registered for "listProjects"',
+    );
+    // And nothing new reached the engine: the handler is gone, so the refusal never got that far.
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("is idempotent on dispose", async () => {
+    const { fake, host } = install();
+    const pending = host.runtime.call(IDENTITY, "listProjects");
+    const rejects = expect(pending).rejects.toThrow(PLUGIN_CALL_DISPOSED_MESSAGE);
+
+    host.dispose();
+    await rejects;
+    expect(pluginHostRuntime()).toBeUndefined();
+
+    // A second, and a third: no throw, nothing re-failed, nothing re-sent.
+    expect(() => {
+      host.dispose();
+      host.dispose();
+    }).not.toThrow();
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("does not un-install a runtime installed after it", () => {
+    const first = install();
+    const second = install();
+    expect(pluginHostRuntime()).toBe(second.host.runtime);
+
+    first.host.dispose();
+    // The disposer removes *this* runtime and leaves a later one alone.
+    expect(pluginHostRuntime()).toBe(second.host.runtime);
+    second.host.dispose();
+  });
+
+  it("reads the write rule live, so a role change lands on the very next canWrite", () => {
+    const roster: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role: "collaborator", verified: true }];
+    const state = writeState({ kind: "relay", roster });
+    const { host } = install(state);
+
+    expect(host.runtime.canWrite(MACHINE, SESSION)).toBe(true);
+
+    // The relay demotes them: the same `presence` event the store applies in place.
+    state.presence.set(SESSION, [{ userId: RELAY_USER, name: "Me", role: "observer", verified: true }]);
+    expect(host.runtime.canWrite(MACHINE, SESSION)).toBe(false);
+
+    // And back again, on the next call and with no re-install.
+    state.presence.set(SESSION, [{ userId: RELAY_USER, name: "Me", role: "owner", verified: true }]);
+    expect(host.runtime.canWrite(MACHINE, SESSION)).toBe(true);
+
+    host.dispose();
+  });
+
+  it("ignores the machine it is asked about -- a machine name decides nothing here", () => {
+    const roster: PresenceViewer[] = [{ userId: RELAY_USER, name: "Me", role: "observer", verified: true }];
+    const { host } = install(writeState({ kind: "relay", roster }));
+    // Including the one a remote daemon may well have called `local`.
+    for (const machineId of ["local", MACHINE, "someone-elses-box"]) {
+      expect(host.runtime.canWrite(machineId, SESSION)).toBe(false);
+    }
+    host.dispose();
+  });
+});
