@@ -101,16 +101,30 @@ pub fn ambient_mcp_servers(
     let mut layers: Vec<(&'static str, Map<String, Value>)> = Vec::new();
 
     let claude_json = read_object(files, &home.json, &mut out.skipped);
-    let project_entry = claude_json
+    // Every `projects` entry that names this directory, the CLI's own spelling first. The CLI
+    // writes the same directory under both slash spellings as *separate* keys, and on this machine
+    // one spelling held the approvals while the other held empty lists — so reading one of them
+    // would either lose the local servers or lose the approvals depending on which came first.
+    // (Raised by an independent review.) Servers merge first-wins across the spellings, approvals
+    // union.
+    let project_entries: Vec<Map<String, Value>> = claude_json
         .as_ref()
         .and_then(|j| j.get("projects"))
         .and_then(Value::as_object)
-        .and_then(|projects| project_key(projects, cwd, case_insensitive_paths))
-        .cloned();
+        .map(|projects| project_entries_for(projects, cwd, case_insensitive_paths))
+        .unwrap_or_default();
 
     // 1. local
-    if let Some(local) = project_entry.as_ref().and_then(|p| p.get("mcpServers")).and_then(Value::as_object) {
-        layers.push(("local", server_entries(local, &home.json, &mut out.skipped)));
+    let mut local = Map::new();
+    for entry in &project_entries {
+        if let Some(servers) = entry.get("mcpServers").and_then(Value::as_object) {
+            for (name, config) in server_entries(servers, &home.json, &mut out.skipped) {
+                local.entry(name).or_insert(config);
+            }
+        }
+    }
+    if !local.is_empty() {
+        layers.push(("local", local));
     }
 
     // 2. project, gated by approvals from both places the CLI keeps them.
@@ -119,7 +133,7 @@ pub fn ambient_mcp_servers(
         cwd.join(".claude").join("settings.local.json"),
     ];
     let mut approvals = Approvals::default();
-    if let Some(entry) = project_entry.as_ref().and_then(Value::as_object) {
+    for entry in &project_entries {
         approvals.absorb(entry);
     }
     let mut settings_docs: Vec<Map<String, Value>> = Vec::new();
@@ -297,6 +311,14 @@ fn read_object(files: &dyn FileReader, path: &Path, skipped: &mut Vec<String>) -
 }
 
 /// The object-valued entries of a server map; anything else is recorded and dropped on its own.
+///
+/// **Only the shape is checked, deliberately.** An object with the wrong fields inside — `command:
+/// 42`, a URL with no `type` — is passed through, because the CLI validates `--mcp-config` entries
+/// itself and, since 2.1.219, *skips* an invalid one and reports it in `system/init`'s
+/// `mcp_server_errors` (which the normalizer turns into a `failed` roster row) rather than refusing
+/// to start. Validating here would make CADRE's idea of a valid server the one that counts, and
+/// the vendor's is the one that does; the spawn does not fail either way. (An independent review
+/// proposed the stricter check; rejected on that measurement.)
 fn server_entries(map: &Map<String, Value>, from: &Path, skipped: &mut Vec<String>) -> Map<String, Value> {
     let mut out = Map::new();
     for (name, config) in map {
@@ -309,13 +331,21 @@ fn server_entries(map: &Map<String, Value>, from: &Path, skipped: &mut Vec<Strin
     out
 }
 
-/// The `projects` entry for `cwd`, under whichever spelling the CLI happened to write it.
-fn project_key<'a>(projects: &'a Map<String, Value>, cwd: &Path, case_insensitive: bool) -> Option<&'a Value> {
+/// Every `projects` entry that names `cwd`, exact spelling first and the rest in a stable order —
+/// so the result does not depend on `serde_json::Map`'s iteration order, which is insertion order
+/// when any crate in the build turns on `preserve_order`.
+fn project_entries_for(projects: &Map<String, Value>, cwd: &Path, case_insensitive: bool) -> Vec<Map<String, Value>> {
     let wanted = cwd.to_string_lossy();
-    projects
+    let mut matches: Vec<(&String, &Map<String, Value>)> = projects
         .iter()
-        .find(|(key, _)| same_path(key, &wanted, case_insensitive))
-        .map(|(_, v)| v)
+        .filter(|(key, _)| same_path(key, &wanted, case_insensitive))
+        .filter_map(|(key, value)| value.as_object().map(|entry| (key, entry)))
+        .collect();
+    matches.sort_by(|(a, _), (b, _)| {
+        // The spelling the CLI would itself look up (`process.cwd()`) comes first; ties by name.
+        (a.as_str() != wanted).cmp(&(b.as_str() != wanted)).then_with(|| a.cmp(b))
+    });
+    matches.into_iter().map(|(_, entry)| entry.clone()).collect()
 }
 
 /// Two path spellings of one directory: separators normalised, one trailing separator forgiven,
@@ -344,13 +374,19 @@ fn expand_env(value: &mut Value, env: &BTreeMap<String, String>) {
     }
 }
 
+/// Shell semantics, as far as they apply: `${VAR}`; `${VAR:-default}` where the default is taken
+/// when `VAR` is unset **or empty**; a default may itself contain a reference (`${A:-${B}/bin}`),
+/// so the closing brace is found by depth rather than by the first `}`. An unset variable with no
+/// default stays literal. (The empty-variable and nesting rules were raised by an independent
+/// review; the CLI's own documentation states neither, and shell behaviour is what a person who
+/// wrote the reference will have expected.)
 fn expand_str(s: &str, env: &BTreeMap<String, String>) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(start) = rest.find("${") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
+        let Some(end) = matching_brace(after) else {
             out.push_str(&rest[start..]);
             return out;
         };
@@ -360,14 +396,38 @@ fn expand_str(s: &str, env: &BTreeMap<String, String>) -> String {
             None => (inner, None),
         };
         match (env.get(name), default) {
+            // `:-` treats empty as unset; a bare reference to an empty variable is empty.
+            (Some(v), Some(d)) if v.is_empty() => out.push_str(&expand_str(d, env)),
             (Some(v), _) => out.push_str(v),
-            (None, Some(d)) => out.push_str(d),
+            (None, Some(d)) => out.push_str(&expand_str(d, env)),
             (None, None) => out.push_str(&rest[start..start + 2 + end + 1]),
         }
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
+}
+
+/// The index of the `}` that closes a reference whose `${` has just been consumed, skipping any
+/// nested `${…}`. `None` when unterminated.
+fn matching_brace(after: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let bytes = after.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            b'}' if depth == 0 => return Some(i),
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The user's home, resolved as `cadre_daemon_support::home::home_dir` does — restated here rather
@@ -647,11 +707,49 @@ mod tests {
 
     #[test]
     fn expand_str_handles_the_edges() {
-        let e = env(&[("A", "1")]);
+        let e = env(&[("A", "1"), ("EMPTY", ""), ("HOME", "/home/ann")]);
         assert_eq!(expand_str("${A}${A}", &e), "11");
         assert_eq!(expand_str("x${A", &e), "x${A", "an unterminated reference is left alone");
         assert_eq!(expand_str("${B:-}", &e), "", "an empty default is a default");
         assert_eq!(expand_str("${B:-a:-b}", &e), "a:-b", "only the first `:-` splits");
         assert_eq!(expand_str("plain", &e), "plain");
+        // Shell semantics, raised by an independent review: empty is unset for `:-`, and a default
+        // may nest a reference — so the closing brace is the matching one, not the first one.
+        assert_eq!(expand_str("${EMPTY:-fallback}", &e), "fallback");
+        assert_eq!(expand_str("${EMPTY}", &e), "", "no default: empty stays empty");
+        assert_eq!(expand_str("${ROOT:-${HOME}/bin}", &e), "/home/ann/bin");
+        assert_eq!(expand_str("${ROOT:-${NOPE:-x}}/y", &e), "x/y");
+        assert_eq!(expand_str("${A:-${HOME}}", &e), "1", "a set variable never reaches its default");
+    }
+
+    /// The real split on this machine: one spelling of the same directory carries the approvals,
+    /// the other carries empty lists (and, in this fixture, a local server). Reading only the
+    /// first match would lose one or the other depending on map order. (Raised by an independent
+    /// review.)
+    #[test]
+    fn both_spellings_of_one_directory_are_read_together() {
+        let files = Files::new(&[
+            ("C:/Users/ann/.claude.json", json!({ "projects": {
+                "C:/work/proj": { "mcpServers": { "local-a": { "command": "a" } }, "enabledMcpjsonServers": [], "disabledMcpjsonServers": [] },
+                "C:\\work\\proj": { "enabledMcpjsonServers": ["project-b"], "disabledMcpjsonServers": ["project-c"] },
+            } })),
+            ("C:/work/proj/.mcp.json", json!({ "mcpServers": { "project-b": { "command": "b" }, "project-c": { "command": "c" } } })),
+        ]);
+        let out = read(&files);
+        assert_eq!(names(&out), ["local-a", "project-b"], "{:?}", out.skipped);
+
+        // When both spellings define the same local server, the CLI's own spelling — the cwd as
+        // passed — wins, whichever the file happened to list first.
+        let files = Files::new(&[(
+            "C:/Users/ann/.claude.json",
+            json!({ "projects": {
+                "C:\\work\\proj": { "mcpServers": { "x": { "command": "backslash-copy" } } },
+                "C:/work/proj": { "mcpServers": { "x": { "command": "slash-copy" } } },
+            } }),
+        )]);
+        let slash = ambient_mcp_servers(&files, &home(), Path::new("C:/work/proj"), &env(&[]), true);
+        assert_eq!(slash.servers["x"]["command"], json!("slash-copy"));
+        let back = ambient_mcp_servers(&files, &home(), Path::new("C:\\work\\proj"), &env(&[]), true);
+        assert_eq!(back.servers["x"]["command"], json!("backslash-copy"));
     }
 }

@@ -287,13 +287,17 @@ impl AgentAdapter for ClaudeAdapter {
             let mut child_env: BTreeMap<String, String> = std::env::vars().collect();
             child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
             let home = ambient_mcp::ClaudeHome::from_env(&child_env);
-            ambient_mcp::ambient_mcp_servers(
-                &ambient_mcp::RealFiles,
-                &home,
-                std::path::Path::new(&opts.cwd),
-                &child_env,
-                cfg!(windows),
-            )
+            // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no
+            // entry and read `.mcp.json` relative to the daemon rather than to the session.
+            // Resolved against this process's directory, which is where the child's relative
+            // `cwd` would resolve too. (Raised by an independent review.)
+            let cwd = std::path::Path::new(&opts.cwd);
+            let cwd = if cwd.is_absolute() {
+                cwd.to_path_buf()
+            } else {
+                std::env::current_dir().map_or_else(|_| cwd.to_path_buf(), |dir| dir.join(cwd))
+            };
+            ambient_mcp::ambient_mcp_servers(&ambient_mcp::RealFiles, &home, &cwd, &child_env, cfg!(windows))
         } else {
             ambient_mcp::AmbientMcp::default()
         };
