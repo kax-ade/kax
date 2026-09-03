@@ -1,0 +1,908 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AppWindow,
+  Cat,
+  Check,
+  CloudOff,
+  Cog,
+  LayoutPanelLeft,
+  Paintbrush,
+  Palette,
+  Puzzle,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
+import type { MachinePluginStateMsg, PluginSettingFieldMsg } from "@cadre/protocol";
+import { useController, useSessionState, useStoreApi } from "../../react/context.js";
+import { selectLocalMachineId } from "../../store/context.js";
+import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
+import { Input } from "../ui/input.js";
+import { FOCUS_RING } from "../ui/focus.js";
+import { cn } from "../../lib/utils.js";
+import { registerPluginEditor } from "../../workbench/pluginPane.js";
+import { pluginThemeOf } from "../../theme/pluginThemes.js";
+import { selectAvailableThemes } from "../../theme/availableThemes.js";
+import type { Theme } from "../../theme/schema.js";
+import { isWritable, machineAccessState, useMachineWritable } from "../MachinePermissionIcon.js";
+import { Button } from "../ui/button.js";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../ui/dialog.js";
+import { closeWorkspacePage, getWorkspaceRoute } from "./route.js";
+
+type PluginState = MachinePluginStateMsg;
+type Contribution = PluginState["manifest"]["contributions"][number];
+
+const KIND_KEYS: Record<Contribution["kind"], MessageKey> = {
+  editor: "workspace.pluginStore.kindEditor",
+  widget: "workspace.pluginStore.kindWidget",
+  theme: "workspace.pluginStore.kindTheme",
+  service: "workspace.pluginStore.kindService",
+};
+
+const PERMISSION_KEYS = {
+  network: "workspace.pluginStore.permissionNetwork",
+  storage: "workspace.pluginStore.permissionStorage",
+} as const satisfies Record<PluginState["manifest"]["permissions"][number], MessageKey>;
+
+function contributionName(contribution: Contribution): string {
+  return "title" in contribution ? contribution.title : contribution.name;
+}
+
+/** A manifest string in the reader's language when the plugin ships one, else as written. */
+function localized(text: string, translations: Readonly<Record<string, string>> | undefined, locale: string): string {
+  return translations?.[locale] ?? translations?.[locale.split("-")[0] ?? locale] ?? text;
+}
+
+/**
+ * The settings a plugin's manifest declares, read from and written to the daemon as one form.
+ *
+ * Generic by design: the host knows three kinds of field and nothing about what they mean, so a
+ * second plugin gets a form by declaring `settings`. Secrets are write-only -- the daemon reports
+ * which are set, the input starts blank, and a blank input on save keeps what is stored; clearing
+ * is an explicit checkbox. Values are sent whole (every non-secret field) so an emptied box clears
+ * its key rather than being skipped.
+ */
+function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string; plugin: PluginState; writable: boolean }) {
+  const t = useT();
+  const locale = useLocale();
+  const controller = useController();
+  const fields = plugin.manifest.settings ?? [];
+  const pluginId = plugin.manifest.id;
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
+  const [secretClears, setSecretClears] = useState<ReadonlySet<string>>(() => new Set());
+  const [secretsSet, setSecretsSet] = useState<readonly string[]>([]);
+  const [phase, setPhase] = useState<"loading" | "ready" | "saving" | "saved" | "readFailed" | "saveFailed">("loading");
+  const [message, setMessage] = useState<string>();
+  const generation = useRef(0);
+
+  useEffect(() => {
+    const mine = ++generation.current;
+    setPhase("loading");
+    controller.readPluginConfig(machineId, pluginId).then(
+      (snapshot) => {
+        if (generation.current !== mine) return;
+        setValues({ ...snapshot.values });
+        setSecretsSet(snapshot.secretsSet);
+        setSecretDrafts({});
+        setSecretClears(new Set());
+        setPhase("ready");
+      },
+      (reason: unknown) => {
+        if (generation.current !== mine) return;
+        setMessage(reason instanceof Error ? reason.message : String(reason));
+        setPhase("readFailed");
+      },
+    );
+    return () => {
+      generation.current += 1;
+    };
+  }, [controller, machineId, pluginId]);
+
+  async function save() {
+    const mine = generation.current;
+    setPhase("saving");
+    setMessage(undefined);
+    const nextValues: Record<string, string> = {};
+    for (const field of fields) {
+      if (field.kind !== "secret") nextValues[field.key] = values[field.key] ?? "";
+    }
+    const nextSecrets: Record<string, string | null> = {};
+    for (const field of fields) {
+      if (field.kind !== "secret") continue;
+      const draft = secretDrafts[field.key] ?? "";
+      if (draft.length > 0) nextSecrets[field.key] = draft;
+      else if (secretClears.has(field.key)) nextSecrets[field.key] = null;
+    }
+    try {
+      const snapshot = await controller.writePluginConfig(
+        machineId,
+        pluginId,
+        nextValues,
+        Object.keys(nextSecrets).length > 0 ? nextSecrets : undefined,
+      );
+      if (generation.current !== mine) return;
+      setValues({ ...snapshot.values });
+      setSecretsSet(snapshot.secretsSet);
+      setSecretDrafts({});
+      setSecretClears(new Set());
+      setPhase("saved");
+    } catch (reason) {
+      if (generation.current !== mine) return;
+      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setPhase("saveFailed");
+    }
+  }
+
+  const disabled = !writable || phase === "loading" || phase === "saving" || phase === "readFailed";
+  const control = (field: PluginSettingFieldMsg) => {
+    const id = `plugin-setting-${pluginId}-${field.key}`;
+    const label = localized(field.label, field.labels, locale);
+    const description = field.description === undefined ? undefined : localized(field.description, field.descriptions, locale);
+    if (field.kind === "select") {
+      return (
+        <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
+          <span className="font-medium">{label}</span>
+          <select
+            id={id}
+            className="h-8 rounded border border-input bg-background px-2 text-xs"
+            value={values[field.key] ?? ""}
+            disabled={disabled}
+            onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+          >
+            <option value="">{"—"}</option>
+            {(field.options ?? []).map((option) => (
+              <option key={option.value} value={option.value}>{localized(option.label, option.labels, locale)}</option>
+            ))}
+          </select>
+          {description ? <span className="text-muted-foreground">{description}</span> : null}
+        </label>
+      );
+    }
+    if (field.kind === "secret") {
+      const isSet = secretsSet.includes(field.key);
+      return (
+        <div key={field.key} className="grid gap-1 text-xs">
+          <label className="font-medium" htmlFor={id}>{label}</label>
+          <Input
+            id={id}
+            type="password"
+            autoComplete="off"
+            className="h-8 text-xs"
+            value={secretDrafts[field.key] ?? ""}
+            placeholder={isSet ? "••••••••" : field.placeholder}
+            disabled={disabled}
+            onChange={(event) => setSecretDrafts((current) => ({ ...current, [field.key]: event.target.value }))}
+          />
+          <span className="text-muted-foreground">
+            {isSet ? t("workspace.pluginStore.secretSet") : t("workspace.pluginStore.secretUnset")}
+            {description ? ` ${description}` : ""}
+          </span>
+          {isSet ? (
+            <label className="flex items-center gap-1.5 text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={secretClears.has(field.key)}
+                disabled={disabled}
+                onChange={(event) => setSecretClears((current) => {
+                  const next = new Set(current);
+                  if (event.target.checked) next.add(field.key); else next.delete(field.key);
+                  return next;
+                })}
+              />
+              {t("workspace.pluginStore.secretClear")}
+            </label>
+          ) : null}
+        </div>
+      );
+    }
+    return (
+      <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
+        <span className="font-medium">{label}</span>
+        <Input
+          id={id}
+          className="h-8 text-xs"
+          value={values[field.key] ?? ""}
+          placeholder={field.placeholder}
+          disabled={disabled}
+          onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+        />
+        {description ? <span className="text-muted-foreground">{description}</span> : null}
+      </label>
+    );
+  };
+
+  return (
+    <section aria-labelledby="plugin-store-settings">
+      <h3 id="plugin-store-settings" className="flex items-center gap-2 text-sm font-medium">
+        <Settings2 className="h-4 w-4 text-muted-foreground" aria-hidden />
+        {t("workspace.pluginStore.settings")}
+      </h3>
+      <form
+        className="mt-2 grid gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        {fields.map(control)}
+        {!writable ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.settingsReadOnly")}</p> : null}
+        <div className="flex items-center gap-3">
+          <Button type="submit" size="sm" disabled={disabled}>
+            {phase === "saving" ? t("workspace.pluginStore.settingsSaving") : t("workspace.pluginStore.settingsSave")}
+          </Button>
+          <span role="status" className={cn("text-xs", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
+            {phase === "loading" ? t("workspace.pluginStore.settingsLoading") : null}
+            {phase === "saved" ? t("workspace.pluginStore.settingsSaved") : null}
+            {phase === "readFailed" ? t("workspace.pluginStore.settingsReadFailed", { message: message ?? "" }) : null}
+            {phase === "saveFailed" ? t("workspace.pluginStore.settingsFailed", { message: message ?? "" }) : null}
+          </span>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+
+/**
+ * The icon a plugin's tile shows and the colour behind it.
+ *
+ * A manifest carries no artwork -- `PluginManifest` has no icon field, and inventing one would put
+ * a manifest-supplied URL into an `<img>` on this page, which `pluginBundles.ts`'s header explains
+ * this build never does. So the three plugins this build bundles get a hand-picked glyph, and any
+ * later manifest falls back to the glyph for its first contribution's kind, coloured by a hash of
+ * its id so two unknown plugins are still told apart at a glance.
+ */
+const KNOWN_ICONS: Readonly<Record<string, LucideIcon>> = {
+  "asset-studio": Palette,
+  "desktop-pet": Cat,
+  "zero-theme": Sparkles,
+};
+const KIND_ICONS: Record<Contribution["kind"], LucideIcon> = {
+  editor: LayoutPanelLeft,
+  widget: AppWindow,
+  theme: Paintbrush,
+  service: Cog,
+};
+const TILE_TONES: readonly string[] = [
+  "from-violet-500 to-fuchsia-500",
+  "from-amber-400 to-orange-500",
+  "from-sky-500 to-indigo-500",
+  "from-emerald-500 to-teal-500",
+  "from-rose-500 to-pink-500",
+];
+const KNOWN_TONES: Readonly<Record<string, string>> = {
+  "asset-studio": TILE_TONES[0]!,
+  "desktop-pet": TILE_TONES[1]!,
+  "zero-theme": TILE_TONES[2]!,
+};
+
+function toneOf(pluginId: string): string {
+  const known = KNOWN_TONES[pluginId];
+  if (known) return known;
+  let hash = 0;
+  for (const char of pluginId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return TILE_TONES[hash % TILE_TONES.length]!;
+}
+
+/** The plugin's tile: a rounded gradient square with a glyph, at the size the caller gives it. */
+function PluginIcon({ plugin, className }: { plugin: PluginState; className: string }) {
+  const first = plugin.manifest.contributions[0];
+  const Icon = KNOWN_ICONS[plugin.manifest.id] ?? (first ? KIND_ICONS[first.kind] : Puzzle);
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-sm",
+        toneOf(plugin.manifest.id),
+        className,
+      )}
+    >
+      <Icon className="h-[52%] w-[52%]" strokeWidth={1.75} />
+    </span>
+  );
+}
+
+/** A section heading in the store: the title on the left, an optional aside on the right, a rule under both. */
+function SectionHeading({ id, title, aside }: { id: string; title: string; aside?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 border-b border-border pb-2">
+      <h3 id={id} className="min-w-0 break-words text-base font-semibold">{title}</h3>
+      {aside ? <span className="shrink-0 text-xs text-muted-foreground">{aside}</span> : null}
+    </div>
+  );
+}
+
+const KIND_ORDER: readonly Contribution["kind"][] = ["editor", "widget", "theme", "service"];
+type KindFilter = Contribution["kind"] | "all";
+
+/**
+ * The bundled-plugin catalog. Installation deliberately remains the daemon's existing enable bit.
+ *
+ * Laid out the way a plugin marketplace reads: a title and a search box, the installed plugins as a
+ * strip of tiles, a type filter, then the whole catalog as two-column rows of icon, name, one line
+ * of description and one action. The roster the daemon reports *is* the catalog -- every manifest it
+ * knows is one this build bundles -- so there is one list, and an installed plugin appears both in
+ * the strip and, with its Open/Uninstall actions, in its row.
+ */
+export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: string }) {
+  const t = useT();
+  const controller = useController();
+  const store = useStoreApi();
+  const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
+  const localMachineId = useSessionState(selectLocalMachineId);
+  const activeSessionId = useSessionState((s) => s.activeSessionId);
+  const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
+  const local = contextKind === "local";
+  // A preferred remote id never becomes a local authority. In the local context there is exactly
+  // one addressable plugin host, so the daemon-advertised id is the only valid target.
+  const machineId = local
+    ? preferredMachineId === localMachineId ? preferredMachineId : localMachineId
+    : undefined;
+  const machine = useSessionState((s) => machineId ? s.machines.get(machineId) : undefined);
+  const plugins = machine?.plugins;
+  const offline = machine?.online === false;
+  const writable = useMachineWritable(machineId ?? "");
+  const themeId = useSessionState((s) => s.themeId);
+  const setThemeId = useSessionState((s) => s.setThemeId);
+  const fonts = useSessionState((s) => s.fonts);
+  const setFonts = useSessionState((s) => s.setFonts);
+  const availableThemes = useSessionState(selectAvailableThemes);
+
+  const [error, setError] = useState<string>();
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedId, setSelectedId] = useState<string>();
+  const [switching, setSwitching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  const searchBox = useRef<HTMLInputElement>(null);
+  const generation = useRef(0);
+
+  const read = useCallback(() => {
+    setBusyIds(new Set());
+    if (!local || !machineId || offline) return;
+    const mine = ++generation.current;
+    setError(undefined);
+    void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
+      if (generation.current !== mine) return;
+      setError(reason instanceof Error ? reason.message : String(reason));
+    });
+  }, [controller, local, machineId, offline]);
+
+  useEffect(() => {
+    read();
+    return () => {
+      generation.current += 1;
+    };
+  }, [read]);
+
+  async function switchToLocal() {
+    const requestedFrom = getWorkspaceRoute();
+    setSwitching(true);
+    setError(undefined);
+    try {
+      await controller.switchContext({ contextId: "local" });
+      // Context switches do not remount the workspace page host. Close explicitly so the button
+      // keeps its promise: switch contexts now, then let the user reopen the local store.
+      if (getWorkspaceRoute() === requestedFrom) closeWorkspacePage();
+    } catch (reason) {
+      if (getWorkspaceRoute() === requestedFrom) {
+        setError(t("workspace.pluginStore.switchFailed", {
+          message: reason instanceof Error ? reason.message : String(reason),
+        }));
+      }
+    } finally {
+      if (getWorkspaceRoute() === requestedFrom) setSwitching(false);
+    }
+  }
+
+  async function setInstalled(pluginId: string, enabled: boolean) {
+    if (!machineId) return;
+    const current = store.getState();
+    const currentContext = current.contexts.get(current.active.contextId);
+    const currentMachine = current.machines.get(machineId);
+    const currentPlugin = currentMachine?.plugins?.find((plugin) => plugin.manifest.id === pluginId);
+    const currentlyWritable = isWritable(machineAccessState(
+      current.machineAccess.get(machineId),
+      current.relayScoped,
+      current.machineAccessStatus,
+    ));
+    // A context, permission or liveness update can land between the last paint and this event.
+    // Re-check the enforcing inputs before a stale button can put a command on the wire.
+    if (
+      currentContext?.kind !== "local"
+      || selectLocalMachineId(current) !== machineId
+      || !currentMachine
+      || currentMachine.online === false
+      || !currentlyWritable
+      || !currentPlugin
+      || currentPlugin.enabled === enabled
+    ) return;
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(pluginId));
+    setError(undefined);
+    try {
+      await controller.setMachinePluginEnabled(machineId, pluginId, enabled);
+    } catch (reason) {
+      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(pluginId);
+          return next;
+        });
+      }
+    }
+  }
+
+  async function openPlugin(plugin: PluginState, editor: Extract<Contribution, { kind: "editor" }>) {
+    if (!machineId || !activeSession || activeSession.machineId !== machineId) return;
+    const requestedFrom = getWorkspaceRoute();
+    const mine = generation.current;
+    setBusyIds((current) => new Set(current).add(plugin.manifest.id));
+    setError(undefined);
+    try {
+      const api = await registerPluginEditor();
+      const current = store.getState();
+      const currentContext = current.contexts.get(current.active.contextId);
+      const currentSession = current.activeSessionId
+        ? current.sessions.get(current.activeSessionId)
+        : undefined;
+      const currentMachine = current.machines.get(machineId);
+      const stillEnabled = currentMachine
+        ?.plugins?.find((candidate) => candidate.manifest.id === plugin.manifest.id)
+        ?.enabled === true;
+      if (
+        getWorkspaceRoute() !== requestedFrom
+        || currentContext?.kind !== "local"
+        || selectLocalMachineId(current) !== machineId
+        || currentSession?.sessionId !== activeSession.sessionId
+        || currentSession.machineId !== machineId
+        || currentMachine?.online === false
+        || !stillEnabled
+      ) return;
+      await api.open(
+        { pluginId: plugin.manifest.id, contributionId: editor.id, sessionId: activeSession.sessionId },
+        machineId,
+        editor.title,
+      );
+      if (getWorkspaceRoute() === requestedFrom) closeWorkspacePage();
+    } catch (reason) {
+      if (getWorkspaceRoute() === requestedFrom) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (generation.current === mine) {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(plugin.manifest.id);
+          return next;
+        });
+      }
+    }
+  }
+
+  /**
+   * Make a theme contribution the window's theme. A local preference, not a daemon write, so it is
+   * gated on neither `writable` nor `offline` -- only on the plugin being enabled, since a disabled
+   * plugin's theme is not in `selectAvailableThemes` and choosing it would paint the fallback.
+   *
+   * This is the **one** place a theme's recommended fonts are applied. `store.fonts` is its own
+   * preference with its own controls in Appearance; picking the theme there leaves them alone, and
+   * pressing Apply here is the explicit "give me the whole look" that justifies rewriting them.
+   */
+  function applyTheme(theme: Theme) {
+    setThemeId(theme.id);
+    if (theme.fonts) setFonts({ ...fonts, ...theme.fonts });
+  }
+
+  /**
+   * The theme a contribution would actually paint, or `undefined` when pressing Apply would be a
+   * lie.
+   *
+   * Being enabled is not enough. `mergeThemes` lets a built-in win an id collision, so a
+   * contribution whose id normalises onto one is silently *not* the theme that id resolves to --
+   * selecting it would paint the built-in, take this plugin's fonts, and then label itself
+   * "Applied". Asking the resolved list, and for a theme this plugin authored, is what makes the
+   * button's claim true; it also covers a contribution the client's own schema refused.
+   */
+  function offeredTheme(plugin: PluginState, contribution: Extract<Contribution, { kind: "theme" }>): Theme | undefined {
+    if (!plugin.enabled) return undefined;
+    const theme = pluginThemeOf(plugin.manifest.id, contribution);
+    if (!theme) return undefined;
+    return availableThemes.find((candidate) => candidate.id === theme.id && candidate.author === plugin.manifest.id)
+      ? theme
+      : undefined;
+  }
+
+  // Every plugin the daemon reports is one this build bundles (`crates/cadred/src/plugins.rs`
+  // embeds the manifests), so the roster *is* the catalog. An allowlist here once hid Desktop Pet
+  // from the only page that can turn a plugin on.
+  const catalogPlugins = plugins ?? [];
+  const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
+  const installedPlugins = catalogPlugins.filter((plugin) => plugin.enabled);
+
+  // The filter offers only the kinds the catalog actually has, in a fixed order, so a build with
+  // no theme plugin does not show a "Theme" pill that can only ever empty the list. A chosen kind
+  // the current catalog lacks falls back to "all" rather than filtering everything out from a pill
+  // that is no longer drawn.
+  const kinds = KIND_ORDER.filter(
+    (kind) => catalogPlugins.some((plugin) => plugin.manifest.contributions.some((c) => c.kind === kind)),
+  );
+  const activeKind: KindFilter = kindFilter !== "all" && kinds.includes(kindFilter) ? kindFilter : "all";
+  const needle = query.trim().toLocaleLowerCase();
+  const visiblePlugins = catalogPlugins.filter((plugin) => {
+    if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
+    if (needle.length === 0) return true;
+    const haystack = [
+      plugin.manifest.name,
+      plugin.manifest.id,
+      plugin.manifest.description ?? "",
+      ...plugin.manifest.contributions.map(contributionName),
+      ...plugin.manifest.contributions.map((c) => t(KIND_KEYS[c.kind])),
+    ].join("\n").toLocaleLowerCase();
+    return haystack.includes(needle);
+  });
+
+  if (!local) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <div className="grid max-w-sm justify-items-center gap-3 text-center">
+          <CloudOff className="h-8 w-8 text-muted-foreground" aria-hidden />
+          <h2 className="text-base font-semibold">{t("workspace.pluginStore.localOnlyTitle")}</h2>
+          <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.localOnlyBody")}</p>
+          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+          <Button size="sm" disabled={switching} onClick={() => void switchToLocal()}>
+            {t("workspace.pluginStore.switchToLocal")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!machineId || !machine) {
+    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.noLocalMachine")}</p>;
+  }
+
+  const machineName = machine.name || machineId;
+
+  if (plugins === undefined && !offline && error === undefined) {
+    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
+  }
+
+  if (plugins === undefined && error !== undefined) {
+    return (
+      <div className="grid justify-items-start gap-3 p-6 text-sm">
+        <p role="alert" className="text-destructive">{t("workspace.pluginStore.loadFailed", { message: error })}</p>
+        <Button size="sm" variant="outline" onClick={read}>{t("workspace.pluginStore.retry")}</Button>
+      </div>
+    );
+  }
+
+  if (plugins === undefined) {
+    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p>;
+  }
+
+  const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
+    (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
+  );
+
+  const actionButtons = (plugin: PluginState) => {
+    const editor = editorOf(plugin);
+    const busy = busyIds.has(plugin.manifest.id);
+    const pendingKey = plugin.enabled
+      ? "workspace.pluginStore.uninstalling"
+      : "workspace.pluginStore.installing";
+    const actionLabel = busy
+      ? t(pendingKey)
+      : t(plugin.enabled ? "workspace.pluginStore.uninstall" : "workspace.pluginStore.install");
+    const actionAria = busy
+      ? t(
+        plugin.enabled ? "workspace.pluginStore.statusUninstalling" : "workspace.pluginStore.statusInstalling",
+        { plugin: plugin.manifest.name },
+      )
+      : t(
+        plugin.enabled ? "workspace.pluginStore.uninstallAria" : "workspace.pluginStore.installAria",
+        { plugin: plugin.manifest.name },
+      );
+    const canOpen = plugin.enabled
+      && !offline
+      && !busy
+      && editor !== undefined
+      && activeSession?.machineId === machineId;
+    return (
+      <>
+        {canOpen ? (
+          <Button
+            size="sm"
+            aria-label={t("workspace.pluginStore.openAria", { plugin: plugin.manifest.name })}
+            onClick={() => void openPlugin(plugin, editor)}
+          >
+            {t("workspace.pluginStore.open")}
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant={plugin.enabled ? "ghost" : "outline"}
+          disabled={!writable || offline || busy}
+          aria-label={actionAria}
+          aria-busy={busy}
+          onClick={() => void setInstalled(plugin.manifest.id, !plugin.enabled)}
+        >
+          {actionLabel}
+        </Button>
+      </>
+    );
+  };
+
+  const statusText = (plugin: PluginState) => t(
+    busyIds.has(plugin.manifest.id)
+      ? plugin.enabled
+        ? "workspace.pluginStore.statusUninstalling"
+        : "workspace.pluginStore.statusInstalling"
+      : plugin.enabled
+        ? "workspace.pluginStore.statusInstalled"
+        : "workspace.pluginStore.statusNotInstalled",
+    { plugin: plugin.manifest.name },
+  );
+
+  return (
+    <div className="scrollbar-monaco h-full overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
+      <div className="mx-auto grid max-w-4xl gap-7">
+        <header className="grid gap-1">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-2xl font-semibold tracking-tight">{t("workspace.pluginStore.title")}</h2>
+            {offline ? (
+              <span className="rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
+                {t("workspace.pluginStore.offlineBadge")}
+              </span>
+            ) : null}
+          </div>
+          <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
+          {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
+          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+        </header>
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input
+            ref={searchBox}
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("workspace.pluginStore.searchPlaceholder")}
+            aria-label={t("workspace.pluginStore.searchPlaceholder")}
+            className="h-11 rounded-full pl-11 pr-4 text-sm"
+          />
+        </div>
+
+        <section aria-labelledby="plugin-store-installed" className="grid gap-4">
+          <SectionHeading
+            id="plugin-store-installed"
+            title={t("workspace.pluginStore.installedSection", { machine: machineName })}
+            aside={installedPlugins.length > 0
+              ? t("workspace.pluginStore.installedCount", { count: installedPlugins.length })
+              : undefined}
+          />
+          {installedPlugins.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
+              {t("workspace.pluginStore.installedNone")}
+            </p>
+          ) : (
+            <ul className="flex flex-wrap gap-3">
+              {installedPlugins.map((plugin) => (
+                <li key={plugin.manifest.id}>
+                  <button
+                    type="button"
+                    title={plugin.manifest.name}
+                    aria-label={t("workspace.pluginStore.installedTileAria", { plugin: plugin.manifest.name })}
+                    className={cn("rounded-2xl p-1 transition-colors hover:bg-accent", FOCUS_RING)}
+                    onClick={() => setSelectedId(plugin.manifest.id)}
+                  >
+                    <PluginIcon plugin={plugin} className="h-12 w-12" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section aria-labelledby="plugin-store-catalog" className="grid gap-4">
+          {kinds.length > 1 ? (
+            <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-1">
+              {(["all", ...kinds] as const).map((kind) => {
+                const active = activeKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={active}
+                    className={cn(
+                      "rounded-lg px-3 py-1.5 text-sm transition-colors",
+                      FOCUS_RING,
+                      active ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                    )}
+                    onClick={() => setKindFilter(kind)}
+                  >
+                    {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          <SectionHeading
+            id="plugin-store-catalog"
+            title={t("workspace.pluginStore.catalogSection")}
+            aside={t("workspace.pluginStore.catalogCount", { count: catalogPlugins.length })}
+          />
+
+          {catalogPlugins.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.empty")}</p>
+          ) : visiblePlugins.length === 0 ? (
+            <div className="grid justify-items-center gap-2 py-8 text-center">
+              {/* A live region: the rows and their per-plugin statuses just unmounted, so this is the
+                  one thing left that can tell a screen reader the list went to zero. */}
+              <p role="status" className="text-sm text-muted-foreground">
+                {needle.length > 0
+                  ? t("workspace.pluginStore.noMatches", { query: query.trim() })
+                  : t("workspace.pluginStore.noMatchesKind")}
+              </p>
+              {/* Clearing unmounts this button, so the caret is handed to the search box rather than
+                  dropped on the document. */}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setQuery("");
+                  setKindFilter("all");
+                  searchBox.current?.focus();
+                }}
+              >
+                {t("workspace.pluginStore.clearFilters")}
+              </Button>
+            </div>
+          ) : (
+            <ul className="grid grid-cols-1 gap-x-10 md:grid-cols-2" aria-label={t("workspace.page.pluginsTitle")}>
+              {visiblePlugins.map((plugin) => {
+                const availability = offline
+                  ? t("workspace.pluginStore.offlineBadge")
+                  : !writable
+                    ? t("workspace.pluginStore.unavailable")
+                    : undefined;
+                return (
+                  <li key={plugin.manifest.id} className="flex items-center gap-3 py-3">
+                    <span className="sr-only" role="status" aria-live="polite">{statusText(plugin)}</span>
+                    <button
+                      type="button"
+                      className={cn("flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left", FOCUS_RING)}
+                      aria-label={t("workspace.pluginStore.details", { plugin: plugin.manifest.name })}
+                      onClick={() => setSelectedId(plugin.manifest.id)}
+                    >
+                      <PluginIcon plugin={plugin} className="h-12 w-12" />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate font-medium">{plugin.manifest.name}</span>
+                          {plugin.enabled ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                              <Check className="h-3 w-3" aria-hidden />
+                              <span>{t("workspace.pluginStore.installed")}</span>
+                            </span>
+                          ) : null}
+                          {availability ? (
+                            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
+                          ) : null}
+                        </span>
+                        {plugin.manifest.description ? (
+                          <span className="mt-0.5 block truncate text-sm text-muted-foreground">{plugin.manifest.description}</span>
+                        ) : null}
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 gap-1.5">{actionButtons(plugin)}</div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelectedId(undefined); }}>
+        {selected ? (
+          <DialogContent className="left-auto right-0 top-0 h-dvh max-h-none w-full max-w-md translate-x-0 translate-y-0 content-start gap-0 overflow-y-auto rounded-none p-0 sm:rounded-l-lg sm:rounded-r-none">
+            <DialogHeader className="border-b border-border p-5 pr-12 text-left">
+              <PluginIcon plugin={selected} className="mb-3 h-14 w-14" />
+              <DialogTitle>{selected.manifest.name}</DialogTitle>
+              <DialogDescription>{selected.manifest.description}</DialogDescription>
+              <div className="flex flex-wrap gap-1.5 pt-2 text-xs">
+                <span className="rounded-full bg-accent px-2 py-1">{t("workspace.pluginStore.official")}</span>
+                {selected.enabled ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-1">
+                    <Check className="h-3 w-3" aria-hidden />{t("workspace.pluginStore.installed")}
+                  </span>
+                ) : null}
+                <span className="rounded-full bg-accent px-2 py-1">
+                  {t("workspace.pluginStore.version", { version: selected.manifest.version })}
+                </span>
+              </div>
+            </DialogHeader>
+
+            <div className="grid gap-5 p-5">
+              <section aria-labelledby="plugin-store-permissions">
+                <h3 id="plugin-store-permissions" className="flex items-center gap-2 text-sm font-medium">
+                  <ShieldCheck className="h-4 w-4 text-muted-foreground" aria-hidden />
+                  {t("workspace.pluginStore.permissions")}
+                </h3>
+                {selected.manifest.permissions.length === 0 ? (
+                  <p className="mt-2 text-xs text-muted-foreground">{t("workspace.pluginStore.permissionsNone")}</p>
+                ) : (
+                  <ul className="mt-2 flex flex-wrap gap-1.5">
+                    {selected.manifest.permissions.map((permission) => (
+                      <li key={permission} className="rounded bg-accent px-2 py-1 text-xs text-muted-foreground">
+                        {t(PERMISSION_KEYS[permission])}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {(selected.manifest.settings?.length ?? 0) > 0 ? (
+                <PluginSettingsForm machineId={machineId} plugin={selected} writable={writable && !offline} />
+              ) : null}
+
+              <section aria-labelledby="plugin-store-contributions">
+                <h3 id="plugin-store-contributions" className="text-sm font-medium">{t("workspace.pluginStore.contributions")}</h3>
+                <ul className="mt-2 grid gap-2">
+                  {selected.manifest.contributions.map((contribution) => {
+                    const theme = contribution.kind === "theme" ? offeredTheme(selected, contribution) : undefined;
+                    const applied = theme !== undefined && themeId === theme.id;
+                    return (
+                      <li key={contribution.id} className="flex items-center justify-between gap-3 rounded-md bg-accent px-3 py-2 text-xs">
+                        <span className="min-w-0 truncate">{contributionName(contribution)}</span>
+                        <span className="flex shrink-0 items-center gap-2">
+                          <span className="text-muted-foreground">{t(KIND_KEYS[contribution.kind])}</span>
+                          {theme ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              disabled={applied}
+                              aria-label={t("workspace.pluginStore.applyThemeAria", { theme: theme.name })}
+                              onClick={() => applyTheme(theme)}
+                            >
+                              {t(applied ? "workspace.pluginStore.themeApplied" : "workspace.pluginStore.applyTheme")}
+                            </Button>
+                          ) : null}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+
+              {selected.enabled
+                && editorOf(selected) !== undefined
+                && activeSession?.machineId !== machineId ? (
+                  <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.openHint", { machine: machineName })}</p>
+                ) : null}
+            </div>
+
+            <DialogFooter className={cn("mt-auto border-t border-border p-5", selected.enabled && "justify-between")}>
+              {actionButtons(selected)}
+            </DialogFooter>
+          </DialogContent>
+        ) : null}
+      </Dialog>
+    </div>
+  );
+}

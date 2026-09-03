@@ -1,10 +1,24 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { SessionHeader } from "./SessionHeader.js";
+import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
+
+/**
+ * `registerPluginEditor()` reaches for the VS Code service graph, which this file never stands
+ * up -- the same reason every other workbench-touching component test in this codebase mocks its
+ * one seam rather than trying to boot a real editor part. `open` is the one method the header
+ * calls; asserting its arguments is the whole of what this file can prove about the click, and the
+ * pane/bridge behaviour it triggers is `pluginPane.test.ts` / `pluginBridge.test.ts`'s job.
+ */
+const pluginEditorOpen = vi.fn(async () => {});
+vi.mock("../workbench/pluginPane.js", () => ({
+  registerPluginEditor: async () => ({ open: pluginEditorOpen, dispose: () => {} }),
+}));
 
 function makeController(): Controller {
   const fns = {
@@ -93,6 +107,33 @@ function seedGit(store: ReturnType<typeof createSessionStore>) {
   store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
   store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [primary, feature] });
 }
+
+function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
+  return {
+    manifest: {
+      id: "asset-studio",
+      name: "Asset Studio",
+      version: "0.1.0",
+      permissions: ["network", "storage"],
+      contributions: [
+        { kind: "editor", id: "asset-studio.editor", title: "Asset Studio", entry: "editor/index.js" },
+      ],
+    },
+    enabled,
+  };
+}
+
+const plainSession: SessionSummary = {
+  sessionId: "s-plugin",
+  machineId: "m-1",
+  vendor: "claude",
+  cwd: "/notes",
+  name: "Notes",
+  status: "running",
+  startedAt: "2026-06-09T10:00:00Z",
+  lastSeq: 0,
+  state: "alive" as const,
+};
 
 describe("SessionHeader", () => {
   it("renames the session inline on blur", () => {
@@ -618,5 +659,48 @@ describe("SessionHeader", () => {
 
     expect(screen.getByDisplayValue("Notes")).toBeDefined();
     expect(screen.queryByRole("button", { name: /^merge$/i })).toBeNull();
+  });
+});
+
+describe("SessionHeader - plugins menu", () => {
+  function mountWith(plugins: MachinePluginStateMsg[] | undefined) {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
+    if (plugins) store.getState().setMachinePlugins("m-1", plugins);
+    render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);
+    return userEvent.setup();
+  }
+
+  afterEach(() => {
+    resetWorkspacePage();
+  });
+
+  it("lists no plugin before any roster has been read, and says so", async () => {
+    const user = mountWith(undefined);
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
+    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
+    expect(screen.getByText("No plugins are enabled on this machine.")).toBeDefined();
+  });
+
+  it("lists a bundled-but-disabled plugin nowhere, and routes to the plugin store instead", async () => {
+    const user = mountWith([assetStudioPlugin(false)]);
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
+    expect(screen.queryByRole("menuitem", { name: "Asset Studio" })).toBeNull();
+
+    await user.click(screen.getByRole("menuitem", { name: "Manage plugins…" }));
+    expect(getWorkspaceRoute()).toMatchObject({ page: "plugins", machineId: "m-1" });
+    expect(pluginEditorOpen).not.toHaveBeenCalled();
+  });
+
+  it("opens the editor contribution under its own title once the plugin is enabled", async () => {
+    const user = mountWith([assetStudioPlugin(true)]);
+    await user.click(screen.getByRole("button", { name: "Plugins" }));
+    await user.click(screen.getByRole("menuitem", { name: "Asset Studio" }));
+
+    expect(pluginEditorOpen).toHaveBeenCalledWith(
+      { pluginId: "asset-studio", contributionId: "asset-studio.editor", sessionId: "s-plugin" },
+      "m-1",
+      "Asset Studio",
+    );
   });
 });

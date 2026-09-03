@@ -380,7 +380,7 @@ export function LocalDaemonSettings({
   const stoppable = canOfferStop(status);
 
   return (
-    <section aria-label={tr("connection.daemonControls.sectionAria")} className="flex flex-col gap-2 rounded-md bg-card p-3">
+    <section aria-label={tr("connection.daemonControls.sectionAria")} className="surface-pop flex flex-col gap-2 rounded-md bg-card p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">{tr("connection.daemonControls.sectionTitle")}</span>
         {daemon.paths?.isDev === true ? (

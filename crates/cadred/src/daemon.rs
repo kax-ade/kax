@@ -405,6 +405,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
     // *unanswered*, and a client waits forever for a reply nothing will send.
     let fs = crate::fs::create_fs_manager(&projects, &manager);
+    // The Asset Studio's session -> workspace -> role chain is the filesystem's, shared rather than
+    // rebuilt: `create_fs_authorizer` is the one policy object and the studio only puts the session
+    // table in front of it. The service child is not started here: the supervisor spawns it on the
+    // first call and stops it when idle. The credential store is the daemon's own, so a key pasted on
+    // the Providers page is the one the next operation runs with.
+    let asset_studio = crate::asset_studio::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager),
+        ),
+        state_dir.clone(),
+    )
+    .with_credentials(crate::asset_studio::StudioCredentials::with_store(
+        Arc::clone(&providers),
+        Arc::new(crate::asset_studio::ProcessEnv),
+    ));
     let shells =
         Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 
@@ -653,6 +669,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // starts on the local socket and is cancelled over the relay refers to the same entry.
         // Two managers would compile and would silently disagree about which writes are in flight.
         .with_fs(fs.clone())
+        // Cloned for the reason `fs` is: one token table and one supervised service per machine.
+        .with_asset_studio(asset_studio.clone())
         .with_shells(Arc::clone(&shells))
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.
@@ -1047,6 +1065,9 @@ pub(crate) fn binding_host(
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
     let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
+    // And `RelayAssetStudioHost` for an Asset Studio `plugin.call`: v1 is local-machine only, so a
+    // studio call over a relay is refused outright rather than left to the catch-all's silence.
+    let host = crate::asset_studio::RelayAssetStudioHost::new(Arc::new(host));
     // And `RelayModelsHost` for the `machine.models.*` pair. Without it they would reach
     // `SessionManager::handle`, whose `match` ends in `_ => {}` — so a client configuring a remote
     // machine's models would see nothing at all but its own deadline, which is exactly how

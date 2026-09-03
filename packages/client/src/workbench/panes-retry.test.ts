@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * What happens to the editor registries when a workbench start fails half way.
  *
  * `initSessionPanes()` writes three entries - the editor pane, the `cadre-session:` resolver and the
- * serializer - and *then* awaits five things that can reject: the markdown editor's own
- * registration, the previewer's, two `getService` calls and the editor part's layout restore. The
- * memo is deliberately dropped on rejection so a failure is never cached, which means the next
- * `openSessionEditor` re-runs the body and reaches those three writes a second time.
+ * serializer - and *then* awaits sibling pane registrations, two `getService` calls and the editor
+ * part's layout restore. The memo is deliberately dropped on rejection so a failure is never
+ * cached, which means the next `openSessionEditor` re-runs the body and reaches those three writes
+ * a second time.
  *
  * Only one of the three refuses a duplicate, and that is the one the report named: "Could not open
  * the new chat", then "A editor serializer with type ID 'cadre.sessionEditor' was already
@@ -163,8 +163,8 @@ function workbenchApi() {
 
 vi.mock("@codingame/monaco-vscode-api", workbenchApi);
 
-/** Pane, resolver, serializer, markdown, preview, subagent, MCP column - what one complete start holds. */
-const FULL_START = 7;
+/** Pane, resolver, serializer, markdown, preview, subagent, MCP and plugin - one complete start. */
+const FULL_START = 8;
 
 /*
   The default 5s is not enough for this file when the suite runs it beside 240 others.

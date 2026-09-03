@@ -1,5 +1,32 @@
 use std::path::Path;
 
+/// Tauri resolves `bundle.resources` even for `cargo test`. A clean checkout intentionally has no
+/// packed plugin bundle, so give debug builds the empty directory the bundler needs to proceed;
+/// release builds still fail unless `build:sidecar` populated the real resource first.
+fn prepare_dev_resource_dirs() {
+    if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none() {
+        return;
+    }
+    let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let manifest_dir = Path::new(&manifest_dir);
+    let Ok(config) = std::fs::read_to_string(manifest_dir.join("tauri.conf.json")) else {
+        return;
+    };
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(&config) else {
+        return;
+    };
+    let Some(resources) = config["bundle"]["resources"].as_object() else {
+        return;
+    };
+    for source in resources.keys().filter(|source| source.ends_with('/')) {
+        std::fs::create_dir_all(manifest_dir.join(source)).unwrap_or_else(|error| {
+            panic!("failed to prepare debug resource directory `{source}`: {error}")
+        });
+    }
+}
+
 /// `bundle.externalBin` ships the native `cadre` binary as a Tauri **sidecar**, which is the only
 /// executable `cadre_exec` runs (`src/main.rs`, `src/paths.rs`).
 ///
@@ -53,7 +80,7 @@ fn check_external_bin() {
         let usable = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0);
         assert!(
             dev || usable,
-            "`{name}` is missing or empty, so this build would package no `cadre` binary and the \
+            "`{name}` is missing or empty, so this build would package no `{entry}` sidecar and the \
              installed app would have nothing to run. Run \
              `pnpm --filter @cadre/client build:sidecar` first (`tauri build` does it through \
              `beforeBuildCommand`).",
@@ -61,7 +88,9 @@ fn check_external_bin() {
         if usable {
             continue;
         }
-        let placed = path.parent().is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
+        let placed = path
+            .parent()
+            .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
             && (path.exists() || std::fs::write(&path, []).is_ok());
         if placed {
             println!(
@@ -73,6 +102,7 @@ fn check_external_bin() {
 }
 
 fn main() {
+    prepare_dev_resource_dirs();
     check_external_bin();
     tauri_build::build()
 }

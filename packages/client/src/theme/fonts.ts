@@ -5,9 +5,9 @@ export interface FontSelection {
 }
 
 export const AVAILABLE_FONTS: { display: string[]; body: string[]; mono: string[] } = {
-  display: ["Fraunces", "Instrument Serif", "Schibsted Grotesk", "Hanken Grotesk", "Figtree"],
-  body: ["Hanken Grotesk", "Figtree", "Schibsted Grotesk", "Fraunces"],
-  mono: ["JetBrains Mono"],
+  display: ["Fraunces", "Instrument Serif", "Schibsted Grotesk", "Hanken Grotesk", "Figtree", "Space Grotesk"],
+  body: ["Hanken Grotesk", "Figtree", "Schibsted Grotesk", "Fraunces", "Space Grotesk"],
+  mono: ["JetBrains Mono", "Space Mono"],
 };
 
 export const DEFAULT_FONTS: FontSelection = {
