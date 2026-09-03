@@ -10,6 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
+  PLUGIN_FRAME_REBUILD_BUDGET,
   PLUGIN_PANE_SCHEME,
   PluginFrameController,
   pluginPaneRefFromResource,
@@ -602,6 +603,81 @@ describe("PluginFrameController", () => {
     expect(controller.frame).toBeUndefined();
     expect(host.childElementCount).toBe(0);
     expect(await call(second, "n-after-clear")).toBeUndefined();
+    controller.dispose();
+  });
+
+  /*
+    A `srcdoc` iframe reloads whenever the DOM re-parents it, and VS Code's gridview re-parents every
+    pane on a group collapse or a layout toggle. The bridge rightly revokes the reloaded document --
+    it cannot tell that reload from a hostile self-navigation -- so the pane has to be the one that
+    keeps the tab alive: a fresh element, a fresh identity, a fresh grant, and the trusted document
+    loaded into it by this code and nobody else.
+  */
+  it("rebuilds the frame when its document reloads, so a re-parented pane is not dead for good", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    registerPluginBridgeMethod("asset-studio", "asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    installRuntime(() => true);
+    const { controller, host } = mountInDocument();
+    controller.setTarget(TARGET);
+    const original = controller.frame!;
+    const first = await loadFrame(original);
+    expect(await call(first, "n-before")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+
+    // The re-parent: the same element fires `load` again for a document nobody here asked for.
+    original.dispatchEvent(new Event("load"));
+    expect(original.dataset.cadrePluginDocument).toBe("revoked");
+    expect(original.isConnected).toBe(false);
+
+    // A new element in the same host, with its own identity and its own grant. Its `load` is
+    // already on its way (the element is in the document), so the handshake is captured now.
+    const rebuilt = controller.frame!;
+    expect(rebuilt).not.toBe(original);
+    expect(host.childElementCount).toBe(1);
+    expect(host.firstElementChild).toBe(rebuilt);
+    const secondLoading = loadFrame(rebuilt);
+    // The replaced document holds nothing: its port is answered by nobody.
+    expect(await call(first, "n-after-reload")).toBeUndefined();
+    const second = await secondLoading;
+    expect(second.init.instanceId).not.toBe(first.init.instanceId);
+    expect(await call(second, "n-rebuilt")).toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    controller.dispose();
+  });
+
+  it("stops rebuilding a frame whose document reloads faster than any layout change could", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    installRuntime(() => true);
+    const { controller, host } = mountInDocument();
+    controller.setTarget(TARGET);
+
+    // Within the budget every reload is answered with a rebuild...
+    for (let i = 0; i < PLUGIN_FRAME_REBUILD_BUDGET; i += 1) {
+      const current = controller.frame!;
+      await loadFrame(current);
+      current.dispatchEvent(new Event("load"));
+      expect(controller.frame).not.toBe(current);
+    }
+    // ...and the one past it is not: the revoked element stays, inert, until the user reopens the tab.
+    const last = controller.frame!;
+    await loadFrame(last);
+    last.dispatchEvent(new Event("load"));
+    expect(controller.frame).toBe(last);
+    expect(last.dataset.cadrePluginDocument).toBe("revoked");
+    expect(host.childElementCount).toBe(1);
+    controller.dispose();
+  });
+
+  it("does not rebuild a frame the pane has already let go of", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    const { controller, host } = mountInDocument();
+    controller.setTarget(TARGET);
+    const original = controller.frame!;
+    await loadFrame(original);
+    controller.clear();
+    expect(host.childElementCount).toBe(0);
+    // A late `load` on an element the controller no longer owns is nobody's business.
+    original.dispatchEvent(new Event("load"));
+    expect(controller.frame).toBeUndefined();
+    expect(host.childElementCount).toBe(0);
     controller.dispose();
   });
 
