@@ -194,6 +194,31 @@ describe("SessionPanel", () => {
     });
 
     /**
+     * The question is about *this* occupancy. If the other process exits while the dialog is open,
+     * the session is no longer occupied and there is nothing to confirm - and the answer must not be
+     * kept for the next process that turns up, or a reader who never clicked would find the dialog
+     * already open over a conversation they have not looked at yet.
+     */
+    it("drops an open confirmation when the occupancy ends, and does not reopen it for the next one", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
+      expect(screen.getByRole("dialog")).toBeDefined();
+      const summary = store.getState().sessions.get("s-1")!;
+      act(() => {
+        store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: { ...summary, state: "dead" } });
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => {
+        store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: { ...summary, state: "occupied" } });
+      });
+      // Dialog first: an open modal hides the rest of the document from the role queries, so the
+      // overlay's absence would otherwise be reported as the failure rather than its cause.
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("button", { name: /click to take over/ })).toBeDefined();
+    });
+
+    /**
      * Found but not identified: the line says *appears*, the dialog says CADRE will stop nothing,
      * and the confirm is the bare verb - a label that named a process would promise one.
      */

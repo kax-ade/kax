@@ -556,9 +556,15 @@ export function SessionPanel({
    * Cleared by the outcome, whichever way it goes - the process is no longer holding the
    * conversation, or the keyboard changed hands - and otherwise by {@link COMMAND_ACK_MS}, so a
    * refusal cannot leave the control that would retry it disabled forever.
+   *
+   * The take-over dialog closes on the same edges, because its question is about *this* occupancy.
+   * The `occupied` arm unmounts it when the process exits, but unmounting does not clear the state
+   * behind it - so without this, the next process to occupy the conversation would find the dialog
+   * already open over a pane the reader has not clicked.
    */
   useEffect(() => {
     setSentCommand(undefined);
+    setConfirmingTakeover(false);
   }, [sessionId, occupied, holder?.userId, status]);
   useEffect(() => {
     if (sentCommand === undefined) return undefined;
