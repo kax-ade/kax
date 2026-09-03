@@ -37,24 +37,42 @@ pub trait Launcher: Send + Sync {
     fn spawn(&self) -> std::io::Result<Child>;
 }
 
-/// `node <service.mjs>`, both resolved from the environment the desktop app injects
-/// (`CADRE_PLUGIN_NODE`, `CADRE_PLUGIN_ROOT`) or, in a checkout, relative to the running binary.
-#[derive(Clone, Debug)]
+/// Which Node to run, asked at every spawn. `Err` is the sentence the person sees.
+pub type NodeResolver = Arc<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
+
+/// `node <service.mjs>`: the Node the runtime store resolves (`crate::node_runtime`), and the
+/// service from `CADRE_PLUGIN_ROOT` or, in a checkout, relative to the running binary.
+#[derive(Clone)]
 pub struct NodeLauncher {
-    node: PathBuf,
+    node: NodeResolver,
     service: PathBuf,
 }
 
-impl Default for NodeLauncher {
-    fn default() -> Self {
-        Self { node: configured_node(), service: configured_service() }
+impl std::fmt::Debug for NodeLauncher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeLauncher").field("service", &self.service).finish_non_exhaustive()
     }
 }
 
 impl NodeLauncher {
+    /// The production launcher: Node from the store, the service from the environment or checkout.
     #[must_use]
-    pub fn new(node: impl Into<PathBuf>, service: impl Into<PathBuf>) -> Self {
-        Self { node: node.into(), service: service.into() }
+    pub fn new(node_runtime: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
+        Self::with_resolver(
+            Arc::new(move || {
+                node_runtime
+                    .resolve()
+                    .node
+                    .map(|located| located.path)
+                    .ok_or_else(|| crate::node_runtime::NOT_FOUND_MESSAGE.to_string())
+            }),
+            configured_service(),
+        )
+    }
+
+    #[must_use]
+    pub fn with_resolver(node: NodeResolver, service: impl Into<PathBuf>) -> Self {
+        Self { node, service: service.into() }
     }
 }
 
@@ -66,7 +84,10 @@ impl Launcher for NodeLauncher {
                 format!("Asset Studio service is missing: {}", self.service.display()),
             ));
         }
-        let mut command = tokio::process::Command::new(&self.node);
+        // Resolved per spawn, not per launcher: a Node chosen or downloaded in Settings has to
+        // take effect on the next call, and the store's cache makes the ask cheap.
+        let node = (self.node)().map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
+        let mut command = tokio::process::Command::new(&node);
         // CREATE_NO_WINDOW: tokio's `Command` has its own `creation_flags`, so no std trait is needed.
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
@@ -80,21 +101,6 @@ impl Launcher for NodeLauncher {
             .kill_on_drop(true)
             .spawn()
     }
-}
-
-fn configured_node() -> PathBuf {
-    if let Some(path) = std::env::var_os("CADRE_PLUGIN_NODE") {
-        return path.into();
-    }
-    let name = if cfg!(windows) { "node.exe" } else { "node" };
-    // A bundled runtime sits beside the `cadre` binary; a GUI-launched dev daemon has a short PATH.
-    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name)));
-    let fallbacks = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"].map(PathBuf::from);
-    beside
-        .into_iter()
-        .chain(fallbacks)
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// `CADRE_PLUGIN_ROOT/service.mjs`, else `plugins/asset-studio/service.mjs` found by walking up
@@ -148,12 +154,6 @@ pub struct Supervisor {
 impl std::fmt::Debug for Supervisor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Supervisor").field("epoch", &self.epoch()).finish_non_exhaustive()
-    }
-}
-
-impl Default for Supervisor {
-    fn default() -> Self {
-        Self::new(Arc::new(NodeLauncher::default()))
     }
 }
 
@@ -347,9 +347,20 @@ process.stdin.on("data", (chunk) => {
 
     pub(crate) struct EchoLauncher;
 
+    /// The Node these tests run their stand-in service with: the override, else the first on PATH.
+    pub(crate) fn test_node() -> PathBuf {
+        if let Some(over) = std::env::var_os("CADRE_PLUGIN_NODE") {
+            return PathBuf::from(over);
+        }
+        crate::node_runtime::system_candidates(std::env::var_os("PATH").as_deref(), None)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }))
+    }
+
     impl Launcher for EchoLauncher {
         fn spawn(&self) -> std::io::Result<Child> {
-            tokio::process::Command::new(configured_node())
+            tokio::process::Command::new(test_node())
                 .arg("-e")
                 .arg(ECHO_SERVICE)
                 .stdin(Stdio::piped())

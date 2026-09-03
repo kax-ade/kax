@@ -23,9 +23,12 @@ pub struct Paths {
     pub is_dev: bool,
     /// The packaged Asset Studio bundle (`service.mjs` and its `node_modules`), handed to the daemon
     /// as `CADRE_PLUGIN_ROOT`. `null` in dev, where the daemon finds the checkout's copy itself.
+    ///
+    /// No Node runtime rides with it: the daemon finds one on the machine, or the person chooses or
+    /// downloads one from Settings (`crates/cadred/src/node_runtime.rs`). The 30 MB sidecar this
+    /// used to pair with was the wrong shape as well as too large -- Node has to exist where the
+    /// *daemon* runs, which is not always where the app is installed.
     pub plugin_root: Option<String>,
-    /// The bundled Node runtime beside the app, handed to the daemon as `CADRE_PLUGIN_NODE`.
-    pub plugin_node: Option<String>,
 }
 
 /// §7.1: one state root, `CADRE_CONFIG_DIR ?? ~/.cadre` — the *same* directory a contributor's
@@ -140,29 +143,24 @@ pub fn resolve_native_cli(
     exists(&resource).then_some(resource)
 }
 
-/// Where the plugin bundle and its runtime were installed, or `None` when either is missing.
+/// Where the plugin bundle was installed, relative to the resource directory.
 pub const PLUGIN_BUNDLE_DIR: [&str; 2] = ["plugin-bundles", "asset-studio"];
-const PLUGIN_NODE_STEM: &str = "node";
 
-/// The packaged Asset Studio runtime: `<resources>/plugin-bundles/asset-studio/service.mjs` plus the
-/// `node` sidecar beside the executable. `None` in dev (the daemon resolves the checkout itself) and
-/// whenever either half is missing — the daemon then reports the plugin unavailable rather than
-/// running a checkout's copy from an installed app.
-pub fn resolve_plugin_runtime(
-    exe_dir: &Path,
+/// The packaged Asset Studio bundle: `<resources>/plugin-bundles/asset-studio/service.mjs`. `None`
+/// in dev (the daemon resolves the checkout itself) and when the bundle is missing — the daemon then
+/// reports the plugin unavailable rather than running a checkout's copy from an installed app.
+pub fn resolve_plugin_bundle(
     is_dev: bool,
     resource_dir: Option<&Path>,
     exists: &dyn Fn(&Path) -> bool,
-) -> Option<(PathBuf, PathBuf)> {
+) -> Option<PathBuf> {
     if is_dev {
         return None;
     }
-    let node = without_verbatim_prefix(exe_dir)
-        .join(format!("{PLUGIN_NODE_STEM}{}", std::env::consts::EXE_SUFFIX));
     let root = PLUGIN_BUNDLE_DIR
         .iter()
         .fold(without_verbatim_prefix(resource_dir?), |path, part| path.join(part));
-    (exists(&node) && exists(&root.join("service.mjs"))).then_some((root, node))
+    exists(&root.join("service.mjs")).then_some(root)
 }
 
 /// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one that can be spawned.
@@ -258,7 +256,7 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_native_cli, resolve_plugin_runtime, state_dir_from, without_verbatim_prefix,
+        resolve_native_cli, resolve_plugin_bundle, state_dir_from, without_verbatim_prefix,
         DEV_NATIVE_CLI_DIRS,
         NATIVE_CLI_STEM,
     };
@@ -979,29 +977,17 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_runtime_needs_both_halves_and_never_resolves_in_dev() {
+    fn the_plugin_bundle_needs_its_service_and_never_resolves_in_dev() {
         let resource = if cfg!(windows) {
             Path::new(r"C:\Program Files\Gear Cadre\resources")
         } else {
             Path::new("/Applications/Gear Cadre.app/Contents/Resources")
         };
-        let exe_dir = if cfg!(windows) {
-            Path::new(r"C:\Program Files\Gear Cadre")
-        } else {
-            Path::new("/Applications/Gear Cadre.app/Contents/MacOS")
-        };
         let root = resource.join("plugin-bundles/asset-studio");
         let service = root.join("service.mjs").to_string_lossy().into_owned();
-        let node = exe_dir
-            .join(format!("node{}", std::env::consts::EXE_SUFFIX));
-        let node_text = node.to_string_lossy().into_owned();
-        let both = only(&[&service, &node_text]);
-        assert_eq!(
-            resolve_plugin_runtime(exe_dir, false, Some(resource), &both),
-            Some((root, node))
-        );
-        assert_eq!(resolve_plugin_runtime(exe_dir, true, Some(resource), &both), None);
-        assert_eq!(resolve_plugin_runtime(exe_dir, false, Some(resource), &only(&[&node_text])), None);
-        assert_eq!(resolve_plugin_runtime(exe_dir, false, Some(resource), &only(&[&service])), None);
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[&service])), Some(root));
+        assert_eq!(resolve_plugin_bundle(true, Some(resource), &only(&[&service])), None);
+        assert_eq!(resolve_plugin_bundle(false, Some(resource), &only(&[])), None);
+        assert_eq!(resolve_plugin_bundle(false, None, &only(&[&service])), None);
     }
 }

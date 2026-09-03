@@ -179,14 +179,17 @@ process.stdout.write(
 );
 
 // ---------------------------------------------------------------------------------------------
-// The Asset Studio plugin: its versioned package deployed with a real `node_modules`, and the Node
-// runtime that runs it. Both are declared in `tauri.conf.json` (`bundle.resources` and a second
-// `externalBin`), and the app hands their installed locations to the daemon as `CADRE_PLUGIN_ROOT`
-// and `CADRE_PLUGIN_NODE`. The daemon never runs a checkout's copy from an installed app.
+// The Asset Studio plugin: its versioned package deployed with a real `node_modules`, declared in
+// `tauri.conf.json` (`bundle.resources`); the app hands its installed location to the daemon as
+// `CADRE_PLUGIN_ROOT`. The daemon never runs a checkout's copy from an installed app.
+//
+// **No Node runtime is packaged.** It used to be a second `externalBin`, ~30 MiB per platform
+// fetched from nodejs.org here. The daemon now finds Node on the machine it runs on, or the person
+// chooses or downloads one from Settings › Connection (`crates/cadred/src/node_runtime.rs`) --
+// which is where the download moved to, digest-checked, for the machine that actually needs it.
 // ---------------------------------------------------------------------------------------------
 
 const PLUGIN_BUNDLE_DIR = join(TAURI_DIR, "plugin-bundles", "asset-studio");
-const NODE_MIN_MAJOR = 22;
 
 /** pnpm's `supportedArchitectures` vocabulary for a target triple, so `sharp` resolves for it. */
 function pnpmArchitecture(tripleName) {
@@ -241,54 +244,4 @@ async function packPlugin(tripleName) {
   process.stdout.write(`plugin packaged: asset-studio (${entries.length} packages, sharp for ${arch.os}-${arch.cpu})\n  to   ${PLUGIN_BUNDLE_DIR}\n`);
 }
 
-/** The runtime the plugin bundle is packaged with. Pinned: the installed app runs exactly this. */
-const NODE_VERSION = "22.12.0";
-const NODE_CACHE_DIR = join(TAURI_DIR, ".node-cache");
-
-/**
- * The Node runtime as a second sidecar, beside `cadre`.
- *
- * Fetched from nodejs.org for the *target* triple rather than copied from the host: the host's
- * `node` may be a package manager's stub (Homebrew's is 50 KiB and loads `libnode.dylib`), may be
- * the wrong major, and never runs on another target. The official archive is self-contained. It is
- * cached under `src-tauri/.node-cache/`, and `CADRE_NODE_BINARY` overrides the whole step for an
- * offline machine or a build that must ship a specific runtime.
- */
-async function packNode(tripleName) {
-  const windows = tripleName.includes("windows");
-  const target = join(TAURI_DIR, `binaries/node-${tripleName}${windows ? ".exe" : ""}`);
-  let source = process.env.CADRE_NODE_BINARY;
-  if (source === undefined || source === "") {
-    const platform = windows ? "win" : tripleName.includes("darwin") ? "darwin" : "linux";
-    const cpu = tripleName.startsWith("aarch64") ? "arm64" : "x64";
-    const dist = `node-v${NODE_VERSION}-${platform}-${cpu}`;
-    const archive = `${dist}.${windows ? "zip" : "tar.gz"}`;
-    source = join(NODE_CACHE_DIR, dist, ...(windows ? ["node.exe"] : ["bin", "node"]));
-    if (!existsSync(source)) {
-      const url = `https://nodejs.org/dist/v${NODE_VERSION}/${archive}`;
-      process.stdout.write(`fetching ${url}\n`);
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-      await mkdir(NODE_CACHE_DIR, { recursive: true });
-      const archivePath = join(NODE_CACHE_DIR, archive);
-      await writeFile(archivePath, new Uint8Array(await response.arrayBuffer()));
-      // `tar` reads both formats on every platform this builds on (bsdtar on macOS and Windows).
-      const untar = spawnSync("tar", ["-xf", archivePath, "-C", NODE_CACHE_DIR], { stdio: "inherit" });
-      if (untar.status !== 0) throw new Error(`could not extract ${archivePath}`);
-    }
-  }
-  if (!existsSync(source)) throw new Error(`no Node runtime at ${source}`);
-  const info = await stat(source);
-  // A runtime is tens of MiB; anything smaller is a launcher stub that would not survive being moved.
-  if (info.size < 20 * 1024 * 1024) {
-    throw new Error(`${source} is ${info.size} bytes, a stub rather than a self-contained Node runtime`);
-  }
-  await mkdir(dirname(target), { recursive: true });
-  // The archive's binary is read-only; a stale read-only copy would refuse to be overwritten.
-  await rm(target, { force: true });
-  await copyFile(source, target);
-  process.stdout.write(`node runtime packaged: ${(info.size / 1024 / 1024).toFixed(1)} MiB\n  from ${source}\n  to   ${target}\n`);
-}
-
 await packPlugin(triple);
-await packNode(triple);
