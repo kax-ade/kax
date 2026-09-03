@@ -1,10 +1,26 @@
 ---
-description: What to run before a PR, when to merge, and the housekeeping merging quickly skips
+description: Worktree + PR is the only way onto main; review before the PR; what to run, when to merge, and the housekeeping merging quickly skips
 ---
+## Worktree, review, PR — every change, no exceptions
+
+Three things are always true of a change that lands on `main`, whatever its size:
+
+1. **It was built in a worktree, on its own branch.** Never edit or commit on `main` in the
+   primary checkout. Start with `EnterWorktree` (or `git worktree add`), do the work there, and
+   leave the primary checkout alone — other sessions share it, and a commit made there lands on
+   whatever branch they happen to have checked out.
+2. **It was reviewed before the PR was opened**, using the loop above: your own pass, then one
+   independent pass from the other harness (or a fresh session of your own when the other is
+   unavailable), then triage of every finding. The PR description says which route was used.
+   A PR opened before that review is a draft, not a PR.
+3. **It reached `main` through a pull request, merged by `gh pr merge`.** No direct pushes to
+   `main`, no local fast-forwards, no `git push origin HEAD:main`.
+
 ## Shipping speed (current phase)
 
 Development speed is the priority right now, so the bar to merge is deliberately low. This
-**overrides** the review loop above and any superpowers skill that says otherwise:
+**overrides** any superpowers skill that says to wait for green CI — it does **not** relax the
+three rules above:
 
 - **Merge as soon as the PR is conflict-free — do not wait for CI.** Open it, confirm
   `mergeable=MERGEABLE`, merge. The checks keep running against `main` afterwards. If GitHub
