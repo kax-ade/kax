@@ -4,9 +4,11 @@
 //! [`adapter`] for what is left once it is owned elsewhere.
 
 pub mod adapter;
+pub mod ambient_mcp;
 pub mod executable;
 pub mod normalize;
 
 pub use adapter::{claude_availability, ClaudeAdapter};
+pub use ambient_mcp::{ambient_mcp_servers, AmbientMcp, ClaudeHome};
 pub use executable::{resolve_claude_executable, CLAUDE_PATH_ENV};
 pub use normalize::{normalize_claude, normalize_sdk_message};
