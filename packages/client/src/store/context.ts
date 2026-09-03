@@ -3,6 +3,7 @@ import type {
   MachineInfo,
   MachinePermission,
   MachinePluginStateMsg,
+  NodeRuntimeResolutionMsg,
   OrgTree,
   PresenceViewer,
   ProjectInfo,
@@ -79,7 +80,16 @@ export type ContextId = string;
  * indistinguishable from "nobody has asked yet" and would let the Plugins settings page and the
  * session header's action row render nothing rather than a loading state.
  */
-export type MachineRow = MachineInfo & { unavailable?: VendorUnavailable[]; plugins?: readonly MachinePluginStateMsg[] };
+export type MachineRow = MachineInfo & {
+  unavailable?: VendorUnavailable[];
+  plugins?: readonly MachinePluginStateMsg[];
+  /**
+   * Which Node the daemon would run a plugin service with, from the last `machine.node.result`
+   * heard for this machine. Absent until one arrives, for the reason `plugins` is: "not asked yet"
+   * must not read as "no Node".
+   */
+  nodeRuntime?: NodeRuntimeResolutionMsg;
+};
 
 /**
  * How far `GET /machines/access` has got for one context — the thing an empty map cannot say.

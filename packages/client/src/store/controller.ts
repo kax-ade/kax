@@ -8,6 +8,7 @@ import type {
   MachineModelDefault,
   MachineModelVersion,
   MachinePluginStateMsg,
+  NodeRuntimeResolutionMsg,
   MachineProvider,
   MentionRef,
   MachineProviderVersion,
@@ -97,6 +98,18 @@ import { machineRosterIsStale } from "../relay/registry.js";
  * have overridden, while this is the value underneath it. A settings field that edited the wrong
  * one would look right on the box you are sitting at and rename nothing anywhere else.
  */
+/**
+ * One machine's Node runtime, from one reading of `machine.node.result`: what the daemon would run
+ * a plugin service with, and what it found at each place it looked -- see `NodeRuntimeResolution`.
+ */
+export interface MachineNodeSnapshot {
+  resolution: NodeRuntimeResolutionMsg;
+  /** What to send back as `expectedVersion` on the next write. */
+  version: string;
+  /** A managed download is running on that daemon right now. */
+  installing: boolean;
+}
+
 export interface MachineNameSnapshot {
   /** The configured default, or `null` when this machine advertises none. */
   name: string | null;
@@ -508,6 +521,23 @@ export interface Controller {
    */
   writeMachineName(machineId: string, name: string | null, expectedVersion?: string): Promise<MachineNameSnapshot>;
   /**
+   * Read which Node one machine's daemon would run a plugin service with, and what else it can see.
+   * Rejects rather than hanging on a daemon that predates the command, as {@link readMachineName}.
+   */
+  readMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
+  /**
+   * Set or clear the explicit Node path on one machine, and return the resolution after the write.
+   * `null` clears it and the daemon goes back to finding one. `expectedVersion` as
+   * {@link writeMachineName}.
+   */
+  writeMachineNode(machineId: string, path: string | null, expectedVersion?: string): Promise<MachineNodeSnapshot>;
+  /**
+   * Ask one machine's daemon to download and install the managed Node, and return the resolution
+   * once it has. Its own deadline ({@link ControllerOptions.installTimeoutMs}): this is a download,
+   * not a file read.
+   */
+  installMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
+  /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
    * and return the state afterwards.
    *
@@ -760,6 +790,13 @@ export interface ControllerOptions {
    */
   discoveryTimeoutMs?: number;
   /**
+   * The deadline on {@link Controller.installMachineNode}. Defaults to 15 minutes -- a ~30 MiB
+   * download from nodejs.org on whatever link the *daemon's* machine has, verified and unpacked
+   * before it is answered. The daemon's own download deadline is the same figure, so the answer a
+   * slow link gets is the daemon's sentence, not this client's.
+   */
+  installTimeoutMs?: number;
+  /**
    * The deadline on {@link Controller.refreshMachineModels}. Defaults to 40s.
    *
    * Its own knob and the longest of the three, for {@link discoveryTimeoutMs}'s reason applied to a
@@ -978,6 +1015,7 @@ export function keyAccessHandlers(
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  const installTimeoutMs = options.installTimeoutMs ?? 15 * 60_000;
   const modelRefreshTimeoutMs = options.modelRefreshTimeoutMs ?? 40_000;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 20_000;
   // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
@@ -2357,6 +2395,55 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
+  const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
+
+  /**
+   * Every `machine.node.result`, correlated or not, updates the machine row the Plugin Store reads
+   * (`nodeRuntime`); a correlated one also settles its caller. The broadcast after another window's
+   * write or install is what keeps two windows' Settings pages agreeing.
+   */
+  function settleNode(machineId: string, requestId: string | undefined, snapshot: MachineNodeSnapshot) {
+    store.getState().setMachineNodeRuntime(machineId, snapshot.resolution);
+    if (requestId === undefined) return;
+    const entry = pendingNode.get(requestId);
+    if (!entry) return;
+    pendingNode.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(snapshot);
+  }
+
+  /** A refused or failed `machine.node` command. See {@link failName}. */
+  function failNode(requestId: string, reason: string): boolean {
+    const entry = pendingNode.get(requestId);
+    if (!entry) return false;
+    pendingNode.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askNode(
+    machineId: string,
+    what: string,
+    timeoutMs: number,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<MachineNodeSnapshot> {
+    return new Promise<MachineNodeSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingNode.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, timeoutMs);
+      pendingNode.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingNode.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   function askProviders(
     machineId: string,
     what: string,
@@ -2743,6 +2830,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingAdd,
         pendingModels,
         pendingName,
+        pendingNode,
         pendingProviders,
         pendingPlugins,
         pendingPluginConfig,
@@ -2910,6 +2998,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         version: event.version,
       });
     }
+    if (event.type === "machine.node.result") {
+      settleNode(event.machineId, event.requestId, {
+        resolution: event.resolution,
+        version: event.version,
+        installing: event.installing,
+      });
+    }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
         providers: event.providers,
@@ -2999,6 +3094,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // refusal would be filed as a version-control failure and take every pending folder
           // registration down with it.
           || failName(event.requestId, reason)
+          // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
+          // and a failed install both answer through `models::refusal`).
+          || failNode(event.requestId, reason)
           // And the discovery command, which rides the same sentinel and needs the same claim:
           // every way an endpoint can decline arrives here, and unclaimed it would be filed as a
           // version-control failure and take every pending folder registration down with it.
@@ -4174,6 +4272,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // refuses.
         ...(expectedVersion === undefined ? {} : { expectedVersion }),
       }));
+    },
+    readMachineNode(machineId) {
+      return askNode(machineId, `machine.node.read ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.node.read", machineId, requestId }));
+    },
+    writeMachineNode(machineId, path, expectedVersion) {
+      return askNode(machineId, `machine.node.write ${machineId}`, fsTimeoutMs, (requestId) => ({
+        type: "machine.node.write",
+        machineId,
+        path,
+        requestId,
+        // Spread for the reason `writeMachineName` spreads its own: an explicit `undefined`
+        // serialises as `null`, which the daemon's `.min(1).optional()` refuses.
+        ...(expectedVersion === undefined ? {} : { expectedVersion }),
+      }));
+    },
+    installMachineNode(machineId) {
+      return askNode(machineId, `machine.node.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.node.install", machineId, requestId }));
     },
     refreshMachineModels(machineId, vendor) {
       return askModels(

@@ -79,6 +79,12 @@ export const workspace = {
     installed: "Installed",
     unavailable: "Unavailable",
     offlineBadge: "Offline",
+    // A plugin with a background service needs Node.js on the machine that runs it. Two strings:
+    // the badge names the fact, the button names the fix.
+    needsNode: "Requires Node.js — not found",
+    needsNodeAria: "{{plugin}} requires Node.js, which was not found on this machine",
+    setUpNode: "Set up Node…",
+    setUpNodeAria: "open Settings to choose or download Node.js",
     version: "Version {{version}}",
     install: "Install",
     installAria: "Install {{plugin}}",

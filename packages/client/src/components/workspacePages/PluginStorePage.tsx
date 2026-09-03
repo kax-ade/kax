@@ -334,7 +334,14 @@ type KindFilter = Contribution["kind"] | "all";
  * knows is one this build bundles -- so there is one list, and an installed plugin appears both in
  * the strip and, with its Open/Uninstall actions, in its row.
  */
-export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: string }) {
+export function PluginStorePage({
+  preferredMachineId,
+  onOpenSettings,
+}: {
+  preferredMachineId?: string;
+  /** Opens the app's Settings on Connection, where the Node runtime section lives. */
+  onOpenSettings?: (section: "connection") => void;
+}) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -350,6 +357,9 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
     : undefined;
   const machine = useSessionState((s) => machineId ? s.machines.get(machineId) : undefined);
   const plugins = machine?.plugins;
+  // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
+  // until the read below lands; absent never reads as "no Node".
+  const nodeRuntime = machine?.nodeRuntime;
   const offline = machine?.online === false;
   const writable = useMachineWritable(machineId ?? "");
   const themeId = useSessionState((s) => s.themeId);
@@ -376,6 +386,10 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
       if (generation.current !== mine) return;
       setError(reason instanceof Error ? reason.message : String(reason));
     });
+    // Asked alongside the roster so a service plugin's card can say whether it has a Node to run
+    // on. The answer lands in the store (`setMachineNodeRuntime`), not here; a daemon that predates
+    // the command answers nothing, and the card then says nothing about Node either.
+    void controller.readMachineNode(machineId).catch(() => undefined);
   }, [controller, local, machineId, offline]);
 
   useEffect(() => {
@@ -596,6 +610,11 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
   const editorOf = (plugin: PluginState) => plugin.manifest.contributions.find(
     (contribution): contribution is Extract<Contribution, { kind: "editor" }> => contribution.kind === "editor",
   );
+  /** A plugin with a background service, on a machine whose daemon has *reported* it has no Node. */
+  const needsNode = (plugin: PluginState) =>
+    nodeRuntime !== undefined
+    && nodeRuntime.node === null
+    && plugin.manifest.contributions.some((contribution) => contribution.kind === "service");
 
   const actionButtons = (plugin: PluginState) => {
     const editor = editorOf(plugin);
@@ -803,12 +822,36 @@ export function PluginStorePage({ preferredMachineId }: { preferredMachineId?: s
                             <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">{availability}</span>
                           ) : null}
                         </span>
+                        {/* Its own line, not a badge beside the name: the name row is already the
+                            first thing to give way, and a notice that costs the plugin its name is
+                            a notice about the wrong thing. */}
+                        {needsNode(plugin) ? (
+                          <span
+                            role="note"
+                            aria-label={t("workspace.pluginStore.needsNodeAria", { plugin: plugin.manifest.name })}
+                            className="mt-0.5 block text-[10px] text-destructive"
+                          >
+                            {t("workspace.pluginStore.needsNode")}
+                          </span>
+                        ) : null}
                         {plugin.manifest.description ? (
                           <span className="mt-0.5 block truncate text-sm text-muted-foreground">{plugin.manifest.description}</span>
                         ) : null}
                       </span>
                     </button>
-                    <div className="flex shrink-0 gap-1.5">{actionButtons(plugin)}</div>
+                    <div className="flex shrink-0 gap-1.5">
+                      {needsNode(plugin) && onOpenSettings ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          aria-label={t("workspace.pluginStore.setUpNodeAria")}
+                          onClick={() => onOpenSettings("connection")}
+                        >
+                          {t("workspace.pluginStore.setUpNode")}
+                        </Button>
+                      ) : null}
+                      {actionButtons(plugin)}
+                    </div>
                   </li>
                 );
               })}
