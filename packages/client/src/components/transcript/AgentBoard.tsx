@@ -1,8 +1,12 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
-import { agentBoard, planProgress, PLAN_MARK, type SubagentRow } from "./board.js";
+import { useSessionState } from "../../react/context.js";
+import { subagentsOf } from "../../store/subagents.js";
+import { openSubagent } from "../openSubagent.js";
+import { agentBoard, attachSubagentSessions, planProgress, PLAN_MARK, type SubagentRow } from "./board.js";
 
 /**
  * The plan and the sub-agents, in one collapsible strip above the activity line.
@@ -15,20 +19,35 @@ import { agentBoard, planProgress, PLAN_MARK, type SubagentRow } from "./board.j
  * stays up once the session goes idle: a finished checklist is the summary of what just happened,
  * which is the most useful thing the strip can hold when nothing is moving.
  *
+ * A delegation whose child discovery has adopted as a session of its own is a **button**: it opens
+ * the child's transcript beside this chat (`docs/superpowers/specs/2026-09-03-native-subagents-
+ * design.md` §2.5). The join is `attachSubagentSessions`, keyed on the child's agent id; a row for a
+ * child the roster does not hold - the mirror case before discovery has caught up - stays a line.
+ *
  * Collapse state is component state keyed by nothing but this instance's lifetime. Not persisted:
  * a board that reopens collapsed after a reload is a much smaller surprise than a settings
  * migration, and `sessionId` is in the key of the pane above it, so switching sessions already
  * gives each one its own.
  */
-export function AgentBoard({ events }: { events: readonly SessionEventMsg[] }) {
+export function AgentBoard({
+  sessionId,
+  events,
+  onOpen = openSubagent,
+}: {
+  sessionId: string;
+  events: readonly SessionEventMsg[];
+  onOpen?: (sessionId: string) => void | Promise<void>;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   // Same memo bargain as `ActivityLine`: `insertBySeq` returns the same array when nothing changed.
   const board = useMemo(() => agentBoard(events), [events]);
+  const children = useSessionState(useShallow((s) => subagentsOf(s.sessions.values(), sessionId)));
+  const rows = useMemo(() => attachSubagentSessions(board.subagents, children), [board, children]);
 
   const plan = board.plan;
-  const running = board.subagents.filter((row) => row.status === "running").length;
-  if (plan === undefined && board.subagents.length === 0) return null;
+  const running = rows.filter((row) => row.status === "running").length;
+  if (plan === undefined && rows.length === 0) return null;
 
   const progress = plan === undefined ? undefined : planProgress(plan);
   const summary = [
@@ -37,11 +56,11 @@ export function AgentBoard({ events }: { events: readonly SessionEventMsg[] }) {
       : progress.total === 0
         ? t("session.agent.boardPlanCleared")
         : t("session.agent.boardPlan", { done: progress.done, total: progress.total }),
-    board.subagents.length === 0
+    rows.length === 0
       ? undefined
       : running > 0
         ? t("session.agent.boardAgentsRunning", { count: running })
-        : t("session.agent.boardAgentsDone", { count: board.subagents.length }),
+        : t("session.agent.boardAgentsDone", { count: rows.length }),
   ]
     .filter((part) => part !== undefined)
     .join(" · ");
@@ -83,10 +102,10 @@ export function AgentBoard({ events }: { events: readonly SessionEventMsg[] }) {
               ))}
             </ul>
           ) : null}
-          {board.subagents.length > 0 ? (
+          {rows.length > 0 ? (
             <ul role="list" className={plan && plan.length > 0 ? "mt-1 border-t border-border pt-1" : undefined}>
-              {board.subagents.map((row) => (
-                <SubagentLine key={row.toolCallId} row={row} />
+              {rows.map((row) => (
+                <SubagentLine key={row.toolCallId} row={row} onOpen={onOpen} />
               ))}
             </ul>
           ) : null}
@@ -96,7 +115,7 @@ export function AgentBoard({ events }: { events: readonly SessionEventMsg[] }) {
   );
 }
 
-function SubagentLine({ row }: { row: SubagentRow }) {
+function SubagentLine({ row, onOpen }: { row: SubagentRow; onOpen: (sessionId: string) => void | Promise<void> }) {
   const t = useT();
   const status =
     row.status === "running"
@@ -104,8 +123,8 @@ function SubagentLine({ row }: { row: SubagentRow }) {
       : row.status === "failed"
         ? t("session.agent.agentFailed")
         : t("session.agent.agentDone");
-  return (
-    <li className="flex items-center gap-2 py-0.5">
+  const body = (
+    <>
       {/* The label is `input.description` — model output. Text, never markup, never a path. */}
       <span className="truncate">{row.label}</span>
       <span
@@ -113,6 +132,24 @@ function SubagentLine({ row }: { row: SubagentRow }) {
       >
         {status}
       </span>
+    </>
+  );
+  if (row.sessionId === undefined) {
+    return <li className="flex items-center gap-2 py-0.5">{body}</li>;
+  }
+  const sessionId = row.sessionId;
+  return (
+    <li>
+      <button
+        type="button"
+        data-testid="agent-board-subagent"
+        data-session-id={sessionId}
+        title={t("session.subagents.open", { title: row.label })}
+        onClick={() => void onOpen(sessionId)}
+        className="flex w-full items-center gap-2 py-0.5 text-left hover:text-foreground"
+      >
+        {body}
+      </button>
     </li>
   );
 }

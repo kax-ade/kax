@@ -878,6 +878,29 @@ impl State {
             .unwrap_or_else(|| session_id.to_string())
     }
 
+    /// The session id behind a **parent's native id**, for a subagent transcript naming its parent.
+    ///
+    /// Three cases, and only the first needs a lookup: a CADRE-spawned Codex session has a session
+    /// id of its own and its thread id on the live agent (`vendor_session_id`), so a child naming
+    /// the thread is filed under the session. A mirror's session id *is* its native id, and a Claude
+    /// child names its parent's Claude session id, which is the CADRE id in both the mirror and the
+    /// SDK case - so those resolve to the id as given. Unknown ids resolve to themselves too: the
+    /// parent may simply not have been registered yet, and `publishable` asks again on every emit.
+    ///
+    /// Scoped to the child's vendor: a native id is the vendor's, and two vendors could in principle
+    /// mint the same string.
+    pub fn resolve_native_parent(&self, vendor: Vendor, native_id: &str) -> String {
+        self.sessions
+            .keys()
+            .into_iter()
+            .find(|id| {
+                self.summaries.get(id).is_some_and(|summary| summary.vendor == vendor)
+                    && self.sessions.get(id).and_then(|session| session.vendor_session_id()).as_deref()
+                        == Some(native_id)
+            })
+            .unwrap_or_else(|| native_id.to_string())
+    }
+
     pub fn occupant_of(&self, session_id: &str) -> Option<SessionOccupant> {
         let summary = self.summaries.get(session_id)?;
         if self.executes(session_id) {
@@ -958,6 +981,14 @@ impl State {
         if state != SessionState::Alive {
             row.mode = None;
         }
+        // A subagent's parent, resolved **here and every time** rather than once at registration:
+        // the row keeps the native id the transcript named, and this maps it to a session id
+        // against the roster as it stands now. So a Codex child adopted before its CADRE-spawned
+        // parent registered, or across a restart that re-filed the parent, is not pinned to a
+        // resolution made against an emptier roster. (Raised by an independent review.)
+        if let Some(native) = row.parent_session_id.as_deref() {
+            row.parent_session_id = Some(self.resolve_native_parent(summary.vendor, native));
+        }
         Some(row)
     }
 
@@ -998,12 +1029,6 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
-        // The subagent link, stamped from the store rather than carried on the row: a spawn records
-        // it in the set before this runs, and a restart's rebuilt row has nothing else to learn it
-        // from. Absent means "not a subagent", the same reading as `done`.
-        if let Some(parent) = record.and_then(|record| record.parent_session_id.clone()) {
-            summary.parent_session_id = Some(parent);
-        }
         match record.and_then(|record| record.name.clone()) {
             Some(name) => summary.name = name,
             // Tier 2 of issue #436's chain, beneath a person's name and above the caller's guess —
@@ -2461,6 +2486,7 @@ pub(crate) fn discovered_summary(
         // `Some(false)` because the protocol omits the field when a session is not done.
         done: None,
         parent_session_id: None,
+        parent_tool_call_id: None,
     }
 }
 
@@ -2511,5 +2537,6 @@ pub(crate) fn spawned_summary(
         // See [`discovered_summary`]: stamped by [`State::apply_session_meta`], not knowable here.
         done: None,
         parent_session_id: None,
+        parent_tool_call_id: None,
     }
 }

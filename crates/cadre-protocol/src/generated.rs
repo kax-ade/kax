@@ -3949,6 +3949,8 @@ pub enum ModeRefusalReason {
     NotRegisteredHere,
     /// `takeover-not-supported`
     TakeoverNotSupported,
+    /// `subagent-read-only`
+    SubagentReadOnly,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -3961,7 +3963,7 @@ pub enum ModeRefusalReason {
 
 impl ModeRefusalReason {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["vendor-has-no-adapter", "not-registered-here", "takeover-not-supported"];
+    pub const KNOWN: &'static [&'static str] = &["vendor-has-no-adapter", "not-registered-here", "takeover-not-supported", "subagent-read-only"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -3970,6 +3972,7 @@ impl ModeRefusalReason {
             Self::VendorHasNoAdapter => "vendor-has-no-adapter",
             Self::NotRegisteredHere => "not-registered-here",
             Self::TakeoverNotSupported => "takeover-not-supported",
+            Self::SubagentReadOnly => "subagent-read-only",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -3987,6 +3990,7 @@ impl From<String> for ModeRefusalReason {
             "vendor-has-no-adapter" => Self::VendorHasNoAdapter,
             "not-registered-here" => Self::NotRegisteredHere,
             "takeover-not-supported" => Self::TakeoverNotSupported,
+            "subagent-read-only" => Self::SubagentReadOnly,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -6732,8 +6736,6 @@ pub struct SessionSpawn {
     pub cwd: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub parent_session_id: Option<SessionId>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -6797,6 +6799,8 @@ pub struct SessionSummary {
     pub occupant: Option<SessionOccupant>,
     #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub parent_session_id: Option<SessionId>,
+    #[serde(rename = "parentToolCallId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub parent_tool_call_id: Option<String>,
     #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
     #[serde(rename = "sessionId")]

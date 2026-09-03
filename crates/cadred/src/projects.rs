@@ -794,6 +794,7 @@ mod tests {
             None,
             Some("2026-06-11T08:00:00.000Z".to_owned()),
             Some("2026-06-10T08:00:00.000Z".to_owned()),
+            None,
         );
 
         // Asked *after* the registration through a probe built *before* it: the source is re-read

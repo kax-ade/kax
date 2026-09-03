@@ -248,6 +248,11 @@ pub struct MirrorLocation {
     pub session_id: String,
     pub resume_id: String,
     pub cwd: String,
+    /// The session this transcript is a subagent of, by the parent's *native* id. See the adapter's
+    /// field of the same name; the daemon resolves it to a session id at registration.
+    pub parent_session_id: Option<String>,
+    /// The parent's tool call that started this child, when the vendor records one.
+    pub parent_tool_call_id: Option<String>,
 }
 
 /// A remembered `locate` result — see [`crate::mirror_entry`] for what it saves.
@@ -358,6 +363,11 @@ pub struct DeferredMirror<Tail> {
     /// notion of "now" is the only other candidate, and it is the moment of *discovery*, which
     /// for anything a human started earlier is simply wrong.
     pub started_at: Option<String>,
+    /// The session this transcript is a subagent of, by the parent's native id - see
+    /// [`MirrorLocation::parent_session_id`]. The manager resolves and stamps it.
+    pub parent_session_id: Option<String>,
+    /// The parent's tool call that started it, when the vendor records one.
+    pub parent_tool_call_id: Option<String>,
 }
 
 /// The six methods `MirrorDiscovery` calls on `SessionManager`, and nothing else.
@@ -1540,6 +1550,8 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // last written before it began. Whichever is earlier is a time the session provably
             // existed, which is the claim `startedAt` should make.
             started_at: created_ms.map(|created| iso_8601(created.min(modified_ms))),
+            parent_session_id: loc.parent_session_id.clone(),
+            parent_tool_call_id: loc.parent_tool_call_id.clone(),
         });
     }
 

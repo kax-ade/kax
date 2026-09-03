@@ -1880,9 +1880,11 @@ function WorkbenchBoot({
         // enforcer has nothing to correct; waited on all the same, for `pressSplitEditor`'s reason.
         const { openSubagentEditor } = await import("../workbench/subagentPane.js");
         await openSubagentEditor(openSubagent);
-        const mounted = (): boolean => document.querySelector("[data-cadre-subagent-pane] [data-cadre-composer]") !== null;
+        // The read-only note is the pane's last row, where a session's composer would be - so it is
+        // the thing to wait for, and asserting *it* rather than a composer is the point of the shot.
+        const mounted = (): boolean => document.querySelector("[data-cadre-subagent-pane] [data-testid='subagent-read-only']") !== null;
         for (let attempts = 0; attempts < 200 && !mounted(); attempts += 1) await sleep(25);
-        if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its composer");
+        if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its read-only note");
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
         await buddyLayoutSettled();
         await nextFrame();
@@ -2426,9 +2428,24 @@ function workbenchScenario(
   seedTranscript(
     store,
     "session-editor",
-    options.mcpRoster
-      ? [{ kind: "mcp_status", data: MCP_ROSTER_SAMPLE }, ...transcriptSample()]
-      : transcriptSample(),
+    [
+      ...(options.mcpRoster ? [{ kind: "mcp_status" as const, data: MCP_ROSTER_SAMPLE }] : []),
+      ...transcriptSample(),
+      /*
+        The parent's own delegations, as the two vendors write them: Claude's `Agent` call whose result
+        names the child (`agentId`), and Codex's `spawn_agent` whose result carries the child's thread
+        id and which stays open until `close_agent`. The board draws these; the strip and the previewer
+        join them to the child sessions seeded below by those ids.
+      */
+      ...(options.subagents
+        ? [
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sub_a", name: "Agent", input: { description: "Refactor the parser tests", subagent_type: "general-purpose", prompt: "…" } } },
+            { kind: "tool_call" as const, data: { toolCallId: "call_sub_b", name: "spawn_agent", input: { agent_type: "worker", message: "Write the migration for the parent column." } } },
+            { kind: "tool_result" as const, data: { toolCallId: "call_sub_b", output: "{\"agent_id\":\"019ed048-1212-75e2-b6b0-7417d7c26b7f\",\"nickname\":\"Franklin\"}" } },
+            { kind: "tool_call" as const, data: { toolCallId: "call_close_b", name: "close_agent", input: { target: "019ed048-1212-75e2-b6b0-7417d7c26b7f" } } },
+          ]
+        : []),
+    ],
   );
   if (options.presence) {
     seedPresence(store, "session-editor", [
@@ -2449,30 +2466,33 @@ function workbenchScenario(
     ]);
   }
   if (options.subagents) {
-    // The running one is what the strip lists and what `openSubagent` opens; the finished one is
-    // what only the previewer's list still shows. Both name the primary session as their parent,
-    // which is the one fact that makes them subagents rather than two more rows in the sidebar.
+    // The agent's own children, as discovery adopts them: a Claude child under `agent-<agentId>`
+    // whose sidecar named the parent's call, still running (its `Agent` call above has no result);
+    // a Codex child under its thread id, finished (`close_agent` named it). Both name the primary
+    // session as their parent, which is the one fact that makes them subagents rather than two more
+    // rows in the sidebar. `dead` for both, as a mirror is when nothing of ours executes it.
     seedSession(
       store,
-      claudeSession("session-sub-a", EDITOR_CWD, {
+      claudeSession("agent-a1d1f8561a527f516", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 3,
-        parentSessionId: "session-editor", name: "Refactor the parser tests",
+        parentSessionId: "session-editor", parentToolCallId: "toolu_sub_a",
+        name: "Refactor the parser tests", state: "dead", startedAt: minutesAgo(6),
       }),
     );
-    seedTranscript(store, "session-sub-a", [
+    seedTranscript(store, "agent-a1d1f8561a527f516", [
       { kind: "user_message", data: { text: "Refactor the parser tests so each case names the grammar rule it covers." } },
       { kind: "assistant_text", data: { text: "Reading `parser.test.ts` first, then grouping by rule." } },
     ]);
     seedSession(
       store,
-      claudeSession("session-sub-b", EDITOR_CWD, {
+      claudeSession("019ed048-1212-75e2-b6b0-7417d7c26b7f", EDITOR_CWD, {
         machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 4,
         parentSessionId: "session-editor", vendor: "codex", name: "Write the migration",
-        status: "ended", state: "dead",
+        status: "ended", state: "dead", startedAt: minutesAgo(4),
       }),
     );
-    seedTranscript(store, "session-sub-b", [
-      { kind: "user_message", data: { text: "Write the migration for the parent_session_id column." } },
+    seedTranscript(store, "019ed048-1212-75e2-b6b0-7417d7c26b7f", [
+      { kind: "user_message", data: { text: "Write the migration for the parent column." } },
       { kind: "assistant_text", data: { text: "Done - one additive ALTER TABLE, guarded for reruns." } },
     ]);
   }
@@ -2583,7 +2603,7 @@ function workbenchScenario(
             dirty={options.dirty}
             buddy={options.layoutMode === "buddy"}
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
-            {...(options.openSubagent ? { openSubagent: "session-sub-a" } : {})}
+            {...(options.openSubagent ? { openSubagent: "agent-a1d1f8561a527f516" } : {})}
             // The `.md` path resolves to our own React pane, not to Monaco, so the boot must not
             // wait for TextMate tokens that will never be painted - and `markdownSource` needs the
             // pane's own button, which only exists once that pane has mounted.
@@ -9817,9 +9837,9 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-subagents-strip",
     title: "Buddy - a chat with subagents, the strip under its board",
     description:
-      "A chat that has started two subagents: one Claude still running, one Codex that finished. The "
-      + "strip under the agent board lists the running one and offers to start another of either "
-      + "vendor. Neither child is a sidebar row - they are reached from here and from the previewer.",
+      "A chat whose agent fanned out: a Claude `Agent` child still running, a Codex `spawn_agent` child "
+      + "closed. The strip under the agent board lists the running one, and the board's own rows open "
+      + "the same children. Neither is a sidebar row - they are reached from here and from the previewer.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true });
     },
@@ -9828,9 +9848,10 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-subagent-open",
     title: "Buddy - a subagent open beside its parent",
     description:
-      "The running subagent opened from the strip: it lands in the right group as a reference, with "
-      + "its own transcript and composer, and the parent keeps the left group and the sidebar "
-      + "highlight (I1 is untouched because the child is not a session editor).",
+      "The running subagent opened from the strip: it lands in the right group as a reference with "
+      + "its own transcript, read-only - a note names the parent where the composer would be - and "
+      + "the parent keeps the left group and the sidebar highlight (I1 is untouched because the child "
+      + "is not a session editor).",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, openSubagent: true });
     },
@@ -9839,8 +9860,8 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-subagents-preview",
     title: "Buddy - the previewer lists every subagent",
     description:
-      "Split Editor pressed on a chat with subagents: the empty previewer lists all of them, running "
-      + "and finished, newest first - the one place a finished delegation is still listed.",
+      "Split Editor pressed on a chat whose agent fanned out: the empty previewer lists every child, "
+      + "running and finished, newest first - the one place a finished delegation is still listed.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", subagents: true, pressSplitEditor: true });
     },

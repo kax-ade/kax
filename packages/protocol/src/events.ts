@@ -371,15 +371,29 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    */
   done: z.boolean().optional(),
   /**
-   * The session this one was started **from**, when it is a subagent (see
-   * {@link SessionSpawn.parentSessionId}). Set at spawn, never changed, and remembered by the daemon
-   * across restarts, so a dead subagent still lists under its parent.
+   * The session this one is a **subagent** of — the agent's own child, not a person's.
    *
-   * Absent means "not a subagent" — the same rule as `done`, and for the same reason: there is no
-   * harmful default. A client that has never heard of the field lists the child as the ordinary
-   * session it is; one that has keeps it out of the top-level roster and under its parent instead.
+   * Claude Code writes a child it starts through its `Agent` tool to
+   * `<project>/<sessionId>/subagents/agent-<agentId>.jsonl`; Codex writes a `spawn_agent` child as a
+   * rollout with `thread_source: "subagent"`. Discovery adopts both as sessions of their own and names
+   * the parent here (`docs/superpowers/specs/2026-09-03-native-subagents-design.md`). Set at
+   * discovery from the transcript itself, so it needs no store and survives every restart.
+   *
+   * A child is **read-only**: no vendor offers a channel from outside the agent into a running
+   * subagent, so the daemon refuses to awaken, take over or send to one, and a client offers no
+   * composer. Absent means "not a subagent" — the same rule as `done`, and for the same reason: there
+   * is no harmful default. A client that has never heard of the field lists the child as the
+   * ordinary session it is; one that has keeps it out of the top-level roster and under its parent.
    */
   parentSessionId: SessionId.optional(),
+  /**
+   * The parent's tool call that started this subagent, when the vendor records it — Claude Code
+   * writes it beside the child as `agent-<id>.meta.json`'s `toolUseId`. The other half of a client's
+   * join between the parent's board row and the child's session: a mirrored parent's `tool_result`
+   * names the child (`agentId`), but a live SDK stream's does not, so the child names the call.
+   * Codex has no such record; its `spawn_agent` output names the child and that suffices.
+   */
+  parentToolCallId: z.string().min(1).optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 

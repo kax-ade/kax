@@ -42,6 +42,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { isFeatureEnabled } from "../features.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
 import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
+import { sessionTitle } from "./session-list.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
@@ -417,6 +418,23 @@ export function SessionPanel({
    */
   const occupied = useSessionState((s) => s.sessions.get(sessionId)?.state === "occupied");
   const occupant = useSessionState((s) => s.sessions.get(sessionId)?.occupant);
+  /**
+   * A **subagent's** transcript - the agent's own child, adopted by discovery and linked to the
+   * session that started it (`docs/superpowers/specs/2026-09-03-native-subagents-design.md`).
+   *
+   * Read-only in every mode, and the pane says so rather than offering a composer the daemon would
+   * refuse: no vendor lets anything outside the agent send to a running subagent or resume one by
+   * its own id (`awaken` answers `subagent-read-only`). What a person can do is steer it from the
+   * parent chat, and the note links there. The turn-lock row and the take-over block go with the
+   * composer, since all three are ways of writing.
+   */
+  const parentSessionId = useSessionState((s) => s.sessions.get(sessionId)?.parentSessionId);
+  const parentTitle = useSessionState((s) => {
+    if (parentSessionId === undefined) return undefined;
+    const parent = s.sessions.get(parentSessionId);
+    return parent === undefined ? undefined : sessionTitle(parent, s.transcripts);
+  });
+  const readOnlyChild = parentSessionId !== undefined;
   /**
    * What to say, and what to promise, for each of the two things a *found* signal can be.
    *
@@ -1327,7 +1345,7 @@ export function SessionPanel({
         a countdown before they type. Everything inside this branch, its confirmation strip and its
         tests are the specification of what comes back, and they come back by flipping one name.
       */}
-      {isFeatureEnabled("turn-lock") && !occupied && status === "running" ? (
+      {isFeatureEnabled("turn-lock") && !occupied && !readOnlyChild && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
@@ -1543,13 +1561,13 @@ export function SessionPanel({
           and faster than nothing but the loop. One line — the list is the column it opens.
         */}
         <McpStrip events={events} onOpen={() => void openMcpPane()} />
-        <AgentBoard events={events} />
+        <AgentBoard sessionId={sessionId} events={events} />
         {/*
           Below the board: the plan and the Task-tool rows above are what the *model* decided; these are
           sessions a *person* started from here, each openable beside this chat. Reads the roster, not
           the transcript. Renders `null` inside a subagent's own pane.
         */}
-        <SubagentStrip sessionId={sessionId} />
+        <SubagentStrip sessionId={sessionId} events={events} />
         <SendFailureNotice sessionId={sessionId} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
@@ -1562,7 +1580,28 @@ export function SessionPanel({
           Nothing weakens: the daemon still refuses `input` for an `occupied` conversation
           (`ops.rs::input`, the `SessionState::Occupied` arm) whatever this pane renders.
         */}
-        {occupied ? (
+        {readOnlyChild ? (
+          /*
+            A subagent's pane ends in a sentence, not a field. `role="note"`, like the other standing
+            facts above: this is what the conversation *is*, not a change to announce. The parent's
+            name is a link to the chat that can actually talk to it.
+          */
+          <p
+            role="note"
+            data-testid="subagent-read-only"
+            aria-label={t("session.subagents.readOnlyAria")}
+            className="m-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
+          >
+            {t("session.subagents.readOnly", { vendor: vendorName })}{" "}
+            <button
+              type="button"
+              className="underline hover:text-foreground"
+              onClick={() => controller.openSession(parentSessionId)}
+            >
+              {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
+            </button>
+          </p>
+        ) : occupied ? (
           /*
             **The composer stays, locked, and the explanation lies over it.** The block this replaced
             removed the composer and stood in its place - sentence, primary button, caveat - so a

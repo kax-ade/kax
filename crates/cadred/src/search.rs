@@ -1255,7 +1255,6 @@ mod tests {
         manager
             .handle(
                 ClientCommand::SessionSpawn(cadre_protocol::generated::SessionSpawn {
-                    parent_session_id: None,
                     args: cadre_protocol::generated::SpawnArgs {
                         adapter_id: Some("fake".to_owned()),
                         cols: None,

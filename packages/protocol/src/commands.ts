@@ -63,22 +63,6 @@ export const SessionSpawn = z.object({
    */
   conversationId: ConversationId.optional(),
   /**
-   * Start this session as a **subagent** of that one: a helper a person delegates a piece of work to
-   * from inside a chat, watches beside it, and can type into. The child is an ordinary session in
-   * every other respect; what the link buys is that the daemon echoes it on the child's summary
-   * ({@link SessionSummary.parentSessionId}) for the life of the session and across restarts, so a
-   * client can list a chat's subagents under it and keep them out of the top-level roster.
-   *
-   * When it is set and neither `cwd` nor `target` is, the daemon **inherits** the parent's cwd,
-   * project and worktree — the daemon has the parent's row, so the client never has to rebuild a
-   * spawn target from a summary. An explicit `cwd` or `target` still wins. A parent this daemon has
-   * no summary for is refused: a subagent nothing can list is a process nobody can find.
-   *
-   * Not the archive's `parentSessionId`, which records *fork lineage*. A subagent starts empty; it is
-   * not a branch of anybody's transcript.
-   */
-  parentSessionId: SessionId.optional(),
-  /**
    * Correlates the daemon's answer with this request.
    *
    * Without it a spawn has **no identity until it succeeds**, and that costs two things. A refusal

@@ -1,52 +1,56 @@
-//! Subagents: a session spawned *from* another one, linked to it for the life of the session.
+//! Native subagents: the agent's own children, adopted by discovery as read-only sessions linked to
+//! their parent (`docs/superpowers/specs/2026-09-03-native-subagents-design.md` §2.1-2.2).
 //!
-//! `docs/superpowers/specs/2026-09-02-subagents-design.md` §2.2. The daemon's whole contribution is
-//! three rules — refuse a parent it cannot see, inherit the parent's folder when the spawn names
-//! none, and echo the link on every summary the child ever has — and each of them is one test here.
-//! The `session_meta` restart case is the one that would fail quietly if the link were kept on the
-//! in-memory row alone, so it is tested against the real SQLite store, reopened.
+//! The daemon's whole contribution is three rules, and each is one test here: a child mirror carries
+//! its parent (resolved from a native id to a session id when the parent is CADRE's own), every
+//! route that would execute a child - awaken, take-over, input into a dead session - is refused with
+//! the sentence that says where to steer, and a child is otherwise a mirror like any other.
 
 mod common;
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use cadre_daemon_support::conversation::SqliteConversationStore;
-use cadre_daemon_support::session_meta::SessionMetaStore;
+use cadre_daemon::{AgentAdapter, MirrorParent, SpawnOptions};
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, SessionLifecycleChange, SessionSpawn, SessionSummary, Vendor,
+    ClientCommand, DaemonEvent, SessionInput, SessionLifecycleChange, SessionSummary,
+    SessionTakeover, Vendor,
 };
-use common::{ctx, spawn_args, Harness, HarnessOptions, Sink};
+use common::{ctx, Harness, HarnessOptions};
 
 const ALICE: (&str, &str) = ("u-a", "Alice");
 
-fn spawn(cwd: Option<&str>, parent: Option<&str>, vendor: Vendor) -> ClientCommand {
-    ClientCommand::SessionSpawn(SessionSpawn {
-        r#type: SessionSpawn::TYPE.to_string(),
-        machine_id: "m".to_string(),
-        vendor,
-        cwd: cwd.map(str::to_string),
-        target: None,
-        args: spawn_args(),
-        conversation_id: None,
-        parent_session_id: parent.map(str::to_string),
-        request_id: None,
+fn mirror_factory(adapter: std::sync::Arc<cadre_daemon::testing::FakeAdapter>) -> cadre_daemon::MirrorFactory {
+    std::sync::Arc::new(move |_offset| {
+        let adapter = adapter.clone();
+        Box::pin(async move { adapter.start(SpawnOptions::default()).await })
     })
 }
 
-/// The last `created` lifecycle for `session_id` — the roster row a client renders.
-fn created(out: &Sink, session_id: &str) -> Option<SessionSummary> {
-    out.events()
-        .into_iter()
-        .filter_map(|e| match e {
-            DaemonEvent::SessionLifecycle(l)
-                if l.session_id == session_id && l.change == SessionLifecycleChange::Created =>
-            {
-                Some(l.summary)
-            }
-            _ => None,
-        })
-        .next_back()
+/// What discovery does for a transcript it located: register a deferred mirror, with or without a
+/// parent. The ids are the shapes the locators produce - a Claude child is `agent-<agentId>`, a Codex
+/// child is its own thread uuid.
+fn register(h: &Harness, session_id: &str, vendor: Vendor, parent: Option<MirrorParent>) {
+    h.manager.register_deferred_mirror(
+        session_id,
+        "local",
+        vendor,
+        "/repo",
+        mirror_factory(h.adapter.clone()),
+        Some(session_id.to_string()),
+        None,
+        None,
+        None,
+        parent,
+    );
+}
+
+/// `common::spawn_command`, for Codex: the parent has to be the child's vendor for the link to hold.
+fn codex_spawn() -> ClientCommand {
+    match common::spawn_command() {
+        ClientCommand::SessionSpawn(mut spawn) => {
+            spawn.vendor = Vendor::Codex;
+            ClientCommand::SessionSpawn(spawn)
+        }
+        other => other,
+    }
 }
 
 fn listed(h: &Harness, session_id: &str) -> SessionSummary {
@@ -57,167 +61,190 @@ fn listed(h: &Harness, session_id: &str) -> SessionSummary {
         .expect("listed")
 }
 
-fn harness(ids: Vec<&'static str>) -> Harness {
-    Harness::build(HarnessOptions { session_ids: ids, ..HarnessOptions::default() })
+fn created(h: &Harness, session_id: &str) -> SessionSummary {
+    h.out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionLifecycle(l)
+                if l.session_id == session_id && l.change == SessionLifecycleChange::Created =>
+            {
+                Some(l.summary)
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("a created lifecycle")
+}
+
+fn takeover(session_id: &str) -> ClientCommand {
+    ClientCommand::SessionTakeover(SessionTakeover {
+        r#type: SessionTakeover::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        user_id: ALICE.0.to_string(),
+        client_msg_id: "c-1".to_string(),
+        force: false,
+    })
+}
+
+fn input(session_id: &str) -> ClientCommand {
+    ClientCommand::SessionInput(SessionInput {
+        r#type: SessionInput::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        user_id: ALICE.0.to_string(),
+        text: "please also check the tests".to_string(),
+        client_msg_id: "m-1".to_string(),
+        mentions: vec![],
+        queue_when_busy: false,
+    })
 }
 
 #[tokio::test]
-async fn a_subagent_carries_its_parent_and_inherits_the_parents_folder() {
-    let h = harness(vec!["s-parent", "s-child"]);
-    let owner = ctx("conn", Some(ALICE), &h.out);
+async fn a_claude_child_carries_its_parent_and_the_call_that_started_it() {
+    let h = Harness::build(HarnessOptions::default());
+    register(&h, "751251ea-f9d5", Vendor::Claude, None);
+    register(
+        &h,
+        "agent-ac56136c1a1f86095",
+        Vendor::Claude,
+        Some(MirrorParent { native_id: "751251ea-f9d5".into(), tool_call_id: Some("toolu_01HhCM".into()) }),
+    );
 
-    h.manager.handle(spawn(Some("/repo"), None, Vendor::Claude), &owner).await;
-    // Neither cwd nor target: the daemon has the parent's row, so it fills them in.
-    h.manager.handle(spawn(None, Some("s-parent"), Vendor::Claude), &owner).await;
-
-    let child = created(&h.out, "s-child").expect("a created lifecycle for the child");
-    assert_eq!(child.parent_session_id.as_deref(), Some("s-parent"));
-    assert_eq!(child.cwd, "/repo");
-    // The parent is not itself a subagent, and the link is not transitive by accident.
-    assert_eq!(created(&h.out, "s-parent").expect("parent").parent_session_id, None);
-    // `session.list` reads the stored row, which is the copy every later client sees.
-    assert_eq!(listed(&h, "s-child").parent_session_id.as_deref(), Some("s-parent"));
-    assert_eq!(h.adapter.starts().len(), 2, "both agents were actually started");
-    h.manager.stop_all().await;
+    let child = created(&h, "agent-ac56136c1a1f86095");
+    // A Claude child names its parent's Claude session id, which is the mirror parent's session id.
+    assert_eq!(child.parent_session_id.as_deref(), Some("751251ea-f9d5"));
+    assert_eq!(child.parent_tool_call_id.as_deref(), Some("toolu_01HhCM"));
+    assert_eq!(listed(&h, "agent-ac56136c1a1f86095").parent_session_id.as_deref(), Some("751251ea-f9d5"));
+    // The parent is not itself a child.
+    assert_eq!(created(&h, "751251ea-f9d5").parent_session_id, None);
 }
 
-/// An explicit `cwd` still wins: inheritance fills a blank, it does not overrule a request.
+/// A Codex child names a *thread* id. A CADRE-spawned Codex session has a session id of its own and
+/// the thread id on its live agent, so the child is filed under the session, not under an id the
+/// roster does not list.
 #[tokio::test]
-async fn an_explicit_cwd_beats_the_inherited_one() {
-    let h = harness(vec!["s-parent", "s-child"]);
-    let owner = ctx("conn", Some(ALICE), &h.out);
-
-    h.manager.handle(spawn(Some("/repo"), None, Vendor::Claude), &owner).await;
-    h.manager.handle(spawn(Some("/elsewhere"), Some("s-parent"), Vendor::Claude), &owner).await;
-
-    let child = created(&h.out, "s-child").expect("child");
-    assert_eq!(child.cwd, "/elsewhere");
-    assert_eq!(child.parent_session_id.as_deref(), Some("s-parent"));
-    h.manager.stop_all().await;
-}
-
-/// A parent this daemon has no row for is refused before anything starts: a subagent nothing can
-/// list under its parent is a process nobody can find.
-#[tokio::test]
-async fn refuses_a_parent_the_daemon_cannot_see() {
-    let h = harness(vec!["s-child"]);
-    let owner = ctx("conn", Some(ALICE), &h.out);
-
-    h.manager.handle(spawn(None, Some("s-nope"), Vendor::Claude), &owner).await;
-
-    assert_eq!(h.out.errors(), vec!["unknown parent session s-nope".to_string()]);
-    assert_eq!(h.adapter.starts().len(), 0);
-    assert_eq!(h.manager.list_session_summaries(), Vec::new());
-}
-
-/// A spawn the adapter refuses leaves no link behind. The link is recorded only once the agent has
-/// started: recorded earlier it would be a metadata row for a session that never existed, and the
-/// next rename or setDone would write it to the table and charge it against the cap. (Raised by an
-/// independent review.)
-#[tokio::test]
-async fn a_refused_spawn_leaves_no_link_behind() {
+async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session_id() {
     use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
     use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
+    use common::Sink;
 
-    let path = temp_db("refused");
-    let store = Arc::new(SqliteConversationStore::new(&path));
-    // Two adapters for one vendor: the parent starts on `fake`, the child names `broken`, whose
-    // `start` fails - the refusal that arrives *after* the parent check and the folder decision.
-    let working = FakeAdapter::new(FakeAdapterOptions { id: "fake".to_string(), keep_open: true, ..FakeAdapterOptions::default() });
-    let broken = FakeAdapter::new(FakeAdapterOptions {
-        id: "broken".to_string(),
-        start_error: Some("the CLI exited before it spoke".to_string()),
+    // The fake adapter reports this as the thread id Codex minted for the spawned session.
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: "fake".to_string(),
+        keep_open: true,
+        vendor: Some(Vendor::Codex),
+        vendor_session_id: Some("019ed046-2634-79a1-b736-265fc47c7168".to_string()),
         ..FakeAdapterOptions::default()
     });
     let mut registry = AdapterRegistry::new();
-    registry.register(working);
-    registry.register(broken);
-    let mut deps = Deps::new(Arc::new(registry));
-    deps.new_id = seq_ids(&["s-parent", "s-child"]);
-    deps.now = Arc::new(|| common::T.to_string());
-    deps.session_meta_store = Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>);
+    registry.register(adapter.clone());
+    let mut deps = Deps::new(std::sync::Arc::new(registry));
+    deps.new_id = seq_ids(&["s-cadre"]);
+    deps.now = std::sync::Arc::new(|| common::T.to_string());
     let manager = SessionManager::new(deps);
     let out = Sink::new();
     let sink = out.clone();
     std::mem::forget(manager.on_event(move |event| sink.push(event)));
-    manager.hydrate_session_meta().await;
-    let owner = ctx("conn", Some(ALICE), &out);
+    manager.handle(codex_spawn(), &ctx("conn", Some(ALICE), &out)).await;
+    let parent = manager.list_session_summaries().into_iter().find(|s| s.session_id == "s-cadre");
+    assert!(parent.is_some(), "the parent is listed under CADRE's id, not the thread's");
 
-    manager.handle(spawn(Some("/repo"), None, Vendor::Claude), &owner).await;
-    let mut child = spawn(None, Some("s-parent"), Vendor::Claude);
-    if let ClientCommand::SessionSpawn(cmd) = &mut child {
-        cmd.args.adapter_id = Some("broken".to_string());
-    }
-    manager.handle(child, &owner).await;
-    assert!(out.errors().iter().any(|e| e.contains("exited before it spoke")), "{:?}", out.errors());
+    manager.register_deferred_mirror(
+        "019ed048-1212-75e2-b6b0-7417d7c26b7f",
+        "local",
+        Vendor::Codex,
+        "/repo",
+        mirror_factory(adapter),
+        Some("019ed048-1212-75e2-b6b0-7417d7c26b7f".to_string()),
+        None,
+        None,
+        None,
+        Some(MirrorParent { native_id: "019ed046-2634-79a1-b736-265fc47c7168".into(), tool_call_id: None }),
+    );
 
-    // Nothing for the child anywhere: not on the roster, and not in the table after a later gesture
-    // flushes the whole set.
-    assert!(manager.list_session_summaries().iter().all(|s| s.session_id != "s-child"));
-    manager
-        .handle(
-            ClientCommand::SessionRename(cadre_protocol::generated::SessionRename {
-                r#type: cadre_protocol::generated::SessionRename::TYPE.to_string(),
-                session_id: "s-parent".to_string(),
-                name: "Renamed".to_string(),
-                request_id: None,
-            }),
-            &owner,
-        )
-        .await;
-    let rows = store.load().await.expect("load");
-    assert!(rows.iter().any(|r| r.session_id == "s-parent"), "the rename itself was written: {rows:?}");
-    assert!(rows.iter().all(|r| r.session_id != "s-child"), "{rows:?}");
+    let child = manager
+        .list_session_summaries()
+        .into_iter()
+        .find(|s| s.session_id == "019ed048-1212-75e2-b6b0-7417d7c26b7f")
+        .expect("the child is listed");
+    assert_eq!(child.parent_session_id.as_deref(), Some("s-cadre"));
+    assert_eq!(child.parent_tool_call_id, None);
     manager.stop_all().await;
 }
 
-fn temp_db(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadre-subagents-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir.join("cadre.db")
+/// A parent nothing here knows resolves to itself: a mirror parent's session id *is* its native id.
+#[tokio::test]
+async fn an_unknown_parent_id_is_kept_as_given() {
+    let h = Harness::build(HarnessOptions::default());
+    register(&h, "child-1", Vendor::Codex, Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }));
+    assert_eq!(listed(&h, "child-1").parent_session_id.as_deref(), Some("t-parent"));
 }
 
-/// The link outlives the daemon that made it. Kept on `session_meta` and rehydrated at boot, so a
-/// child whose transcript discovery re-adopts after a restart still lists under its parent.
+/// …and the resolution follows the roster rather than the moment of registration: a child adopted
+/// before its CADRE-spawned parent lists under the thread id until the parent registers, and under
+/// the parent's session id from then on. (Raised by an independent review.)
 #[tokio::test]
-async fn the_link_survives_a_restart() {
-    let path = temp_db("restart");
-    let store = Arc::new(SqliteConversationStore::new(&path));
-    {
-        let h = Harness::build(HarnessOptions {
-            session_ids: vec!["s-parent", "s-child"],
-            session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
-            ..HarnessOptions::default()
-        });
-        h.manager.hydrate_session_meta().await;
-        let owner = ctx("conn", Some(ALICE), &h.out);
-        h.manager.handle(spawn(Some("/repo"), None, Vendor::Codex), &owner).await;
-        h.manager.handle(spawn(None, Some("s-parent"), Vendor::Codex), &owner).await;
-        assert_eq!(listed(&h, "s-child").parent_session_id.as_deref(), Some("s-parent"));
-        h.manager.stop_all().await;
-    }
-    // What actually reached the table, before anything reads it back through a manager.
-    let rows = store.load().await.expect("load");
-    let child = rows.iter().find(|r| r.session_id == "s-child").expect("the child's row was saved");
-    assert_eq!(child.parent_session_id.as_deref(), Some("s-parent"));
+async fn a_child_adopted_before_its_parent_is_re_filed_when_the_parent_registers() {
+    use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
+    use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
+    use common::Sink;
 
-    // A second daemon over the same file, re-registering the child as discovery would.
-    let next = Harness::build(HarnessOptions {
-        session_ids: vec!["s-parent", "s-child"],
-        session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
-        ..HarnessOptions::default()
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        id: "fake".to_string(),
+        keep_open: true,
+        vendor: Some(Vendor::Codex),
+        vendor_session_id: Some("t-parent".to_string()),
+        ..FakeAdapterOptions::default()
     });
-    next.manager.hydrate_session_meta().await;
-    let owner = ctx("conn", Some(ALICE), &next.out);
-    // The ids are re-minted in the same order, so this spawn lands on `s-parent` and the next on
-    // `s-child` — the same shape `session.fork` and an awakening produce, an id the set already knows.
-    next.manager.handle(spawn(Some("/repo"), None, Vendor::Codex), &owner).await;
-    next.manager.handle(spawn(Some("/repo"), None, Vendor::Codex), &owner).await;
-    assert_eq!(
-        listed(&next, "s-child").parent_session_id.as_deref(),
-        Some("s-parent"),
-        "the stored link is stamped on the rebuilt row"
+    let mut registry = AdapterRegistry::new();
+    registry.register(adapter.clone());
+    let mut deps = Deps::new(std::sync::Arc::new(registry));
+    deps.new_id = seq_ids(&["s-cadre"]);
+    deps.now = std::sync::Arc::new(|| common::T.to_string());
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+
+    // The child first, naming a thread nothing lists yet.
+    manager.register_deferred_mirror(
+        "t-child", "local", Vendor::Codex, "/repo", mirror_factory(adapter.clone()),
+        Some("t-child".to_string()), None, None, None,
+        Some(MirrorParent { native_id: "t-parent".into(), tool_call_id: None }),
     );
-    next.manager.stop_all().await;
+    let child = |m: &SessionManager| m.list_session_summaries().into_iter().find(|s| s.session_id == "t-child").unwrap();
+    assert_eq!(child(&manager).parent_session_id.as_deref(), Some("t-parent"));
+
+    // Then the parent, whose live agent reports that thread id.
+    manager.handle(codex_spawn(), &ctx("conn", Some(ALICE), &out)).await;
+    assert_eq!(child(&manager).parent_session_id.as_deref(), Some("s-cadre"), "re-filed on the next emit");
+    manager.stop_all().await;
+}
+
+/// Every route that would execute a child ends in `awaken`, and `awaken` refuses a child by name -
+/// for a native vendor too, which the take-over gate beside it would have let through.
+#[tokio::test]
+async fn a_child_cannot_be_taken_over_or_written_to() {
+    let h = Harness::build(HarnessOptions::default());
+    register(&h, "p-1", Vendor::Claude, None);
+    register(&h, "agent-x", Vendor::Claude, Some(MirrorParent { native_id: "p-1".into(), tool_call_id: None }));
+    let owner = ctx("conn", Some(ALICE), &h.out);
+    h.out.clear();
+
+    h.manager.handle(takeover("agent-x"), &owner).await;
+    let refusals = h.out.errors();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(refusals[0].contains("subagent"), "{refusals:?}");
+    assert!(refusals[0].contains("parent chat"), "the refusal says where to steer: {refusals:?}");
+    assert_eq!(h.adapter.starts().len(), 0, "nothing was started");
+
+    h.out.clear();
+    h.manager.handle(input("agent-x"), &owner).await;
+    assert!(h.out.errors().iter().any(|e| e.contains("subagent")), "{:?}", h.out.errors());
+    assert_eq!(h.adapter.starts().len(), 0);
+
+    // The parent, a mirror like any other, is still adoptable - the gate is on the child alone.
+    h.out.clear();
+    h.manager.handle(takeover("p-1"), &owner).await;
+    assert!(!h.out.errors().iter().any(|e| e.contains("subagent")), "{:?}", h.out.errors());
 }
