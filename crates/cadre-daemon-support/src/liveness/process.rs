@@ -311,7 +311,11 @@ mod platform {
             if handle.is_null() {
                 return None;
             }
-            let mut buffer = [0u16; 1024];
+            // Sized for the long-path maximum (32,767 UTF-16 units), not `MAX_PATH`: a CLI installed
+            // under a deep, long-path-aware prefix is exactly the process a person needs named, and a
+            // fixed 1024 would answer `None` for it with `ERROR_INSUFFICIENT_BUFFER`. (Raised by an
+            // independent review.) Heap-allocated so the 64 KiB is not on the caller's stack.
+            let mut buffer = vec![0u16; 32_767];
             let mut len = buffer.len() as u32;
             let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len);
             CloseHandle(handle);

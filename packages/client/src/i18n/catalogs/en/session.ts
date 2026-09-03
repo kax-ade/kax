@@ -133,7 +133,7 @@ export const session = {
      * alone is not.
      */
     takeOverPidCaveat:
-      "Taking over asks process {{pid}} to finish what it is writing and exit, then continues this "
+      "Taking over asks {{who}} to finish what it is writing and exit, then continues this "
       + "conversation in CADRE. If it cannot be asked, or will not exit, CADRE leaves it running "
       + "and tells you.",
     /**

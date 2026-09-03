@@ -28,7 +28,7 @@ export const session = {
     takeOverConfirmPid: "接管（停止 {{who}}）",
     takeOverCancel: "取消",
     takeOverPidCaveat:
-      "接管会请求进程 {{pid}} 写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并告知你。",
+      "接管会请求{{who}}写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并告知你。",
     occupiedUnnamed: "CADRE 之外的另一个程序似乎正在运行这段对话，但 CADRE 无法判断是哪一个进程，因此这里只能只读查看。",
     takeOverCta: "接管",
     takeOverUnnamedCaveat: "由于 CADRE 无法判断是哪个进程，它不会替你停止任何东西。请先在那个程序里关闭这段对话，再回到这里接管。",

@@ -173,9 +173,16 @@ test.describe("transcript rounds", () => {
     await expect(header).toContainText("cooking for");
     await expect(header).not.toContainText("cancelled");
     await expect(header).not.toContainText("something failed");
-    // The clock moves: the same header, read again after the interval has had a chance to fire.
-    const before = (await header.textContent()) ?? "";
-    await expect.poll(async () => header.textContent(), { timeout: 4_000 }).not.toBe(before);
+    // The clock moves *forward*: the duration is parsed out of the sentence and compared as
+    // seconds, so a rerender that changed some other word could not stand in for a tick.
+    const seconds = async () => {
+      const text = (await header.textContent()) ?? "";
+      const m = /cooking for (?:(\d+)m )?(\d+)s/.exec(text);
+      expect(m, `no duration in the header: ${text}`).not.toBeNull();
+      return Number(m![1] ?? 0) * 60 + Number(m![2]);
+    };
+    const before = await seconds();
+    await expect.poll(seconds, { timeout: 4_000 }).toBeGreaterThan(before);
   });
 
   test("draws one tool call as one line until it is opened", async ({ page }) => {

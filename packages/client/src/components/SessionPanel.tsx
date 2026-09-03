@@ -466,7 +466,7 @@ export function SessionPanel({
           process: occupant.cwd === undefined
             ? t("session.sessionPanel.takeOverDialogProcess", { who })
             : t("session.sessionPanel.takeOverDialogProcessInCwd", { who, cwd: occupant.cwd }),
-          caveat: t("session.sessionPanel.takeOverPidCaveat", { pid: occupant.pid }),
+          caveat: t("session.sessionPanel.takeOverPidCaveat", { who }),
           confirm: t("session.sessionPanel.takeOverConfirmPid", { who }),
           // Says what is being waited *for*, not just that something is happening: this asks a
           // process outside CADRE to stop and waits for it to finish writing, which is seconds
