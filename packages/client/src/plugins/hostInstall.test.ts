@@ -28,13 +28,20 @@ import {
 import { ASSET_TRANSFER_DISPOSED_MESSAGE } from "./assetStudioTransfers.js";
 import { AssetStudioTransfers } from "./assetStudioTransfers.js";
 import {
+  PLUGIN_HOST_CALL_TIMEOUT_MS,
   installPluginHost,
   pluginSessionWritable,
   pluginSessionWorkspace,
   type PluginWriteState,
 } from "./hostInstall.js";
 import { pluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
-import { PLUGIN_CALL_DISPOSED_MESSAGE, PluginClient, type PluginIdentity } from "./pluginClient.js";
+import {
+  PLUGIN_CALL_DEFAULT_TIMEOUT_MS,
+  PLUGIN_CALL_DISPOSED_MESSAGE,
+  PLUGIN_CALL_TIMED_OUT_MESSAGE,
+  PluginClient,
+  type PluginIdentity,
+} from "./pluginClient.js";
 
 const SESSION = "s-1";
 const MACHINE = "m-1";
@@ -415,6 +422,52 @@ describe("installPluginHost", () => {
     expect(host.runtime.sendInput({ ...IDENTITY, sessionId: undefined }, "nowhere")).toBe(false);
     expect(typed).toHaveLength(1);
     host.dispose();
+  });
+
+  /*
+    Three deadlines sit on one Asset Studio call: the daemon's service timeout (120 s,
+    `supervisor.rs::REQUEST_TIMEOUT_MS`), this host's, and the frame's (130 s, "slightly above the
+    daemon's own, so its answer wins the race"). The host's used to be the client default of 30 s,
+    which made it the one that always fired first: an export that took 45 s was reported failed to
+    the user while the daemon finished it and minted a download token nobody redeemed.
+  */
+  it("waits on a forwarded call at least as long as the daemon's own service timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, host } = install();
+      const pending = host.runtime.call(IDENTITY, "exportPack", {});
+      let settled = false;
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+
+      // Past the old default, and past the daemon's whole service timeout: still waiting.
+      await vi.advanceTimersByTimeAsync(PLUGIN_CALL_DEFAULT_TIMEOUT_MS);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(120_000 - PLUGIN_CALL_DEFAULT_TIMEOUT_MS);
+      expect(settled).toBe(false);
+      expect(PLUGIN_HOST_CALL_TIMEOUT_MS).toBeGreaterThan(120_000);
+      expect(PLUGIN_HOST_CALL_TIMEOUT_MS).toBeLessThan(130_000);
+
+      // The daemon's answer, late, still lands on a live call.
+      fake.emit(resultFor(fake.calls()[0]!, { packed: true }));
+      await expect(pending).resolves.toEqual({ packed: true });
+      host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does give up on a forwarded call the daemon never answers, before the frame does", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host } = install();
+      const pending = host.runtime.call(IDENTITY, "exportPack", {});
+      const rejects = expect(pending).rejects.toThrow(PLUGIN_CALL_TIMED_OUT_MESSAGE);
+      await vi.advanceTimersByTimeAsync(PLUGIN_HOST_CALL_TIMEOUT_MS);
+      await rejects;
+      host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails a pending plugin call on dispose, so nothing is left awaiting an answer", async () => {

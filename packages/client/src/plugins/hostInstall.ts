@@ -57,6 +57,21 @@ export function pluginSessionWritable(state: PluginWriteState, sessionId: string
   return (row?.role ?? "collaborator") !== "observer";
 }
 
+/**
+ * How long a forwarded plugin call waits for the daemon's answer.
+ *
+ * Three deadlines sit on one Asset Studio call, and they only work if they nest. The daemon gives
+ * the service 120 s (`supervisor.rs::REQUEST_TIMEOUT_MS`) and then answers with its own, specific
+ * refusal; the frame waits 130 s (`browser.tsx::CALL_TIMEOUT_MS`, "slightly above the daemon's own
+ * ... so its answer wins the race"). This one sits between them: above the daemon's, so the answer
+ * the user sees is the daemon's rather than a generic timeout for work that then completes anyway --
+ * an export encoding a large sheet, an `importPath` of a big image, and everything queued behind
+ * either on the daemon's one service lock -- and below the frame's, so the frame still hears from
+ * the host rather than from its own clock. `PluginClient`'s 30 s default is for a call that has no
+ * service behind it; a call that does gets this.
+ */
+export const PLUGIN_HOST_CALL_TIMEOUT_MS = 125_000;
+
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
   engine: Engine;
@@ -111,7 +126,7 @@ export function installPluginHost({ engine, store, sendInput }: PluginHostDeps):
       return pluginSessionWritable(store.getState(), sessionId);
     },
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      return await client.call(identity, method, params);
+      return await client.call(identity, method, params, PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
     async upload(identity: PluginIdentity, request: AssetStudioUploadRequest, bytes: Uint8Array): Promise<unknown> {
       return await transfers.upload(identity, request, bytes);
