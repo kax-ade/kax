@@ -389,6 +389,9 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.plugins.setEnabled":
       case "machine.plugins.config.read":
       case "machine.plugins.config.write":
+      case "machine.node.read":
+      case "machine.node.write":
+      case "machine.node.install":
       case "plugin.call":
         // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
         // shell command sent over it would be refused at the far end anyway — the daemon requires a
@@ -407,7 +410,7 @@ export class MultiMachineTransport implements SessionTransport {
       default: {
         // Session-scoped, and this annotation is the guard rather than a comment about one: every
         // command the arms above do not name has to carry a top-level `sessionId`. A new family
-        // that does not — the three plugin commands were exactly that — fails this package's
+        // that does not — the plugin and Node-runtime commands were exactly that — fails this package's
         // `tsc` build here, instead of quietly looking up `sessionMachine.get(undefined)`.
         const scoped: SessionScopedCommand = command;
         const machineId = this.sessionMachine.get(scoped.sessionId);

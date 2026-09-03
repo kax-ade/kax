@@ -19,6 +19,7 @@ import {
   MachinePluginsSetEnabledCmd,
   PluginCall,
 } from "./plugins.js";
+import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
@@ -889,6 +890,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachinePluginsConfigReadCmd,
   MachinePluginsConfigWriteCmd,
   PluginCall,
+  // Additive, with the same failure mode as the roster: a daemon without a Node runtime store
+  // drops these, and the Settings section that asked simply does not appear.
+  MachineNodeReadCmd,
+  MachineNodeWriteCmd,
+  MachineNodeInstallCmd,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.
   BinaryEnvelope,

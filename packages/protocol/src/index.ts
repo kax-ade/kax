@@ -17,6 +17,7 @@ export * from "./binding.js";
 export * from "./pty.js";
 export * from "./shell.js";
 export * from "./plugins.js";
+export * from "./node-runtime.js";
 export * from "./commands.js";
 export * from "./events.js";
 export * from "./vcs.js";
