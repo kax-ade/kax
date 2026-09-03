@@ -224,6 +224,12 @@ export interface AssetStudioFixtureHandle {
   /** Every method that reached the runtime seam, in order. Includes `upload` and `download`. */
   readonly calls: readonly string[];
   /**
+   * The machine each of those calls was addressed to, in the same order -- the `machineId` of the
+   * bridge identity the pane minted. What distinguishes a remote session's studio from a local
+   * one's is exactly this field, and nothing else the fixture can see.
+   */
+  readonly machines: readonly string[];
+  /**
    * How many times the seam handed bytes back over the bridge's binary result -- one per preview
    * the frame hydrated.
    *
@@ -267,6 +273,7 @@ export function installAssetStudioFixture(): () => void {
   /** Minted tokens, mapped to the version whose bytes they authorize. */
   const tokens = new Map<string, string>();
   const calls: string[] = [];
+  const machines: string[] = [];
   /** How many times the seam redeemed a token for bytes -- one per preview the frame hydrated. */
   let binaryDownloads = 0;
   let revisionCounter = 1;
@@ -307,8 +314,9 @@ export function installAssetStudioFixture(): () => void {
   const ok = (value: unknown) => ({ ok: true, value });
   const refuse = (code: string, message: string, recoverable = false) => ({ ok: false, error: { code, message, recoverable } });
 
-  const call = async (_identity: unknown, method: string, params?: unknown): Promise<unknown> => {
+  const call = async (identity: unknown, method: string, params?: unknown): Promise<unknown> => {
     calls.push(method);
+    machines.push((identity as { machineId?: string }).machineId ?? "");
     const p = (params ?? {}) as Record<string, unknown>;
     switch (method) {
       case "readiness":
@@ -404,6 +412,9 @@ export function installAssetStudioFixture(): () => void {
   window.__cadreAssetStudioFixture = Object.freeze({
     get calls(): readonly string[] {
       return [...calls];
+    },
+    get machines(): readonly string[] {
+      return [...machines];
     },
     get binaryDownloads(): number {
       return binaryDownloads;

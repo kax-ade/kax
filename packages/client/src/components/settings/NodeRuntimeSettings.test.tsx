@@ -185,6 +185,53 @@ describe("the Node runtime section", () => {
     });
   });
 
+  /**
+   * A remote machine's runtime, from its Machine Settings page: the same section, asking that
+   * machine's daemon, with the controls offered only to a viewer the relay says may manage it. No
+   * local daemon is involved -- and none is required.
+   */
+  function mountRemote(manage: boolean) {
+    const store = createSessionStore();
+    const server = { serverId: "https://relay.example#u-1", relayUrl: "https://relay.example", userId: "u-1", publicKey: "p", secretKey: "s", displayName: "Ada" };
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().setMachines([
+      { machineId: "m-far", name: "Far box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    ], server.serverId);
+    store.getState().setMachineAccess([{ machineId: "m-far", permission: "write", manage }], server.serverId);
+    const controller = {
+      readMachineNode: vi.fn(async () => snapshot(NOTHING)),
+      writeMachineNode: vi.fn(async () => snapshot(NOTHING, "v2")),
+      installMachineNode: vi.fn(async () => snapshot(MANAGED)),
+    } as unknown as Controller;
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonProvider daemon={null} onRunning={() => {}}>
+          <NodeRuntimeSettings machineId="m-far" />
+        </LocalDaemonProvider>
+      </AppProvider>,
+    );
+    return controller;
+  }
+
+  it("asks a remote machine's daemon, with no local daemon at all, and offers the controls to a manager", async () => {
+    const user = userEvent.setup();
+    const controller = mountRemote(true);
+    expect((await status()).textContent).toBe("Node.js was not found on this machine.");
+    expect(controller.readMachineNode).toHaveBeenCalledWith("m-far");
+    await user.click(screen.getByLabelText("download node runtime"));
+    expect(controller.installMachineNode).toHaveBeenCalledWith("m-far");
+  });
+
+  it("shows a remote machine's runtime read-only to a viewer who may not manage it", async () => {
+    mountRemote(false);
+    expect((await status()).textContent).toBe("Node.js was not found on this machine.");
+    expect((screen.getByLabelText("node path") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("save node path") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("download node runtime") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("renders nothing without a local daemon, or while the daemon has not answered", async () => {
     mount({}, null);
     expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
