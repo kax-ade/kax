@@ -179,8 +179,18 @@ describe("SessionPanel", () => {
       expect(controller.takeover).toHaveBeenCalledTimes(1);
       expect(controller.takeover).toHaveBeenCalledWith("s-1");
       expect(screen.queryByRole("dialog")).toBeNull();
-      // ...and the region is acknowledged as sent rather than left looking clickable.
-      expect(screen.getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ }).disabled).toBe(true);
+      // ...and the region says so, and stays focusable: the dialog hands focus back to it, and a
+      // `disabled` button cannot take focus - `TakeKeyboardConfirm` learned the same thing. The
+      // guard against a second send lives in the dialog, whose confirm is now dead.
+      const region = screen.getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ });
+      expect(region.disabled).toBe(false);
+      expect(region.getAttribute("aria-busy")).toBe("true");
+      fireEvent.click(region);
+      const again = screen.getByRole("dialog");
+      const confirm = within(again).getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ });
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(confirm);
+      expect(controller.takeover).toHaveBeenCalledTimes(1);
     });
 
     /**
@@ -980,8 +990,9 @@ describe("saying why there is no terminal", () => {
     expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
     fireEvent.click(within(dialog).getByRole("button", { name: /stops process 4821/ }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
-    // ...and it is acknowledged as sent rather than left looking clickable.
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Stopping that process/ }).disabled).toBe(true);
+    // ...and it is acknowledged as sent on the region, which stays focusable for the dialog's
+    // focus restore (the guard against a second send is the dialog's dead confirm).
+    expect(screen.getByRole("button", { name: /Stopping that process/ }).getAttribute("aria-busy")).toBe("true");
   });
 
   /**

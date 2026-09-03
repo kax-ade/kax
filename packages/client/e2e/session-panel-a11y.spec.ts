@@ -147,20 +147,33 @@ test.describe("an expensive action clicked twice", () => {
     */
     await expect(page.getByRole("note", { name: "takeover unavailable" })).toHaveCount(0);
     /*
-      Exactly one. The view bar used to carry a second "Take over" beside its own copy of the
-      occupancy sentence, and this file guarded the pair together; the pair is gone because two
-      copies of one warning on one screen read as two warnings. A second control reappearing here
-      would be the duplication coming back, so the count is the assertion.
+      Exactly one control, and it is the line over the locked composer. The view bar used to carry a
+      second "Take over" beside its own copy of the occupancy sentence, and this file guarded the
+      pair together; the pair is gone because two copies of one warning on one screen read as two
+      warnings. A second control reappearing here would be the duplication coming back, so the
+      count is the assertion.
     */
-    const button = page.getByRole("button", { name: /^Take over/ });
-    await expect(button).toHaveCount(1);
+    const region = page.getByRole("button", { name: /click to take over/i });
+    await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
+    await region.click();
 
-    await button.dblclick();
+    // The command is sent from the dialog's confirm, so that is where a double click lands.
+    const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });
+    await dialog.getByRole("button", { name: /^Take over \(stops process/ }).dblclick();
 
     expect(await countSent(page, "session.takeover")).toBe(1);
     // Acknowledged, not merely inert: the pane cannot change until the daemon answers, so without
-    // this the click has no visible effect for seconds.
-    await expect(page.getByRole("button", { name: /Stopping that process/ })).toBeDisabled();
+    // this the click has no visible effect for seconds. The region stays enabled - the dialog
+    // hands focus back to it, and a disabled control cannot take focus - and says it is working.
+    await expect(dialog).toHaveCount(0);
+    const working = page.getByRole("button", { name: /Stopping that process/ });
+    await expect(working).toBeEnabled();
+    await expect(working).toHaveAttribute("aria-busy", "true");
+    await expect(working).toBeFocused();
+    // Re-opening is allowed; sending again is not.
+    await working.click();
+    await expect(dialog.getByRole("button", { name: /Stopping that process/ })).toBeDisabled();
+    expect(await countSent(page, "session.takeover")).toBe(1);
   });
 
   test("take the keyboard sends one turn.acquire", async ({ page }) => {

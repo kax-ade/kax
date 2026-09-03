@@ -326,7 +326,7 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
 test("an occupied session locks the composer under one line, and asks before it stops the process", async ({ page }) => {
   await gotoScenario(page, "occupied-session");
   // The composer is drawn and locked, not replaced by a notice.
-  await expect(page.getByLabel("Message")).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();
   // One control. The view bar used to carry a second take-over beside its own copy of the
   // explanation, and the two read as two warnings; now the line over the composer is the only
   // place either is said, so a loose /take over/i has exactly one thing to match - and it is the

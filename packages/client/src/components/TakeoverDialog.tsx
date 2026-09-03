@@ -20,12 +20,19 @@ import {
  *
  * Cancel comes first in the DOM so Radix's open-focus lands on the answer that ends nothing - the
  * rule `TakeKeyboardConfirm` follows for the other take-over, and `PermissionPrompt` before it.
+ *
+ * **The double-send guard lives here, not on the region that opens this**, for the reason that
+ * component gives: the dialog restores focus to its opener on close, and a `disabled` control cannot
+ * take focus - so disabling the region would swap a double send for focus dumped on `<body>`.
+ * Re-opening to read the sentence again therefore stays possible; sending it twice does not.
  */
 export function TakeoverDialog({
   open,
   process,
   caveat,
   confirmLabel,
+  pendingLabel,
+  sent,
   onConfirm,
   onClose,
 }: {
@@ -35,6 +42,10 @@ export function TakeoverDialog({
   /** What confirming will and will not do. */
   caveat: string;
   confirmLabel: string;
+  /** What the dead confirm says while the daemon is at work. */
+  pendingLabel: string;
+  /** A take-over has been sent and not yet answered. */
+  sent: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -54,7 +65,7 @@ export function TakeoverDialog({
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("session.sessionPanel.takeOverCancel")}</Button>
-          <Button onClick={onConfirm}>{confirmLabel}</Button>
+          <Button disabled={sent} onClick={onConfirm}>{sent ? pendingLabel : confirmLabel}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

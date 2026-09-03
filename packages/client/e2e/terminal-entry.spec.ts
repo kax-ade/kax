@@ -283,7 +283,7 @@ test("an occupied session names the process, and taking it over runs it here in 
   await expect(page.getByRole("note", { name: "terminal unavailable" })).toHaveCount(0);
 
   // The composer is there and locked, not replaced.
-  await expect(page.getByLabel("Message")).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();
   // The pid, not a category: CADRE knows which process it is about to end, so it says which.
   const region = page.getByRole("button", { name: new RegExp(`\\(process ${pid}\\) — click to take over`) });
   await expect(region, "an occupied session says what is running it, over the composer").toBeVisible();

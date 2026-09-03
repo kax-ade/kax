@@ -1613,16 +1613,18 @@ export function SessionPanel({
                 over" to hunt for, because a button beside a sentence about a process was the old
                 shape and it made two things of one fact.
 
-                Disabled while the take-over is in flight, with the line saying so - the same
-                `sentCommand` guard as before, because a double click still puts two
-                `session.takeover` on the wire if nothing stops it, and the dialog closing is not a
-                stop. `cursor-wait` rather than `not-allowed`: the reader did the right thing and is
-                waiting for a process to exit, not being refused.
+                While the take-over is in flight the line says so and the cursor waits, but the
+                button is **not** disabled. The dialog hands focus back to this element when it
+                closes, and a disabled control cannot take focus - `TakeKeyboardConfirm` learned
+                this the hard way, and the answer is the same: the opener stays live and the guard
+                against a second `session.takeover` is in the dialog, whose confirm is dead while
+                `sentCommand` says so. `aria-busy` is the truthful state for assistive tech; it is
+                not "unavailable", it is "working".
               */
               <button
                 type="button"
-                className={cn(OCCUPIED_OVERLAY, "cursor-pointer hover:text-foreground disabled:cursor-wait", FOCUS_RING)}
-                disabled={takeoverSent}
+                className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
+                aria-busy={takeoverSent}
                 onClick={() => setConfirmingTakeover(true)}
               >
                 {takeoverSent ? occupancy.pending : occupancy.line}
@@ -1630,14 +1632,16 @@ export function SessionPanel({
             )}
             {/*
               Opened only from the button above, so an observer can never reach it. Confirm closes
-              the dialog *and* sends in one handler: the overlay re-renders disabled before the
-              dialog's close animation finishes, so the button focus returns to is already inert.
+              the dialog *and* sends in one handler, so the pending line is on the overlay by the
+              time focus comes back to it.
             */}
             <TakeoverDialog
               open={confirmingTakeover}
               process={occupancy.process}
               caveat={occupancy.caveat}
               confirmLabel={occupancy.confirm}
+              pendingLabel={occupancy.pending}
+              sent={takeoverSent}
               onConfirm={() => {
                 setConfirmingTakeover(false);
                 setSentCommand("takeover");
