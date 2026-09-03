@@ -67,11 +67,9 @@ impl Launcher for NodeLauncher {
             ));
         }
         let mut command = tokio::process::Command::new(&self.node);
+        // CREATE_NO_WINDOW: tokio's `Command` has its own `creation_flags`, so no std trait is needed.
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            command.creation_flags(0x0800_0000);
-        }
+        command.creation_flags(0x0800_0000);
         command
             .arg(&self.service)
             .stdin(Stdio::piped())
@@ -269,17 +267,30 @@ impl Supervisor {
     }
 
     /// Stop a child nobody has used for [`IDLE_SHUTDOWN_MS`]. Returns whether one was stopped.
+    ///
+    /// The idle test is taken twice: once before waiting for the lock, so a busy child costs the
+    /// sweeper nothing, and again **after** acquiring it, because a call that held the lock in
+    /// between used the child and minted download tokens against its epoch. Killing it then would
+    /// invalidate every one of them on the next redeem (`router.rs` refuses an epoch that is not the
+    /// live one), for a child that was idle only when the sweeper first looked.
     pub async fn stop_if_idle(&self) -> bool {
-        if now_ms().saturating_sub(self.state.last_used_ms.load(Ordering::SeqCst)) < IDLE_SHUTDOWN_MS {
+        if !self.idle() {
             return false;
         }
         let mut slot = self.state.run.lock().await;
+        if !self.idle() {
+            return false;
+        }
         if slot.take().is_some() {
             self.kill_child();
             true
         } else {
             false
         }
+    }
+
+    fn idle(&self) -> bool {
+        now_ms().saturating_sub(self.state.last_used_ms.load(Ordering::SeqCst)) >= IDLE_SHUTDOWN_MS
     }
 
     fn admits(&self, generation: u64) -> bool {
@@ -399,6 +410,45 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(broken.unwrap_err().code, "SERVICE_UNAVAILABLE");
         let reply = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
         assert_eq!(reply.unwrap().epoch, 2);
+    }
+
+    /// The sweeper passes its idle test, then waits for the call lock; the call it waited behind
+    /// used the child and minted tokens against its epoch. Killing the child now invalidates every
+    /// one of them (`router.rs` refuses a download whose epoch is not the live one), so the idle
+    /// decision has to be re-taken once the lock is held.
+    #[tokio::test]
+    async fn stop_if_idle_spares_a_child_that_was_used_while_it_waited_for_the_lock() {
+        let supervisor = echo_supervisor();
+        let generation = supervisor.generation();
+        let first = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        assert_eq!(first.unwrap().epoch, 1);
+        // The child has been idle for longer than the threshold...
+        supervisor.state.last_used_ms.store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
+        // ...and a call is in flight, holding the lock, when the sweeper ticks.
+        let in_flight = supervisor.state.run.lock().await;
+        let sweeper = {
+            let supervisor = Arc::clone(&supervisor);
+            tokio::spawn(async move { supervisor.stop_if_idle().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The in-flight call completes: it used the child just now, then releases the lock.
+        supervisor.state.last_used_ms.store(now_ms(), Ordering::SeqCst);
+        drop(in_flight);
+        assert!(!sweeper.await.unwrap(), "a child used moments ago is not idle");
+        let next = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        assert_eq!(next.unwrap().epoch, 1, "the same run answers, so its tokens are still redeemable");
+    }
+
+    #[tokio::test]
+    async fn stop_if_idle_stops_a_child_nobody_has_used() {
+        let supervisor = echo_supervisor();
+        let generation = supervisor.generation();
+        supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await.unwrap();
+        supervisor.state.last_used_ms.store(now_ms() - IDLE_SHUTDOWN_MS - 1, Ordering::SeqCst);
+        assert!(supervisor.stop_if_idle().await);
+        assert!(!supervisor.stop_if_idle().await, "nothing left to stop");
+        let next = supervisor.call(generation, "ping", "/ws", false, serde_json::Value::Null, None, vec![]).await;
+        assert_eq!(next.unwrap().epoch, 2, "the next call starts a fresh run");
     }
 
     #[tokio::test]
