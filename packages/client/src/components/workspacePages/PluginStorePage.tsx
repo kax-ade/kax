@@ -3,7 +3,6 @@ import {
   AppWindow,
   Cat,
   Check,
-  CloudOff,
   Cog,
   LayoutPanelLeft,
   Paintbrush,
@@ -28,6 +27,7 @@ import { selectAvailableThemes } from "../../theme/availableThemes.js";
 import type { Theme } from "../../theme/schema.js";
 import { isWritable, machineAccessState, useMachineWritable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import {
   Dialog,
   DialogContent,
@@ -36,7 +36,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog.js";
-import { closeWorkspacePage, getWorkspaceRoute } from "./route.js";
+import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
 
 type PluginState = MachinePluginStateMsg;
 type Contribution = PluginState["manifest"]["contributions"][number];
@@ -345,17 +345,28 @@ export function PluginStorePage({
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
-  const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const localMachineId = useSessionState(selectLocalMachineId);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeSession = useSessionState((s) => activeSessionId ? s.sessions.get(activeSessionId) : undefined);
-  const local = contextKind === "local";
-  // A preferred remote id never becomes a local authority. In the local context there is exactly
-  // one addressable plugin host, so the daemon-advertised id is the only valid target.
-  const machineId = local
-    ? preferredMachineId === localMachineId ? preferredMachineId : localMachineId
-    : undefined;
+  /*
+    Whose plugins this page is about. The route's machine when it named one (a machine's settings
+    page opened the store *for that machine*); else the active session's, because a plugin is
+    opened for a session and the session lives somewhere; else the local machine. Any machine the
+    active context knows is addressable: the daemon answers plugin commands under the caller's share
+    role and the transport routes them by machine, so this page no longer has a "local only" card.
+  */
+  const [chosenMachineId, setChosenMachineId] = useState<string>();
+  const machineIds = useSessionState((s) => [...s.machines.keys()].join("\u0000")).split("\u0000").filter(Boolean);
+  const machineId = useSessionState((s) => {
+    const known = (id: string | undefined) => (id !== undefined && s.machines.has(id) ? id : undefined);
+    // A machine picked on this page beats the route's, which beats the session's, which beats this
+    // box; with none of those, the first machine the context lists -- and the picker in the header
+    // is how a reader with several moves off it.
+    return known(chosenMachineId) ?? known(preferredMachineId) ?? known(activeSession?.machineId) ?? known(localMachineId)
+      ?? [...s.machines.values()].find((row) => row.online !== false)?.machineId ?? [...s.machines.keys()][0];
+  });
   const machine = useSessionState((s) => machineId ? s.machines.get(machineId) : undefined);
+  const machineNames = useSessionState((s) => new Map([...s.machines.values()].map((row) => [row.machineId, row.name || row.machineId])));
   const plugins = machine?.plugins;
   // Which Node the daemon would run a service with, from its last `machine.node.result`. Absent
   // until the read below lands; absent never reads as "no Node".
@@ -371,7 +382,6 @@ export function PluginStorePage({
   const [error, setError] = useState<string>();
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
-  const [switching, setSwitching] = useState(false);
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const searchBox = useRef<HTMLInputElement>(null);
@@ -379,7 +389,7 @@ export function PluginStorePage({
 
   const read = useCallback(() => {
     setBusyIds(new Set());
-    if (!local || !machineId || offline) return;
+    if (!machineId || offline) return;
     const mine = ++generation.current;
     setError(undefined);
     void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
@@ -390,7 +400,7 @@ export function PluginStorePage({
     // on. The answer lands in the store (`setMachineNodeRuntime`), not here; a daemon that predates
     // the command answers nothing, and the card then says nothing about Node either.
     void controller.readMachineNode(machineId).catch(() => undefined);
-  }, [controller, local, machineId, offline]);
+  }, [controller, machineId, offline]);
 
   useEffect(() => {
     read();
@@ -398,26 +408,6 @@ export function PluginStorePage({
       generation.current += 1;
     };
   }, [read]);
-
-  async function switchToLocal() {
-    const requestedFrom = getWorkspaceRoute();
-    setSwitching(true);
-    setError(undefined);
-    try {
-      await controller.switchContext({ contextId: "local" });
-      // Context switches do not remount the workspace page host. Close explicitly so the button
-      // keeps its promise: switch contexts now, then let the user reopen the local store.
-      if (getWorkspaceRoute() === requestedFrom) closeWorkspacePage();
-    } catch (reason) {
-      if (getWorkspaceRoute() === requestedFrom) {
-        setError(t("workspace.pluginStore.switchFailed", {
-          message: reason instanceof Error ? reason.message : String(reason),
-        }));
-      }
-    } finally {
-      if (getWorkspaceRoute() === requestedFrom) setSwitching(false);
-    }
-  }
 
   async function setInstalled(pluginId: string, enabled: boolean) {
     if (!machineId) return;
@@ -431,10 +421,10 @@ export function PluginStorePage({
       current.machineAccessStatus,
     ));
     // A context, permission or liveness update can land between the last paint and this event.
-    // Re-check the enforcing inputs before a stale button can put a command on the wire.
+    // Re-check the enforcing inputs before a stale button can put a command on the wire: the
+    // machine is still one this context knows, is online, and this viewer may still write to it.
     if (
-      currentContext?.kind !== "local"
-      || selectLocalMachineId(current) !== machineId
+      currentContext === undefined
       || !currentMachine
       || currentMachine.online === false
       || !currentlyWritable
@@ -478,8 +468,8 @@ export function PluginStorePage({
         ?.enabled === true;
       if (
         getWorkspaceRoute() !== requestedFrom
-        || currentContext?.kind !== "local"
-        || selectLocalMachineId(current) !== machineId
+        || currentContext === undefined
+        || !current.machines.has(machineId)
         || currentSession?.sessionId !== activeSession.sessionId
         || currentSession.machineId !== machineId
         || currentMachine?.online === false
@@ -568,27 +558,12 @@ export function PluginStorePage({
     return haystack.includes(needle);
   });
 
-  if (!local) {
-    return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="grid max-w-sm justify-items-center gap-3 text-center">
-          <CloudOff className="h-8 w-8 text-muted-foreground" aria-hidden />
-          <h2 className="text-base font-semibold">{t("workspace.pluginStore.localOnlyTitle")}</h2>
-          <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.localOnlyBody")}</p>
-          {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
-          <Button size="sm" disabled={switching} onClick={() => void switchToLocal()}>
-            {t("workspace.pluginStore.switchToLocal")}
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
   if (!machineId || !machine) {
-    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.noLocalMachine")}</p>;
+    return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.noMachine")}</p>;
   }
 
   const machineName = machine.name || machineId;
+  const isThisBox = machineId === localMachineId;
 
   if (plugins === undefined && !offline && error === undefined) {
     return <p className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
@@ -688,6 +663,21 @@ export function PluginStorePage({
             ) : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.lead", { machine: machineName })}</p>
+          {/* Several machines in this context: say which one this page is about, and let the reader
+              change it. One machine needs no picker -- the lead already names it. */}
+          {machineIds.length > 1 ? (
+            <div className="flex items-center gap-2 pt-1">
+              <span className="text-xs text-muted-foreground">{t("workspace.pluginStore.machinePicker")}</span>
+              <Select value={machineId} onValueChange={(next) => setChosenMachineId(next)}>
+                <SelectTrigger aria-label={t("workspace.pluginStore.machinePickerAria")} className="h-8 w-56"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {machineIds.map((id) => (
+                    <SelectItem key={id} value={id}>{machineNames.get(id) ?? id}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
         </header>
@@ -840,12 +830,17 @@ export function PluginStorePage({
                       </span>
                     </button>
                     <div className="flex shrink-0 gap-1.5">
-                      {needsNode(plugin) && onOpenSettings ? (
+                      {needsNode(plugin) && (isThisBox ? onOpenSettings !== undefined : true) ? (
                         <Button
                           size="sm"
                           variant="outline"
                           aria-label={t("workspace.pluginStore.setUpNodeAria")}
-                          onClick={() => onOpenSettings("connection")}
+                          // Where the runtime is configured: this box's in Settings › Connection, a
+                          // remote machine's on its own Machine Settings page.
+                          onClick={() => {
+                            if (isThisBox) onOpenSettings?.("connection");
+                            else openMachineSettings({ machineId, machineName, section: "general" });
+                          }}
                         >
                           {t("workspace.pluginStore.setUpNode")}
                         </Button>

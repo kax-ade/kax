@@ -122,8 +122,16 @@ function seed(options: {
   online?: boolean;
   session?: boolean;
   remote?: boolean;
+  remotePermission?: "write" | "read" | "none";
 } = {}) {
   const store = createSessionStore();
+  if (options.remote) {
+    store.getState().addServer(SERVER);
+    store.getState().ensureContextForServer(SERVER);
+    store.getState().setActiveScope({ contextId: SERVER.serverId });
+  }
+  // In the relay context the machine is a *remote* one the relay listed; in the local context it is
+  // this box. Same row either way -- the page is not supposed to be able to tell.
   store.getState().setMachines([{
     machineId: "m-1",
     name: "Studio",
@@ -131,15 +139,14 @@ function seed(options: {
     capabilities: [],
     lastSeenAt: "2026-09-03T00:00:00.000Z",
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-  }]);
+  }], options.remote ? SERVER.serverId : undefined);
+  if (options.remote) {
+    // The relay's own answer about this viewer's role on the machine, as `GET /machines/access` files it.
+    store.getState().setMachineAccess([{ machineId: "m-1", permission: options.remotePermission ?? "write" }], SERVER.serverId);
+  }
   if (options.session) {
     store.getState().applyEvent({ type: "session.list.result", sessions: [SESSION] });
     store.getState().setActiveSession(SESSION.sessionId);
-  }
-  if (options.remote) {
-    store.getState().addServer(SERVER);
-    store.getState().ensureContextForServer(SERVER);
-    store.getState().setActiveScope({ contextId: SERVER.serverId });
   }
   return store;
 }
@@ -613,31 +620,32 @@ describe("PluginStorePage", () => {
     expect(screen.getByText("Open a chat on Studio to use this plugin.")).toBeDefined();
   });
 
-  it("never sends plugin commands in a relay context and can request Local", async () => {
+  /**
+   * The store used to show a "switch to Local" card in any other context. A remote machine is a
+   * machine: its daemon answers the roster and its plugin writes under this viewer's share role, so
+   * the page reads it, offers Install to a viewer the relay says may write, and sends the write
+   * addressed to that machine.
+   */
+  it("reads a remote machine's catalog in a relay context and installs on it for a viewer who may write", async () => {
     openPluginStore();
-    const activeController = mount(seed({ plugins: [PLUGIN], remote: true }));
+    const store = seed({ plugins: [PLUGIN], remote: true });
+    const write = vi.fn(async () => ({ plugins: [enabled(true)] }));
+    const activeController = mount(store, controller({ setMachinePluginEnabled: write }));
 
-    expect(await screen.findByText("Plugin Store is only available locally")).toBeDefined();
-    expect(activeController.readMachinePlugins).not.toHaveBeenCalled();
-    expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Switch to Local" }));
-    expect(activeController.switchContext).toHaveBeenCalledWith({ contextId: "local" });
-    expect(getWorkspaceRoute()).toBeUndefined();
+    expect(await screen.findByRole("button", { name: "View details for Asset Studio" })).toBeDefined();
+    expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
+    expect(activeController.readMachineNode).toHaveBeenCalledWith("m-1");
+    expect(screen.queryByText(/only available locally/)).toBeNull();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Install Asset Studio" }));
+    expect(write).toHaveBeenCalledWith("m-1", "asset-studio", true);
   });
 
-  it("does not close a newer page when switching to Local finishes late", async () => {
-    let finish!: () => void;
-    const switching = new Promise<void>((resolve) => { finish = resolve; });
+  it("shows a remote machine's catalog read-only to a viewer the relay says may not write", async () => {
     openPluginStore();
-    mount(seed({ plugins: [PLUGIN], remote: true }), controller({
-      switchContext: vi.fn(() => switching),
-    }));
-
-    await userEvent.setup().click(screen.getByRole("button", { name: "Switch to Local" }));
-    act(() => openWorkspacePage("members"));
-    act(() => finish());
-    await act(async () => { await Promise.resolve(); });
-
-    expect(getWorkspaceRoute()?.page).toBe("members");
+    mount(seed({ plugins: [PLUGIN], remote: true, remotePermission: "read" }));
+    const install = await screen.findByRole("button", { name: "Install Asset Studio" });
+    expect((install as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Unavailable")).toBeDefined();
   });
 });

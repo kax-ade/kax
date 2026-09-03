@@ -3,6 +3,8 @@ import type { Vendor } from "@cadre/protocol";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { GeneralSection } from "../machine/GeneralSection.js";
+import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
+import { useLocalMachineId } from "../../store/localMachine.js";
 import { LocalFoldersSection } from "../machine/LocalFoldersSection.js";
 import { ProvidersSection } from "../machine/ProvidersSection.js";
 import { PermissionsSection } from "../machine/PermissionsSection.js";
@@ -90,6 +92,7 @@ export function MachineSettingsPage({
 }) {
   const t = useT();
   const { machineId, machineName } = route;
+  const localMachineId = useLocalMachineId();
   const [section, setSection] = useState<MachineSettingsSection>(route.section);
   /**
    * Which agent's page is open under Providers.
@@ -229,6 +232,13 @@ export function MachineSettingsPage({
                 their own file, and the page is the thing that decided they belong on one screen.
               */}
               <LocalFoldersSection machineId={machineId} machineName={machineName} />
+              {/*
+                Which Node that machine's daemon runs plugin services with. For a *remote* machine
+                only: this box's lives in Settings › Connection, which the General section already
+                points at, and two copies of one setting on one screen would be the pair a reader
+                edits in the wrong place.
+              */}
+              {machineId !== localMachineId ? <NodeRuntimeSettings machineId={machineId} /> : null}
             </div>
           ) : null}
           {current.id === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
